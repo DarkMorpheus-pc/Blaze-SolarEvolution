@@ -418,6 +418,7 @@ binds {
     // ── SolarUI Panels & Settings (Routed via SolarSurfaceRouter) ──
     Mod+Space           { spawn "solar-shell" "omnibar"; }
     Mod+Shift+Space     { spawn "solar-shell" "omnibar" "--force"; }
+    Mod+R               { spawn "solar-shell" "route" "launcher"; }
     Mod+Alt+Space       { spawn "solar-shell" "route" "launcher"; }
     Mod+G               { spawn "solar-shell" "gamezone"; }
     Mod+Alt+K           { spawn "solar-shell" "easter-egg" "konami"; }

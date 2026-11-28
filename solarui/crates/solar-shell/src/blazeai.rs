@@ -9,8 +9,9 @@
 // ==============================================================================
 
 use crate::agent_tools::{
-    execute_web_research, extract_file_proposals_from_reply, extract_web_search_tag,
-    format_web_research_context, PendingFileProposal,
+    execute_web_research, extract_command_proposals_from_reply, extract_file_proposals_from_reply,
+    extract_web_links_from_reply, extract_web_search_tag, format_web_research_context,
+    looks_like_app_install_query, PendingCommandProposal, PendingFileProposal, WebLinkItem,
 };
 use crate::brain_store::BrainStore;
 use crate::local_ai::{ensure_ollama_serving, model_supports_thinking};
@@ -180,6 +181,10 @@ pub struct ChatMessage {
     pub thinking_text: String,
     #[serde(default)]
     pub file_proposals: Vec<PendingFileProposal>,
+    #[serde(default)]
+    pub web_links: Vec<WebLinkItem>,
+    #[serde(default)]
+    pub command_proposals: Vec<PendingCommandProposal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,6 +375,8 @@ impl LocalMemoryStore {
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
             },
             persist_chat,
         )?;
@@ -454,6 +461,39 @@ pub fn persona_temperature(cfg: &OmnibarConfig) -> f64 {
     }
 }
 
+/// Automatically enables live web + Flathub research for any character when the user asks
+/// to download/install an app, find official links, research online, or when Stolas teaches exams.
+pub fn should_auto_web_research(cfg: &OmnibarConfig, prompt: &str) -> bool {
+    if !cfg.ai_web_research_enabled {
+        return false;
+    }
+    if should_auto_research_for_stolas(cfg, prompt) || looks_like_app_install_query(prompt) {
+        return true;
+    }
+    let norm = prompt
+        .to_lowercase()
+        .replace("i\u{307}", "i")
+        .replace('ı', "i")
+        .replace('ö', "o")
+        .replace('ü', "u")
+        .replace('ş', "s")
+        .replace('ğ', "g")
+        .replace('ç', "c");
+    const WEB_KWS: &[&str] = &[
+        "link",
+        "baglanti",
+        "resmi site",
+        "internette",
+        "webde",
+        "arastir",
+        "son surum",
+        "guncel surum",
+        "resmi indirme",
+        "nereden indir",
+    ];
+    WEB_KWS.iter().any(|kw| norm.contains(kw))
+}
+
 /// Automatically enables live web research when Stolas (the encyclopedic teacher)
 /// is asked about exams, country curricula, official syllabi, or research topics.
 pub fn should_auto_research_for_stolas(cfg: &OmnibarConfig, prompt: &str) -> bool {
@@ -510,9 +550,11 @@ pub fn build_system_prompt_with_brain(
 
     // Layer 1: Immutable technical & safety core
     parts.push(
-        "Sen BlazeOS / SolarEvolution masaüstünde çalışan yerel bir asistansın. \
-Teknik olarak doğru ve dürüst yanıt ver. Bilmediğin bir bayrağı veya \
-komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
+        "Sen BlazeOS SolarEvolution 5.05.1 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
+masaüstünde çalışan yerel bir asistansın. Teknik olarak doğru ve dürüst yanıt ver. \
+Komut önerirken kesinlikle Debian/Ubuntu (apt/apt-get) komutları yerine bu sistemle uyumlu Fedora 45 / BlazeOS komutlarını \
+(flatpak install -y flathub <AppId>, sudo dnf5 install -y <paket>, resmi Linux arşivi vb.) kullan. \
+Bilmediğin bir bayrağı, linki veya komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
 Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla."
             .to_string(),
     );
@@ -545,17 +587,19 @@ en fazla bir adet [HAFIZA: kısa gerçek] etiketi ekleyebilirsin; gerekmiyorsa e
 
     if cfg.ai_web_research_enabled {
         parts.push(
-            "Güncel internet bilgisi (haber, resmi eğitim müfredatı, sınav konuları, yeni yazılım sürümü vb.) gerektiren sorularda \
-tahmin yürütmek yerine yalnızca şu tek etiketi üret: [WEB_ARA: kısa arama sorgusu]. Sistem aramayı \
-yapıp sonuçları sana geri verecektir."
+            "Güncel internet bilgisi (uygulama indirme, resmi link, haber, resmi eğitim müfredatı, sınav konuları, yeni yazılım sürümü vb.) gerektiren sorularda \
+tahmin yürütmek yerine yalnızca şu tek etiketi üret: [WEB_ARA: kısa arama sorgusu]. Sistem aramayı yapıp sonuçları sana geri verecektir. \
+Doğrulanmış resmi web sayfası veya indirme linki paylaşırken tıklanabilir düğme oluşturmak için şu etiketi ekle: [LINK: Kısa sayfa adı | https://...]"
                 .to_string(),
         );
     }
 
     if cfg.ai_agent_tools_enabled {
         parts.push(
-            "Kullanıcı senden bilgisayarında bir metin/kod/belge/çalışma kağıdı dosyası oluşturmanı açıkça isterse \
-dosya içeriğini şu blokla öner (kullanıcı onaylamadan diske yazılmaz): \
+            "Kullanıcı senden bilgisayarında bir uygulama kurmanı, indirmeni veya sistem komutu çalıştırmanı isterse \
+BlazeOS (Fedora 45 / flatpak / dnf5) ile tam uyumlu tek satırlık kurulum komutunu şu blokla öner (kullanıcı onaylamadan asla çalıştırılmaz; onaylarsa ptyxis terminalinde canlı çalışır): \
+[KOMUT_ONER: Kısa işlem başlığı | flatpak install -y flathub com.ornek.Uygulama]\n\
+Kullanıcı senden bir metin/kod/belge/çalışma kağıdı dosyası oluşturmanı isterse şu blokla öner (kullanıcı onaylamadan diske yazılmaz): \
 [DOSYA_ONER: ~/Documents/dosya.md]\\niçerik\\n[/DOSYA_ONER]"
                 .to_string(),
         );
@@ -1676,6 +1720,8 @@ pub enum ChatCompletionOutcome {
         extracted_facts: Vec<String>,
         suggested_actions: Vec<SuggestedAction>,
         file_proposals: Vec<PendingFileProposal>,
+        web_links: Vec<WebLinkItem>,
+        command_proposals: Vec<PendingCommandProposal>,
         upgraded_model: Option<String>,
         fallback_model_used: Option<String>,
     },
@@ -1914,11 +1960,20 @@ pub fn send_chat_completion_with_options(
         String::new()
     };
 
+    let mut collected_links: Vec<WebLinkItem> = Vec::new();
     let want_initial_web =
-        (force_web_research || should_auto_research_for_stolas(cfg, latest_prompt))
+        (force_web_research || should_auto_web_research(cfg, latest_prompt))
             && cfg.ai_web_research_enabled;
     if want_initial_web {
-        if let Ok(results) = execute_web_research(latest_prompt, 4) {
+        if let Ok(results) = execute_web_research(latest_prompt, 5) {
+            for r in results.iter().take(4) {
+                if !collected_links.iter().any(|l| l.url == r.url) {
+                    collected_links.push(WebLinkItem {
+                        title: r.title.clone(),
+                        url: r.url.clone(),
+                    });
+                }
+            }
             let web_block = format_web_research_context(latest_prompt, &results);
             if !web_block.is_empty() {
                 if !extra_context.is_empty() {
@@ -2003,7 +2058,15 @@ pub fn send_chat_completion_with_options(
     // Single grounded web-research follow-up when model explicitly emits [WEB_ARA: query]
     if cfg.ai_web_research_enabled && !want_initial_web {
         if let Some(web_query) = extract_web_search_tag(&raw_reply) {
-            if let Ok(results) = execute_web_research(&web_query, 4) {
+            if let Ok(results) = execute_web_research(&web_query, 5) {
+                for r in results.iter().take(4) {
+                    if !collected_links.iter().any(|l| l.url == r.url) {
+                        collected_links.push(WebLinkItem {
+                            title: r.title.clone(),
+                            url: r.url.clone(),
+                        });
+                    }
+                }
                 let web_block = format_web_research_context(&web_query, &results);
                 if !web_block.is_empty() {
                     let grounded_prompt = format!("{}\n\n{}", system_prompt, web_block);
@@ -2031,16 +2094,30 @@ pub fn send_chat_completion_with_options(
     }
 
     let (no_mem_text, extracted_facts) = extract_memory_tags_from_reply(&raw_reply);
+    let (no_link_text, model_links) = extract_web_links_from_reply(&no_mem_text);
+    for l in model_links {
+        if !collected_links.iter().any(|e| e.url == l.url) {
+            collected_links.insert(0, l);
+        }
+    }
+    collected_links.truncate(4);
+
+    let (no_cmd_text, command_proposals) = if cfg.ai_agent_tools_enabled {
+        extract_command_proposals_from_reply(&no_link_text)
+    } else {
+        (no_link_text, Vec::new())
+    };
     let (cleaned_text, file_proposals) = if cfg.ai_agent_tools_enabled {
-        extract_file_proposals_from_reply(&no_mem_text)
+        extract_file_proposals_from_reply(&no_cmd_text)
     } else {
-        (no_mem_text, Vec::new())
+        (no_cmd_text, Vec::new())
     };
-    let final_reply = if cleaned_text.is_empty() && file_proposals.is_empty() {
-        raw_reply.clone()
-    } else {
-        cleaned_text
-    };
+    let final_reply =
+        if cleaned_text.is_empty() && file_proposals.is_empty() && command_proposals.is_empty() {
+            raw_reply.clone()
+        } else {
+            cleaned_text
+        };
     let suggested_actions = suggest_safe_actions(latest_prompt, &final_reply);
 
     Ok(ChatCompletionOutcome::Reply {
@@ -2050,6 +2127,8 @@ pub fn send_chat_completion_with_options(
         extracted_facts,
         suggested_actions,
         file_proposals,
+        web_links: collected_links,
+        command_proposals,
         upgraded_model,
         fallback_model_used,
     })
@@ -2215,6 +2294,8 @@ mod tests {
                         suggested_actions: Vec::new(),
                         thinking_text: String::new(),
                         file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
                     },
                     true,
                 )
@@ -2316,6 +2397,8 @@ mod tests {
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
             },
             ChatMessage {
                 role: ChatRole::Assistant,
@@ -2325,6 +2408,8 @@ mod tests {
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
             },
             ChatMessage {
                 role: ChatRole::User,
@@ -2334,6 +2419,8 @@ mod tests {
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
             },
         ];
 
@@ -2466,6 +2553,8 @@ mod tests {
             suggested_actions: Vec::new(),
             thinking_text: String::new(),
             file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
         }];
 
         let outcome =
@@ -2605,6 +2694,8 @@ mod tests {
             suggested_actions: Vec::new(),
             thinking_text: String::new(),
             file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
         }];
         let mut o_cfg = OmnibarConfig::default();
         o_cfg.ai_provider = BlazeAiProvider::Ollama;

@@ -444,10 +444,10 @@ async fn main() -> Result<()> {
             }
 
             let cfg = SolarConfig::load();
-            let should_route_to_shell_launcher = !force
-                && (!cfg.omnibar.enabled
-                    || (cfg.shell.engine != engine::ShellEngine::Noctalia
-                        && !cfg.omnibar.override_shell_launcher));
+            // Super+Space always opens Solar Omnibar across ALL shells (Noctalia, Caelestia,
+            // end4-pC, We10X) whenever Omnibar is enabled; Super+R routes directly to the
+            // active shell's stock launcher (`solar-shell route launcher`).
+            let should_route_to_shell_launcher = !force && !cfg.omnibar.enabled;
 
             if should_route_to_shell_launcher {
                 info!(

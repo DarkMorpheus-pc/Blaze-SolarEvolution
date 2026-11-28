@@ -191,7 +191,8 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
     let key_col_group = SizeGroup::new(SizeGroupMode::Horizontal);
 
     let shortcuts: &[(&[&[&str]], &str)] = &[
-        (&[&["Super", "Space"]], "Omnibar uygulama ve sistem araması"),
+        (&[&["Super", "Space"]], "Solar Omnibar ve BlazeAI (tüm kabuklarda)"),
+        (&[&["Super", "R"]], "Aktif kabuğun kendi araması (end4-pC / Noctalia)"),
         (&[&["Super", "Shift", "Space"]], "Omnibar'ı doğrudan aç"),
         (&[&["Super", "G"]], "GameZone oyun başlatıcısı"),
         (

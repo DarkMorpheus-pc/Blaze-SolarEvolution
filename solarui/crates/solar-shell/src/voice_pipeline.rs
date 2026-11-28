@@ -1,10 +1,12 @@
 // ==============================================================================
-// BlazeAI Turkish Voice Pipeline (whisper.cpp + Piper TTS + PipeWire) & Vision
-// - Audio Input (Kulak): /usr/bin/pw-record (16kHz mono s16) -> whisper-cli
-// - Audio Output (Agiz): Sentence-streamed Piper TTS (tr_TR-dfki-medium /
-//   tr_TR-fahrettin-medium) -> /usr/bin/pw-play with instant barge-in cancel
-// - On-demand unprivileged downloads under ~/.local/share/solarui/blazeai/voice/
-// - Explicit user-triggered Wayland Vision capture via /usr/bin/grim + Base64
+// BlazeAI Turkish Voice Gallery (Piper TTS + whisper.cpp + Gemini Audio STT) & Vision
+// - 6 selectable Gemini/Siri/Grok-style Turkish Voice Profiles backed by all 3
+//   verified HuggingFace `v1.0.0` neural ONNX voices (`dfki`, `fahrettin`, `fettah`)
+// - Proper Piper `--output_raw`, `--espeak_data`, `LD_LIBRARY_PATH`, and acoustic
+//   length/noise/silence tuning with live `[Dinle]` sample preview & instant Barge-in
+// - Resumable curl downloads (`--retry 3 -C -`) with real stderr reporting & size checks
+// - Offline PipeWire `pw-record` -> `whisper-cli` STT + automatic Gemini audio fallback
+// - Explicit user-triggered Wayland Vision capture via `/usr/bin/grim` + Base64
 // ==============================================================================
 
 use crate::blazeai::LocalMemoryStore;
@@ -21,6 +23,96 @@ static VOICE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub const PIPER_VOICE_PERSEPHONE: &str = "tr_TR-dfki-medium";
 pub const PIPER_VOICE_KOZ: &str = "tr_TR-fahrettin-medium";
+pub const PIPER_VOICE_FETTAH: &str = "tr_TR-fettah-medium";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoiceProfile {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub tone_tr: &'static str,
+    pub sample_text_tr: &'static str,
+    pub onnx_voice_id: &'static str,
+    pub length_scale: f32,
+    pub noise_scale: f32,
+    pub sentence_silence: f32,
+}
+
+/// 6 selectable Turkish neural voice profiles (Gemini / Siri / Grok Voice Gallery style)
+/// powered by all 3 verified official `rhasspy/piper-voices` `v1.0.0` Turkish ONNX models.
+pub const VOICE_PROFILES: &[VoiceProfile] = &[
+    VoiceProfile {
+        id: "aura",
+        display_name: "Aura",
+        tone_tr: "Sıcak & Dengeli",
+        sample_text_tr: "Merhaba, ben Aura. Sıcak ve dengeli tonumla BlazeOS masaüstünde yanındayım.",
+        onnx_voice_id: PIPER_VOICE_PERSEPHONE,
+        length_scale: 1.00,
+        noise_scale: 0.667,
+        sentence_silence: 0.20,
+    },
+    VoiceProfile {
+        id: "poyraz",
+        display_name: "Poyraz",
+        tone_tr: "Derin & Kararlı",
+        sample_text_tr: "Merhaba, ben Poyraz. Net, tok ve doğrudan konuşurum.",
+        onnx_voice_id: PIPER_VOICE_KOZ,
+        length_scale: 1.02,
+        noise_scale: 0.62,
+        sentence_silence: 0.22,
+    },
+    VoiceProfile {
+        id: "atlas",
+        display_name: "Atlas",
+        tone_tr: "Akıcı & Öğretici",
+        sample_text_tr: "Merhaba, ben Atlas. Konuları adım adım ve anlaşılır biçimde anlatırım.",
+        onnx_voice_id: PIPER_VOICE_FETTAH,
+        length_scale: 1.05,
+        noise_scale: 0.60,
+        sentence_silence: 0.28,
+    },
+    VoiceProfile {
+        id: "lira",
+        display_name: "Lira",
+        tone_tr: "Dingin & Huzurlu",
+        sample_text_tr: "Merhaba, ben Lira. Sakin bir tempoyla seni dinlemeye ve motive etmeye hazırım.",
+        onnx_voice_id: PIPER_VOICE_PERSEPHONE,
+        length_scale: 1.14,
+        noise_scale: 0.55,
+        sentence_silence: 0.34,
+    },
+    VoiceProfile {
+        id: "vega",
+        display_name: "Vega",
+        tone_tr: "Çevik & Hızlı",
+        sample_text_tr: "Selam, ben Vega. Zaman kaybetmeden doğrudan çözüme giderim.",
+        onnx_voice_id: PIPER_VOICE_FETTAH,
+        length_scale: 0.86,
+        noise_scale: 0.68,
+        sentence_silence: 0.12,
+    },
+    VoiceProfile {
+        id: "mika",
+        display_name: "Mika",
+        tone_tr: "Canlı & Esprili",
+        sample_text_tr: "Selam, ben Mika! Enerjik ve keyifli bir sohbete hazır mısın?",
+        onnx_voice_id: PIPER_VOICE_PERSEPHONE,
+        length_scale: 0.92,
+        noise_scale: 0.82,
+        sentence_silence: 0.15,
+    },
+];
+
+pub fn resolve_voice_profile(voice_id_or_legacy: &str) -> &'static VoiceProfile {
+    let key = voice_id_or_legacy.trim().to_ascii_lowercase();
+    if let Some(found) = VOICE_PROFILES.iter().find(|p| p.id == key) {
+        return found;
+    }
+    match voice_id_or_legacy.trim() {
+        PIPER_VOICE_KOZ => &VOICE_PROFILES[1],
+        PIPER_VOICE_FETTAH => &VOICE_PROFILES[2],
+        _ => &VOICE_PROFILES[0],
+    }
+}
 
 pub fn voice_root_dir() -> PathBuf {
     LocalMemoryStore::default_data_dir().join("voice")
@@ -45,7 +137,12 @@ pub fn whisper_binary_path() -> Option<PathBuf> {
     if user_bin.is_file() {
         return Some(user_bin);
     }
-    for sys in ["/usr/bin/whisper-cli", "/usr/local/bin/whisper-cli", "/usr/bin/whisper-cpp"] {
+    for sys in [
+        "/usr/bin/whisper-cli",
+        "/usr/local/bin/whisper-cli",
+        "/usr/bin/whisper-cpp",
+        "/usr/bin/whisper",
+    ] {
         let p = PathBuf::from(sys);
         if p.is_file() {
             return Some(p);
@@ -55,7 +152,7 @@ pub fn whisper_binary_path() -> Option<PathBuf> {
 }
 
 pub fn piper_voice_model_path(voice_id: &str) -> PathBuf {
-    let safe = sanitize_voice_id(voice_id);
+    let safe = sanitize_onnx_voice_id(voice_id);
     voice_root_dir().join(format!("voices/{}.onnx", safe))
 }
 
@@ -72,11 +169,19 @@ pub fn whisper_model_path(model_file: &str) -> PathBuf {
     voice_root_dir().join("models").join(name)
 }
 
-fn sanitize_voice_id(voice_id: &str) -> String {
-    match voice_id.trim() {
-        PIPER_VOICE_KOZ => PIPER_VOICE_KOZ.to_string(),
-        _ => PIPER_VOICE_PERSEPHONE.to_string(),
+fn sanitize_onnx_voice_id(voice_id: &str) -> &'static str {
+    let trimmed = voice_id.trim();
+    match trimmed {
+        PIPER_VOICE_KOZ | "poyraz" => PIPER_VOICE_KOZ,
+        PIPER_VOICE_FETTAH | "atlas" | "vega" => PIPER_VOICE_FETTAH,
+        _ => PIPER_VOICE_PERSEPHONE,
     }
+}
+
+fn is_valid_downloaded_file(path: &Path, min_bytes: u64) -> bool {
+    fs::metadata(path)
+        .map(|m| m.is_file() && m.len() >= min_bytes)
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +189,7 @@ pub struct VoicePackStatus {
     pub piper_ready: bool,
     pub persephone_voice_ready: bool,
     pub koz_voice_ready: bool,
+    pub fettah_voice_ready: bool,
     pub whisper_ready: bool,
     pub whisper_model_ready: bool,
 }
@@ -92,15 +198,37 @@ impl VoicePackStatus {
     pub fn probe(stt_model: &str) -> Self {
         Self {
             piper_ready: piper_binary_path().is_some(),
-            persephone_voice_ready: piper_voice_model_path(PIPER_VOICE_PERSEPHONE).is_file(),
-            koz_voice_ready: piper_voice_model_path(PIPER_VOICE_KOZ).is_file(),
+            persephone_voice_ready: is_valid_downloaded_file(
+                &piper_voice_model_path(PIPER_VOICE_PERSEPHONE),
+                1_000_000,
+            ),
+            koz_voice_ready: is_valid_downloaded_file(
+                &piper_voice_model_path(PIPER_VOICE_KOZ),
+                1_000_000,
+            ),
+            fettah_voice_ready: is_valid_downloaded_file(
+                &piper_voice_model_path(PIPER_VOICE_FETTAH),
+                1_000_000,
+            ),
             whisper_ready: whisper_binary_path().is_some(),
-            whisper_model_ready: whisper_model_path(stt_model).is_file(),
+            whisper_model_ready: is_valid_downloaded_file(&whisper_model_path(stt_model), 1_000_000),
         }
     }
 
+    pub fn ready_onnx_voice_count(&self) -> usize {
+        [
+            self.persephone_voice_ready,
+            self.koz_voice_ready,
+            self.fettah_voice_ready,
+        ]
+        .into_iter()
+        .filter(|b| *b)
+        .count()
+    }
+
     pub fn tts_ready_for(&self, voice_id: &str) -> bool {
-        self.piper_ready && piper_voice_model_path(voice_id).is_file()
+        let prof = resolve_voice_profile(voice_id);
+        self.piper_ready && is_valid_downloaded_file(&piper_voice_model_path(prof.onnx_voice_id), 1_000_000)
     }
 
     pub fn stt_ready(&self) -> bool {
@@ -108,7 +236,12 @@ impl VoicePackStatus {
     }
 }
 
-fn download_file_cancelable(url: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
+fn download_file_cancelable(
+    url: &str,
+    dest: &Path,
+    min_bytes: u64,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     if !(url.starts_with("https://github.com/")
         || url.starts_with("https://huggingface.co/"))
     {
@@ -119,10 +252,22 @@ fn download_file_cancelable(url: &str, dest: &Path, cancel: &AtomicBool) -> Resu
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
     let tmp = dest.with_extension("download.tmp");
-    let _ = fs::remove_file(&tmp);
 
     let mut child = Command::new("/usr/bin/curl")
-        .args(["-fsSL", "--max-time", "600", "-o"])
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "15",
+            "--retry",
+            "3",
+            "--retry-delay",
+            "2",
+            "--max-time",
+            "600",
+            "-C",
+            "-",
+            "-o",
+        ])
         .arg(&tmp)
         .arg(url)
         .stdin(Stdio::null())
@@ -141,8 +286,18 @@ fn download_file_cancelable(url: &str, dest: &Path, cancel: &AtomicBool) -> Resu
         match child.try_wait() {
             Ok(Some(st)) => {
                 if !st.success() {
+                    let mut err_buf = String::new();
+                    if let Some(mut stderr) = child.stderr.take() {
+                        use std::io::Read;
+                        let _ = stderr.read_to_string(&mut err_buf);
+                    }
                     let _ = fs::remove_file(&tmp);
-                    return Err(format!("Dosya indirilemedi: {}", url));
+                    let detail = err_buf.trim();
+                    return Err(if detail.is_empty() {
+                        format!("Dosya indirilemedi ({})", url)
+                    } else {
+                        format!("İndirme hatası: {}", detail)
+                    });
                 }
                 break;
             }
@@ -154,12 +309,41 @@ fn download_file_cancelable(url: &str, dest: &Path, cancel: &AtomicBool) -> Resu
         }
     }
 
+    if !is_valid_downloaded_file(&tmp, min_bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err("İndirilen dosya eksik veya bozuk; lütfen tekrar deneyin".to_string());
+    }
+
     fs::rename(&tmp, dest).map_err(|e| format!("Dosya kaydedilemedi: {}", e))?;
     Ok(())
 }
 
-/// Downloads Piper TTS Linux x86_64 binary and both official Turkish ONNX voices
-/// (`tr_TR-dfki-medium` for Persephone and `tr_TR-fahrettin-medium` for Köz).
+/// Official verified HuggingFace `v1.0.0` URLs for all 3 Turkish Piper neural voices.
+pub fn turkish_piper_voice_urls() -> [(&'static str, &'static str, &'static str, &'static str); 3] {
+    [
+        (
+            PIPER_VOICE_PERSEPHONE,
+            "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx",
+            "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx.json",
+            "Aura / Lira / Mika Türkçe sesi indiriliyor (dfki)...",
+        ),
+        (
+            PIPER_VOICE_KOZ,
+            "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/tr/tr_TR/fahrettin/medium/tr_TR-fahrettin-medium.onnx",
+            "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/tr/tr_TR/fahrettin/medium/tr_TR-fahrettin-medium.onnx.json",
+            "Poyraz Türkçe sesi indiriliyor (fahrettin)...",
+        ),
+        (
+            PIPER_VOICE_FETTAH,
+            "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/tr/tr_TR/fettah/medium/tr_TR-fettah-medium.onnx",
+            "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/tr/tr_TR/fettah/medium/tr_TR-fettah-medium.onnx.json",
+            "Atlas / Vega Türkçe sesi indiriliyor (fettah)...",
+        ),
+    ]
+}
+
+/// Downloads Piper TTS Linux x86_64 binary and all 3 verified `v1.0.0` official Turkish
+/// ONNX voices (`dfki`, `fahrettin`, `fettah`) powering the 6-profile Voice Gallery.
 pub fn install_turkish_tts_pack<F>(cancel: &AtomicBool, on_status: F) -> Result<(), String>
 where
     F: Fn(&str),
@@ -174,6 +358,7 @@ where
         download_file_cancelable(
             "https://github.com/rhasspy/piper/releases/latest/download/piper_linux_x86_64.tar.gz",
             &tar_path,
+            1_000_000,
             cancel,
         )?;
         on_status("Piper TTS açılıyor...");
@@ -190,37 +375,22 @@ where
         }
     }
 
-    let voice_specs = [
-        (
-            PIPER_VOICE_PERSEPHONE,
-            "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx",
-            "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx.json",
-            "Persephone Türkçe sesi indiriliyor (tr_TR-dfki-medium)...",
-        ),
-        (
-            PIPER_VOICE_KOZ,
-            "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/fahrettin/medium/tr_TR-fahrettin-medium.onnx",
-            "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/fahrettin/medium/tr_TR-fahrettin-medium.onnx.json",
-            "Köz Türkçe sesi indiriliyor (tr_TR-fahrettin-medium)...",
-        ),
-    ];
-
-    for (vid, onnx_url, json_url, msg) in voice_specs {
+    for (vid, onnx_url, json_url, msg) in turkish_piper_voice_urls() {
         let onnx_dest = piper_voice_model_path(vid);
         let json_dest = onnx_dest.with_extension("onnx.json");
-        if !onnx_dest.is_file() {
+        if !is_valid_downloaded_file(&onnx_dest, 1_000_000) {
             on_status(msg);
-            download_file_cancelable(onnx_url, &onnx_dest, cancel)?;
+            download_file_cancelable(onnx_url, &onnx_dest, 1_000_000, cancel)?;
         }
-        if !json_dest.is_file() {
-            download_file_cancelable(json_url, &json_dest, cancel)?;
+        if !is_valid_downloaded_file(&json_dest, 256) {
+            download_file_cancelable(json_url, &json_dest, 256, cancel)?;
         }
     }
-    on_status("Türkçe ses paketi hazır");
+    on_status("Tüm Türkçe ses profilleri (6 ses) hazır");
     Ok(())
 }
 
-/// Downloads Whisper `ggml-base.bin` model for Turkish speech-to-text.
+/// Downloads Whisper `ggml-base.bin` model for offline Turkish speech-to-text.
 pub fn install_whisper_stt_model<F>(
     stt_model: &str,
     cancel: &AtomicBool,
@@ -230,7 +400,8 @@ where
     F: Fn(&str),
 {
     let dest = whisper_model_path(stt_model);
-    if dest.is_file() {
+    if is_valid_downloaded_file(&dest, 1_000_000) {
+        on_status("Whisper ses tanıma modeli zaten hazır");
         return Ok(());
     }
     let fname = dest
@@ -242,9 +413,27 @@ where
         fname
     );
     on_status(&format!("Whisper Türkçe dinleme modeli indiriliyor ({})...", fname));
-    download_file_cancelable(&url, &dest, cancel)?;
+    download_file_cancelable(&url, &dest, 1_000_000, cancel)?;
     on_status("Whisper ses tanıma modeli hazır");
     Ok(())
+}
+
+/// Opens BlazeOS's interactive terminal so the user can explicitly approve installing
+/// Fedora 45's native `whisper-cpp` RPM for 100% offline speech recognition.
+pub fn launch_install_whisper_cpp_in_terminal() -> Result<(), String> {
+    let script = "echo '=== BlazeAI Çevrimdışı Ses Tanıma (whisper-cpp) Kurulumu ==='; \
+sudo dnf5 install -y whisper-cpp; \
+echo ''; read -r -p 'Kurulum tamamlandı. Kapatmak için Enter tuşuna basın...' _";
+    for (term, args) in [
+        ("ptyxis", vec!["--", "bash", "-lc", script]),
+        ("kitty", vec!["bash", "-lc", script]),
+        ("alacritty", vec!["-e", "bash", "-lc", script]),
+    ] {
+        if Command::new(term).args(&args).spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    Err("Terminal başlatılamadı (ptyxis/kitty bulunamadı)".to_string())
 }
 
 /// Cleans markdown markup and splits text into natural sentences for low-latency TTS streaming.
@@ -331,34 +520,68 @@ impl VoiceSpeaker {
         on_done: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         let Some(piper_bin) = piper_binary_path() else {
-            return Err("Piper TTS kurulu değil (Ayarlar -> Ses bölümünden indirin)".to_string());
+            return Err("Piper TTS kurulu değil (Ayarlar -> Ses & Beyin bölümünden indirin)".to_string());
         };
-        let model_path = piper_voice_model_path(&voice_id);
-        if !model_path.is_file() {
-            return Err(format!(
-                "Türkçe ses modeli bulunamadı ({}); Ayarlar -> Ses bölümünden indirin",
-                voice_id
-            ));
+        let profile = resolve_voice_profile(&voice_id);
+        let mut model_path = piper_voice_model_path(profile.onnx_voice_id);
+        if !is_valid_downloaded_file(&model_path, 1_000_000) {
+            // Fall back to any installed Turkish voice if the chosen voice wasn't downloaded yet
+            let fallback = [PIPER_VOICE_PERSEPHONE, PIPER_VOICE_KOZ, PIPER_VOICE_FETTAH]
+                .into_iter()
+                .map(piper_voice_model_path)
+                .find(|p| is_valid_downloaded_file(p, 1_000_000));
+            if let Some(fb) = fallback {
+                model_path = fb;
+            } else {
+                return Err(format!(
+                    "Türkçe ses modeli bulunamadı ({}); Ayarlar -> Ses & Beyin bölümünden indirin",
+                    profile.display_name
+                ));
+            }
         }
 
         self.stop();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let prev_cancel = self.cancel.clone();
-        prev_cancel.store(false, Ordering::SeqCst);
+        self.cancel.store(false, Ordering::SeqCst);
         let shared_cancel = self.cancel.clone();
         let pids_arc = self.active_pids.clone();
         let sentences = split_into_speakable_sentences(&text);
-        let _ = cancel;
+        let piper_dir = piper_bin.parent().map(Path::to_path_buf);
+        let length_scale_s = format!("{:.3}", profile.length_scale);
+        let noise_scale_s = format!("{:.3}", profile.noise_scale);
+        let silence_s = format!("{:.2}", profile.sentence_silence);
 
         std::thread::spawn(move || {
             for sentence in sentences {
                 if shared_cancel.load(Ordering::SeqCst) {
                     break;
                 }
-                let Ok(mut piper) = Command::new(&piper_bin)
-                    .args(["--model"])
+                let mut cmd = Command::new(&piper_bin);
+                cmd.args(["--model"])
                     .arg(&model_path)
-                    .arg("--output-raw")
+                    .args([
+                        "--output_raw",
+                        "--length_scale",
+                        &length_scale_s,
+                        "--noise_scale",
+                        &noise_scale_s,
+                        "--sentence_silence",
+                        &silence_s,
+                    ]);
+                if let Some(ref pdir) = piper_dir {
+                    let espeak_dir = pdir.join("espeak-ng-data");
+                    if espeak_dir.is_dir() {
+                        cmd.args(["--espeak_data"]).arg(&espeak_dir);
+                    }
+                    let existing_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+                    let new_ld = if existing_ld.is_empty() {
+                        pdir.to_string_lossy().to_string()
+                    } else {
+                        format!("{}:{}", pdir.to_string_lossy(), existing_ld)
+                    };
+                    cmd.env("LD_LIBRARY_PATH", new_ld);
+                }
+
+                let Ok(mut piper) = cmd
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -428,12 +651,23 @@ impl ActiveRecording {
         Ok(Self { child, wav_path })
     }
 
-    pub fn stop_and_transcribe(mut self, stt_model: &str) -> Result<String, String> {
+    pub fn stop_and_transcribe(self, stt_model: &str) -> Result<String, String> {
+        self.stop_and_transcribe_with_fallback(stt_model, "")
+    }
+
+    /// Transcribes recorded 16kHz Turkish audio offline via `whisper-cli` + `ggml-base.bin`,
+    /// or transparently falls back to Gemini native audio STT when `whisper-cli` is not yet
+    /// installed and a Gemini API key is configured. Temp WAV is always deleted immediately.
+    pub fn stop_and_transcribe_with_fallback(
+        mut self,
+        stt_model: &str,
+        gemini_api_key: &str,
+    ) -> Result<String, String> {
         let pid = self.child.id() as i32;
         unsafe {
             libc::kill(pid, libc::SIGINT);
         }
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(140));
         let _ = self.child.kill();
         let _ = self.child.wait();
 
@@ -442,42 +676,52 @@ impl ActiveRecording {
             let _ = fs::remove_file(&wav);
         };
 
-        let Some(whisper_bin) = whisper_binary_path() else {
-            cleanup();
-            return Err("whisper-cli bulunamadı (yerel ses tanıma için whisper.cpp kurulu olmalı)".to_string());
-        };
         let model = whisper_model_path(stt_model);
-        if !model.is_file() {
-            cleanup();
-            return Err("Whisper Türkçe modeli indirilmemiş (Ayarlar -> Ses bölümünden indirin)".to_string());
-        }
-
-        let out = Command::new(&whisper_bin)
-            .args(["-m"])
-            .arg(&model)
-            .args(["-f"])
-            .arg(&wav)
-            .args(["-l", "tr", "--no-timestamps"])
-            .output()
-            .map_err(|e| {
+        if let Some(whisper_bin) = whisper_binary_path() {
+            if is_valid_downloaded_file(&model, 1_000_000) {
+                let out = Command::new(&whisper_bin)
+                    .args(["-m"])
+                    .arg(&model)
+                    .args(["-f"])
+                    .arg(&wav)
+                    .args(["-l", "tr", "--no-timestamps"])
+                    .output()
+                    .map_err(|e| {
+                        cleanup();
+                        format!("whisper-cli çalıştırılamadı: {}", e)
+                    })?;
                 cleanup();
-                format!("whisper-cli çalıştırılamadı: {}", e)
-            })?;
-        cleanup();
 
-        if !out.status.success() {
-            return Err("Ses metne dönüştürülemedi".to_string());
+                if !out.status.success() {
+                    return Err("Yerel Whisper sesi metne dönüştüremedi".to_string());
+                }
+                let text = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty() && !l.starts_with('['))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return if text.is_empty() {
+                    Err("Ses algılanamadı".to_string())
+                } else {
+                    Ok(text)
+                };
+            }
         }
-        let text = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty() && !l.starts_with('['))
-            .collect::<Vec<_>>()
-            .join(" ");
-        if text.is_empty() {
-            Err("Ses algılanamadı".to_string())
+
+        // Fallback: native Gemini audio transcription when local whisper-cli isn't installed yet
+        let clean_key = gemini_api_key.trim().replace(['\r', '\n'], "");
+        if !clean_key.is_empty() && is_valid_downloaded_file(&wav, 2000) {
+            let res = transcribe_wav_via_gemini(&wav, &clean_key);
+            cleanup();
+            return res;
+        }
+
+        cleanup();
+        if whisper_binary_path().is_none() {
+            Err("Çevrimdışı dinleme için Ses & Beyin sekmesinden 'whisper-cpp kur' veya Gemini API anahtarı ekleyin".to_string())
         } else {
-            Ok(text)
+            Err("Whisper Türkçe modeli indirilmemiş (Ses & Beyin sekmesinden indirin)".to_string())
         }
     }
 
@@ -485,6 +729,86 @@ impl ActiveRecording {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = fs::remove_file(&self.wav_path);
+    }
+}
+
+fn transcribe_wav_via_gemini(wav_path: &Path, api_key: &str) -> Result<String, String> {
+    let bytes = fs::read(wav_path).map_err(|e| format!("Ses kaydı okunamadı: {}", e))?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("Ses kaydı 8 MB sınırını aştı".to_string());
+    }
+    let b64 = base64_encode(&bytes);
+    let payload = serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "text": "Bu ses kaydında konuşulanları yalnızca ham metin olarak yazıya dök. Başka hiçbir yorum veya açıklama ekleme." },
+                { "inline_data": { "mime_type": "audio/wav", "data": b64 } }
+            ]
+        }],
+        "generationConfig": { "temperature": 0.0 }
+    });
+    let payload_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    let rt_dir = solar_common::get_solar_runtime_dir().join("blazeai");
+    let _ = fs::create_dir_all(&rt_dir);
+    let seq = VOICE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let req_path = rt_dir.join(format!("stt-req-{}-{}.json", std::process::id(), seq));
+    fs::write(&req_path, &payload_bytes).map_err(|e| format!("Ses isteği yazılamadı: {}", e))?;
+
+    let cfg_stdin = format!(
+        "url = \"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent\"\n\
+header = \"Content-Type: application/json\"\n\
+header = \"x-goog-api-key: {}\"\n\
+data-binary = \"@{}\"\n",
+        api_key.replace('\\', "\\\\").replace('"', "\\\""),
+        req_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
+    );
+
+    let mut child = Command::new("/usr/bin/curl")
+        .args(["-sS", "--connect-timeout", "8", "--max-time", "18", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            let _ = fs::remove_file(&req_path);
+            format!("Ses çözme isteği başlatılamadı: {}", e)
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(cfg_stdin.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| {
+        let _ = fs::remove_file(&req_path);
+        format!("Ses çözme isteği başarısız: {}", e)
+    })?;
+    let _ = fs::remove_file(&req_path);
+    if !out.status.success() {
+        return Err("Ses metne dönüştürülemedi".to_string());
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    let val: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "Geçersiz ses tanıma yanıtı".to_string())?;
+    let text = val
+        .get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        Err("Ses algılanamadı".to_string())
+    } else {
+        Ok(text)
     }
 }
 
@@ -579,5 +903,24 @@ mod tests {
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foo"), "Zm9v");
         assert_eq!(base64_encode(b"BlazeOS"), "QmxhemVPUw==");
+    }
+
+    #[test]
+    fn voice_gallery_profiles_and_v1_turkish_urls_are_valid() {
+        assert_eq!(VOICE_PROFILES.len(), 6);
+        for p in VOICE_PROFILES {
+            assert_eq!(resolve_voice_profile(p.id).id, p.id);
+            assert!(!p.display_name.is_empty());
+            assert!(!p.sample_text_tr.is_empty());
+        }
+        assert_eq!(resolve_voice_profile(PIPER_VOICE_KOZ).id, "poyraz");
+        assert_eq!(resolve_voice_profile(PIPER_VOICE_FETTAH).id, "atlas");
+
+        let urls = turkish_piper_voice_urls();
+        assert_eq!(urls.len(), 3);
+        for (_, onnx, json, _) in urls {
+            assert!(onnx.contains("/resolve/v1.0.0/tr/tr_TR/"));
+            assert!(json.ends_with(".onnx.json"));
+        }
     }
 }

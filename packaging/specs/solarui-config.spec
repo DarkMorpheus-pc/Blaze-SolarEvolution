@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -153,6 +153,8 @@ if [ -f /etc/xdg/mimeapps.list ] && ! grep -q '^inode/directory=' /etc/xdg/mimea
 fi
 
 %changelog
+* Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4
+- Bind Super+R (Mod+R) in Niri defaults to active shell stock launcher (end4-pC/Noctalia/Caelestia/We10X) while keeping Super+Space for Solar Omnibar across all shells
 * Fri Nov 27 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-3
 - Add native blazeos-wallpaper-portal backend for org.freedesktop.impl.portal.Wallpaper, fix solarui-portals.conf FileChooser/GTK routing, and set Nautilus as default inode/directory handler
 * Thu Nov 26 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-2

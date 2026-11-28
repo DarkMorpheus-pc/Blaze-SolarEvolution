@@ -10,9 +10,9 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Box as GtkBox, Button, CheckButton, DropDown, Entry, EventControllerKey,
-    EventControllerMotion, Expander, IconTheme, Image, Label, ListBox, ListBoxRow, Orientation,
-    PasswordEntry, Popover, ProgressBar, ScrolledWindow, Separator, Stack, StringList,
-    ToggleButton, Window,
+    EventControllerMotion, Expander, Grid, IconTheme, Image, Label, ListBox, ListBoxRow,
+    Orientation, PasswordEntry, Popover, ProgressBar, ScrolledWindow, Separator, Stack,
+    StringList, ToggleButton, Window,
 };
 use solar_common::{BlazeAiProvider, CompanionExpression, OmnibarConfig, SolarConfig};
 use std::cell::{Cell, RefCell};
@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::agent_tools::apply_approved_file_proposal;
+use crate::agent_tools::{apply_approved_file_proposal, launch_approved_command_in_terminal};
 use crate::apps::{scan_desktop_applications, AppInfo};
 use crate::blazeai::{
     build_web_search_url, execute_suggested_action, extract_user_memory_command,
@@ -42,8 +42,8 @@ use crate::local_ai::{
 };
 use crate::voice_pipeline::{
     capture_wayland_screen_for_vision, install_turkish_tts_pack, install_whisper_stt_model,
-    ActiveRecording, VisionAttachment, VoicePackStatus, VoiceSpeaker, PIPER_VOICE_KOZ,
-    PIPER_VOICE_PERSEPHONE,
+    launch_install_whisper_cpp_in_terminal, resolve_voice_profile, ActiveRecording,
+    VisionAttachment, VoicePackStatus, VoiceSpeaker, VOICE_PROFILES,
 };
 
 pub const OMNIBAR_OPEN_WIDTH: i32 = 1040;
@@ -974,6 +974,125 @@ fn rebuild_chat_view(
                 body.set_selectable(true);
                 card.append(&body);
 
+                // Clickable verified web / Flathub links
+                if !msg.web_links.is_empty() {
+                    let links_box = GtkBox::new(Orientation::Vertical, 4);
+                    for link in &msg.web_links {
+                        let lbtn = Button::new();
+                        lbtn.add_css_class("blazeai-action-chip");
+                        lbtn.set_halign(gtk4::Align::Start);
+                        lbtn.set_tooltip_text(Some(&link.url));
+                        let lrow = GtkBox::new(Orientation::Horizontal, 6);
+                        lrow.append(&build_symbolic_icon(
+                            &["go-jump-symbolic", "emblem-shared-symbolic", "system-search-symbolic"],
+                            "omnibar-header-icon",
+                        ));
+                        let llbl = Label::new(Some(&truncate_chars(&link.title, 44)));
+                        llbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        lrow.append(&llbl);
+                        lbtn.set_child(Some(&lrow));
+                        let target_url = link.url.clone();
+                        let cloud_lnk = fluid_cloud.clone();
+                        lbtn.connect_clicked(move |_| {
+                            let _ = Command::new("xdg-open").arg(&target_url).spawn();
+                            cloud_lnk.pulse("Bağlantı tarayıcıda açılıyor", FluidCloudTone::Info, false);
+                        });
+                        links_box.append(&lbtn);
+                    }
+                    card.append(&links_box);
+                }
+
+                // Inline Approval Cards for system-compatible commands (NEVER executed silently!)
+                for cprop in &msg.command_proposals {
+                    let c_card = GtkBox::new(Orientation::Vertical, 6);
+                    c_card.add_css_class("blazeai-proposal-card");
+
+                    let c_hdr = Label::new(Some(&format!("Komut önerisi: {}", cprop.title)));
+                    c_hdr.add_css_class("blazeai-msg-speaker");
+                    c_hdr.set_halign(gtk4::Align::Start);
+                    c_hdr.set_wrap(true);
+                    c_card.append(&c_hdr);
+
+                    let c_badge_text = if let Some(ref reason) = cprop.blocked_reason {
+                        format!("Güvenlik engeli: {}", reason)
+                    } else if cprop.needs_sudo {
+                        "Yönetici yetkisi (sudo) gerektirir · Terminalde etkileşimli çalışır".to_string()
+                    } else {
+                        "BlazeOS terminalinde etkileşimli olarak çalışır".to_string()
+                    };
+                    let c_badge = Label::new(Some(&c_badge_text));
+                    c_badge.add_css_class("blazeai-msg-note");
+                    c_badge.set_halign(gtk4::Align::Start);
+                    c_badge.set_wrap(true);
+                    c_card.append(&c_badge);
+
+                    let c_code = Label::new(Some(&truncate_chars(&cprop.command, 260)));
+                    c_code.add_css_class("blazeai-proposal-code");
+                    c_code.set_wrap(true);
+                    c_code.set_xalign(0.0);
+                    c_code.set_halign(gtk4::Align::Start);
+                    c_code.set_selectable(true);
+                    c_card.append(&c_code);
+
+                    let c_btns = GtkBox::new(Orientation::Horizontal, 6);
+                    let run_btn = Button::with_label("Terminalde Çalıştır (Onayla)");
+                    run_btn.add_css_class("companion-reset-btn");
+                    if cprop.blocked_reason.is_some() {
+                        run_btn.set_sensitive(false);
+                    }
+                    let copy_cmd_btn = Button::with_label("Kopyala");
+                    copy_cmd_btn.add_css_class("blazeai-chip-toggle");
+                    let rej_cmd_btn = Button::with_label("Reddet");
+                    rej_cmd_btn.add_css_class("blazeai-chip-toggle");
+                    c_btns.append(&run_btn);
+                    c_btns.append(&copy_cmd_btn);
+                    c_btns.append(&rej_cmd_btn);
+                    c_card.append(&c_btns);
+
+                    let cprop_run = cprop.clone();
+                    let cloud_run = fluid_cloud.clone();
+                    let rej_ref_c = rej_cmd_btn.clone();
+                    run_btn.connect_clicked(move |btn| {
+                        match launch_approved_command_in_terminal(&cprop_run) {
+                            Ok(()) => {
+                                let _ = BrainStore::open_default().record_task_summary(
+                                    &format!("Onaylı komut başlatıldı: {}", cprop_run.title),
+                                    &cprop_run.command,
+                                );
+                                btn.set_label("Terminal açıldı");
+                                btn.set_sensitive(false);
+                                rej_ref_c.set_visible(false);
+                                cloud_run.pulse(
+                                    "Komut terminalde başlatıldı",
+                                    FluidCloudTone::Success,
+                                    false,
+                                );
+                            }
+                            Err(err) => {
+                                cloud_run.pulse(
+                                    &truncate_chars(&err, 44),
+                                    FluidCloudTone::Danger,
+                                    false,
+                                );
+                            }
+                        }
+                    });
+                    let cmd_copy_str = cprop.command.clone();
+                    let cloud_cp = fluid_cloud.clone();
+                    copy_cmd_btn.connect_clicked(move |_| {
+                        copy_text_to_clipboard(&cmd_copy_str);
+                        cloud_cp.pulse("Komut panoya kopyalandı", FluidCloudTone::Info, false);
+                    });
+                    let run_ref_c = run_btn.clone();
+                    let card_ref_c = c_card.clone();
+                    rej_cmd_btn.connect_clicked(move |_| {
+                        run_ref_c.set_sensitive(false);
+                        card_ref_c.set_visible(false);
+                    });
+
+                    card.append(&c_card);
+                }
+
                 // Inline Approval Cards for proposed user files (never written silently!)
                 for prop in &msg.file_proposals {
                     let p_card = GtkBox::new(Orientation::Vertical, 6);
@@ -1100,7 +1219,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let active_recording: Rc<RefCell<Option<ActiveRecording>>> = Rc::new(RefCell::new(None));
     let pending_vision: Rc<RefCell<Option<VisionAttachment>>> = Rc::new(RefCell::new(None));
     let local_pull_cancel = Arc::new(AtomicBool::new(false));
-    let voice_dl_cancel = Arc::new(AtomicBool::new(false));
+    let tts_dl_cancel = Arc::new(AtomicBool::new(false));
+    let stt_dl_cancel = Arc::new(AtomicBool::new(false));
 
     let window = Window::builder()
         .title("Solar Omnibar")
@@ -1274,11 +1394,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let vision_btn = Button::new();
     vision_btn.add_css_class("blazeai-chip-toggle");
-    vision_btn.set_tooltip_text(Some("Ekran görüntüsü ekle (açık onaylı grim)"));
-    vision_btn.set_child(Some(&build_symbolic_icon(
+    vision_btn.set_tooltip_text(Some("Ekran görüntüsü yakala ve modele göster (grim)"));
+    let vision_btn_row = GtkBox::new(Orientation::Horizontal, 4);
+    vision_btn_row.append(&build_symbolic_icon(
         &["camera-photo-symbolic"],
         "omnibar-header-icon",
-    )));
+    ));
+    vision_btn_row.append(&Label::new(Some("Ekran")));
+    vision_btn.set_child(Some(&vision_btn_row));
     blazeai_tool_bar.append(&vision_btn);
 
     let mic_btn = Button::new();
@@ -1737,9 +1860,9 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     local_hub_box.append(&local_tiers_box);
 
     // =========================================================================
-    // TAB 3: VOICE (whisper.cpp + Piper Turkish TTS) & LOCAL BRAIN FOLDER
+    // TAB 3: VOICE GALLERY (Gemini/Siri/Grok style) & LOCAL BRAIN FOLDER
     // =========================================================================
-    let voice_hdr = Label::new(Some("Türkçe sesli sohbet (Piper TTS + Whisper)"));
+    let voice_hdr = Label::new(Some("Ses Galerisi ve Türkçe Sesli Sohbet"));
     voice_hdr.add_css_class("companion-section-lbl");
     voice_hdr.set_halign(gtk4::Align::Start);
     voice_brain_box.append(&voice_hdr);
@@ -1747,20 +1870,74 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let chk_tts_auto = CheckButton::with_label("Yanıtları otomatik Türkçe seslendir");
     voice_brain_box.append(&chk_tts_auto);
 
-    let voice_sel_lbl = Label::new(Some("Karakter sesi"));
+    let chk_voice_auto_char = CheckButton::with_label("Karaktere göre otomatik ses seç");
+    voice_brain_box.append(&chk_voice_auto_char);
+
+    let voice_sel_lbl = Label::new(Some("Ses profili seç veya önizle (Dinle)"));
     voice_sel_lbl.add_css_class("companion-section-lbl");
     voice_sel_lbl.set_halign(gtk4::Align::Start);
     voice_brain_box.append(&voice_sel_lbl);
 
-    let voice_dropdown = DropDown::new(
-        Some(StringList::new(&[
-            "Otomatik (Karaktere göre)",
-            "Persephone / Solar / Kıvılcım / Sis (dfki)",
-            "Köz / Stolas (fahrettin)",
-        ])),
-        None::<gtk4::Expression>,
-    );
-    voice_brain_box.append(&voice_dropdown);
+    let voice_gallery_grid = Grid::new();
+    voice_gallery_grid.set_row_spacing(6);
+    voice_gallery_grid.set_column_spacing(6);
+    voice_gallery_grid.set_column_homogeneous(true);
+    let voice_card_buttons: Rc<RefCell<Vec<(&'static str, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    for (idx, prof) in VOICE_PROFILES.iter().enumerate() {
+        let cell_box = GtkBox::new(Orientation::Horizontal, 4);
+        let sel_btn = Button::new();
+        sel_btn.add_css_class("companion-opt-btn");
+        sel_btn.set_hexpand(true);
+        let txt_col = GtkBox::new(Orientation::Vertical, 1);
+        let v_name = Label::new(Some(prof.display_name));
+        v_name.add_css_class("blazeai-msg-speaker");
+        v_name.set_halign(gtk4::Align::Start);
+        let v_tone = Label::new(Some(prof.tone_tr));
+        v_tone.add_css_class("companion-opt-lbl");
+        v_tone.set_halign(gtk4::Align::Start);
+        txt_col.append(&v_name);
+        txt_col.append(&v_tone);
+        sel_btn.set_child(Some(&txt_col));
+
+        let play_btn = Button::new();
+        play_btn.add_css_class("blazeai-copy-btn");
+        play_btn.set_tooltip_text(Some(&format!("{} sesini dinle", prof.display_name)));
+        play_btn.set_child(Some(&build_symbolic_icon(
+            &["audio-speakers-symbolic"],
+            "omnibar-header-icon",
+        )));
+        let sample_txt = prof.sample_text_tr.to_string();
+        let pid_str = prof.id.to_string();
+        let spk_prev = voice_speaker.clone();
+        let stop_prev = stop_speak_btn.clone();
+        let cloud_prev = fluid_cloud.clone();
+        play_btn.connect_clicked(move |_| {
+            let (tx, rx) = async_channel::bounded::<()>(1);
+            match spk_prev.speak_async(sample_txt.clone(), pid_str.clone(), move || {
+                let _ = tx.send_blocking(());
+            }) {
+                Ok(()) => {
+                    stop_prev.set_visible(true);
+                    let sb = stop_prev.clone();
+                    glib::spawn_future_local(async move {
+                        let _ = rx.recv().await;
+                        sb.set_visible(false);
+                    });
+                }
+                Err(err) => {
+                    cloud_prev.pulse(&truncate_chars(&err, 44), FluidCloudTone::Warning, false);
+                }
+            }
+        });
+
+        cell_box.append(&sel_btn);
+        cell_box.append(&play_btn);
+        voice_gallery_grid.attach(&cell_box, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+        voice_card_buttons.borrow_mut().push((prof.id, sel_btn));
+    }
+    voice_brain_box.append(&voice_gallery_grid);
 
     let voice_status_lbl = Label::new(Some("Ses paketleri kontrol ediliyor..."));
     voice_status_lbl.add_css_class("blazeai-msg-note");
@@ -1769,13 +1946,17 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     voice_status_lbl.set_halign(gtk4::Align::Start);
     voice_brain_box.append(&voice_status_lbl);
 
-    let dl_tts_btn = Button::with_label("Türkçe ses paketini indir (Piper ~150 MB)");
+    let dl_tts_btn = Button::with_label("Türkçe ses galerisini indir (6 ses · Piper)");
     dl_tts_btn.add_css_class("companion-reset-btn");
     voice_brain_box.append(&dl_tts_btn);
 
-    let dl_stt_btn = Button::with_label("Türkçe dinleme modelini indir (Whisper ~142 MB)");
+    let dl_stt_btn = Button::with_label("Çevrimdışı Whisper modelini indir (~142 MB)");
     dl_stt_btn.add_css_class("companion-reset-btn");
     voice_brain_box.append(&dl_stt_btn);
+
+    let install_whisper_bin_btn = Button::with_label("whisper-cpp motorunu kur (Çevrimdışı STT)");
+    install_whisper_bin_btn.add_css_class("blazeai-chip-toggle");
+    voice_brain_box.append(&install_whisper_bin_btn);
 
     voice_brain_box.append(&Separator::new(Orientation::Horizontal));
 
@@ -1874,8 +2055,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let c_tools = chk_agent_tools.clone();
         let c_slang = chk_slang.clone();
         let c_tts = chk_tts_auto.clone();
-        let v_dd = voice_dropdown.clone();
+        let c_vauto = chk_voice_auto_char.clone();
+        let v_cards = voice_card_buttons.clone();
         let v_lbl = voice_status_lbl.clone();
+        let w_bin_btn = install_whisper_bin_btn.clone();
         let rebuild_mem = rebuild_gear_memory_list.clone();
         Rc::new(move || {
             sync_flag.set(true);
@@ -1901,24 +2084,32 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             c_tools.set_active(cfg.omnibar.ai_agent_tools_enabled);
             c_slang.set_active(cfg.omnibar.ai_slang_enabled);
             c_tts.set_active(cfg.omnibar.ai_voice_tts_auto);
-            let v_idx = match cfg.omnibar.ai_voice_tts_voice.trim() {
-                PIPER_VOICE_PERSEPHONE => 1,
-                PIPER_VOICE_KOZ => 2,
-                _ => 0,
-            };
-            v_dd.set_selected(v_idx);
+            c_vauto.set_active(cfg.omnibar.ai_voice_tts_voice.trim().is_empty());
+            let active_prof = resolve_voice_profile(&cfg.omnibar.effective_tts_voice());
+            for (vid, btn) in v_cards.borrow().iter() {
+                if *vid == active_prof.id {
+                    btn.add_css_class("companion-opt-active");
+                } else {
+                    btn.remove_css_class("companion-opt-active");
+                }
+            }
             let vp = VoicePackStatus::probe(&cfg.omnibar.ai_voice_stt_model);
+            let has_gemini = secrets.has_key_for(BlazeAiProvider::Gemini);
+            w_bin_btn.set_visible(!vp.whisper_ready);
             v_lbl.set_text(&format!(
-                "Konuşma (Piper): {} · Dinleme (Whisper): {}",
-                if vp.persephone_voice_ready && vp.piper_ready {
+                "Konuşma (Piper): {} ({}/3 Türkçe motor) · Dinleme: {}",
+                if vp.piper_ready && vp.ready_onnx_voice_count() > 0 {
                     "Hazır"
                 } else {
                     "İndirilmedi"
                 },
+                vp.ready_onnx_voice_count(),
                 if vp.stt_ready() {
-                    "Hazır"
+                    "Çevrimdışı Whisper hazır"
+                } else if has_gemini {
+                    "Gemini canlı ses hazır (çevrimdışı için whisper-cpp kurulabilir)"
                 } else if vp.whisper_model_ready {
-                    "Model hazır (whisper-cli bekleniyor)"
+                    "Model indi (whisper-cpp kurulumu bekliyor)"
                 } else {
                     "İndirilmedi"
                 }
@@ -2459,18 +2650,51 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     {
         let sync_flag = syncing_gear.clone();
-        voice_dropdown.connect_selected_notify(move |dd| {
+        let sync_g = sync_gear_fields.clone();
+        chk_voice_auto_char.connect_toggled(move |cb| {
             if sync_flag.get() {
                 return;
             }
-            let chosen = match dd.selected() {
-                1 => PIPER_VOICE_PERSEPHONE,
-                2 => PIPER_VOICE_KOZ,
-                _ => "",
-            };
+            let auto_on = cb.is_active();
             let _ = SolarConfig::update(|c| {
-                c.omnibar.ai_voice_tts_voice = chosen.to_string();
+                if auto_on {
+                    c.omnibar.ai_voice_tts_voice.clear();
+                } else if c.omnibar.ai_voice_tts_voice.trim().is_empty() {
+                    c.omnibar.ai_voice_tts_voice = c.omnibar.effective_tts_voice();
+                }
             });
+            sync_g();
+        });
+    }
+
+    for (vid, sel_btn) in voice_card_buttons.borrow().iter().cloned() {
+        let sync_g = sync_gear_fields.clone();
+        let cloud_vs = fluid_cloud.clone();
+        sel_btn.connect_clicked(move |_| {
+            let _ = SolarConfig::update(|c| {
+                c.omnibar.ai_voice_tts_voice = vid.to_string();
+            });
+            sync_g();
+            let p = resolve_voice_profile(vid);
+            cloud_vs.pulse(
+                &format!("Ses seçildi: {} ({})", p.display_name, p.tone_tr),
+                FluidCloudTone::Success,
+                false,
+            );
+        });
+    }
+
+    {
+        let cloud_wb = fluid_cloud.clone();
+        install_whisper_bin_btn.connect_clicked(move |_| {
+            match launch_install_whisper_cpp_in_terminal() {
+                Ok(()) => {
+                    cloud_wb.pulse("Terminalde whisper-cpp kurulumu açıldı", FluidCloudTone::Info, false);
+                }
+                Err(err) => {
+                    cloud_wb.pulse(&truncate_chars(&err, 44), FluidCloudTone::Danger, false);
+                }
+            }
         });
     }
 
@@ -2483,9 +2707,9 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         });
     }
 
-    // On-demand Turkish Piper TTS pack download
+    // On-demand Turkish Piper TTS Voice Gallery pack download (all 3 verified v1.0.0 voices)
     {
-        let cancel_arc = voice_dl_cancel.clone();
+        let cancel_arc = tts_dl_cancel.clone();
         let status_lbl = voice_status_lbl.clone();
         let sync_g = sync_gear_fields.clone();
         let cloud_v = fluid_cloud.clone();
@@ -2518,13 +2742,13 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         Ok(s) if s == "__DONE__" => {
                             btn_ref.set_sensitive(true);
                             sync_ref();
-                            cloud_ref.pulse("Türkçe ses paketi hazır", FluidCloudTone::Success, false);
+                            cloud_ref.pulse("Türkçe ses galerisi hazır", FluidCloudTone::Success, false);
                             break;
                         }
                         Ok(msg) => st_ref.set_text(&msg),
                         Err(e) => {
                             btn_ref.set_sensitive(true);
-                            st_ref.set_text(&format!("Hata: {}", truncate_chars(&e, 100)));
+                            st_ref.set_text(&format!("Hata: {}", truncate_chars(&e, 140)));
                             cloud_ref.pulse("Ses paketi indirilemedi", FluidCloudTone::Danger, false);
                             break;
                         }
@@ -2536,7 +2760,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     // On-demand Whisper Turkish STT model download
     {
-        let cancel_arc = voice_dl_cancel.clone();
+        let cancel_arc = stt_dl_cancel.clone();
         let status_lbl = voice_status_lbl.clone();
         let sync_g = sync_gear_fields.clone();
         let cloud_v = fluid_cloud.clone();
@@ -3332,6 +3556,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             suggested_actions: Vec::new(),
                             thinking_text: String::new(),
                             file_proposals: Vec::new(),
+                            web_links: Vec::new(),
+                            command_proposals: Vec::new(),
                         },
                         cfg.omnibar.ai_persist_chat,
                     );
@@ -3346,6 +3572,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                 suggested_actions: Vec::new(),
                                 thinking_text: String::new(),
                                 file_proposals: Vec::new(),
+                            web_links: Vec::new(),
+                            command_proposals: Vec::new(),
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
@@ -3359,6 +3587,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                 suggested_actions: Vec::new(),
                                 thinking_text: String::new(),
                                 file_proposals: Vec::new(),
+                            web_links: Vec::new(),
+                            command_proposals: Vec::new(),
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
@@ -3388,6 +3618,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         suggested_actions: Vec::new(),
                         thinking_text: String::new(),
                         file_proposals: Vec::new(),
+                            web_links: Vec::new(),
+                            command_proposals: Vec::new(),
                     },
                     cfg.omnibar.ai_persist_chat,
                 );
@@ -3419,6 +3651,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         suggested_actions: Vec::new(),
                         thinking_text: String::new(),
                         file_proposals: Vec::new(),
+                            web_links: Vec::new(),
+                            command_proposals: Vec::new(),
                     },
                     cfg.omnibar.ai_persist_chat,
                 );
@@ -3487,6 +3721,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                 suggested_actions: Vec::new(),
                                 thinking_text: String::new(),
                                 file_proposals: Vec::new(),
+                            web_links: Vec::new(),
+                            command_proposals: Vec::new(),
                             },
                             latest_cfg.omnibar.ai_persist_chat,
                         );
@@ -3499,6 +3735,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         extracted_facts,
                         suggested_actions,
                         file_proposals,
+                        web_links,
+                        command_proposals,
                         upgraded_model,
                         fallback_model_used,
                         ..
@@ -3536,6 +3774,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                     suggested_actions,
                                     thinking_text,
                                     file_proposals,
+                                    web_links,
+                                    command_proposals,
                                 },
                                 latest_cfg.omnibar.ai_persist_chat,
                             );
@@ -3575,6 +3815,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                 suggested_actions: Vec::new(),
                                 thinking_text: String::new(),
                                 file_proposals: Vec::new(),
+                            web_links: Vec::new(),
+                            command_proposals: Vec::new(),
                             },
                             latest_cfg.omnibar.ai_persist_chat,
                         );
@@ -3613,9 +3855,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 )));
                 cloud_m.pulse("Ses çözülüyor...", FluidCloudTone::Info, false);
                 let stt_model = SolarConfig::load().omnibar.ai_voice_stt_model;
+                let gemini_key = BlazeAiSecrets::load().gemini_key;
                 let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
                 std::thread::spawn(move || {
-                    let _ = tx.send_blocking(rec.stop_and_transcribe(&stt_model));
+                    let _ = tx.send_blocking(
+                        rec.stop_and_transcribe_with_fallback(&stt_model, &gemini_key),
+                    );
                 });
                 let btn_u = btn.clone();
                 let disp_u = dispatch_m.clone();

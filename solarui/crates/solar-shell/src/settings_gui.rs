@@ -3856,15 +3856,10 @@ fn build_omnibar_tab() -> GtkBox {
     sec.append(&chk_enabled);
 
     let chk_override = CheckButton::with_label(
-        "Caelestia ve end4-pC üzerinde de Omnibar kullan",
+        "Tüm kabuklarda Super+Boşluk Omnibar'ı açar (Super+R: end4-pC / kabuk araması)",
     );
-    chk_override.set_active(cfg.omnibar.override_shell_launcher);
-    chk_override.connect_toggled(|cb| {
-        let active = cb.is_active();
-        let _ = SolarConfig::update(|c| {
-            c.omnibar.override_shell_launcher = active;
-        });
-    });
+    chk_override.set_active(true);
+    chk_override.set_sensitive(false);
     sec.append(&chk_override);
 
     // 1. Web Arama Geçişi

@@ -171,6 +171,10 @@ impl SolarShellSupervisor {
             return;
         }
 
+        // Ensure existing users receive the Mod+R stock shell launcher shortcut
+        // (so Super+Space opens Solar Omnibar everywhere and Super+R opens end4-pC / shell search).
+        Self::ensure_mod_r_launcher_keybind(&solar_cfg);
+
         if let Ok(meta) = std::fs::symlink_metadata(&std_cfg) {
             if !meta.file_type().is_symlink() {
                 let std_mtime = meta.modified().ok();
@@ -191,6 +195,41 @@ impl SolarShellSupervisor {
             let _ = std::fs::create_dir_all(&niri_dir);
             let _ = std::os::unix::fs::symlink("../solarui/niri.kdl", &std_cfg);
         }
+    }
+
+    /// Idempotently injects `Mod+R { spawn "solar-shell" "route" "launcher"; }` right after
+    /// `Mod+Space` in an existing user's `~/.config/solarui/niri.kdl` if `Mod+R` is not yet bound.
+    pub fn ensure_mod_r_launcher_keybind(niri_kdl_path: &std::path::Path) -> bool {
+        let Ok(content) = std::fs::read_to_string(niri_kdl_path) else {
+            return false;
+        };
+        let has_mod_r = content.lines().any(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with("//")
+                && (trimmed.starts_with("Mod+R ")
+                    || trimmed.starts_with("Mod+R\t")
+                    || trimmed.starts_with("Mod+R{"))
+        });
+        if has_mod_r {
+            return false;
+        }
+        let mut out = String::with_capacity(content.len() + 96);
+        let mut inserted = false;
+        for line in content.lines() {
+            out.push_str(line);
+            out.push('\n');
+            if !inserted && line.trim_start().starts_with("Mod+Space") {
+                out.push_str("    Mod+R               { spawn \"solar-shell\" \"route\" \"launcher\"; }\n");
+                inserted = true;
+            }
+        }
+        if inserted && std::fs::write(niri_kdl_path, out).is_ok() {
+            let _ = std::process::Command::new("niri")
+                .args(["msg", "action", "load-config-file"])
+                .status();
+            return true;
+        }
+        false
     }
 
     pub fn is_reconciled(desired: ShellEngine, actual: &ActualEngine) -> bool {

@@ -1941,6 +1941,45 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         self.assertIn('Argo serbest (samimi halk dili)', omni_rs)
         self.assertIn('yoğunluk yedeği', omni_rs)
 
+    def test_voice_gallery_v1_downloads_command_approval_cards_and_mod_r_end4_shortcut(self):
+        """Piper v1.0.0 6-voice gallery, Flathub/link/command approval cards, and global Mod+Space / Mod+R."""
+        voice_rs = (ROOT / 'solarui/crates/solar-shell/src/voice_pipeline.rs').read_text(encoding='utf-8')
+        for sym in (
+            'resolve/v1.0.0/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx',
+            'resolve/v1.0.0/tr/tr_TR/fahrettin/medium/tr_TR-fahrettin-medium.onnx',
+            'resolve/v1.0.0/tr/tr_TR/fettah/medium/tr_TR-fettah-medium.onnx',
+            '--output_raw',
+            '--espeak_data',
+            'VOICE_PROFILES',
+            'stop_and_transcribe_with_fallback',
+        ):
+            self.assertIn(sym, voice_rs)
+
+        tools_rs = (ROOT / 'solarui/crates/solar-shell/src/agent_tools.rs').read_text(encoding='utf-8')
+        for sym in (
+            'flathub.org/api/v2/search',
+            'extract_web_links_from_reply',
+            'extract_command_proposals_from_reply',
+            'validate_safe_command_proposal',
+            'launch_approved_command_in_terminal',
+        ):
+            self.assertIn(sym, tools_rs)
+
+        main_rs = (ROOT / 'solarui/crates/solar-shell/src/main.rs').read_text(encoding='utf-8')
+        self.assertIn('let should_route_to_shell_launcher = !force && !cfg.omnibar.enabled;', main_rs)
+
+        sup_rs = (ROOT / 'solarui/crates/solar-shell/src/supervisor.rs').read_text(encoding='utf-8')
+        self.assertIn('ensure_mod_r_launcher_keybind', sup_rs)
+
+        for kdl in (
+            OVERLAY / 'usr/share/solarui/niri.kdl',
+            OVERLAY / 'etc/solarui/niri.kdl',
+            OVERLAY / 'etc/skel/.config/solarui/niri.kdl',
+        ):
+            txt = kdl.read_text(encoding='utf-8')
+            self.assertIn('Mod+Space           { spawn "solar-shell" "omnibar"; }', txt)
+            self.assertIn('Mod+R               { spawn "solar-shell" "route" "launcher"; }', txt)
+
 
 if __name__ == '__main__':
     unittest.main()

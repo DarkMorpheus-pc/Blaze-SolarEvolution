@@ -1160,7 +1160,7 @@ impl std::str::FromStr for BlazeAiProvider {
 pub struct OmnibarConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub override_shell_launcher: bool,
     #[serde(default = "default_true")]
     pub enable_web_search: bool,
@@ -1236,11 +1236,11 @@ fn default_ai_voice_stt_model() -> String {
     "ggml-base.bin".to_string()
 }
 
-impl Default for OmnibarConfig {
+    impl Default for OmnibarConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            override_shell_launcher: false,
+            override_shell_launcher: true,
             enable_web_search: true,
             search_engine: default_search_engine(),
             ai_api_key: String::new(),
@@ -1376,28 +1376,37 @@ impl OmnibarConfig {
         }
     }
 
-    /// Resolves the active Piper Turkish voice model ID, defaulting to
-    /// `tr_TR-fahrettin-medium` for Köz / Stolas and `tr_TR-dfki-medium` for
-    /// Persephone / Solar / Kıvılcım / Sis unless overridden.
+    /// Resolves the active Turkish Voice Gallery profile ID (`aura`, `poyraz`, `atlas`,
+    /// `lira`, `vega`, `mika`), auto-mapping each of the 6 official characters unless overridden.
     pub fn effective_tts_voice(&self) -> String {
         let custom = self.ai_voice_tts_voice.trim();
         if !custom.is_empty() {
-            return custom.to_string();
+            return match custom {
+                "tr_TR-dfki-medium" => "aura".to_string(),
+                "tr_TR-fahrettin-medium" => "poyraz".to_string(),
+                "tr_TR-fettah-medium" => "atlas".to_string(),
+                other => other.to_string(),
+            };
         }
-        if matches!(
-            self.active_character(),
-            Some(CompanionCharacter::Koz | CompanionCharacter::Stolas)
-        ) || (self.active_character().is_none()
-            && matches!(
-                self.companion_expression,
-                CompanionExpression::Angry
-                    | CompanionExpression::Suspicious
-                    | CompanionExpression::Unimpressed
-            ))
-        {
-            "tr_TR-fahrettin-medium".to_string()
-        } else {
-            "tr_TR-dfki-medium".to_string()
+        match self.active_character() {
+            Some(CompanionCharacter::Persephone) => "aura".to_string(),
+            Some(CompanionCharacter::Koz) => "poyraz".to_string(),
+            Some(CompanionCharacter::Stolas) => "atlas".to_string(),
+            Some(CompanionCharacter::Solar) => "lira".to_string(),
+            Some(CompanionCharacter::Kivilcim) => "vega".to_string(),
+            Some(CompanionCharacter::Sis) => "mika".to_string(),
+            None => {
+                if matches!(
+                    self.companion_expression,
+                    CompanionExpression::Angry
+                        | CompanionExpression::Suspicious
+                        | CompanionExpression::Unimpressed
+                ) {
+                    "poyraz".to_string()
+                } else {
+                    "aura".to_string()
+                }
+            }
         }
     }
 }
