@@ -1156,6 +1156,61 @@ impl std::str::FromStr for BlazeAiProvider {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPermissionMode {
+    RequestReview,
+    #[default]
+    Default,
+    Auto,
+    Turbo,
+}
+
+impl AgentPermissionMode {
+    pub const ALL: [AgentPermissionMode; 4] = [
+        AgentPermissionMode::RequestReview,
+        AgentPermissionMode::Default,
+        AgentPermissionMode::Auto,
+        AgentPermissionMode::Turbo,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AgentPermissionMode::RequestReview => "request_review",
+            AgentPermissionMode::Default => "default",
+            AgentPermissionMode::Auto => "auto",
+            AgentPermissionMode::Turbo => "turbo",
+        }
+    }
+
+    pub fn title_tr(&self) -> &'static str {
+        match self {
+            AgentPermissionMode::RequestReview => "İnceleme İste",
+            AgentPermissionMode::Default => "Varsayılan",
+            AgentPermissionMode::Auto => "Otomatik",
+            AgentPermissionMode::Turbo => "Turbo",
+        }
+    }
+
+    pub fn description_tr(&self) -> &'static str {
+        match self {
+            AgentPermissionMode::RequestReview => "Her komut ve yazma işlemi onay gerektirir.",
+            AgentPermissionMode::Default => "Hassas işlemlerden ve yazmalardan önce sorar.",
+            AgentPermissionMode::Auto => "Güvenli araç ve komutları otomatik karar vererek çalıştırır.",
+            AgentPermissionMode::Turbo => "Çekirdek güvenlik kalkanı hariç tüm komutları kısıtsız çalıştırır.",
+        }
+    }
+
+    pub fn icon_candidates(&self) -> &'static [&'static str] {
+        match self {
+            AgentPermissionMode::RequestReview => &["view-reveal-symbolic", "edit-find-symbolic"],
+            AgentPermissionMode::Default => &["changes-prevent-symbolic", "system-lock-screen-symbolic"],
+            AgentPermissionMode::Auto => &["security-high-symbolic", "emblem-default-symbolic"],
+            AgentPermissionMode::Turbo => &["security-medium-symbolic", "dialog-warning-symbolic"],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OmnibarConfig {
     #[serde(default = "default_true")]
@@ -1210,6 +1265,12 @@ pub struct OmnibarConfig {
     pub ai_voice_tts_voice: String,
     #[serde(default)]
     pub ai_slang_enabled: bool,
+    #[serde(default)]
+    pub ai_permission_mode: AgentPermissionMode,
+    #[serde(default)]
+    pub ai_active_project_dir: String,
+    #[serde(default)]
+    pub ai_recent_projects: Vec<String>,
 }
 
 fn default_search_engine() -> String {
@@ -1236,7 +1297,7 @@ fn default_ai_voice_stt_model() -> String {
     "ggml-base.bin".to_string()
 }
 
-    impl Default for OmnibarConfig {
+impl Default for OmnibarConfig {
     fn default() -> Self {
         Self {
             enabled: true,
@@ -1265,11 +1326,44 @@ fn default_ai_voice_stt_model() -> String {
             ai_voice_stt_model: default_ai_voice_stt_model(),
             ai_voice_tts_voice: String::new(),
             ai_slang_enabled: false,
+            ai_permission_mode: AgentPermissionMode::Default,
+            ai_active_project_dir: String::new(),
+            ai_recent_projects: Vec::new(),
         }
     }
 }
 
 impl OmnibarConfig {
+    pub fn set_active_project_dir(&mut self, dir: &str) {
+        let cleaned = dir.trim().trim_end_matches('/').to_string();
+        self.ai_active_project_dir = cleaned.clone();
+        if !cleaned.is_empty() {
+            self.ai_recent_projects.retain(|p| p != &cleaned);
+            self.ai_recent_projects.insert(0, cleaned);
+            self.ai_recent_projects.truncate(8);
+        }
+    }
+
+    pub fn remove_recent_project(&mut self, dir: &str) {
+        let cleaned = dir.trim().trim_end_matches('/');
+        self.ai_recent_projects.retain(|p| p != cleaned);
+        if self.ai_active_project_dir == cleaned {
+            self.ai_active_project_dir.clear();
+        }
+    }
+
+    pub fn active_project_label(&self) -> String {
+        let trimmed = self.ai_active_project_dir.trim();
+        if trimmed.is_empty() {
+            return "Proje yok".to_string();
+        }
+        std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed)
+            .to_string()
+    }
     pub fn effective_companion_name(&self) -> String {
         let trimmed = self.companion_name.trim();
         if trimmed.is_empty() {

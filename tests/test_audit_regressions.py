@@ -2013,6 +2013,69 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         ):
             self.assertIn(sym, omni_rs)
 
+    def test_agentic_studio_permissions_slash_clipboard_and_browser_cdp(self):
+        """Dual-mode AI Studio, 4-tier Local Permissions, workspace agent, Ctrl+V multi-image, /plan /learn /browser CDP."""
+        cfg_rs = (ROOT / 'solarui/crates/solar-common/src/config.rs').read_text(encoding='utf-8')
+        for sym in (
+            'pub enum AgentPermissionMode',
+            'RequestReview',
+            'Turbo',
+            'ai_permission_mode',
+            'ai_active_project_dir',
+            'ai_recent_projects',
+        ):
+            self.assertIn(sym, cfg_rs)
+
+        ws_rs = (ROOT / 'solarui/crates/solar-shell/src/workspace_agent.rs').read_text(encoding='utf-8')
+        for sym in (
+            'pub fn evaluate_permission',
+            'pub fn tool_read_file',
+            'pub fn tool_list_dir',
+            'pub fn tool_search_code',
+            'pub fn tool_run_command_captured',
+            'pub fn save_plan_artifact',
+            'pub fn save_learned_knowledge',
+            'pub fn available_slash_commands',
+            'pub fn list_workspace_files_for_mention',
+            'is_sensitive_secret_path',
+        ):
+            self.assertIn(sym, ws_rs)
+
+        cdp_rs = (ROOT / 'solarui/crates/solar-shell/src/browser_cdp.rs').read_text(encoding='utf-8')
+        for sym in (
+            'pub fn ensure_cdp_chrome_ready',
+            'pub fn execute_browser_cdp_action',
+            'pub fn detect_sensitive_or_captcha_page',
+            'pub struct LoopbackWsClient',
+            'compute_ws_accept_key',
+            '127.0.0.1',
+            'chrome-profile',
+        ):
+            self.assertIn(sym, cdp_rs)
+
+        clip_rs = (ROOT / 'solarui/crates/solar-shell/src/clipboard_media.rs').read_text(encoding='utf-8')
+        for sym in (
+            'MAX_ATTACHED_IMAGES',
+            'stage_image_from_bytes',
+            'read_wayland_clipboard_image_bytes',
+            'build_thumbnail_texture',
+        ):
+            self.assertIn(sym, clip_rs)
+
+        omni_rs = (ROOT / 'solarui/crates/solar-shell/src/omnibar.rs').read_text(encoding='utf-8')
+        for sym in (
+            'OMNIBAR_STUDIO_WIDTH',
+            'Tam AI Stüdyo',
+            'Klasik Omnibar',
+            'Yerel İzinler',
+            'Proje Ekle',
+            'Onayla ve Uygula',
+            'Çalıştırılan adımlar',
+            'stage_image_from_bytes',
+            'list_workspace_files_for_mention',
+        ):
+            self.assertIn(sym, omni_rs)
+
 
 if __name__ == '__main__':
     unittest.main()

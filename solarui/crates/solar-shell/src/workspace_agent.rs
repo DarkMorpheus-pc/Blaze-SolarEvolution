@@ -1,0 +1,1231 @@
+// ==============================================================================
+// BlazeAI Workspace Agent Engine, 4-Tier Permission Policy, Slash Modes & @Mentions
+// - Antigravity-style 4-tier Local Permissions (`RequestReview`, `Default`, `Auto`, `Turbo`)
+//   with an immutable Core Safety Shield active in ALL tiers
+// - Multi-step local codebase inspection & execution tools:
+//     [DOSYA_OKU: path]                 -> numbered source read (32 KiB cap, O_NOFOLLOW)
+//     [DIZIN_LISTELE: path]             -> clean directory tree (skips .git/target/node_modules)
+//     [KOD_ARA: query | path]           -> fast pure-Rust grep across project source files
+//     [KOMUT_CALISTIR: title | cmd]     -> permission-gated command execution or approval card
+//     [DOSYA_YAZ: path]...[/DOSYA_YAZ]  -> permission-gated file write or approval card
+//     [PLAN_OLUSTUR: title]...[/PLAN_OLUSTUR] -> /plan artifact in brain/plans/ + approval card
+//     [OGREN: title | rule]             -> /learn persistent rule in brain/knowledge + memory.md
+// - Built-in slash modes (/plan, /learn, /browser, /incele, /temizle) + dynamic loader for
+//   user-defined commands in `~/.local/share/solarui/blazeai/brain/commands/*.md`
+// ==============================================================================
+
+use crate::agent_tools::{
+    apply_approved_file_proposal, validate_safe_command_proposal, validate_safe_user_path,
+    PendingCommandProposal, PendingFileProposal,
+};
+use crate::brain_store::{normalize_turkish, BrainStore};
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use solar_common::AgentPermissionMode;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const MAX_READ_FILE_BYTES: usize = 32 * 1024;
+pub const MAX_CMD_OUTPUT_BYTES: usize = 16 * 1024;
+pub const MAX_AGENT_TOOL_STEPS: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolActionKind {
+    ReadOnly,
+    WorkspaceWrite,
+    SafeShellCommand,
+    SensitiveShellCommand,
+    BrowserRead,
+    BrowserInteract,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PermissionDecision {
+    AllowAuto,
+    RequireApproval(String),
+    Deny(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentToolStepLog {
+    pub tool: String,
+    pub target: String,
+    pub status: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingPlanCard {
+    pub title: String,
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashCommandDef {
+    pub command: String,
+    pub title_tr: String,
+    pub description_tr: String,
+    pub prompt_directive: String,
+    pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedSlashInvocation {
+    Plan(String),
+    Learn(String),
+    Browser(String),
+    Review(String),
+    ClearChat,
+    Custom {
+        name: String,
+        directive: String,
+        rest: String,
+    },
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentToolCall {
+    ReadFile { path: String },
+    ListDir { path: String },
+    SearchCode { query: String, path: String },
+    RunCommand { title: String, command: String },
+    WriteFile { path: String, content: String },
+    Browser { action: String, arg: String },
+}
+
+/// Evaluates whether a tool action can run automatically under the active Antigravity permission
+/// tier (`RequestReview` / `Default` / `Auto` / `Turbo`) while always enforcing core guardrails.
+pub fn evaluate_permission(
+    mode: AgentPermissionMode,
+    kind: ToolActionKind,
+    target_detail: &str,
+    within_project: bool,
+) -> PermissionDecision {
+    match kind {
+        ToolActionKind::SafeShellCommand | ToolActionKind::SensitiveShellCommand => {
+            if let Err(reason) = validate_safe_command_proposal(target_detail) {
+                return PermissionDecision::Deny(reason);
+            }
+        }
+        ToolActionKind::WorkspaceWrite | ToolActionKind::ReadOnly => {
+            if is_sensitive_secret_path(target_detail) {
+                return PermissionDecision::Deny(
+                    "Güvenlik kalkanı: özel anahtar/kimlik dosyalarına erişim engellendi"
+                        .to_string(),
+                );
+            }
+        }
+        ToolActionKind::BrowserRead | ToolActionKind::BrowserInteract => {}
+    }
+
+    match mode {
+        AgentPermissionMode::RequestReview => {
+            PermissionDecision::RequireApproval("İnceleme İste modu: kullanıcı onayı gerekli".to_string())
+        }
+        AgentPermissionMode::Default => match kind {
+            ToolActionKind::ReadOnly | ToolActionKind::BrowserRead => PermissionDecision::AllowAuto,
+            ToolActionKind::WorkspaceWrite
+            | ToolActionKind::SafeShellCommand
+            | ToolActionKind::SensitiveShellCommand
+            | ToolActionKind::BrowserInteract => {
+                PermissionDecision::RequireApproval("Varsayılan mod: hassas/yazma işlemi için onay gerekli".to_string())
+            }
+        },
+        AgentPermissionMode::Auto => match kind {
+            ToolActionKind::ReadOnly | ToolActionKind::BrowserRead | ToolActionKind::BrowserInteract => {
+                PermissionDecision::AllowAuto
+            }
+            ToolActionKind::WorkspaceWrite => {
+                if within_project {
+                    PermissionDecision::AllowAuto
+                } else {
+                    PermissionDecision::RequireApproval(
+                        "Otomatik mod: proje dışı dosya yazma işlemi onay gerektirir".to_string(),
+                    )
+                }
+            }
+            ToolActionKind::SafeShellCommand => {
+                if is_destructive_or_elevated_command(target_detail) {
+                    PermissionDecision::RequireApproval(
+                        "Otomatik mod: silme veya yönetici yetkili komut onay gerektirir".to_string(),
+                    )
+                } else {
+                    PermissionDecision::AllowAuto
+                }
+            }
+            ToolActionKind::SensitiveShellCommand => PermissionDecision::RequireApproval(
+                "Otomatik mod: yönetici yetkili/hassas komut onay gerektirir".to_string(),
+            ),
+        },
+        AgentPermissionMode::Turbo => {
+            // Even in Turbo mode, sudo/pkexec must run visibly in interactive terminal via approval card
+            // because non-interactive background sudo has no TTY password prompt.
+            if matches!(kind, ToolActionKind::SensitiveShellCommand)
+                && command_requires_sudo(target_detail)
+            {
+                PermissionDecision::RequireApproval(
+                    "Turbo mod: sudo şifresi için etkileşimli terminal onayı gerekir".to_string(),
+                )
+            } else {
+                PermissionDecision::AllowAuto
+            }
+        }
+    }
+}
+
+pub fn command_requires_sudo(cmd: &str) -> bool {
+    let lower = cmd.trim().to_ascii_lowercase();
+    lower.starts_with("sudo ")
+        || lower.contains(" sudo ")
+        || lower.contains("&& sudo ")
+        || lower.contains("; sudo ")
+        || lower.starts_with("pkexec ")
+        || lower.contains(" pkexec ")
+}
+
+fn is_destructive_or_elevated_command(cmd: &str) -> bool {
+    if command_requires_sudo(cmd) {
+        return true;
+    }
+    let lower = cmd.trim().to_ascii_lowercase();
+    let cautious = [
+        "rm ",
+        "rm\t",
+        "rmdir ",
+        "mv ",
+        "chmod ",
+        "chown ",
+        "kill ",
+        "pkill ",
+        "systemctl ",
+        "dnf ",
+        "dnf5 ",
+        "rpm ",
+        "flatpak uninstall",
+        "git reset --hard",
+        "git push --force",
+        "git push -f",
+    ];
+    cautious.iter().any(|p| lower.contains(p))
+}
+
+/// Core Safety Shield for sensitive credential / private key paths (active even in Turbo mode).
+pub fn is_sensitive_secret_path(raw: &str) -> bool {
+    let norm = raw.replace('\\', "/").to_ascii_lowercase();
+    const DENIED: &[&str] = &[
+        "/.blaze-signing",
+        ".blaze-signing/",
+        "blazeai_secrets.json",
+        "/.ssh/",
+        "/.gnupg/",
+        "/etc/shadow",
+        "/etc/gshadow",
+        "/etc/sudoers",
+        ".aws/credentials",
+        ".netrc",
+    ];
+    DENIED.iter().any(|d| norm.contains(d))
+}
+
+/// Resolves a user/model path relative to `active_project_dir` (or `$HOME` if no project is set),
+/// rejecting NUL bytes, path traversal escaping `$HOME`, and sensitive secret files.
+pub fn resolve_safe_workspace_path(
+    raw_path: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<(PathBuf, bool), String> {
+    let trimmed = raw_path.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Geçersiz boş dosya yolu".to_string());
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix("~/") {
+        home_dir.join(rest)
+    } else if trimmed == "~" {
+        home_dir.to_path_buf()
+    } else if Path::new(trimmed).is_absolute() {
+        PathBuf::from(trimmed)
+    } else if let Some(proj) = project_dir {
+        proj.join(trimmed)
+    } else {
+        home_dir.join(trimmed)
+    };
+
+    // Normalize `.` and `..` lexically before canonical checks
+    let mut normalized = PathBuf::new();
+    for comp in candidate.components() {
+        match comp {
+            Component::Prefix(p) => normalized.push(p.as_os_str()),
+            Component::RootDir => normalized.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(s) => normalized.push(s),
+        }
+    }
+
+    if is_sensitive_secret_path(&normalized.to_string_lossy()) {
+        return Err("Güvenlik kalkanı: özel anahtar veya kimlik dosyasına erişilemez".to_string());
+    }
+
+    // Read operations may inspect anywhere under $HOME (or /etc/os-release, /usr/share/solarui);
+    // check whether path sits strictly inside active project_dir.
+    let home_norm = fs::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
+    let resolved_for_check = if normalized.exists() {
+        fs::canonicalize(&normalized).unwrap_or_else(|_| normalized.clone())
+    } else if let Some(parent) = normalized.parent() {
+        let p_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        if let Some(fname) = normalized.file_name() {
+            p_canon.join(fname)
+        } else {
+            p_canon
+        }
+    } else {
+        normalized.clone()
+    };
+
+    if is_sensitive_secret_path(&resolved_for_check.to_string_lossy()) {
+        return Err("Güvenlik kalkanı: özel anahtar veya kimlik dosyasına erişilemez".to_string());
+    }
+
+    let in_home = resolved_for_check.starts_with(&home_norm);
+    let in_project = project_dir
+        .map(|p| {
+            let p_canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            resolved_for_check.starts_with(&p_canon)
+        })
+        .unwrap_or(false);
+
+    if !in_home && !in_project {
+        return Err(
+            "Güvenlik sınırı: yalnızca ev dizini (~) veya seçili proje klasörü içindeki dosyalara erişilebilir"
+                .to_string(),
+        );
+    }
+
+    Ok((resolved_for_check, in_project))
+}
+
+/// Reads a UTF-8 source/text file safely (`O_NOFOLLOW`, capped at `MAX_READ_FILE_BYTES`) with line numbers.
+pub fn tool_read_file(
+    raw_path: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<String, String> {
+    let (path, _) = resolve_safe_workspace_path(raw_path, project_dir, home_dir)?;
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("Dosya açılamadı ({}): {}", path.display(), e))?;
+    let mut buf = vec![0u8; MAX_READ_FILE_BYTES + 1];
+    let n = f
+        .read(&mut buf)
+        .map_err(|e| format!("Dosya okunamadı: {}", e))?;
+    let truncated = n > MAX_READ_FILE_BYTES;
+    let slice = &buf[..n.min(MAX_READ_FILE_BYTES)];
+    if slice.contains(&0) {
+        return Err(format!("İkili (binary) dosya metin olarak okunamaz: {}", path.display()));
+    }
+    let text = String::from_utf8_lossy(slice);
+    let mut numbered = String::new();
+    for (idx, line) in text.lines().enumerate() {
+        numbered.push_str(&format!("{:>4} | {}\n", idx + 1, line));
+    }
+    if truncated {
+        numbered.push_str("\n... [dosya 32 KB sınırında kısaltıldı]\n");
+    }
+    Ok(numbered)
+}
+
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "work_f45",
+    "f45_base",
+    ".cache",
+];
+
+/// Lists files and subdirectories in `raw_path` cleanly (max 120 entries, skips build artifacts).
+pub fn tool_list_dir(
+    raw_path: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<String, String> {
+    let effective = if raw_path.trim().is_empty() || raw_path.trim() == "." {
+        project_dir
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "~".to_string())
+    } else {
+        raw_path.trim().to_string()
+    };
+    let (dir_path, _) = resolve_safe_workspace_path(&effective, project_dir, home_dir)?;
+    let entries = fs::read_dir(&dir_path)
+        .map_err(|e| format!("Klasör okunamadı ({}): {}", dir_path.display(), e))?;
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for ent in entries.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let p = ent.path();
+        if is_sensitive_secret_path(&p.to_string_lossy()) {
+            continue;
+        }
+        if p.is_dir() {
+            dirs.push(format!("{}/", name));
+        } else {
+            let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
+            files.push(format!("{} ({} B)", name, sz));
+        }
+    }
+    dirs.sort();
+    files.sort();
+    let mut out = format!("Dizin: {}\n", dir_path.display());
+    for d in dirs.into_iter().take(60) {
+        out.push_str("  [D] ");
+        out.push_str(&d);
+        out.push('\n');
+    }
+    for f in files.into_iter().take(80) {
+        out.push_str("  [F] ");
+        out.push_str(&f);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Fast pure-Rust text search across source files inside a project/folder (max 40 hits).
+pub fn tool_search_code(
+    query: &str,
+    raw_path: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<String, String> {
+    let q = query.trim();
+    if q.len() < 2 {
+        return Err("Arama sorgusu en az 2 karakter olmalıdır".to_string());
+    }
+    let effective = if raw_path.trim().is_empty() || raw_path.trim() == "." {
+        project_dir
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "~".to_string())
+    } else {
+        raw_path.trim().to_string()
+    };
+    let (root, _) = resolve_safe_workspace_path(&effective, project_dir, home_dir)?;
+    let q_lower = q.to_lowercase();
+    let mut hits: Vec<String> = Vec::new();
+    let mut visited_files = 0usize;
+
+    for entry in walkdir::WalkDir::new(&root)
+        .max_depth(6)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            !SKIP_DIRS.contains(&name.as_ref())
+        })
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        visited_files += 1;
+        if visited_files > 1200 || hits.len() >= 40 {
+            break;
+        }
+        let path = entry.path();
+        if is_sensitive_secret_path(&path.to_string_lossy()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.len() > 512 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        if bytes.contains(&0) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .to_string();
+        let text = String::from_utf8_lossy(&bytes);
+        for (line_no, line) in text.lines().enumerate() {
+            if line.to_lowercase().contains(&q_lower) {
+                let snippet: String = line.trim().chars().take(140).collect();
+                hits.push(format!("{}:{}: {}", rel, line_no + 1, snippet));
+                if hits.len() >= 40 {
+                    break;
+                }
+            }
+        }
+    }
+
+    if hits.is_empty() {
+        Ok(format!(
+            "Arama sonucu ('{}' @ {}): eşleşme bulunamadı ({} dosya tarandı).",
+            q,
+            root.display(),
+            visited_files
+        ))
+    } else {
+        Ok(format!(
+            "Arama sonuçları ('{}' @ {}, {} eşleşme):\n{}",
+            q,
+            root.display(),
+            hits.len(),
+            hits.join("\n")
+        ))
+    }
+}
+
+/// Lists relative project paths for the live `@` file/folder autocomplete popover.
+pub fn list_workspace_files_for_mention(
+    project_dir: &Path,
+    filter: &str,
+    max_items: usize,
+) -> Vec<(String, bool)> {
+    if !project_dir.is_dir() {
+        return Vec::new();
+    }
+    let filter_norm = normalize_turkish(filter.trim());
+    let mut results: Vec<(String, bool)> = Vec::new();
+    let mut scanned = 0usize;
+    for entry in walkdir::WalkDir::new(project_dir)
+        .max_depth(4)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            !SKIP_DIRS.contains(&name.as_ref()) && !name.starts_with('.')
+        })
+        .flatten()
+    {
+        if entry.depth() == 0 {
+            continue;
+        }
+        scanned += 1;
+        if scanned > 900 {
+            break;
+        }
+        let Ok(rel) = entry.path().strip_prefix(project_dir) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy().to_string();
+        if is_sensitive_secret_path(&rel_str) {
+            continue;
+        }
+        if !filter_norm.is_empty() && !normalize_turkish(&rel_str).contains(&filter_norm) {
+            continue;
+        }
+        results.push((rel_str, entry.file_type().is_dir()));
+        if results.len() >= max_items {
+            break;
+        }
+    }
+    results.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    results
+}
+
+/// Runs a permitted non-interactive command inside `cwd` with a strict 15-second wall timeout
+/// and capped stdout/stderr capture (never allows catastrophic patterns).
+pub fn tool_run_command_captured(command: &str, cwd: &Path) -> Result<String, String> {
+    validate_safe_command_proposal(command)?;
+    let mut child = Command::new("/usr/bin/bash")
+        .args(["-lc", command])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Komut başlatılamadı: {}", e))?;
+
+    let start = Instant::now();
+    let timeout = Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Komut 15 saniye zaman aşımına uğradı".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(e) => return Err(format!("Komut beklenemedi: {}", e)),
+        }
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Komut çıktısı alınamadı: {}", e))?;
+    let rc = out.status.code().unwrap_or(-1);
+    let mut combined = String::new();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stdout.trim().is_empty() {
+        combined.push_str(stdout.trim());
+    }
+    if !stderr.trim().is_empty() {
+        if !combined.is_empty() {
+            combined.push_str("\n[stderr]\n");
+        }
+        combined.push_str(stderr.trim());
+    }
+    if combined.len() > MAX_CMD_OUTPUT_BYTES {
+        combined.truncate(MAX_CMD_OUTPUT_BYTES);
+        combined.push_str("\n... [çıktı 16 KB sınırında kısaltıldı]");
+    }
+    Ok(format!("Çıkış kodu: {}\n{}", rc, combined))
+}
+
+/// Writes an auto-approved file cleanly using existing `validate_safe_user_path` + `O_NOFOLLOW`.
+pub fn tool_write_file_auto(
+    raw_path: &str,
+    content: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<PathBuf, String> {
+    let display = if !Path::new(raw_path.trim()).is_absolute() && !raw_path.trim().starts_with('~') {
+        if let Some(proj) = project_dir {
+            proj.join(raw_path.trim()).to_string_lossy().to_string()
+        } else {
+            raw_path.trim().to_string()
+        }
+    } else {
+        raw_path.trim().to_string()
+    };
+    let prop = PendingFileProposal {
+        display_path: display,
+        content: content.to_string(),
+        applied: false,
+    };
+    validate_safe_user_path(&prop.display_path, home_dir)?;
+    apply_approved_file_proposal(&prop, home_dir)
+}
+
+/// Saves a `/plan` implementation plan artifact into `brain/plans/<timestamp>_<slug>.md` (`0600`).
+pub fn save_plan_artifact(brain: &BrainStore, title: &str, body: &str) -> io::Result<PathBuf> {
+    let plans_dir = brain.root_dir.join("plans");
+    fs::create_dir_all(&plans_dir)?;
+    fs::set_permissions(&plans_dir, fs::Permissions::from_mode(0o700))?;
+    let slug = slugify_simple(title);
+    let stamp = Local::now().format("%Y-%m-%d_%H%M%S");
+    let path = plans_dir.join(format!("{}_{}.md", stamp, slug));
+    let full = format!(
+        "# {}\n\nOluşturulma: {}\n\n{}\n",
+        title.trim(),
+        Local::now().to_rfc3339(),
+        body.trim()
+    );
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    f.write_all(full.as_bytes())?;
+    Ok(path)
+}
+
+/// Saves a `/learn` persistent rule or custom slash command into `brain/knowledge/` + `memory.md`.
+pub fn save_learned_knowledge(
+    brain: &BrainStore,
+    title: &str,
+    rule_body: &str,
+    as_custom_command: bool,
+) -> io::Result<PathBuf> {
+    let note_line = format!("{}: {}", title.trim(), rule_body.trim());
+    let _ = brain.append_memory_note(&note_line);
+    let saved = brain.save_knowledge_note(title, rule_body)?;
+    if as_custom_command {
+        let cmd_dir = brain.root_dir.join("commands");
+        fs::create_dir_all(&cmd_dir)?;
+        fs::set_permissions(&cmd_dir, fs::Permissions::from_mode(0o700))?;
+        let slug = slugify_simple(title);
+        let cmd_path = cmd_dir.join(format!("{}.md", slug));
+        let body = format!("# {}\n\n{}\n", title.trim(), rule_body.trim());
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&cmd_path)?;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        f.write_all(body.as_bytes())?;
+    }
+    Ok(saved)
+}
+
+fn slugify_simple(raw: &str) -> String {
+    let norm = normalize_turkish(raw);
+    let mut s = String::new();
+    let mut prev_dash = false;
+    for ch in norm.chars() {
+        if ch.is_ascii_alphanumeric() {
+            s.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !s.is_empty() {
+            s.push('-');
+            prev_dash = true;
+        }
+        if s.len() >= 32 {
+            break;
+        }
+    }
+    let clean = s.trim_matches('-').to_string();
+    if clean.is_empty() {
+        "gorev".to_string()
+    } else {
+        clean
+    }
+}
+
+/// Returns all built-in slash commands plus any user-defined commands in `brain/commands/*.md`.
+pub fn available_slash_commands(brain: &BrainStore) -> Vec<SlashCommandDef> {
+    let mut cmds = vec![
+        SlashCommandDef {
+            command: "/plan".to_string(),
+            title_tr: "Plan Oluştur".to_string(),
+            description_tr: "Kodlamadan önce adım adım onaylanabilir uygulama planı çıkarır".to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/learn".to_string(),
+            title_tr: "Kalıcı Öğren".to_string(),
+            description_tr: "Kural, tercih veya iş akışını yerel beyin klasörüne kalıcı kaydeder".to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/browser".to_string(),
+            title_tr: "Tarayıcı Kontrol (Chrome CDP)".to_string(),
+            description_tr: "Google Chrome'da sayfa açar, DOM/konsol hatalarını inceler, ekran görüntüsü alır".to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/incele".to_string(),
+            title_tr: "Kod ve Proje İncele".to_string(),
+            description_tr: "Seçili proje klasörünü ve kaynak kodlarını tarayıp teknik analiz yapar".to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/temizle".to_string(),
+            title_tr: "Yeni Sohbet".to_string(),
+            description_tr: "Mevcut sohbeti arşivleyip temiz yeni sohbet başlatır".to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+    ];
+
+    let cmd_dir = brain.root_dir.join("commands");
+    if let Ok(entries) = fs::read_dir(&cmd_dir) {
+        let mut custom_paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        custom_paths.sort();
+        for path in custom_paths.into_iter().take(24) {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let first_line = content
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or(stem)
+                .trim_start_matches('#')
+                .trim();
+            cmds.push(SlashCommandDef {
+                command: format!("/{}", stem.to_ascii_lowercase()),
+                title_tr: first_line.chars().take(36).collect(),
+                description_tr: "Özel beyin komutu (brain/commands)".to_string(),
+                prompt_directive: content.chars().take(1200).collect(),
+                is_custom: true,
+            });
+        }
+    }
+    cmds
+}
+
+/// Parses a leading `/plan`, `/learn`, `/browser`, `/incele`, `/temizle`, or custom `/command`.
+pub fn parse_slash_invocation(prompt: &str, brain: &BrainStore) -> ParsedSlashInvocation {
+    let trimmed = prompt.trim();
+    if !trimmed.starts_with('/') {
+        return ParsedSlashInvocation::None;
+    }
+    let (head, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((h, r)) => (h.trim(), r.trim().to_string()),
+        None => (trimmed, String::new()),
+    };
+    let head_norm = normalize_turkish(head);
+    match head_norm.as_str() {
+        "/plan" => ParsedSlashInvocation::Plan(rest),
+        "/learn" | "/ogren" => ParsedSlashInvocation::Learn(rest),
+        "/browser" | "/tarayici" => ParsedSlashInvocation::Browser(rest),
+        "/incele" | "/code" | "/kod" => ParsedSlashInvocation::Review(rest),
+        "/temizle" | "/clear" => ParsedSlashInvocation::ClearChat,
+        _ => {
+            for cmd in available_slash_commands(brain) {
+                if cmd.is_custom && normalize_turkish(&cmd.command) == head_norm {
+                    return ParsedSlashInvocation::Custom {
+                        name: cmd.command,
+                        directive: cmd.prompt_directive,
+                        rest,
+                    };
+                }
+            }
+            ParsedSlashInvocation::None
+        }
+    }
+}
+
+/// Extracts `@relative/path` file mentions from a user prompt and resolves existing files inside
+/// `project_dir` so their contents are automatically injected into the turn context.
+pub fn extract_at_file_mentions(prompt: &str, project_dir: Option<&Path>, home_dir: &Path) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    for token in prompt.split_whitespace() {
+        let Some(raw) = token.strip_prefix('@') else {
+            continue;
+        };
+        let cleaned = raw.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | ')' | ']'));
+        if cleaned.is_empty() || cleaned.contains('@') {
+            continue;
+        }
+        if let Ok((resolved, _)) = resolve_safe_workspace_path(cleaned, project_dir, home_dir) {
+            if resolved.is_file() {
+                if let Ok(content) = tool_read_file(cleaned, project_dir, home_dir) {
+                    let capped: String = content.chars().take(6000).collect();
+                    blocks.push(format!("[@{} dosya içeriği]\n{}", cleaned, capped));
+                }
+            } else if resolved.is_dir() {
+                if let Ok(listing) = tool_list_dir(cleaned, project_dir, home_dir) {
+                    blocks.push(format!("[@{} klasör içeriği]\n{}", cleaned, listing));
+                }
+            }
+        }
+        if blocks.len() >= 4 {
+            break;
+        }
+    }
+    blocks.join("\n\n")
+}
+
+/// Extracts the FIRST executable agent tool call emitted by the LLM in a turn so the multi-step
+/// agent loop can execute it (or gate it behind approval) and feed the real result back.
+pub fn extract_next_agent_tool_call(reply: &str) -> Option<AgentToolCall> {
+    let mut cursor = 0;
+    while let Some(open_rel) = reply[cursor..].find('[') {
+        let open_idx = cursor + open_rel;
+        let Some(close_rel) = reply[open_idx..].find(']') else {
+            break;
+        };
+        let close_idx = open_idx + close_rel;
+        let inner = &reply[open_idx + 1..close_idx];
+        if let Some((tag_raw, rest_raw)) = inner.trim().split_once(':') {
+            let tag = normalize_turkish(tag_raw.trim());
+            let rest = rest_raw.trim();
+            match tag.as_str() {
+                "dosya_oku" | "read_file" if !rest.is_empty() => {
+                    return Some(AgentToolCall::ReadFile {
+                        path: rest.to_string(),
+                    });
+                }
+                "dizin_listele" | "list_dir" => {
+                    return Some(AgentToolCall::ListDir {
+                        path: rest.to_string(),
+                    });
+                }
+                "kod_ara" | "search_code" if !rest.is_empty() => {
+                    let (q, p) = rest
+                        .split_once('|')
+                        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                        .unwrap_or_else(|| (rest.to_string(), ".".to_string()));
+                    if !q.is_empty() {
+                        return Some(AgentToolCall::SearchCode { query: q, path: p });
+                    }
+                }
+                "komut_calistir" | "run_command" if !rest.is_empty() => {
+                    let (title, cmd) = rest
+                        .split_once('|')
+                        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                        .unwrap_or_else(|| ("Komut çalıştır".to_string(), rest.to_string()));
+                    if !cmd.is_empty() {
+                        return Some(AgentToolCall::RunCommand { title, command: cmd });
+                    }
+                }
+                "dosya_yaz" | "write_file" if !rest.is_empty() => {
+                    let body_start = close_idx + 1;
+                    let end_tag = if tag == "dosya_yaz" {
+                        "[/DOSYA_YAZ]"
+                    } else {
+                        "[/WRITE_FILE]"
+                    };
+                    if let Some(end_rel) = reply[body_start..].find(end_tag) {
+                        let content = reply[body_start..body_start + end_rel]
+                            .trim_matches('\n')
+                            .to_string();
+                        return Some(AgentToolCall::WriteFile {
+                            path: rest.to_string(),
+                            content,
+                        });
+                    }
+                }
+                "tarayici" | "browser" if !rest.is_empty() => {
+                    let (action, arg) = rest
+                        .split_once('|')
+                        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                        .unwrap_or_else(|| (rest.to_string(), String::new()));
+                    return Some(AgentToolCall::Browser { action, arg });
+                }
+                _ => {}
+            }
+        }
+        cursor = open_idx + 1;
+    }
+    None
+}
+
+/// Extracts `[PLAN_OLUSTUR: title]\n...\n[/PLAN_OLUSTUR]` blocks for `/plan` mode.
+pub fn extract_plan_cards_from_reply(
+    reply: &str,
+    brain: &BrainStore,
+) -> (String, Vec<PendingPlanCard>) {
+    let mut cleaned = String::with_capacity(reply.len());
+    let mut cards = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(rel) = reply[cursor..].find("[PLAN_OLUSTUR:") {
+        let start = cursor + rel;
+        let Some(hdr_end_rel) = reply[start..].find(']') else {
+            break;
+        };
+        let hdr_end = start + hdr_end_rel;
+        let title = reply[start + "[PLAN_OLUSTUR:".len()..hdr_end].trim();
+        let body_start = hdr_end + 1;
+        let Some(close_rel) = reply[body_start..].find("[/PLAN_OLUSTUR]") else {
+            break;
+        };
+        let close_idx = body_start + close_rel;
+        let content = reply[body_start..close_idx].trim().to_string();
+        cleaned.push_str(&reply[cursor..start]);
+        if !content.is_empty() {
+            let final_title = if title.is_empty() {
+                "Uygulama Planı"
+            } else {
+                title
+            };
+            let saved_path = save_plan_artifact(brain, final_title, &content)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            cards.push(PendingPlanCard {
+                title: final_title.to_string(),
+                path: saved_path,
+                content,
+            });
+        }
+        cursor = close_idx + "[/PLAN_OLUSTUR]".len();
+    }
+    cleaned.push_str(&reply[cursor..]);
+    (cleaned.trim().to_string(), cards)
+}
+
+/// Extracts `[OGREN: başlık | kalıcı kural]` tags emitted in `/learn` mode and persists them.
+pub fn extract_learned_tags_from_reply(
+    reply: &str,
+    brain: &BrainStore,
+) -> (String, Vec<String>) {
+    let mut cleaned = String::with_capacity(reply.len());
+    let mut saved_notes = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(rel) = reply[cursor..].find("[OGREN:") {
+        let start = cursor + rel;
+        let Some(end_rel) = reply[start..].find(']') else {
+            break;
+        };
+        let end_idx = start + end_rel;
+        let inner = reply[start + "[OGREN:".len()..end_idx].trim();
+        cleaned.push_str(&reply[cursor..start]);
+        if !inner.is_empty() {
+            let (title, body) = inner
+                .split_once('|')
+                .map(|(a, b)| (a.trim(), b.trim()))
+                .unwrap_or(("Öğrenilen Kural", inner));
+            if !body.is_empty() && save_learned_knowledge(brain, title, body, false).is_ok() {
+                saved_notes.push(format!("{}: {}", title, body));
+            }
+        }
+        cursor = end_idx + 1;
+    }
+    cleaned.push_str(&reply[cursor..]);
+    (cleaned.trim().to_string(), saved_notes)
+}
+
+/// Strips any stray internal agent tool tags so raw protocol markers never leak to chat bubbles.
+pub fn strip_internal_agent_tags(reply: &str) -> String {
+    let mut text = reply.to_string();
+    // Strip block [DOSYA_YAZ: ...]...[/DOSYA_YAZ]
+    while let Some(start) = text.find("[DOSYA_YAZ:") {
+        if let Some(end_rel) = text[start..].find("[/DOSYA_YAZ]") {
+            text.replace_range(start..start + end_rel + "[/DOSYA_YAZ]".len(), "");
+        } else {
+            break;
+        }
+    }
+    let prefixes = [
+        "[DOSYA_OKU:",
+        "[DIZIN_LISTELE:",
+        "[KOD_ARA:",
+        "[KOMUT_CALISTIR:",
+        "[TARAYICI:",
+        "[READ_FILE:",
+        "[LIST_DIR:",
+        "[SEARCH_CODE:",
+        "[RUN_COMMAND:",
+        "[BROWSER:",
+    ];
+    for pref in prefixes {
+        while let Some(start) = text.find(pref) {
+            if let Some(end_rel) = text[start..].find(']') {
+                text.replace_range(start..start + end_rel + 1, "");
+            } else {
+                break;
+            }
+        }
+    }
+    text.trim().to_string()
+}
+
+pub fn build_command_approval_proposal(title: &str, command: &str) -> PendingCommandProposal {
+    let (needs_sudo, blocked_reason) = match validate_safe_command_proposal(command) {
+        Ok(sudo) => (sudo, None),
+        Err(reason) => (false, Some(reason)),
+    };
+    PendingCommandProposal {
+        title: title.to_string(),
+        command: command.to_string(),
+        needs_sudo,
+        blocked_reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solar_common::OmnibarConfig;
+
+    #[test]
+    fn permission_matrix_and_core_safety_shield_work_across_all_4_tiers() {
+        // Default mode is `Default`
+        let cfg = OmnibarConfig::default();
+        assert_eq!(cfg.ai_permission_mode, AgentPermissionMode::Default);
+
+        // RequestReview requires approval even for read-only
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::RequestReview,
+                ToolActionKind::ReadOnly,
+                "src/main.rs",
+                true
+            ),
+            PermissionDecision::RequireApproval(_)
+        ));
+
+        // Default allows read-only automatically, requires approval for writes & shell
+        assert_eq!(
+            evaluate_permission(
+                AgentPermissionMode::Default,
+                ToolActionKind::ReadOnly,
+                "src/main.rs",
+                true
+            ),
+            PermissionDecision::AllowAuto
+        );
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Default,
+                ToolActionKind::SafeShellCommand,
+                "cargo check",
+                true
+            ),
+            PermissionDecision::RequireApproval(_)
+        ));
+
+        // Auto allows safe commands and in-project writes, gates sudo/rm & out-of-project writes
+        assert_eq!(
+            evaluate_permission(
+                AgentPermissionMode::Auto,
+                ToolActionKind::SafeShellCommand,
+                "cargo check",
+                true
+            ),
+            PermissionDecision::AllowAuto
+        );
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Auto,
+                ToolActionKind::SafeShellCommand,
+                "rm -rf build_dir",
+                true
+            ),
+            PermissionDecision::RequireApproval(_)
+        ));
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Auto,
+                ToolActionKind::WorkspaceWrite,
+                "/tmp/outside.txt",
+                false
+            ),
+            PermissionDecision::RequireApproval(_)
+        ));
+
+        // Turbo allows non-sudo commands & writes, yet Core Safety Shield ALWAYS blocks catastrophic cmds & secrets!
+        assert_eq!(
+            evaluate_permission(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::SafeShellCommand,
+                "cargo test",
+                true
+            ),
+            PermissionDecision::AllowAuto
+        );
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::SafeShellCommand,
+                "rm -rf /",
+                true
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::ReadOnly,
+                "/home/user/.blaze-signing/key.gpg",
+                true
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::ReadOnly,
+                "/home/user/.config/solarui/blazeai_secrets.json",
+                true
+            ),
+            PermissionDecision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn workspace_tools_slash_commands_mentions_plan_and_learn_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let proj = home.join("my_app");
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::write(
+            proj.join("src/main.rs"),
+            "fn main() {\n    println!(\"Merhaba BlazeOS\");\n}\n",
+        )
+        .unwrap();
+
+        let read_out = tool_read_file("src/main.rs", Some(&proj), &home).unwrap();
+        assert!(read_out.contains("Merhaba BlazeOS"));
+        assert!(read_out.contains("   1 | fn main()"));
+
+        let list_out = tool_list_dir(".", Some(&proj), &home).unwrap();
+        assert!(list_out.contains("[D] src/"));
+
+        let search_out = tool_search_code("BlazeOS", ".", Some(&proj), &home).unwrap();
+        assert!(search_out.contains("src/main.rs:2"));
+
+        let mentions = list_workspace_files_for_mention(&proj, "main", 10);
+        assert!(mentions.iter().any(|(p, is_dir)| p == "src/main.rs" && !is_dir));
+
+        let at_ctx = extract_at_file_mentions("Şu @src/main.rs dosyasını incele", Some(&proj), &home);
+        assert!(at_ctx.contains("Merhaba BlazeOS"));
+
+        // Slash commands + /plan + /learn + custom brain/commands/*.md
+        let brain = BrainStore::open_in_dir(tmp.path().join("brain"));
+        assert_eq!(
+            parse_slash_invocation("/plan Yeni modül tasarla", &brain),
+            ParsedSlashInvocation::Plan("Yeni modül tasarla".to_string())
+        );
+        assert_eq!(
+            parse_slash_invocation("/browser https://example.com aç", &brain),
+            ParsedSlashInvocation::Browser("https://example.com aç".to_string())
+        );
+
+        save_learned_knowledge(&brain, "Rust Kuralı", "Her zaman cargo test çalıştır", true).unwrap();
+        let cmds = available_slash_commands(&brain);
+        assert!(cmds.iter().any(|c| c.command == "/rust-kurali" && c.is_custom));
+
+        let (clean_p, plans) = extract_plan_cards_from_reply(
+            "Hazırladım.\n[PLAN_OLUSTUR: Örnek Plan]\n1. Adım bir\n2. Adım iki\n[/PLAN_OLUSTUR]",
+            &brain,
+        );
+        assert_eq!(clean_p, "Hazırladım.");
+        assert_eq!(plans.len(), 1);
+        assert!(Path::new(&plans[0].path).is_file());
+
+        let (clean_l, learned) = extract_learned_tags_from_reply(
+            "Not ettim. [OGREN: Fedora | dnf5 kullan]",
+            &brain,
+        );
+        assert_eq!(clean_l, "Not ettim.");
+        assert_eq!(learned.len(), 1);
+
+        assert_eq!(
+            extract_next_agent_tool_call("Bakıyorum [DOSYA_OKU: src/main.rs]"),
+            Some(AgentToolCall::ReadFile {
+                path: "src/main.rs".to_string()
+            })
+        );
+        assert_eq!(
+            extract_next_agent_tool_call("[TARAYICI: ac | https://example.com]"),
+            Some(AgentToolCall::Browser {
+                action: "ac".to_string(),
+                arg: "https://example.com".to_string()
+            })
+        );
+    }
+}

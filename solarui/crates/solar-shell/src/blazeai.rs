@@ -14,8 +14,18 @@ use crate::agent_tools::{
     looks_like_app_install_query, PendingCommandProposal, PendingFileProposal, WebLinkItem,
 };
 use crate::brain_store::{normalize_turkish, BrainStore};
+use crate::browser_cdp::execute_browser_cdp_action;
 use crate::local_ai::{ensure_ollama_serving, model_supports_thinking};
 use crate::voice_pipeline::VisionAttachment;
+use crate::workspace_agent::{
+    build_command_approval_proposal, command_requires_sudo, evaluate_permission,
+    extract_at_file_mentions, extract_learned_tags_from_reply, extract_next_agent_tool_call,
+    extract_plan_cards_from_reply, parse_slash_invocation, resolve_safe_workspace_path,
+    strip_internal_agent_tags, tool_list_dir, tool_read_file, tool_run_command_captured,
+    tool_search_code, tool_write_file_auto, AgentToolCall, AgentToolStepLog,
+    ParsedSlashInvocation, PendingPlanCard, PermissionDecision, ToolActionKind,
+    MAX_AGENT_TOOL_STEPS,
+};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use solar_common::{
@@ -186,6 +196,12 @@ pub struct ChatMessage {
     pub web_links: Vec<WebLinkItem>,
     #[serde(default)]
     pub command_proposals: Vec<PendingCommandProposal>,
+    #[serde(default)]
+    pub tool_steps: Vec<AgentToolStepLog>,
+    #[serde(default)]
+    pub plan_cards: Vec<PendingPlanCard>,
+    #[serde(default)]
+    pub attached_image_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -207,6 +223,8 @@ pub struct ChatSessionMeta {
     pub message_count: usize,
     #[serde(default)]
     pub preview: String,
+    #[serde(default)]
+    pub project_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -380,6 +398,7 @@ impl LocalMemoryStore {
                 updated_at: updated,
                 message_count: legacy_current.len(),
                 preview: derive_session_preview(&legacy_current),
+                project_dir: String::new(),
             };
             if let Ok(json) = serde_json::to_string_pretty(&legacy_current) {
                 let _ = write_private_atomic(
@@ -507,6 +526,7 @@ impl LocalMemoryStore {
                 updated_at: now,
                 message_count: msg_count,
                 preview,
+                project_dir: SolarConfig::load().omnibar.ai_active_project_dir,
             });
         }
 
@@ -733,6 +753,9 @@ impl LocalMemoryStore {
                 file_proposals: Vec::new(),
                 web_links: Vec::new(),
                 command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
             },
             persist_chat,
         )?;
@@ -1409,14 +1432,30 @@ Doğrulanmış resmi web sayfası veya indirme linki paylaşırken tıklanabilir
     }
 
     if cfg.ai_agent_tools_enabled {
-        parts.push(
-            "Kullanıcı senden bilgisayarında bir uygulama kurmanı, indirmeni veya sistem komutu çalıştırmanı isterse \
-BlazeOS (Fedora 45 / flatpak / dnf5) ile tam uyumlu tek satırlık kurulum komutunu şu blokla öner (kullanıcı onaylamadan asla çalıştırılmaz; onaylarsa ptyxis terminalinde canlı çalışır): \
-[KOMUT_ONER: Kısa işlem başlığı | flatpak install -y flathub com.ornek.Uygulama]\n\
-Kullanıcı senden bir metin/kod/belge/çalışma kağıdı dosyası oluşturmanı isterse şu blokla öner (kullanıcı onaylamadan diske yazılmaz): \
-[DOSYA_ONER: ~/Documents/dosya.md]\\niçerik\\n[/DOSYA_ONER]"
-                .to_string(),
-        );
+        let perm = cfg.ai_permission_mode;
+        let active_proj = if cfg.ai_active_project_dir.trim().is_empty() {
+            "Proje seçilmedi (ev dizini ~ geçerli)".to_string()
+        } else {
+            cfg.ai_active_project_dir.trim().to_string()
+        };
+        parts.push(format!(
+            "Yerel çalışma alanı, kod inceleme, komut ve Chrome tarayıcı araçları (AÇIK) — \
+Aktif izin modu: {} ({}) | Aktif proje dizini: {}.\n\
+Gerçek dosya içeriği, dizin yapısı, kod araması, komut çıktısı veya canlı Chrome tarayıcı incelemesi gerektiğinde tahmin yürütme; \
+tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı sana geri verecektir:\n\
+- Dosya oku: [DOSYA_OKU: goreli_veya_tam_yol]\n\
+- Dizin listele: [DIZIN_LISTELE: .]\n\
+- Proje içinde kod ara: [KOD_ARA: aranan_metin | .]\n\
+- Komut çalıştır (izin moduna göre otomatik çalışır veya onay kartı çıkarır): [KOMUT_CALISTIR: Kısa başlık | komut]\n\
+- Dosya oluştur/güncelle (izin moduna göre yazar veya onay kartı çıkarır): [DOSYA_YAZ: yol]\\niçerik\\n[/DOSYA_YAZ]\n\
+- Kullanıcı onayıyla etkileşimli terminal kurulumu öner: [KOMUT_ONER: Kısa başlık | flatpak install -y flathub com.ornek.Uygulama]\n\
+- Chrome CDP tarayıcı kontrolü/hata ayıklama: [TARAYICI: ac | https://...], [TARAYICI: incele], [TARAYICI: ekran], [TARAYICI: tikla | metin_veya_secici], [TARAYICI: yaz | secici | metin], [TARAYICI: js | ifade], [TARAYICI: sekmeler]\n\
+- Plan kartı (/plan): [PLAN_OLUSTUR: Plan Başlığı]\\n1. Adım...\\n[/PLAN_OLUSTUR]\n\
+- Kalıcı kural öğren (/learn): [OGREN: Kısa Başlık | kalıcı kural]",
+            perm.title_tr(),
+            perm.description_tr(),
+            active_proj
+        ));
     }
 
     if cfg.ai_include_blazeos_guide {
@@ -2207,6 +2246,23 @@ pub fn build_provider_request_payload_with_vision(
     history: &[ChatMessage],
     vision: Option<&VisionAttachment>,
 ) -> serde_json::Value {
+    match vision {
+        Some(v) => build_provider_request_payload_with_visions(
+            cfg,
+            system_prompt,
+            history,
+            std::slice::from_ref(v),
+        ),
+        None => build_provider_request_payload_with_visions(cfg, system_prompt, history, &[]),
+    }
+}
+
+pub fn build_provider_request_payload_with_visions(
+    cfg: &OmnibarConfig,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+) -> serde_json::Value {
     let model = cfg.effective_ai_model();
     let turns = normalized_dialogue_turns(history);
     let last_user_idx = turns.iter().rposition(|(role, _)| *role == "user");
@@ -2220,7 +2276,7 @@ pub fn build_provider_request_payload_with_vision(
                     let g_role = if role == "assistant" { "model" } else { "user" };
                     let mut parts = vec![serde_json::json!({ "text": text })];
                     if Some(idx) == last_user_idx {
-                        if let Some(img) = vision {
+                        for img in visions {
                             parts.push(serde_json::json!({
                                 "inline_data": {
                                     "mime_type": img.mime_type,
@@ -2261,22 +2317,21 @@ pub fn build_provider_request_payload_with_vision(
                 "content": system_prompt
             })];
             for (idx, (role, text)) in turns.into_iter().enumerate() {
-                if Some(idx) == last_user_idx {
-                    if let Some(img) = vision {
-                        msgs.push(serde_json::json!({
-                            "role": role,
-                            "content": [
-                                { "type": "text", "text": text },
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
-                                    }
-                                }
-                            ]
+                if Some(idx) == last_user_idx && !visions.is_empty() {
+                    let mut content_arr = vec![serde_json::json!({ "type": "text", "text": text })];
+                    for img in visions {
+                        content_arr.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
+                            }
                         }));
-                        continue;
                     }
+                    msgs.push(serde_json::json!({
+                        "role": role,
+                        "content": content_arr
+                    }));
+                    continue;
                 }
                 msgs.push(serde_json::json!({
                     "role": role,
@@ -2294,24 +2349,24 @@ pub fn build_provider_request_payload_with_vision(
                 if msgs.is_empty() && role != "user" {
                     continue;
                 }
-                if Some(idx) == last_user_idx {
-                    if let Some(img) = vision {
-                        msgs.push(serde_json::json!({
-                            "role": role,
-                            "content": [
-                                {
-                                    "type": "image",
-                                    "source": {
-                                        "type": "base64",
-                                        "media_type": img.mime_type,
-                                        "data": img.base64_data
-                                    }
-                                },
-                                { "type": "text", "text": text }
-                            ]
+                if Some(idx) == last_user_idx && !visions.is_empty() {
+                    let mut content_arr = Vec::new();
+                    for img in visions {
+                        content_arr.push(serde_json::json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": img.mime_type,
+                                "data": img.base64_data
+                            }
                         }));
-                        continue;
                     }
+                    content_arr.push(serde_json::json!({ "type": "text", "text": text }));
+                    msgs.push(serde_json::json!({
+                        "role": role,
+                        "content": content_arr
+                    }));
+                    continue;
                 }
                 msgs.push(serde_json::json!({
                     "role": role,
@@ -2331,15 +2386,14 @@ pub fn build_provider_request_payload_with_vision(
                 "content": system_prompt
             })];
             for (idx, (role, text)) in turns.into_iter().enumerate() {
-                if Some(idx) == last_user_idx {
-                    if let Some(img) = vision {
-                        msgs.push(serde_json::json!({
-                            "role": role,
-                            "content": text,
-                            "images": [img.base64_data]
-                        }));
-                        continue;
-                    }
+                if Some(idx) == last_user_idx && !visions.is_empty() {
+                    let imgs: Vec<&str> = visions.iter().map(|v| v.base64_data.as_str()).collect();
+                    msgs.push(serde_json::json!({
+                        "role": role,
+                        "content": text,
+                        "images": imgs
+                    }));
+                    continue;
                 }
                 msgs.push(serde_json::json!({
                     "role": role,
@@ -2536,6 +2590,8 @@ pub enum ChatCompletionOutcome {
         file_proposals: Vec<PendingFileProposal>,
         web_links: Vec<WebLinkItem>,
         command_proposals: Vec<PendingCommandProposal>,
+        tool_steps: Vec<AgentToolStepLog>,
+        plan_cards: Vec<PendingPlanCard>,
         upgraded_model: Option<String>,
         fallback_model_used: Option<String>,
     },
@@ -2629,7 +2685,7 @@ fn execute_provider_http(
     api_key: &str,
     system_prompt: &str,
     history: &[ChatMessage],
-    vision: Option<&VisionAttachment>,
+    visions: &[VisionAttachment],
 ) -> Result<(u16, String), String> {
     let default_timeout = if cfg.ai_provider == BlazeAiProvider::Ollama {
         "120"
@@ -2637,12 +2693,19 @@ fn execute_provider_http(
         if cfg.active_character() == Some(CompanionCharacter::Kivilcim) {
             "12"
         } else {
-            "18"
+            "20"
         }
     } else {
         "45"
     };
-    execute_provider_http_with_timeout(cfg, api_key, system_prompt, history, vision, default_timeout)
+    execute_provider_http_with_timeout(
+        cfg,
+        api_key,
+        system_prompt,
+        history,
+        visions,
+        default_timeout,
+    )
 }
 
 fn execute_provider_http_with_timeout(
@@ -2650,11 +2713,11 @@ fn execute_provider_http_with_timeout(
     api_key: &str,
     system_prompt: &str,
     history: &[ChatMessage],
-    vision: Option<&VisionAttachment>,
+    visions: &[VisionAttachment],
     timeout_secs: &str,
 ) -> Result<(u16, String), String> {
     let endpoint = build_provider_endpoint(cfg, api_key)?;
-    let payload = build_provider_request_payload_with_vision(cfg, system_prompt, history, vision);
+    let payload = build_provider_request_payload_with_visions(cfg, system_prompt, history, visions);
     let payload_bytes = serde_json::to_vec(&payload)
         .map_err(|e| format!("İstek JSON hazırlanamadı: {}", e))?;
 
@@ -2746,13 +2809,17 @@ pub fn send_chat_completion_with_options(
     vision: Option<&VisionAttachment>,
     force_web_research: bool,
 ) -> Result<ChatCompletionOutcome, String> {
+    let slice: &[VisionAttachment] = match vision {
+        Some(v) => std::slice::from_ref(v),
+        None => &[],
+    };
     send_chat_completion_with_session(
         cfg,
         secrets,
         memory_facts,
         history,
         latest_prompt,
-        vision,
+        slice,
         force_web_research,
         "",
         None,
@@ -2766,7 +2833,7 @@ pub fn send_chat_completion_with_session(
     memory_facts: &[MemoryFact],
     history: &[ChatMessage],
     latest_prompt: &str,
-    vision: Option<&VisionAttachment>,
+    visions: &[VisionAttachment],
     force_web_research: bool,
     active_session_id: &str,
     data_dir_override: Option<&Path>,
@@ -2796,10 +2863,20 @@ pub fn send_chat_completion_with_session(
     let resolved_data_dir = data_dir_override
         .map(|p| p.to_path_buf())
         .unwrap_or_else(LocalMemoryStore::default_data_dir);
-    let mut extra_context = if cfg.ai_local_memory_enabled {
-        let mut ctx_parts: Vec<String> = Vec::new();
-        let brain_ctx =
-            BrainStore::open_in_dir(resolved_data_dir.join("brain")).build_brain_context_block(latest_prompt);
+    let brain = BrainStore::open_in_dir(resolved_data_dir.join("brain"));
+    let home_dir = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()));
+    let active_project_path: Option<PathBuf> = {
+        let raw = cfg.ai_active_project_dir.trim();
+        if !raw.is_empty() && Path::new(raw).is_dir() {
+            Some(PathBuf::from(raw))
+        } else {
+            None
+        }
+    };
+
+    let mut ctx_parts: Vec<String> = Vec::new();
+    if cfg.ai_local_memory_enabled {
+        let brain_ctx = brain.build_brain_context_block(latest_prompt);
         if !brain_ctx.trim().is_empty() {
             ctx_parts.push(brain_ctx);
         }
@@ -2811,15 +2888,73 @@ pub fn send_chat_completion_with_session(
         if !cross_ctx.trim().is_empty() {
             ctx_parts.push(cross_ctx);
         }
-        ctx_parts.join("\n\n")
-    } else {
-        String::new()
-    };
+    }
+
+    // Active project workspace overview + explicit `@file` mention contents
+    if let Some(ref proj) = active_project_path {
+        if let Ok(listing) = tool_list_dir(".", Some(proj), &home_dir) {
+            let short_list: String = listing.chars().take(1200).collect();
+            ctx_parts.push(format!("Seçili proje dizini özeti:\n{}", short_list));
+        }
+    }
+    let at_mentions = extract_at_file_mentions(
+        latest_prompt,
+        active_project_path.as_deref(),
+        &home_dir,
+    );
+    if !at_mentions.is_empty() {
+        ctx_parts.push(at_mentions);
+    }
+
+    // Slash mode directives (/plan, /learn, /browser, /incele, custom brain/commands/*.md)
+    let slash_mode = parse_slash_invocation(latest_prompt, &brain);
+    let mut is_plan_mode = false;
+    match &slash_mode {
+        ParsedSlashInvocation::Plan(_) => {
+            is_plan_mode = true;
+            ctx_parts.push(
+                "AKTİF MOD — /plan (Uygulama Planı): Henüz dosya yazma veya komut çalıştırma! \
+Gerekirse önce [DIZIN_LISTELE] / [DOSYA_OKU] ile mevcut kodu incele, ardından onaylanabilir adım adım uygulama planını \
+[PLAN_OLUSTUR: Plan Başlığı]\n1. ...\n2. ...\n[/PLAN_OLUSTUR] bloğuyla sun."
+                    .to_string(),
+            );
+        }
+        ParsedSlashInvocation::Learn(_) => {
+            ctx_parts.push(
+                "AKTİF MOD — /learn (Kalıcı Öğrenme): Kullanıcının aktardığı kural, tercih, mimari ilke veya iş akışını \
+netleştir ve kalıcı olarak yerel beynine işlemek için [OGREN: Kısa Başlık | kalıcı kural] etiketi üret."
+                    .to_string(),
+            );
+        }
+        ParsedSlashInvocation::Browser(_) => {
+            ctx_parts.push(
+                "AKTİF MOD — /browser (Google Chrome CDP): Canlı Chrome hata ayıklama motorunu kullanabilirsin. \
+Sayfaya gitmek için [TARAYICI: ac | https://...], DOM ve konsol hatalarını okumak için [TARAYICI: incele], \
+görsel almak için [TARAYICI: ekran], tıklamak için [TARAYICI: tikla | ...], yazmak için [TARAYICI: yaz | secici | metin] kullan. \
+Oturum açma, ödeme veya CAPTCHA görürsen dur ve kullanıcıdan tamamlamasını iste."
+                    .to_string(),
+            );
+        }
+        ParsedSlashInvocation::Review(_) => {
+            ctx_parts.push(
+                "AKTİF MOD — /incele (Kaynak Kod ve Mimari İnceleme): Aktif proje klasörünü [DIZIN_LISTELE], [KOD_ARA] ve [DOSYA_OKU] \
+araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına dayanarak somut bulgular ve iyileştirme önerileri sun."
+                    .to_string(),
+            );
+        }
+        ParsedSlashInvocation::Custom { name, directive, .. } => {
+            ctx_parts.push(format!(
+                "AKTİF ÖZEL KOMUT ({}):\n{}",
+                name, directive
+            ));
+        }
+        ParsedSlashInvocation::ClearChat | ParsedSlashInvocation::None => {}
+    }
 
     let mut collected_links: Vec<WebLinkItem> = Vec::new();
-    let want_initial_web =
-        (force_web_research || should_auto_web_research(cfg, latest_prompt))
-            && cfg.ai_web_research_enabled;
+    let want_initial_web = !matches!(slash_mode, ParsedSlashInvocation::Browser(_))
+        && (force_web_research || should_auto_web_research(cfg, latest_prompt))
+        && cfg.ai_web_research_enabled;
     if want_initial_web {
         if let Ok(results) = execute_web_research(latest_prompt, 5) {
             for r in results.iter().take(4) {
@@ -2832,16 +2967,15 @@ pub fn send_chat_completion_with_session(
             }
             let web_block = format_web_research_context(latest_prompt, &results);
             if !web_block.is_empty() {
-                if !extra_context.is_empty() {
-                    extra_context.push_str("\n\n");
-                }
-                extra_context.push_str(&web_block);
+                ctx_parts.push(web_block);
             }
         }
     }
 
+    let extra_context = ctx_parts.join("\n\n");
+    let mut dynamic_visions: Vec<VisionAttachment> = visions.to_vec();
     let system_prompt = build_system_prompt_with_brain(cfg, memory_facts, &extra_context);
-    let primary_res = execute_provider_http(cfg, api_key, &system_prompt, history, vision);
+    let primary_res = execute_provider_http(cfg, api_key, &system_prompt, history, &dynamic_visions);
     let mut upgraded_model: Option<String> = None;
     let mut fallback_model_used: Option<String> = None;
     let mut effective_call_cfg = cfg.clone();
@@ -2858,8 +2992,8 @@ pub fn send_chat_completion_with_session(
                 api_key,
                 &system_prompt,
                 history,
-                vision,
-                "14",
+                &dynamic_visions,
+                "16",
             ) {
                 if fb_code < 400 {
                     fallback_model_used = Some(fb_model.to_string());
@@ -2887,9 +3021,13 @@ pub fn send_chat_completion_with_session(
             if recommended != cfg.effective_ai_model() {
                 let mut retry_cfg = cfg.clone();
                 retry_cfg.ai_model = recommended.clone();
-                if let Ok((retry_code, retry_body)) =
-                    execute_provider_http(&retry_cfg, api_key, &system_prompt, history, vision)
-                {
+                if let Ok((retry_code, retry_body)) = execute_provider_http(
+                    &retry_cfg,
+                    api_key,
+                    &system_prompt,
+                    history,
+                    &dynamic_visions,
+                ) {
                     http_code = retry_code;
                     raw_body = retry_body;
                     if retry_code < 400 {
@@ -2911,6 +3049,325 @@ pub fn send_chat_completion_with_session(
     let (mut raw_reply, mut thinking_text) =
         parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)?;
 
+    // Multi-step Autonomous Workspace & Chrome CDP Agent Loop (up to 6 tool calls per user turn,
+    // strictly gated by cfg.ai_permission_mode + immutable Core Safety Shield)
+    let mut tool_steps: Vec<AgentToolStepLog> = Vec::new();
+    let mut deferred_cmd_proposals: Vec<PendingCommandProposal> = Vec::new();
+    let mut deferred_file_proposals: Vec<PendingFileProposal> = Vec::new();
+    let mut running_prompt = system_prompt.clone();
+
+    if cfg.ai_agent_tools_enabled {
+        for _step in 0..MAX_AGENT_TOOL_STEPS {
+            let Some(tool_call) = extract_next_agent_tool_call(&raw_reply) else {
+                break;
+            };
+
+            let (tool_label, target_label, kind, perm_detail, in_proj) = match &tool_call {
+                AgentToolCall::ReadFile { path } => {
+                    let in_p = resolve_safe_workspace_path(
+                        path,
+                        active_project_path.as_deref(),
+                        &home_dir,
+                    )
+                    .map(|(_, p)| p)
+                    .unwrap_or(false);
+                    ("Dosya Oku", path.clone(), ToolActionKind::ReadOnly, path.clone(), in_p)
+                }
+                AgentToolCall::ListDir { path } => (
+                    "Dizin Listele",
+                    if path.is_empty() { ".".to_string() } else { path.clone() },
+                    ToolActionKind::ReadOnly,
+                    path.clone(),
+                    true,
+                ),
+                AgentToolCall::SearchCode { query, path } => (
+                    "Kod Ara",
+                    format!("'{}' @ {}", query, path),
+                    ToolActionKind::ReadOnly,
+                    path.clone(),
+                    true,
+                ),
+                AgentToolCall::RunCommand { title, command } => {
+                    let k = if command_requires_sudo(command) {
+                        ToolActionKind::SensitiveShellCommand
+                    } else {
+                        ToolActionKind::SafeShellCommand
+                    };
+                    ("Komut", title.clone(), k, command.clone(), true)
+                }
+                AgentToolCall::WriteFile { path, .. } => {
+                    let in_p = resolve_safe_workspace_path(
+                        path,
+                        active_project_path.as_deref(),
+                        &home_dir,
+                    )
+                    .map(|(_, p)| p)
+                    .unwrap_or(false);
+                    ("Dosya Yaz", path.clone(), ToolActionKind::WorkspaceWrite, path.clone(), in_p)
+                }
+                AgentToolCall::Browser { action, arg } => {
+                    let norm_act = normalize_turkish(action);
+                    let k = if matches!(norm_act.as_str(), "ac" | "open" | "git" | "incele" | "inspect" | "oku" | "konsol" | "ekran" | "screenshot" | "sekmeler" | "tabs") {
+                        ToolActionKind::BrowserRead
+                    } else {
+                        ToolActionKind::BrowserInteract
+                    };
+                    ("Tarayıcı CDP", format!("{} {}", action, arg).trim().to_string(), k, arg.clone(), true)
+                }
+            };
+
+            // In /plan mode, never auto-write files or auto-execute shell commands
+            let decision = if is_plan_mode
+                && matches!(
+                    tool_call,
+                    AgentToolCall::RunCommand { .. } | AgentToolCall::WriteFile { .. }
+                ) {
+                PermissionDecision::RequireApproval(
+                    "/plan modu: değişiklikler plan onayından sonra uygulanır".to_string(),
+                )
+            } else {
+                evaluate_permission(cfg.ai_permission_mode, kind, &perm_detail, in_proj)
+            };
+
+            let tool_feedback: String;
+            match decision {
+                PermissionDecision::Deny(reason) => {
+                    tool_steps.push(AgentToolStepLog {
+                        tool: tool_label.to_string(),
+                        target: target_label,
+                        status: "Engellendi".to_string(),
+                        preview: reason.clone(),
+                    });
+                    tool_feedback = format!("GÜVENLİK ENGELİ ({}): {}. Bu işlemi yapma ve kullanıcıya açıkla.", tool_label, reason);
+                }
+                PermissionDecision::RequireApproval(reason) => {
+                    match tool_call {
+                        AgentToolCall::RunCommand { title, command } => {
+                            deferred_cmd_proposals.push(build_command_approval_proposal(&title, &command));
+                            tool_steps.push(AgentToolStepLog {
+                                tool: "Komut".to_string(),
+                                target: title,
+                                status: "Onay kartı".to_string(),
+                                preview: command,
+                            });
+                            break;
+                        }
+                        AgentToolCall::WriteFile { path, content } => {
+                            deferred_file_proposals.push(PendingFileProposal {
+                                display_path: path.clone(),
+                                content,
+                                applied: false,
+                            });
+                            tool_steps.push(AgentToolStepLog {
+                                tool: "Dosya Yaz".to_string(),
+                                target: path,
+                                status: "Onay kartı".to_string(),
+                                preview: reason,
+                            });
+                            break;
+                        }
+                        _ => {
+                            tool_steps.push(AgentToolStepLog {
+                                tool: tool_label.to_string(),
+                                target: target_label,
+                                status: "İzin gerekli".to_string(),
+                                preview: reason.clone(),
+                            });
+                            tool_feedback = format!(
+                                "İZİN GEREKLİ ({}): {}. Kullanıcıya mevcut '{}' izin modunda bu aracın otomatik çalışmadığını ve izin modunu değiştirebileceğini belirt; tekrar araç etiketi üretme.",
+                                tool_label,
+                                reason,
+                                cfg.ai_permission_mode.title_tr()
+                            );
+                        }
+                    }
+                }
+                PermissionDecision::AllowAuto => match tool_call {
+                    AgentToolCall::ReadFile { path } => {
+                        match tool_read_file(&path, active_project_path.as_deref(), &home_dir) {
+                            Ok(txt) => {
+                                let prev: String = txt.lines().take(3).collect::<Vec<_>>().join(" | ");
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Dosya Oku".to_string(),
+                                    target: path.clone(),
+                                    status: "Tamamlandı".to_string(),
+                                    preview: compact_snippet(&prev, 120),
+                                });
+                                tool_feedback = format!("[DOSYA_OKU SONUCU: {}]\n{}", path, txt);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Dosya Oku".to_string(),
+                                    target: path,
+                                    status: "Hata".to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[DOSYA_OKU HATA]: {}", err);
+                            }
+                        }
+                    }
+                    AgentToolCall::ListDir { path } => {
+                        match tool_list_dir(&path, active_project_path.as_deref(), &home_dir) {
+                            Ok(txt) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Dizin Listele".to_string(),
+                                    target: target_label,
+                                    status: "Tamamlandı".to_string(),
+                                    preview: compact_snippet(&txt, 120),
+                                });
+                                tool_feedback = format!("[DIZIN_LISTELE SONUCU]\n{}", txt);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Dizin Listele".to_string(),
+                                    target: target_label,
+                                    status: "Hata".to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[DIZIN_LISTELE HATA]: {}", err);
+                            }
+                        }
+                    }
+                    AgentToolCall::SearchCode { query, path } => {
+                        match tool_search_code(&query, &path, active_project_path.as_deref(), &home_dir) {
+                            Ok(txt) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Kod Ara".to_string(),
+                                    target: target_label,
+                                    status: "Tamamlandı".to_string(),
+                                    preview: compact_snippet(&txt, 120),
+                                });
+                                tool_feedback = format!("[KOD_ARA SONUCU]\n{}", txt);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Kod Ara".to_string(),
+                                    target: target_label,
+                                    status: "Hata".to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[KOD_ARA HATA]: {}", err);
+                            }
+                        }
+                    }
+                    AgentToolCall::RunCommand { title, command } => {
+                        let cwd = active_project_path.as_deref().unwrap_or(&home_dir);
+                        match tool_run_command_captured(&command, cwd) {
+                            Ok(txt) => {
+                                let _ = brain.record_task_summary(
+                                    &format!("Ajan komutu çalıştırıldı: {}", title),
+                                    &format!("$ {}\n{}", command, compact_snippet(&txt, 240)),
+                                );
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Komut".to_string(),
+                                    target: format!("{} ($ {})", title, compact_snippet(&command, 42)),
+                                    status: "Çalıştırıldı".to_string(),
+                                    preview: compact_snippet(&txt, 140),
+                                });
+                                tool_feedback = format!("[KOMUT_CALISTIR SONUCU: {}]\n{}", command, txt);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Komut".to_string(),
+                                    target: title,
+                                    status: "Hata".to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[KOMUT_CALISTIR HATA]: {}", err);
+                            }
+                        }
+                    }
+                    AgentToolCall::WriteFile { path, content } => {
+                        match tool_write_file_auto(&path, &content, active_project_path.as_deref(), &home_dir) {
+                            Ok(saved) => {
+                                let _ = brain.record_task_summary(
+                                    &format!("Dosya yazıldı: {}", path),
+                                    &format!("Hedef: {}", saved.display()),
+                                );
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Dosya Yaz".to_string(),
+                                    target: path.clone(),
+                                    status: "Yazıldı".to_string(),
+                                    preview: format!("Kaydedildi: {}", saved.display()),
+                                });
+                                tool_feedback = format!("[DOSYA_YAZ BAŞARILI]: {}", saved.display());
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Dosya Yaz".to_string(),
+                                    target: path,
+                                    status: "Hata".to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[DOSYA_YAZ HATA]: {}", err);
+                            }
+                        }
+                    }
+                    AgentToolCall::Browser { action, arg } => {
+                        match execute_browser_cdp_action(&action, &arg) {
+                            Ok(outcome) => {
+                                if let Some(shot) = outcome.screenshot {
+                                    if dynamic_visions.len() < 4 {
+                                        dynamic_visions.push(shot);
+                                    }
+                                }
+                                let st = if outcome.paused_for_user {
+                                    "Kullanıcı bekleniyor"
+                                } else {
+                                    "Tamamlandı"
+                                };
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Tarayıcı CDP".to_string(),
+                                    target: target_label,
+                                    status: st.to_string(),
+                                    preview: compact_snippet(&outcome.summary, 140),
+                                });
+                                tool_feedback = format!("[TARAYICI CDP SONUCU]\n{}", outcome.summary);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Tarayıcı CDP".to_string(),
+                                    target: target_label,
+                                    status: "Hata".to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[TARAYICI CDP HATA]: {}", err);
+                            }
+                        }
+                    }
+                },
+            }
+
+            running_prompt.push_str("\n\n");
+            running_prompt.push_str(&tool_feedback);
+            running_prompt.push_str(
+                "\nYukarıdaki gerçek araç çıktısını kullanarak ilerle; başka bilgi gerekmiyorsa doğrudan kullanıcıya son yanıtını ver.",
+            );
+
+            match execute_provider_http(
+                &effective_call_cfg,
+                api_key,
+                &running_prompt,
+                history,
+                &dynamic_visions,
+            ) {
+                Ok((code_step, body_step)) if code_step < 400 => {
+                    if let Ok((reply_step, think_step)) =
+                        parse_provider_response_with_thinking(cfg.ai_provider, &body_step)
+                    {
+                        raw_reply = reply_step;
+                        if !think_step.is_empty() {
+                            thinking_text = think_step;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+
     // Single on-demand cross-chat & local brain lookup when model emits [SOHBET_ARA: query]
     if cfg.ai_local_memory_enabled {
         if let Some(chat_query) = extract_chat_search_tag(&raw_reply) {
@@ -2928,8 +3385,7 @@ pub fn send_chat_completion_with_session(
                     h.session_title, date_short, h.role, h.snippet
                 ));
             }
-            let brain_hits = BrainStore::open_in_dir(resolved_data_dir.join("brain"))
-                .search_brain(&chat_query, 4);
+            let brain_hits = brain.search_brain(&chat_query, 4);
             for bh in brain_hits {
                 lookup_lines.push(format!("- [{}]: {}", bh.source, bh.snippet));
             }
@@ -2945,13 +3401,13 @@ pub fn send_chat_completion_with_session(
                     lookup_lines.join("\n")
                 )
             };
-            let grounded_prompt = format!("{}\n\n{}", system_prompt, lookup_block);
+            let grounded_prompt = format!("{}\n\n{}", running_prompt, lookup_block);
             if let Ok((code_c, body_c)) = execute_provider_http(
                 &effective_call_cfg,
                 api_key,
                 &grounded_prompt,
                 history,
-                vision,
+                &dynamic_visions,
             ) {
                 if code_c < 400 {
                     if let Ok((reply_c, think_c)) =
@@ -2981,13 +3437,13 @@ pub fn send_chat_completion_with_session(
                 }
                 let web_block = format_web_research_context(&web_query, &results);
                 if !web_block.is_empty() {
-                    let grounded_prompt = format!("{}\n\n{}", system_prompt, web_block);
+                    let grounded_prompt = format!("{}\n\n{}", running_prompt, web_block);
                     if let Ok((code2, body2)) = execute_provider_http(
                         &effective_call_cfg,
                         api_key,
                         &grounded_prompt,
                         history,
-                        vision,
+                        &dynamic_visions,
                     ) {
                         if code2 < 400 {
                             if let Ok((reply2, think2)) =
@@ -3006,7 +3462,14 @@ pub fn send_chat_completion_with_session(
     }
 
     let no_chat_tag_text = strip_chat_search_tags(&raw_reply);
-    let (no_mem_text, extracted_facts) = extract_memory_tags_from_reply(&no_chat_tag_text);
+    let (no_plan_text, plan_cards) = extract_plan_cards_from_reply(&no_chat_tag_text, &brain);
+    let (no_learn_text, learned_facts) = extract_learned_tags_from_reply(&no_plan_text, &brain);
+    let (no_mem_text, mut extracted_facts) = extract_memory_tags_from_reply(&no_learn_text);
+    for lf in learned_facts {
+        if !extracted_facts.iter().any(|e| e == &lf) {
+            extracted_facts.push(lf);
+        }
+    }
     let (no_link_text, model_links) = extract_web_links_from_reply(&no_mem_text);
     for l in model_links {
         if !collected_links.iter().any(|e| e.url == l.url) {
@@ -3015,22 +3478,34 @@ pub fn send_chat_completion_with_session(
     }
     collected_links.truncate(4);
 
-    let (no_cmd_text, command_proposals) = if cfg.ai_agent_tools_enabled {
+    let (no_cmd_text, mut command_proposals) = if cfg.ai_agent_tools_enabled {
         extract_command_proposals_from_reply(&no_link_text)
     } else {
         (no_link_text, Vec::new())
     };
-    let (cleaned_text, file_proposals) = if cfg.ai_agent_tools_enabled {
+    command_proposals.extend(deferred_cmd_proposals);
+
+    let (no_file_text, mut file_proposals) = if cfg.ai_agent_tools_enabled {
         extract_file_proposals_from_reply(&no_cmd_text)
     } else {
         (no_cmd_text, Vec::new())
     };
-    let final_reply =
-        if cleaned_text.is_empty() && file_proposals.is_empty() && command_proposals.is_empty() {
-            raw_reply.clone()
+    file_proposals.extend(deferred_file_proposals);
+
+    let cleaned_text = strip_internal_agent_tags(&no_file_text);
+    let final_reply = if cleaned_text.is_empty()
+        && file_proposals.is_empty()
+        && command_proposals.is_empty()
+        && plan_cards.is_empty()
+    {
+        if !tool_steps.is_empty() {
+            "İstenen işlem adımları tamamlandı; ayrıntılar yukarıdaki adım kaydında yer alıyor.".to_string()
         } else {
-            cleaned_text
-        };
+            raw_reply.clone()
+        }
+    } else {
+        cleaned_text
+    };
     let suggested_actions = suggest_safe_actions(latest_prompt, &final_reply);
 
     Ok(ChatCompletionOutcome::Reply {
@@ -3042,6 +3517,8 @@ pub fn send_chat_completion_with_session(
         file_proposals,
         web_links: collected_links,
         command_proposals,
+        tool_steps,
+        plan_cards,
         upgraded_model,
         fallback_model_used,
     })
@@ -3209,6 +3686,9 @@ mod tests {
                         file_proposals: Vec::new(),
                 web_links: Vec::new(),
                 command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
                     },
                     true,
                 )
@@ -3312,6 +3792,9 @@ mod tests {
                 file_proposals: Vec::new(),
                 web_links: Vec::new(),
                 command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
             },
             ChatMessage {
                 role: ChatRole::Assistant,
@@ -3323,6 +3806,9 @@ mod tests {
                 file_proposals: Vec::new(),
                 web_links: Vec::new(),
                 command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
             },
             ChatMessage {
                 role: ChatRole::User,
@@ -3334,6 +3820,9 @@ mod tests {
                 file_proposals: Vec::new(),
                 web_links: Vec::new(),
                 command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
             },
         ];
 
@@ -3505,6 +3994,9 @@ mod tests {
             file_proposals: Vec::new(),
                 web_links: Vec::new(),
                 command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
         }];
 
         let outcome =
@@ -3646,6 +4138,9 @@ mod tests {
             file_proposals: Vec::new(),
                 web_links: Vec::new(),
                 command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
         }];
         let mut o_cfg = OmnibarConfig::default();
         o_cfg.ai_provider = BlazeAiProvider::Ollama;
@@ -3763,6 +4258,9 @@ mod tests {
                     file_proposals: Vec::new(),
                     web_links: Vec::new(),
                     command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
                 },
                 true,
             )
@@ -3779,6 +4277,9 @@ mod tests {
                     file_proposals: Vec::new(),
                     web_links: Vec::new(),
                     command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                attached_image_count: 0,
                 },
                 true,
             )

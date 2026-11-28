@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        7%{?dist}
+Release:        8%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -43,6 +43,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/backgrounds/blazeos/we10x
 
 %changelog
+* Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-8
+- Upgrade Solar Omnibar / BlazeAI with Antigravity-style switchable Full AI Studio mode (1240x760 resizable <-> Classic 1040x520 Omnibar), 4-tier Local Permissions (RequestReview/Default/Auto/Turbo + Core Safety Shield), multi-step local workspace/code/command agent, /plan /learn /browser /incele + custom brain/commands slash engine, @file autocomplete, Ctrl+V multi-image paste (up to 4 images), and zero-dependency hybrid Google Chrome CDP controller
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
 - Add non-destructive multi-chat archiving (Sohbetler menu with open/switch/delete), deterministic Turkish/English personal-fact extraction, automatic cross-chat identity and topic recall, and [SOHBET_ARA] on-demand archive lookup
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
