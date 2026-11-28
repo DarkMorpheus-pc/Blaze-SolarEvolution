@@ -13,7 +13,7 @@ use crate::agent_tools::{
     extract_web_links_from_reply, extract_web_search_tag, format_web_research_context,
     looks_like_app_install_query, PendingCommandProposal, PendingFileProposal, WebLinkItem,
 };
-use crate::brain_store::BrainStore;
+use crate::brain_store::{normalize_turkish, BrainStore};
 use crate::local_ai::{ensure_ollama_serving, model_supports_thinking};
 use crate::voice_pipeline::VisionAttachment;
 use chrono::Local;
@@ -29,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_SESSION_MESSAGES: usize = 40;
+pub const MAX_ARCHIVED_SESSIONS: usize = 80;
 pub const MAX_MEMORY_FACTS: usize = 50;
 pub const MAX_MEMORY_FACT_CHARS: usize = 240;
 
@@ -194,9 +195,116 @@ pub struct MemoryFact {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatSessionMeta {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub character_name: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ChatSessionIndex {
+    #[serde(default)]
+    pub active_session_id: String,
+    #[serde(default)]
+    pub sessions: Vec<ChatSessionMeta>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossChatHit {
+    pub session_id: String,
+    pub session_title: String,
+    pub updated_at: String,
+    pub role: String,
+    pub snippet: String,
+    pub score: usize,
+}
+
+pub fn is_safe_session_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed != "current"
+        && trimmed != "index"
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn generate_session_id() -> String {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("chat-{}-{}", Local::now().timestamp_millis(), seq)
+}
+
+fn compact_snippet(s: &str, max_chars: usize) -> String {
+    let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = clean.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", head.trim_end())
+    } else {
+        head
+    }
+}
+
+fn derive_session_title(messages: &[ChatMessage]) -> String {
+    for msg in messages {
+        if msg.role == ChatRole::User {
+            let trimmed = msg
+                .content
+                .trim()
+                .strip_prefix("[Ekran görüntüsü]")
+                .unwrap_or(msg.content.trim())
+                .trim();
+            if !trimmed.is_empty() {
+                return compact_snippet(trimmed, 44);
+            }
+        }
+    }
+    "Yeni sohbet".to_string()
+}
+
+fn derive_session_preview(messages: &[ChatMessage]) -> String {
+    for msg in messages.iter().rev() {
+        if matches!(msg.role, ChatRole::User | ChatRole::Assistant) && !msg.content.trim().is_empty()
+        {
+            return compact_snippet(&msg.content, 76);
+        }
+    }
+    String::new()
+}
+
+fn derive_session_character(messages: &[ChatMessage], fallback: &str) -> String {
+    for msg in messages.iter().rev() {
+        if msg.role == ChatRole::Assistant {
+            let raw = msg.speaker_name.trim();
+            if !raw.is_empty() {
+                let base = raw.split(" · ").next().unwrap_or(raw).trim();
+                if !base.is_empty() {
+                    return base.to_string();
+                }
+            }
+        }
+    }
+    if fallback.trim().is_empty() {
+        "BlazeAI".to_string()
+    } else {
+        fallback.trim().to_string()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalMemoryStore {
     pub data_dir: PathBuf,
+    pub active_session_id: String,
+    pub session_index: ChatSessionIndex,
     pub messages: Vec<ChatMessage>,
     pub memory_facts: Vec<MemoryFact>,
 }
@@ -238,23 +346,107 @@ impl LocalMemoryStore {
             .and_then(|raw| serde_json::from_str::<Vec<MemoryFact>>(&raw).ok())
             .unwrap_or_default();
 
+        let index_path = sessions_dir.join("index.json");
+        let mut session_index = read_private_file(&index_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ChatSessionIndex>(&raw).ok())
+            .unwrap_or_default();
+        session_index.sessions.retain(|m| is_safe_session_id(&m.id));
+
+        let legacy_current = read_private_file(&sessions_dir.join("current.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<ChatMessage>>(&raw).ok())
+            .unwrap_or_default();
+
+        // Seamless lossless migration of legacy single-session current.json into archived multi-chat store
+        if session_index.sessions.is_empty() && !legacy_current.is_empty() {
+            let migrated_id = generate_session_id();
+            let now = Local::now().to_rfc3339();
+            let created = legacy_current
+                .first()
+                .map(|m| m.timestamp.clone())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| now.clone());
+            let updated = legacy_current
+                .last()
+                .map(|m| m.timestamp.clone())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| now.clone());
+            let meta = ChatSessionMeta {
+                id: migrated_id.clone(),
+                title: derive_session_title(&legacy_current),
+                character_name: derive_session_character(&legacy_current, "Persephone"),
+                created_at: created,
+                updated_at: updated,
+                message_count: legacy_current.len(),
+                preview: derive_session_preview(&legacy_current),
+            };
+            if let Ok(json) = serde_json::to_string_pretty(&legacy_current) {
+                let _ = write_private_atomic(
+                    &sessions_dir.join(format!("{}.json", migrated_id)),
+                    json.as_bytes(),
+                );
+            }
+            session_index.active_session_id = migrated_id;
+            session_index.sessions.push(meta);
+            if let Ok(idx_json) = serde_json::to_string_pretty(&session_index) {
+                let _ = write_private_atomic(&index_path, idx_json.as_bytes());
+            }
+        }
+
+        let active_session_id = if is_safe_session_id(&session_index.active_session_id) {
+            session_index.active_session_id.clone()
+        } else if let Some(first) = session_index.sessions.first() {
+            session_index.active_session_id = first.id.clone();
+            first.id.clone()
+        } else {
+            let fresh = generate_session_id();
+            session_index.active_session_id = fresh.clone();
+            fresh
+        };
+
         let messages = if persist_chat {
-            read_private_file(&sessions_dir.join("current.json"))
+            let active_file = sessions_dir.join(format!("{}.json", active_session_id));
+            read_private_file(&active_file)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<Vec<ChatMessage>>(&raw).ok())
-                .unwrap_or_default()
+                .unwrap_or_else(|| {
+                    if session_index
+                        .sessions
+                        .iter()
+                        .any(|m| m.id == active_session_id)
+                    {
+                        legacy_current
+                    } else {
+                        Vec::new()
+                    }
+                })
         } else {
             Vec::new()
         };
 
         let store = Self {
             data_dir: data_dir.clone(),
+            active_session_id,
+            session_index,
             messages,
             memory_facts,
         };
         let brain = BrainStore::open_in_dir(data_dir.join("brain"));
         let _ = brain.sync_with_memory_facts(&store.memory_facts);
         store
+    }
+
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.data_dir.join("sessions")
+    }
+
+    pub fn session_index_path(&self) -> PathBuf {
+        self.sessions_dir().join("index.json")
+    }
+
+    pub fn session_file_path(&self, session_id: &str) -> PathBuf {
+        self.sessions_dir().join(format!("{}.json", session_id))
     }
 
     pub fn session_path(&self) -> PathBuf {
@@ -265,13 +457,82 @@ impl LocalMemoryStore {
         self.data_dir.join("memory.json")
     }
 
+    pub fn list_sessions(&self) -> Vec<ChatSessionMeta> {
+        let mut out = self.session_index.sessions.clone();
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
+    }
+
+    fn save_session_index(&self) -> io::Result<()> {
+        let json = serde_json::to_string_pretty(&self.session_index).map_err(io::Error::other)?;
+        write_private_atomic(&self.session_index_path(), json.as_bytes())
+    }
+
+    fn upsert_active_session_meta(&mut self, fallback_character: &str) {
+        if self.messages.is_empty() {
+            return;
+        }
+        if !is_safe_session_id(&self.active_session_id) {
+            self.active_session_id = generate_session_id();
+        }
+        let now = Local::now().to_rfc3339();
+        let title = derive_session_title(&self.messages);
+        let preview = derive_session_preview(&self.messages);
+        let character = derive_session_character(&self.messages, fallback_character);
+        let msg_count = self.messages.len();
+
+        if let Some(existing) = self
+            .session_index
+            .sessions
+            .iter_mut()
+            .find(|m| m.id == self.active_session_id)
+        {
+            existing.title = title;
+            existing.character_name = character;
+            existing.updated_at = now;
+            existing.message_count = msg_count;
+            existing.preview = preview;
+        } else {
+            let created_at = self
+                .messages
+                .first()
+                .map(|m| m.timestamp.clone())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| now.clone());
+            self.session_index.sessions.push(ChatSessionMeta {
+                id: self.active_session_id.clone(),
+                title,
+                character_name: character,
+                created_at,
+                updated_at: now,
+                message_count: msg_count,
+                preview,
+            });
+        }
+
+        self.session_index.active_session_id = self.active_session_id.clone();
+        self.session_index
+            .sessions
+            .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+        while self.session_index.sessions.len() > MAX_ARCHIVED_SESSIONS {
+            if let Some(removed) = self.session_index.sessions.pop() {
+                if removed.id != self.active_session_id && is_safe_session_id(&removed.id) {
+                    let _ = fs::remove_file(self.session_file_path(&removed.id));
+                }
+            }
+        }
+    }
+
     pub fn append_message(&mut self, msg: ChatMessage, persist_chat: bool) -> io::Result<()> {
+        let fallback_char = msg.speaker_name.clone();
         self.messages.push(msg);
         if self.messages.len() > MAX_SESSION_MESSAGES {
             let drop_count = self.messages.len() - MAX_SESSION_MESSAGES;
             self.messages.drain(0..drop_count);
         }
         if persist_chat {
+            self.upsert_active_session_meta(&fallback_char);
             self.save_session()?;
         }
         Ok(())
@@ -279,13 +540,90 @@ impl LocalMemoryStore {
 
     pub fn save_session(&self) -> io::Result<()> {
         let json = serde_json::to_string_pretty(&self.messages).map_err(io::Error::other)?;
-        write_private_atomic(&self.session_path(), json.as_bytes())
+        write_private_atomic(&self.session_path(), json.as_bytes())?;
+        if is_safe_session_id(&self.active_session_id) && !self.messages.is_empty() {
+            write_private_atomic(&self.session_file_path(&self.active_session_id), json.as_bytes())?;
+        }
+        self.save_session_index()?;
+        Ok(())
+    }
+
+    /// Archives the current non-empty conversation (NEVER deletes it) and opens a fresh active chat.
+    /// Returns `Ok(true)` if an existing conversation was archived, or `Ok(false)` if already empty.
+    pub fn start_new_chat(&mut self, character_name: &str, persist_chat: bool) -> io::Result<bool> {
+        let had_messages = !self.messages.is_empty();
+        if had_messages && persist_chat {
+            self.upsert_active_session_meta(character_name);
+            self.save_session()?;
+        }
+        let fresh_id = generate_session_id();
+        self.active_session_id = fresh_id.clone();
+        self.session_index.active_session_id = fresh_id;
+        self.messages.clear();
+        if persist_chat {
+            write_private_atomic(&self.session_path(), b"[]")?;
+            self.save_session_index()?;
+        }
+        Ok(had_messages)
+    }
+
+    /// Saves the active chat (if non-empty) and switches seamlessly to an archived conversation.
+    pub fn switch_to_session(&mut self, session_id: &str, persist_chat: bool) -> io::Result<bool> {
+        if !is_safe_session_id(session_id) {
+            return Ok(false);
+        }
+        if session_id == self.active_session_id && !self.messages.is_empty() {
+            return Ok(true);
+        }
+        if !self.messages.is_empty() && persist_chat {
+            self.upsert_active_session_meta("");
+            self.save_session()?;
+        }
+        let target_path = self.session_file_path(session_id);
+        let Ok(raw) = read_private_file(&target_path) else {
+            return Ok(false);
+        };
+        let Ok(loaded) = serde_json::from_str::<Vec<ChatMessage>>(&raw) else {
+            return Ok(false);
+        };
+        self.active_session_id = session_id.to_string();
+        self.session_index.active_session_id = session_id.to_string();
+        self.messages = loaded;
+        if persist_chat {
+            let json = serde_json::to_string_pretty(&self.messages).map_err(io::Error::other)?;
+            write_private_atomic(&self.session_path(), json.as_bytes())?;
+            self.save_session_index()?;
+        }
+        Ok(true)
+    }
+
+    /// Deletes a single archived chat by ID without touching other conversations or memory facts.
+    pub fn delete_session(&mut self, session_id: &str) -> io::Result<bool> {
+        if !is_safe_session_id(session_id) {
+            return Ok(false);
+        }
+        let before = self.session_index.sessions.len();
+        self.session_index.sessions.retain(|m| m.id != session_id);
+        let removed_file = self.session_file_path(session_id);
+        if removed_file.exists() {
+            let _ = reject_if_symlink(&removed_file);
+            let _ = fs::remove_file(&removed_file);
+        }
+        let deleted_active = self.active_session_id == session_id;
+        if deleted_active {
+            self.messages.clear();
+            let fresh_id = generate_session_id();
+            self.active_session_id = fresh_id.clone();
+            self.session_index.active_session_id = fresh_id;
+            let _ = write_private_atomic(&self.session_path(), b"[]");
+        }
+        self.save_session_index()?;
+        Ok(deleted_active || self.session_index.sessions.len() != before)
     }
 
     pub fn clear_session(&mut self) -> io::Result<()> {
-        self.messages.clear();
-        let json = serde_json::to_string_pretty(&self.messages).map_err(io::Error::other)?;
-        write_private_atomic(&self.session_path(), json.as_bytes())
+        let _ = self.start_new_chat("", true)?;
+        Ok(())
     }
 
     pub fn save_memory(&self) -> io::Result<()> {
@@ -335,11 +673,29 @@ impl LocalMemoryStore {
     }
 
     pub fn clear_all_memory(&mut self) -> io::Result<()> {
+        for meta in &self.session_index.sessions {
+            if is_safe_session_id(&meta.id) {
+                let p = self.session_file_path(&meta.id);
+                if reject_if_symlink(&p).is_ok() {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
         self.messages.clear();
         self.memory_facts.clear();
+        self.session_index.sessions.clear();
+        let fresh = generate_session_id();
+        self.active_session_id = fresh.clone();
+        self.session_index.active_session_id = fresh;
         let empty = "[]";
         write_private_atomic(&self.session_path(), empty.as_bytes())?;
         write_private_atomic(&self.memory_path(), empty.as_bytes())?;
+        self.save_session_index()?;
+        let brain = BrainStore::open_in_dir(self.data_dir.join("brain"));
+        let _ = write_private_atomic(
+            &brain.memory_md_path(),
+            b"# BlazeAI Yerel Hafiza\n\n<!-- Kalici tercihler, kurallar ve sistem notlari -->\n",
+        );
         Ok(())
     }
 
@@ -389,6 +745,458 @@ fn truncate_fact_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = normalized.chars().take(max_chars).collect();
     out = out.trim().to_string();
     out
+}
+
+const NAME_REJECT_TOKENS: &[&str] = &[
+    "ne", "nedir", "ney", "kim", "kimim", "kimdir", "kac", "nerede", "nasil", "mi", "mu", "yok",
+    "bilmiyorum", "unuttum", "sence", "acaba", "oyle", "boyle", "su", "bu", "bir", "degil",
+    "var", "da", "de", "ve", "ama", "fakat", "what", "who", "unknown", "none",
+];
+
+fn extract_name_after_cue(clause: &str, cue_norm: &str) -> Option<String> {
+    let norm = normalize_turkish(clause);
+    let pos = norm.find(cue_norm)?;
+    // Ensure word boundary before cue when possible
+    if pos > 0 {
+        let prev = norm.as_bytes()[pos - 1];
+        if prev.is_ascii_alphanumeric() {
+            return None;
+        }
+    }
+    // Map word index in normalized clause back to original casing words
+    let orig_words: Vec<&str> = clause.split_whitespace().collect();
+    let norm_words: Vec<String> = orig_words.iter().map(|w| normalize_turkish(w)).collect();
+    let cue_words: Vec<&str> = cue_norm.split_whitespace().collect();
+    if cue_words.is_empty() || norm_words.len() <= cue_words.len() {
+        return None;
+    }
+    let mut start_idx = None;
+    for i in 0..=norm_words.len().saturating_sub(cue_words.len()) {
+        let matched = cue_words.iter().enumerate().all(|(j, cw)| {
+            norm_words[i + j].trim_matches(|c: char| !c.is_alphanumeric()) == *cw
+        });
+        if matched {
+            start_idx = Some(i + cue_words.len());
+            break;
+        }
+    }
+    let idx = start_idx?;
+    let mut picked: Vec<String> = Vec::new();
+    for raw_w in orig_words.iter().skip(idx).take(2) {
+        let cleaned = raw_w.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | '.' | '!' | '?' | ';' | ':' | '"' | '\'' | '(' | ')' | '[' | ']'
+            )
+        });
+        if cleaned.is_empty() || cleaned.len() > 28 {
+            break;
+        }
+        let w_norm = normalize_turkish(cleaned);
+        if NAME_REJECT_TOKENS.contains(&w_norm.as_str())
+            || matches!(
+                w_norm.as_str(),
+                "diyebilirsin" | "de" | "diye" | "olsun" | "ben" | "ve" | "ile" | "olarak" | "yasindayim"
+            )
+        {
+            break;
+        }
+        if !cleaned.chars().any(|c| c.is_alphabetic()) {
+            break;
+        }
+        // Only take a second token if it looks like a proper surname (capitalized)
+        if !picked.is_empty() && !cleaned.chars().next().is_some_and(|c| c.is_uppercase()) {
+            break;
+        }
+        picked.push(cleaned.to_string());
+    }
+    if picked.is_empty() {
+        None
+    } else {
+        Some(picked.join(" "))
+    }
+}
+
+/// Deterministically extracts high-confidence self-introduction facts (name, age, city, role)
+/// from natural Turkish/English user messages while strictly ignoring questions like `"adım ne?"`.
+pub fn extract_implicit_personal_facts(user_text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw_clause in user_text.split(['\n', '.', '!', ';', ',']) {
+        let clause = raw_clause.trim();
+        if clause.is_empty() || clause.contains('?') {
+            continue;
+        }
+        let norm = normalize_turkish(clause);
+        if norm.contains("adim ne")
+            || norm.contains("ismim ne")
+            || norm.contains("taniyor musun")
+            || norm.contains("taniyormusun")
+            || norm.contains("biliyor musun")
+            || norm.contains("hatirliyor musun")
+            || norm.contains("what is my name")
+            || norm.contains("who am i")
+        {
+            continue;
+        }
+
+        // 1. Name extraction
+        for cue in [
+            "benim adim",
+            "adim",
+            "benim ismim",
+            "ismim",
+            "my name is",
+            "call me",
+        ] {
+            if let Some(name) = extract_name_after_cue(clause, cue) {
+                let fact = format!("Kullanıcının adı: {}", name);
+                if !out.iter().any(|f| f == &fact) {
+                    out.push(fact);
+                }
+                break;
+            }
+        }
+        if (norm.contains("diyebilirsin") || norm.ends_with(" de")) && norm.contains("bana ") {
+            if let Some(name) = extract_name_after_cue(clause, "bana") {
+                let fact = format!("Kullanıcının adı: {}", name);
+                if !out.iter().any(|f| f == &fact) {
+                    out.push(fact);
+                }
+            }
+        }
+
+        // 2. Age extraction ("24 yaşındayım")
+        let words: Vec<&str> = clause.split_whitespace().collect();
+        for pair in words.windows(2) {
+            let n1 = normalize_turkish(pair[1]).trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+            if n1 == "yasindayim" {
+                let digits = pair[0].trim_matches(|c: char| !c.is_ascii_digit());
+                if let Ok(age) = digits.parse::<u8>() {
+                    if (6..=110).contains(&age) {
+                        let fact = format!("Kullanıcının yaşı: {}", age);
+                        if !out.iter().any(|f| f == &fact) {
+                            out.push(fact);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. City / Location ("İstanbul'da yaşıyorum", "Ankara şehrinde yaşıyorum")
+        if norm.contains("yasiyorum") {
+            for (idx, w) in words.iter().enumerate() {
+                if normalize_turkish(w).contains("yasiyorum") && idx > 0 {
+                    let prev_raw = words[idx - 1];
+                    let prev_norm = normalize_turkish(prev_raw);
+                    let city_word = if (prev_norm.starts_with("sehrinde") || prev_norm.starts_with("ilinde")) && idx >= 2 {
+                        words[idx - 2]
+                    } else {
+                        prev_raw
+                    };
+                    let city_clean = city_word
+                        .split(['\'', '’'])
+                        .next()
+                        .unwrap_or(city_word)
+                        .trim_matches(|c: char| !c.is_alphabetic());
+                    if city_clean.chars().count() >= 3
+                        && !NAME_REJECT_TOKENS.contains(&normalize_turkish(city_clean).as_str())
+                    {
+                        let fact = format!("Kullanıcının yaşadığı yer: {}", city_clean);
+                        if !out.iter().any(|f| f == &fact) {
+                            out.push(fact);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        // 4. Occupation / Study field
+        const ROLE_SUFFIXES: &[&str] = &[
+            "ogrencisiyim",
+            "gelistiricisiyim",
+            "muhendisiyim",
+            "programcisiyim",
+            "tasarimcisiyim",
+            "ogretmeniyim",
+            "doktoruyum",
+            "yazilimciyim",
+        ];
+        if ROLE_SUFFIXES.iter().any(|s| norm.contains(s)) && clause.chars().count() <= 110 {
+            let fact = format!("Kullanıcı hakkında: {}", compact_snippet(clause, 100));
+            if !out.iter().any(|f| f == &fact) {
+                out.push(fact);
+            }
+        }
+    }
+    out.truncate(4);
+    out
+}
+
+/// Detects whether a user prompt asks about their own identity, personal details, or past chats.
+pub fn is_identity_or_cross_chat_query(prompt: &str) -> bool {
+    let norm = normalize_turkish(prompt);
+    const CUES: &[&str] = &[
+        "beni taniyor",
+        "beni tanidin",
+        "adim ne",
+        "adimi biliyor",
+        "ismim ne",
+        "ismimi biliyor",
+        "ben kimim",
+        "hakkimda",
+        "benden ne biliyor",
+        "onceki sohbet",
+        "diger sohbet",
+        "eski sohbet",
+        "gecen sohbet",
+        "gecen konusma",
+        "onceki konusma",
+        "diger konusma",
+        "daha once",
+        "ne konusmustuk",
+        "hatirliyor musun",
+        "hatirladin mi",
+        "beni hatirliyor",
+        "hafizanda",
+        "who am i",
+        "what is my name",
+        "do you know me",
+        "previous chat",
+        "other chat",
+        "remember me",
+        "about me",
+    ];
+    CUES.iter().any(|c| norm.contains(c))
+}
+
+/// Extracts optional `[SOHBET_ARA: ...]` or `[CHAT_SEARCH: ...]` tag when the model wants
+/// to look up a specific topic across archived conversations and local brain files.
+pub fn extract_chat_search_tag(reply: &str) -> Option<String> {
+    let mut cursor = 0;
+    while let Some(open_rel) = reply[cursor..].find('[') {
+        let open_idx = cursor + open_rel;
+        if let Some(close_rel) = reply[open_idx..].find(']') {
+            let close_idx = open_idx + close_rel;
+            let inner = &reply[open_idx + 1..close_idx];
+            if let Some((tag, rest)) = inner.trim().split_once(':') {
+                let tag_norm = normalize_turkish(tag.trim());
+                if matches!(tag_norm.as_str(), "sohbet_ara" | "chat_search" | "hafiza_ara") {
+                    let q = rest.trim();
+                    if !q.is_empty() {
+                        return Some(q.to_string());
+                    }
+                }
+            }
+        }
+        cursor = open_idx + 1;
+    }
+    None
+}
+
+fn strip_chat_search_tags(reply: &str) -> String {
+    let mut out = String::with_capacity(reply.len());
+    let mut cursor = 0;
+    while let Some(open_rel) = reply[cursor..].find('[') {
+        let open_idx = cursor + open_rel;
+        if let Some(close_rel) = reply[open_idx..].find(']') {
+            let close_idx = open_idx + close_rel;
+            let inner = &reply[open_idx + 1..close_idx];
+            if let Some((tag, _)) = inner.trim().split_once(':') {
+                let tag_norm = normalize_turkish(tag.trim());
+                if matches!(tag_norm.as_str(), "sohbet_ara" | "chat_search" | "hafiza_ara") {
+                    out.push_str(&reply[cursor..open_idx]);
+                    cursor = close_idx + 1;
+                    continue;
+                }
+            }
+        }
+        out.push_str(&reply[cursor..open_idx + 1]);
+        cursor = open_idx + 1;
+    }
+    out.push_str(&reply[cursor..]);
+    out.trim().to_string()
+}
+
+fn tokenize_cross_chat_query(query: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "ve", "veya", "bir", "bu", "su", "ne", "nedir", "nasil", "icin", "mi", "mu", "da", "de",
+        "ile", "ben", "sen", "beni", "bana", "benim", "var", "yok", "cok", "gibi", "olan", "olanlar",
+        "the", "and", "for", "are", "you", "know", "what", "about", "that", "this", "with", "from",
+        "sohbet", "sohbette", "konusma", "onceki", "diger",
+    ];
+    normalize_turkish(query)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 2 && !STOP.contains(w))
+        .map(|w| w.to_string())
+        .collect()
+}
+
+/// Searches all archived conversations in `data_dir/sessions/` (excluding `active_session_id`)
+/// using Turkish-normalized full-text scoring + personal identity recall signals.
+pub fn search_other_sessions_in_dir(
+    data_dir: &Path,
+    active_session_id: &str,
+    query: &str,
+    max_hits: usize,
+) -> Vec<CrossChatHit> {
+    let sessions_dir = data_dir.join("sessions");
+    let index: ChatSessionIndex = read_private_file(&sessions_dir.join("index.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let tokens = tokenize_cross_chat_query(query);
+    let identity_mode = is_identity_or_cross_chat_query(query);
+    let mut hits: Vec<CrossChatHit> = Vec::new();
+
+    for meta in &index.sessions {
+        if meta.id == active_session_id || !is_safe_session_id(&meta.id) {
+            continue;
+        }
+        let Ok(raw) = read_private_file(&sessions_dir.join(format!("{}.json", meta.id))) else {
+            continue;
+        };
+        let Ok(msgs) = serde_json::from_str::<Vec<ChatMessage>>(&raw) else {
+            continue;
+        };
+
+        let title_norm = normalize_turkish(&meta.title);
+        let title_matches = tokens
+            .iter()
+            .filter(|t| title_norm.contains(t.as_str()))
+            .count();
+
+        for msg in &msgs {
+            if msg.role == ChatRole::SystemNote || msg.content.trim().is_empty() {
+                continue;
+            }
+            let text_norm = normalize_turkish(&msg.content);
+            let mut score = tokens
+                .iter()
+                .filter(|t| text_norm.contains(t.as_str()))
+                .count()
+                * 2
+                + title_matches;
+
+            if identity_mode && msg.role == ChatRole::User {
+                let extracted = extract_implicit_personal_facts(&msg.content);
+                if !extracted.is_empty() {
+                    score += 12;
+                } else if [
+                    "adim",
+                    "ismim",
+                    "yasindayim",
+                    "yasiyorum",
+                    "ogrenci",
+                    "muhendis",
+                    "gelistirici",
+                    "calisiyorum",
+                    "projem",
+                    "seviyorum",
+                    "kullan",
+                    "my name",
+                    "i am",
+                ]
+                .iter()
+                .any(|cue| text_norm.contains(cue))
+                {
+                    score += 6;
+                }
+            }
+
+            if score > 0 {
+                if msg.role == ChatRole::User {
+                    score += 1;
+                }
+                hits.push(CrossChatHit {
+                    session_id: meta.id.clone(),
+                    session_title: meta.title.clone(),
+                    updated_at: meta.updated_at.clone(),
+                    role: if msg.role == ChatRole::User {
+                        "Kullanıcı".to_string()
+                    } else {
+                        if msg.speaker_name.trim().is_empty() {
+                            "Asistan".to_string()
+                        } else {
+                            msg.speaker_name.clone()
+                        }
+                    },
+                    snippet: compact_snippet(&msg.content, 220),
+                    score,
+                });
+            }
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    hits.truncate(max_hits);
+    hits
+}
+
+/// Builds a compact, token-budgeted context block from other archived chats so the model can
+/// seamlessly recall user identity, personal details, and previous discussions across sessions.
+pub fn build_cross_chat_context_in_dir(
+    data_dir: &Path,
+    active_session_id: &str,
+    latest_prompt: &str,
+) -> String {
+    let sessions_dir = data_dir.join("sessions");
+    let index: ChatSessionIndex = read_private_file(&sessions_dir.join("index.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let mut other_sessions: Vec<&ChatSessionMeta> = index
+        .sessions
+        .iter()
+        .filter(|m| m.id != active_session_id && is_safe_session_id(&m.id))
+        .collect();
+    if other_sessions.is_empty() {
+        return String::new();
+    }
+    other_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+    let mut sections: Vec<String> = Vec::new();
+    let hits = search_other_sessions_in_dir(data_dir, active_session_id, latest_prompt, 5);
+
+    // 1. Direct matched excerpts from archived conversations
+    if !hits.is_empty() {
+        let mut block = String::from("Diğer sohbetlerden erişilen ilgili kayıtlar:");
+        for h in &hits {
+            let date_short: String = h.updated_at.chars().take(10).collect();
+            block.push_str(&format!(
+                "\n- [Sohbet: \"{}\" | {} | {}]: {}",
+                h.session_title, date_short, h.role, h.snippet
+            ));
+        }
+        sections.push(block);
+    }
+
+    // 2. Compact directory of recent other conversations (always gives cross-chat awareness)
+    let mut recent_block = String::from("Kullanıcının diğer kayıtlı sohbet başlıkları:");
+    for meta in other_sessions.iter().take(4) {
+        let date_short: String = meta.updated_at.chars().take(10).collect();
+        recent_block.push_str(&format!(
+            "\n- \"{}\" ({}, {} mesaj) — {}",
+            meta.title,
+            date_short,
+            meta.message_count,
+            compact_snippet(&meta.preview, 72)
+        ));
+    }
+    sections.push(recent_block);
+
+    let combined = sections.join("\n\n");
+    if combined.chars().count() > 1900 {
+        combined.chars().take(1900).collect()
+    } else {
+        combined
+    }
 }
 
 /// Detects explicit user memory commands such as `"hatırla: ..."` or `"not al: ..."`.
@@ -579,8 +1387,14 @@ karakterinin mizahını, eleştirisini veya şakalarını temiz ve zeki bir Tür
 
     if cfg.ai_local_memory_enabled {
         parts.push(
-            "Kullanıcı kalıcı bir tercih veya sistem bilgisi paylaşırsa yanıtının sonuna \
-en fazla bir adet [HAFIZA: kısa gerçek] etiketi ekleyebilirsin; gerekmiyorsa ekleme."
+            "Kalıcı hafıza ve sohbetler arası erişim (AÇIK): \
+Kullanıcı adını, lakabını, yaşını, yaşadığı şehri, mesleğini, projelerini, donanımını veya kalıcı bir tercihini paylaştığında \
+yanıtının sonuna mutlaka [HAFIZA: kısa gerçek] etiketi ekle (gerekirse en fazla 3 etiket; gerekmiyorsa ekleme). \
+Aşağıdaki 'Yerel kullanıcı hafızası' ve 'Diğer sohbetlerden erişilen ilgili kayıtlar' bölümlerindeki bilgileri \
+kullanıcı kendisi hakkında soru sorduğunda ('beni tanıyor musun, adım ne?', 'önceki sohbette ne konuşmuştuk?' vb.) \
+doğrudan, doğal ve doğru biçimde kullan. \
+Önceki başka bir sohbette geçtiğini düşündüğün ancak aşağıda görünmeyen bir bilgiyi araman gerekirse \
+yalnızca şu etiketi üret: [SOHBET_ARA: kısa anahtar kelime] — sistem tüm geçmiş sohbetleri ve yerel beyni tarayıp sana geri verecektir."
                 .to_string(),
         );
     }
@@ -1932,6 +2746,31 @@ pub fn send_chat_completion_with_options(
     vision: Option<&VisionAttachment>,
     force_web_research: bool,
 ) -> Result<ChatCompletionOutcome, String> {
+    send_chat_completion_with_session(
+        cfg,
+        secrets,
+        memory_facts,
+        history,
+        latest_prompt,
+        vision,
+        force_web_research,
+        "",
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn send_chat_completion_with_session(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    memory_facts: &[MemoryFact],
+    history: &[ChatMessage],
+    latest_prompt: &str,
+    vision: Option<&VisionAttachment>,
+    force_web_research: bool,
+    active_session_id: &str,
+    data_dir_override: Option<&Path>,
+) -> Result<ChatCompletionOutcome, String> {
     match resolve_dispatch_mode(cfg, secrets, latest_prompt) {
         AiDispatchMode::FallbackToWebSearch { url, engine } => {
             return Ok(ChatCompletionOutcome::FallbackToWebSearch { url, engine });
@@ -1954,8 +2793,25 @@ pub fn send_chat_completion_with_options(
     }
 
     let api_key = secrets.key_for(cfg.ai_provider);
+    let resolved_data_dir = data_dir_override
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(LocalMemoryStore::default_data_dir);
     let mut extra_context = if cfg.ai_local_memory_enabled {
-        BrainStore::open_default().build_brain_context_block(latest_prompt)
+        let mut ctx_parts: Vec<String> = Vec::new();
+        let brain_ctx =
+            BrainStore::open_in_dir(resolved_data_dir.join("brain")).build_brain_context_block(latest_prompt);
+        if !brain_ctx.trim().is_empty() {
+            ctx_parts.push(brain_ctx);
+        }
+        let cross_ctx = build_cross_chat_context_in_dir(
+            &resolved_data_dir,
+            active_session_id,
+            latest_prompt,
+        );
+        if !cross_ctx.trim().is_empty() {
+            ctx_parts.push(cross_ctx);
+        }
+        ctx_parts.join("\n\n")
     } else {
         String::new()
     };
@@ -2055,6 +2911,62 @@ pub fn send_chat_completion_with_options(
     let (mut raw_reply, mut thinking_text) =
         parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)?;
 
+    // Single on-demand cross-chat & local brain lookup when model emits [SOHBET_ARA: query]
+    if cfg.ai_local_memory_enabled {
+        if let Some(chat_query) = extract_chat_search_tag(&raw_reply) {
+            let mut lookup_lines: Vec<String> = Vec::new();
+            let hits = search_other_sessions_in_dir(
+                &resolved_data_dir,
+                active_session_id,
+                &chat_query,
+                6,
+            );
+            for h in hits {
+                let date_short: String = h.updated_at.chars().take(10).collect();
+                lookup_lines.push(format!(
+                    "- [Sohbet: \"{}\" | {} | {}]: {}",
+                    h.session_title, date_short, h.role, h.snippet
+                ));
+            }
+            let brain_hits = BrainStore::open_in_dir(resolved_data_dir.join("brain"))
+                .search_brain(&chat_query, 4);
+            for bh in brain_hits {
+                lookup_lines.push(format!("- [{}]: {}", bh.source, bh.snippet));
+            }
+            let lookup_block = if lookup_lines.is_empty() {
+                format!(
+                    "Arşiv sohbet araması ('{}') sonucu: Diğer sohbetlerde veya yerel hafızada eşleşen ek kayıt bulunamadı.",
+                    chat_query
+                )
+            } else {
+                format!(
+                    "Arşiv sohbet araması ('{}') sonuçları (artık [SOHBET_ARA] üretmeden doğrudan kullanıcıyı yanıtla):\n{}",
+                    chat_query,
+                    lookup_lines.join("\n")
+                )
+            };
+            let grounded_prompt = format!("{}\n\n{}", system_prompt, lookup_block);
+            if let Ok((code_c, body_c)) = execute_provider_http(
+                &effective_call_cfg,
+                api_key,
+                &grounded_prompt,
+                history,
+                vision,
+            ) {
+                if code_c < 400 {
+                    if let Ok((reply_c, think_c)) =
+                        parse_provider_response_with_thinking(cfg.ai_provider, &body_c)
+                    {
+                        raw_reply = reply_c;
+                        if !think_c.is_empty() {
+                            thinking_text = think_c;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Single grounded web-research follow-up when model explicitly emits [WEB_ARA: query]
     if cfg.ai_web_research_enabled && !want_initial_web {
         if let Some(web_query) = extract_web_search_tag(&raw_reply) {
@@ -2093,7 +3005,8 @@ pub fn send_chat_completion_with_options(
         }
     }
 
-    let (no_mem_text, extracted_facts) = extract_memory_tags_from_reply(&raw_reply);
+    let no_chat_tag_text = strip_chat_search_tags(&raw_reply);
+    let (no_mem_text, extracted_facts) = extract_memory_tags_from_reply(&no_chat_tag_text);
     let (no_link_text, model_links) = extract_web_links_from_reply(&no_mem_text);
     for l in model_links {
         if !collected_links.iter().any(|e| e.url == l.url) {
@@ -2523,9 +3436,46 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server_handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut sent_100 = false;
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&raw);
+                        if let Some(hdr_end) = text.find("\r\n\r\n") {
+                            let headers = &text[..hdr_end];
+                            if !sent_100
+                                && headers
+                                    .to_ascii_lowercase()
+                                    .contains("expect: 100-continue")
+                            {
+                                let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                                sent_100 = true;
+                            }
+                            let content_len = headers
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= hdr_end + 4 + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let req = String::from_utf8_lossy(&raw).to_string();
             assert!(req.contains("Authorization: Bearer test-loopback-token"));
             assert!(req.contains("Akrep nedir"));
             let body = r#"{"choices":[{"message":{"content":"Akrep güvenlik merkezidir. [HAFIZA: Güvenlik odaklı kullanıcı]"}}]}"#;
@@ -2777,5 +3727,116 @@ mod tests {
         let mut kivilcim_cfg = OmnibarConfig::default();
         kivilcim_cfg.apply_character_preset(CompanionCharacter::Kivilcim);
         assert!(persona_temperature(&kivilcim_cfg) < persona_temperature(&stolas_cfg));
+    }
+
+    #[test]
+    fn multi_chat_archive_switches_preserves_history_and_cross_chat_recalls_user_identity() {
+        let root = unique_test_dir("multichat");
+        let data_dir = root.join("blazeai");
+        let mut store = LocalMemoryStore::open_in_dir(data_dir.clone(), true);
+
+        // 1. Personal fact extraction handles Turkish introductions & ignores questions
+        let intro = "Merhaba benim adım Ahmet, 24 yaşındayım, İstanbul'da yaşıyorum ve bilgisayar mühendisliği öğrencisiyim.";
+        let facts = extract_implicit_personal_facts(intro);
+        assert!(facts.iter().any(|f| f == "Kullanıcının adı: Ahmet"));
+        assert!(facts.iter().any(|f| f == "Kullanıcının yaşı: 24"));
+        assert!(facts.iter().any(|f| f == "Kullanıcının yaşadığı yer: İstanbul"));
+        assert!(facts.iter().any(|f| f.contains("öğrencisiyim")));
+
+        assert!(extract_implicit_personal_facts("beni tanıyormusun adım ne ?").is_empty());
+        assert!(extract_implicit_personal_facts("Adım nedir acaba?").is_empty());
+        assert!(is_identity_or_cross_chat_query("beni tanıyormusun adım ne ?"));
+        assert!(is_identity_or_cross_chat_query("önceki sohbette ne konuşmuştuk?"));
+        assert!(!is_identity_or_cross_chat_query("Rust cargo build nasıl çalışır"));
+
+        // 2. Chat 1: User introduces themselves and discusses Rust/BlazeOS
+        let chat1_id = store.active_session_id.clone();
+        store
+            .append_message(
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: intro.to_string(),
+                    timestamp: "2026-11-28T10:00:00Z".to_string(),
+                    speaker_name: "Sen".to_string(),
+                    suggested_actions: Vec::new(),
+                    thinking_text: String::new(),
+                    file_proposals: Vec::new(),
+                    web_links: Vec::new(),
+                    command_proposals: Vec::new(),
+                },
+                true,
+            )
+            .unwrap();
+        store
+            .append_message(
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: "Memnun oldum Ahmet, BlazeOS Rust projende yardımcı olayım.".to_string(),
+                    timestamp: "2026-11-28T10:00:05Z".to_string(),
+                    speaker_name: "Persephone".to_string(),
+                    suggested_actions: Vec::new(),
+                    thinking_text: String::new(),
+                    file_proposals: Vec::new(),
+                    web_links: Vec::new(),
+                    command_proposals: Vec::new(),
+                },
+                true,
+            )
+            .unwrap();
+
+        // 3. New Chat archives Chat 1 without deleting it!
+        assert!(store.start_new_chat("Persephone", true).unwrap());
+        assert!(store.messages.is_empty());
+        assert_ne!(store.active_session_id, chat1_id);
+        let sessions = store.list_sessions();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, chat1_id);
+        assert!(sessions[0].title.contains("Merhaba benim adım Ahmet"));
+        assert_eq!(sessions[0].message_count, 2);
+
+        // 4. In fresh Chat 2, cross-chat recall finds Ahmet & Istanbul even BEFORE memory_facts!
+        let ctx_id = build_cross_chat_context_in_dir(
+            &data_dir,
+            &store.active_session_id,
+            "beni tanıyormusun adım ne ?",
+        );
+        assert!(ctx_id.contains("Ahmet"));
+        assert!(ctx_id.contains("İstanbul"));
+        assert!(ctx_id.contains("Diğer sohbetlerden erişilen ilgili kayıtlar"));
+
+        // Topic search across chats also works for non-identity prompts
+        let ctx_topic = build_cross_chat_context_in_dir(
+            &data_dir,
+            &store.active_session_id,
+            "BlazeOS Rust projemiz nasıldı?",
+        );
+        assert!(ctx_topic.contains("Rust"));
+
+        // 5. Switch back to Chat 1 from Sohbetler menu -> full conversation restored
+        assert!(store.switch_to_session(&chat1_id, true).unwrap());
+        assert_eq!(store.active_session_id, chat1_id);
+        assert_eq!(store.messages.len(), 2);
+        assert!(store.messages[0].content.contains("Ahmet"));
+
+        // 6. Tag parser & path-traversal session ID guards
+        assert_eq!(
+            extract_chat_search_tag("Bakıyorum [SOHBET_ARA: android studio kurulumu]"),
+            Some("android studio kurulumu".to_string())
+        );
+        assert_eq!(
+            strip_chat_search_tags("Merhaba [SOHBET_ARA: test] tamam"),
+            "Merhaba  tamam"
+        );
+        assert!(!is_safe_session_id("../etc/passwd"));
+        assert!(!is_safe_session_id("current"));
+        assert!(!is_safe_session_id("index"));
+        assert!(is_safe_session_id(&chat1_id));
+
+        // 7. Delete specific archived session cleanly
+        assert!(store.delete_session(&chat1_id).unwrap());
+        assert!(store.list_sessions().is_empty());
+        assert!(store.messages.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

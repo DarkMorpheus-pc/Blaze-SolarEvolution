@@ -25,11 +25,11 @@ use std::sync::{Arc, Mutex};
 use crate::agent_tools::{apply_approved_file_proposal, launch_approved_command_in_terminal};
 use crate::apps::{scan_desktop_applications, AppInfo};
 use crate::blazeai::{
-    build_web_search_url, execute_suggested_action, extract_user_memory_command,
-    migrate_legacy_api_key_if_needed, pick_preferred_live_model, probe_ollama_models,
-    probe_provider_models, resolve_dispatch_mode, send_chat_completion_with_options,
-    AiDispatchMode, BlazeAiSecrets, ChatCompletionOutcome, ChatMessage, ChatRole,
-    LocalMemoryStore,
+    build_web_search_url, execute_suggested_action, extract_implicit_personal_facts,
+    extract_user_memory_command, migrate_legacy_api_key_if_needed, pick_preferred_live_model,
+    probe_ollama_models, probe_provider_models, resolve_dispatch_mode,
+    send_chat_completion_with_session, AiDispatchMode, BlazeAiSecrets, ChatCompletionOutcome,
+    ChatMessage, ChatRole, LocalMemoryStore,
 };
 use crate::brain_store::BrainStore;
 use crate::companion_avatar::{
@@ -837,7 +837,7 @@ fn rebuild_chat_view(
         card.append(&desc);
 
         let mode_note = if !cfg.ai_provider.requires_api_key() || secrets.has_key_for(cfg.ai_provider) {
-            "Yerel beyin hafızası için \"hatırla: not\" yazabilir, ekran veya web araştırması ekleyebilirsin"
+            "Önceki sohbetler üstteki Sohbetler menüsünde saklanır; model gerektiğinde diğer sohbetlerden ve yerel hafızasından bilgi alabilir."
         } else {
             "Dişli simgesinden API anahtarı girebilir, Yerel Modeller sekmesinden çevrimdışı model indirebilir veya doğrudan web araması başlatabilirsin"
         };
@@ -1293,11 +1293,20 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     )));
     name_ctrl_row.append(&edit_btn);
 
+    let chats_btn = Button::new();
+    chats_btn.add_css_class("lf-win-btn");
+    chats_btn.set_tooltip_text(Some("Sohbetler (geçmiş konuşmalar)"));
+    chats_btn.set_child(Some(&build_symbolic_icon(
+        &["document-open-recent-symbolic", "view-list-symbolic"],
+        "omnibar-header-icon",
+    )));
+    name_ctrl_row.append(&chats_btn);
+
     let new_chat_btn = Button::new();
     new_chat_btn.add_css_class("lf-win-btn");
-    new_chat_btn.set_tooltip_text(Some("Yeni sohbet"));
+    new_chat_btn.set_tooltip_text(Some("Yeni sohbet (önceki sohbet kaydedilir)"));
     new_chat_btn.set_child(Some(&build_symbolic_icon(
-        &["edit-clear-all-symbolic", "view-refresh-symbolic"],
+        &["list-add-symbolic", "document-new-symbolic"],
         "omnibar-header-icon",
     )));
     name_ctrl_row.append(&new_chat_btn);
@@ -1776,7 +1785,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let probe_generation = Rc::new(Cell::new(0u64));
 
     let chk_persist = CheckButton::with_label("Sohbet geçmişini koru");
-    let chk_local_mem = CheckButton::with_label("Uzun vadeli yerel hafıza");
+    let chk_local_mem = CheckButton::with_label("Uzun vadeli hafıza ve sohbetler arası erişim");
     let chk_guide = CheckButton::with_label("Yerleşik BlazeOS rehberini ekle");
     let chk_web_research = CheckButton::with_label("Otomatik web araştırması (DuckDuckGo)");
     let chk_agent_tools = CheckButton::with_label("Onay kartlı dosya oluşturma araçları");
@@ -3369,15 +3378,241 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         });
     }
 
-    // New chat button
+    // Chats History Popover (Sohbetler menüsü — switch, review, delete, or start new without wiping!)
+    let chats_popover = Popover::new();
+    chats_popover.set_parent(&chats_btn);
+    chats_popover.set_has_arrow(true);
+    chats_popover.add_css_class("companion-popover");
+    {
+        let pop_clean = chats_popover.downgrade();
+        chats_btn.connect_destroy(move |_| {
+            if let Some(p) = pop_clean.upgrade() {
+                p.unparent();
+            }
+        });
+    }
+
+    let chats_outer = GtkBox::new(Orientation::Vertical, 8);
+    chats_outer.add_css_class("blazeai-gear-box");
+    chats_outer.set_size_request(312, -1);
+
+    let chats_hdr_row = GtkBox::new(Orientation::Horizontal, 6);
+    let chats_title = Label::new(Some("Sohbetler"));
+    chats_title.add_css_class("companion-banner-title");
+    chats_title.set_hexpand(true);
+    chats_title.set_halign(gtk4::Align::Start);
+    chats_hdr_row.append(&chats_title);
+
+    let chats_new_btn = Button::with_label("+ Yeni sohbet");
+    chats_new_btn.add_css_class("companion-reset-btn");
+    chats_hdr_row.append(&chats_new_btn);
+    chats_outer.append(&chats_hdr_row);
+
+    let chats_sub = Label::new(Some(
+        "Önceki sohbetler silinmez; model gerektiğinde diğer sohbetlerden ve hafızasından bilgi alabilir.",
+    ));
+    chats_sub.add_css_class("blazeai-msg-note");
+    chats_sub.set_wrap(true);
+    chats_sub.set_xalign(0.0);
+    chats_sub.set_halign(gtk4::Align::Start);
+    chats_outer.append(&chats_sub);
+
+    let chats_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .max_content_height(360)
+        .build();
+    let chats_list_box = GtkBox::new(Orientation::Vertical, 6);
+    chats_scroll.set_child(Some(&chats_list_box));
+    chats_outer.append(&chats_scroll);
+    chats_popover.set_child(Some(&chats_outer));
+
+    let rebuild_chats_list: Rc<dyn Fn()> = {
+        let list_c = chats_list_box.clone();
+        let st_c = store_rc.clone();
+        let pop_c = chats_popover.clone();
+        let refresh_c = refresh_ui_state.clone();
+        let cloud_c = fluid_cloud.clone();
+        Rc::new(move || {
+            while let Some(ch) = list_c.first_child() {
+                list_c.remove(&ch);
+            }
+            let (sessions, active_id) = {
+                let st = st_c.borrow();
+                (st.list_sessions(), st.active_session_id.clone())
+            };
+            if sessions.is_empty() {
+                let empty_lbl = Label::new(Some("Henüz kayıtlı geçmiş sohbet yok"));
+                empty_lbl.add_css_class("blazeai-msg-note");
+                empty_lbl.set_halign(gtk4::Align::Start);
+                list_c.append(&empty_lbl);
+                return;
+            }
+            for meta in sessions {
+                let is_active = meta.id == active_id;
+                let row = GtkBox::new(Orientation::Horizontal, 4);
+
+                let open_btn = Button::new();
+                open_btn.add_css_class("companion-opt-btn");
+                if is_active {
+                    open_btn.add_css_class("companion-opt-active");
+                }
+                open_btn.set_hexpand(true);
+
+                let col = GtkBox::new(Orientation::Vertical, 2);
+                let top_r = GtkBox::new(Orientation::Horizontal, 6);
+                let t_lbl = Label::new(Some(&truncate_chars(&meta.title, 34)));
+                t_lbl.add_css_class("blazeai-msg-speaker");
+                t_lbl.set_hexpand(true);
+                t_lbl.set_halign(gtk4::Align::Start);
+                t_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                top_r.append(&t_lbl);
+                if is_active {
+                    let badge = Label::new(Some("Aktif"));
+                    badge.add_css_class("blazeai-local-rec-badge");
+                    top_r.append(&badge);
+                }
+                col.append(&top_r);
+
+                let date_short: String = meta.updated_at.chars().take(16).collect::<String>().replace('T', " ");
+                let meta_lbl = Label::new(Some(&format!(
+                    "{} · {} mesaj · {}",
+                    if meta.character_name.is_empty() {
+                        "BlazeAI"
+                    } else {
+                        &meta.character_name
+                    },
+                    meta.message_count,
+                    date_short
+                )));
+                meta_lbl.add_css_class("companion-opt-lbl");
+                meta_lbl.set_halign(gtk4::Align::Start);
+                meta_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                col.append(&meta_lbl);
+
+                if !meta.preview.trim().is_empty() {
+                    let prev_lbl = Label::new(Some(&truncate_chars(&meta.preview, 54)));
+                    prev_lbl.add_css_class("blazeai-msg-note");
+                    prev_lbl.set_halign(gtk4::Align::Start);
+                    prev_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    col.append(&prev_lbl);
+                }
+                open_btn.set_child(Some(&col));
+
+                let sid_open = meta.id.clone();
+                let st_open = st_c.clone();
+                let pop_open = pop_c.clone();
+                let ref_open = refresh_c.clone();
+                let cl_open = cloud_c.clone();
+                open_btn.connect_clicked(move |_| {
+                    let persist = SolarConfig::load().omnibar.ai_persist_chat;
+                    if st_open
+                        .borrow_mut()
+                        .switch_to_session(&sid_open, persist)
+                        .unwrap_or(false)
+                    {
+                        ref_open();
+                        pop_open.popdown();
+                        cl_open.pulse("Sohbet yüklendi", FluidCloudTone::Success, false);
+                    }
+                });
+                row.append(&open_btn);
+
+                let del_btn = Button::new();
+                del_btn.add_css_class("blazeai-copy-btn");
+                del_btn.set_valign(gtk4::Align::Center);
+                del_btn.set_tooltip_text(Some("Bu sohbeti sil"));
+                del_btn.set_child(Some(&build_symbolic_icon(
+                    &["edit-delete-symbolic", "window-close-symbolic"],
+                    "omnibar-header-icon",
+                )));
+                let sid_del = meta.id.clone();
+                let st_del = st_c.clone();
+                let list_del = list_c.clone();
+                let row_del = row.clone();
+                let ref_del = refresh_c.clone();
+                let cl_del = cloud_c.clone();
+                del_btn.connect_clicked(move |_| {
+                    if st_del.borrow_mut().delete_session(&sid_del).unwrap_or(false) {
+                        list_del.remove(&row_del);
+                        if st_del.borrow().list_sessions().is_empty() {
+                            let empty_lbl = Label::new(Some("Henüz kayıtlı geçmiş sohbet yok"));
+                            empty_lbl.add_css_class("blazeai-msg-note");
+                            empty_lbl.set_halign(gtk4::Align::Start);
+                            list_del.append(&empty_lbl);
+                        }
+                        ref_del();
+                        cl_del.pulse("Sohbet silindi", FluidCloudTone::Info, false);
+                    }
+                });
+                row.append(&del_btn);
+                list_c.append(&row);
+            }
+        })
+    };
+
+    {
+        let pop = chats_popover.clone();
+        let rebuild = rebuild_chats_list.clone();
+        chats_btn.connect_clicked(move |_| {
+            rebuild();
+            pop.popup();
+        });
+    }
+
+    {
+        let st_new = store_rc.clone();
+        let refresh_c = refresh_ui_state.clone();
+        let pop_c = chats_popover.clone();
+        let cloud_new = fluid_cloud.clone();
+        chats_new_btn.connect_clicked(move |_| {
+            let cfg = SolarConfig::load();
+            let archived = st_new
+                .borrow_mut()
+                .start_new_chat(
+                    &cfg.omnibar.effective_companion_name(),
+                    cfg.omnibar.ai_persist_chat,
+                )
+                .unwrap_or(false);
+            refresh_c();
+            pop_c.popdown();
+            cloud_new.pulse(
+                if archived {
+                    "Yeni sohbet açıldı (önceki kaydedildi)"
+                } else {
+                    "Yeni sohbet hazır"
+                },
+                FluidCloudTone::Info,
+                false,
+            );
+        });
+    }
+
+    // Non-destructive New chat button (archives previous chat instead of deleting it!)
     {
         let st_new = store_rc.clone();
         let refresh_c = refresh_ui_state.clone();
         let cloud_new = fluid_cloud.clone();
         new_chat_btn.connect_clicked(move |_| {
-            let _ = st_new.borrow_mut().clear_session();
+            let cfg = SolarConfig::load();
+            let archived = st_new
+                .borrow_mut()
+                .start_new_chat(
+                    &cfg.omnibar.effective_companion_name(),
+                    cfg.omnibar.ai_persist_chat,
+                )
+                .unwrap_or(false);
             refresh_c();
-            cloud_new.pulse("Yeni sohbet başlatıldı", FluidCloudTone::Info, false);
+            cloud_new.pulse(
+                if archived {
+                    "Yeni sohbet açıldı (önceki kaydedildi)"
+                } else {
+                    "Yeni sohbet hazır"
+                },
+                FluidCloudTone::Info,
+                false,
+            );
         });
     }
 
@@ -3639,9 +3874,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 prompt.clone()
             };
 
-            // 3. Append user turn & execute provider request off the GTK main thread
-            let (history_snapshot, mem_snapshot) = {
+            // 3. Append user turn, capture implicit personal facts, & execute request off the GTK main thread
+            let (history_snapshot, mem_snapshot, active_session_id) = {
                 let mut st = st_rc.borrow_mut();
+                if cfg.omnibar.ai_local_memory_enabled {
+                    for auto_fact in extract_implicit_personal_facts(&prompt) {
+                        let _ = st.add_memory_fact(&auto_fact);
+                    }
+                }
                 let _ = st.append_message(
                     ChatMessage {
                         role: ChatRole::User,
@@ -3651,12 +3891,16 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         suggested_actions: Vec::new(),
                         thinking_text: String::new(),
                         file_proposals: Vec::new(),
-                            web_links: Vec::new(),
-                            command_proposals: Vec::new(),
+                        web_links: Vec::new(),
+                        command_proposals: Vec::new(),
                     },
                     cfg.omnibar.ai_persist_chat,
                 );
-                (st.messages.clone(), st.memory_facts.clone())
+                (
+                    st.messages.clone(),
+                    st.memory_facts.clone(),
+                    st.active_session_id.clone(),
+                )
             };
 
             sending_rc.set(true);
@@ -3677,7 +3921,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             let omnibar_cfg = cfg.omnibar.clone();
             let prompt_clone = prompt.clone();
             std::thread::spawn(move || {
-                let res = send_chat_completion_with_options(
+                let res = send_chat_completion_with_session(
                     &omnibar_cfg,
                     &secrets,
                     &mem_snapshot,
@@ -3685,6 +3929,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     &prompt_clone,
                     attached_vision.as_ref(),
                     force_web,
+                    &active_session_id,
+                    None,
                 );
                 let _ = tx.send_blocking(res);
             });

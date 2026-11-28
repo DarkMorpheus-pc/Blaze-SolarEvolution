@@ -1980,6 +1980,39 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn('Mod+Space           { spawn "solar-shell" "omnibar"; }', txt)
             self.assertIn('Mod+R               { spawn "solar-shell" "route" "launcher"; }', txt)
 
+    def test_multi_chat_archive_and_cross_chat_memory_recall(self):
+        """Non-destructive New Chat archiving, Sohbetler history menu, and cross-chat memory/identity recall."""
+        ai_rs = (ROOT / 'solarui/crates/solar-shell/src/blazeai.rs').read_text(encoding='utf-8')
+        for sym in (
+            'pub struct ChatSessionMeta',
+            'pub struct ChatSessionIndex',
+            'pub fn start_new_chat',
+            'pub fn switch_to_session',
+            'pub fn delete_session',
+            'pub fn list_sessions',
+            'pub fn extract_implicit_personal_facts',
+            'pub fn is_identity_or_cross_chat_query',
+            'pub fn extract_chat_search_tag',
+            'pub fn search_other_sessions_in_dir',
+            'pub fn build_cross_chat_context_in_dir',
+            'pub fn send_chat_completion_with_session',
+            '[SOHBET_ARA:',
+        ):
+            self.assertIn(sym, ai_rs)
+
+        omni_rs = (ROOT / 'solarui/crates/solar-shell/src/omnibar.rs').read_text(encoding='utf-8')
+        for sym in (
+            'Sohbetler (geçmiş konuşmalar)',
+            'Yeni sohbet (önceki sohbet kaydedilir)',
+            'start_new_chat',
+            'switch_to_session',
+            'delete_session',
+            'extract_implicit_personal_facts',
+            'send_chat_completion_with_session',
+            'Uzun vadeli hafıza ve sohbetler arası erişim',
+        ):
+            self.assertIn(sym, omni_rs)
+
 
 if __name__ == '__main__':
     unittest.main()

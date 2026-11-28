@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -43,6 +43,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/backgrounds/blazeos/we10x
 
 %changelog
+* Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
+- Add non-destructive multi-chat archiving (Sohbetler menu with open/switch/delete), deterministic Turkish/English personal-fact extraction, automatic cross-chat identity and topic recall, and [SOHBET_ARA] on-demand archive lookup
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
 - Fix Piper TTS v1.0.0 Turkish voice downloads (--output_raw, espeak_data, 3 ONNX voices), add 6-profile Voice Gallery with live sample preview and Gemini STT fallback, add Flathub/web clickable link chips and user-approved terminal command cards, bind Super+Space to Omnibar across all shells and Super+R to end4-pC/shell stock search
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5
