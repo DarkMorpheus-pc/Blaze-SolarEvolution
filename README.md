@@ -4,9 +4,10 @@
 
 <h3 align="center">Next-Generation Hybrid Desktop Ecosystem & High-Performance Linux Distribution</h3>
 
-<img width="1209" height="752" alt="image" src="https://github.com/user-attachments/assets/e888deac-5b91-4ea9-98e2-8026f75c3bcf" />
-<img width="1208" height="757" alt="image" src="https://github.com/user-attachments/assets/f79b5aea-0fb7-4933-a5ca-b52321aa7ab0" />
-<img width="1208" height="754" alt="image" src="https://github.com/user-attachments/assets/7b3e685d-8caf-4270-a9d6-da6324638f0b" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/5920c95e-7eb7-45f7-a143-0fc017d98758" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/f18d164a-26cb-4410-919f-4ca209b4164b" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/d94ad7a8-f480-493c-ba72-4377dc528baf" />
+
 
 <p align="center">
   <b>"From evolution to expansion — welcome to the galaxy."</b>
@@ -221,4 +222,4 @@ SolarUI ve Blaze SolarEvolution asagidaki acik kaynak projelerin calismalarindan
 - [Pixie SDDM](https://github.com/xCaptaiN09/pixie-sddm) (xCaptaiN09) — MIT lisansli Google Pixel / Material Design 3 esintili SDDM giris temasi
 - [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans), [DM Sans](https://github.com/googlefonts/dm-fonts) ve [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — SIL OFL 1.1 acik kaynak arayuz ve kod yazi tipleri
 
-Designed & Crafted for **BlazeOS & CachyOS** by **DarkMorpheus**.
+Designed & Crafted for **BlazeOS** by **DarkMorpheus**.
