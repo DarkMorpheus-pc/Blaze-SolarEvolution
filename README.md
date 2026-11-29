@@ -218,5 +218,7 @@ SolarUI ve Blaze SolarEvolution asagidaki acik kaynak projelerin calismalarindan
 - [We10XOS-kde](https://github.com/yeyushengfan258/We10XOS-kde) & [We10X-icon-theme](https://github.com/yeyushengfan258/We10X-icon-theme) — GPL-3.0 klasik masaustu gorsel varliklari, duvar kagitlari ve ikon temasi
 - [illogical-impulse / dots-hyprland](https://github.com/end-4/dots-hyprland)
 - [Pardus GNOME Greeter](https://github.com/pardus/pardus-gnome-greeter) — LGPL-3.0 gorunum ve ilk oturum deneyimi ilhami
+- [Pixie SDDM](https://github.com/xCaptaiN09/pixie-sddm) (xCaptaiN09) — MIT lisansli Google Pixel / Material Design 3 esintili SDDM giris temasi
+- [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans), [DM Sans](https://github.com/googlefonts/dm-fonts) ve [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — SIL OFL 1.1 acik kaynak arayuz ve kod yazi tipleri
 
 Designed & Crafted for **BlazeOS & CachyOS** by **DarkMorpheus**.

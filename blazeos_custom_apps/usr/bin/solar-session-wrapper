@@ -13,6 +13,8 @@ export CLUTTER_BACKEND="wayland"
 # is selected only by the failure fallback below (or by the VM-specific path).
 export ELECTRON_OZONE_PLATFORM_HINT="wayland"
 export NVD_BACKEND="direct"
+export XCURSOR_THEME="${XCURSOR_THEME:-Moga-Cursor}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-32}"
 
 # Check if running in a virtual machine (QEMU, KVM, VirtualBox, VMware) or software rasterizer
 if systemd-detect-virt -q 2>/dev/null || grep -qE -i 'hypervisor|qemu|kvm|virtualbox|vmware' /proc/cpuinfo /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor 2>/dev/null; then
@@ -31,6 +33,21 @@ LOG_DIR="${HOME}/.local/share/solarui"
 mkdir -p "$LOG_DIR" 2>/dev/null || :
 LOG_FILE="${LOG_DIR}/session.log"
 
+# One-time gentle migration to Moga-Cursor for upgraded BlazeOS users (never overrides later user changes)
+if [ -d /usr/share/icons/Moga-Cursor ] && [ ! -f "${LOG_DIR}/.moga_cursor_migrated" ]; then
+    if command -v gsettings >/dev/null 2>&1; then
+        cur_theme="$(gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null || true)"
+        if [ -z "$cur_theme" ] || [ "$cur_theme" = "'Adwaita'" ] || [ "$cur_theme" = "'default'" ]; then
+            gsettings set org.gnome.desktop.interface cursor-theme 'Moga-Cursor' 2>/dev/null || :
+            gsettings set org.gnome.desktop.interface cursor-size 32 2>/dev/null || :
+        fi
+    fi
+    if [ -f "${HOME}/.config/niri/config.kdl" ] && ! grep -q 'xcursor-theme' "${HOME}/.config/niri/config.kdl" 2>/dev/null; then
+        printf '\ncursor {\n    xcursor-theme "Moga-Cursor"\n    xcursor-size 32\n}\n' >> "${HOME}/.config/niri/config.kdl" 2>/dev/null || :
+    fi
+    touch "${LOG_DIR}/.moga_cursor_migrated" 2>/dev/null || :
+fi
+
 echo "=== SolarUI Session Started: $(date) ===" >> "$LOG_FILE" 2>&1
 echo "User: $(whoami) (UID: $(id -u)), Home: $HOME" >> "$LOG_FILE" 2>&1
 echo "Session ID: ${XDG_SESSION_ID:-none}, VT: ${XDG_VTNR:-none}" >> "$LOG_FILE" 2>&1
@@ -46,7 +63,7 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user import-environment \
         XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
         XDG_RUNTIME_DIR XDG_DATA_DIRS MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM \
-        ELECTRON_OZONE_PLATFORM_HINT \
+        ELECTRON_OZONE_PLATFORM_HINT XCURSOR_THEME XCURSOR_SIZE \
         2>>"$LOG_FILE" || :
 fi
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then

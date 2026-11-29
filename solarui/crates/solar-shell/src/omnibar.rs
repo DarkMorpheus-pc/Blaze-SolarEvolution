@@ -11,9 +11,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Box as GtkBox, Button, CheckButton, DropDown, Entry, EventControllerKey,
-    EventControllerMotion, Expander, FileDialog, Grid, IconTheme, Image, Label, ListBox,
-    ListBoxRow, Orientation, PasswordEntry, Picture, Popover, ProgressBar, ScrolledWindow,
-    Separator, Stack, StringList, ToggleButton, Window,
+    EventControllerMotion, Expander, FileDialog, GestureClick, Grid, IconTheme, Image, Label,
+    ListBox, ListBoxRow, Orientation, PasswordEntry, Picture, Popover, ProgressBar, Revealer,
+    RevealerTransitionType, ScrolledWindow, Separator, Stack, StringList, ToggleButton, Window,
+    WindowHandle,
 };
 use solar_common::{
     AgentPermissionMode, BlazeAiProvider, CompanionExpression, OmnibarConfig, SolarConfig,
@@ -69,8 +70,8 @@ pub const OMNIBAR_OPEN_WIDTH: i32 = 1040;
 pub const OMNIBAR_OPEN_HEIGHT: i32 = 520;
 pub const OMNIBAR_COLLAPSED_WIDTH: i32 = 680;
 pub const OMNIBAR_COLLAPSED_HEIGHT: i32 = 492;
-pub const OMNIBAR_STUDIO_WIDTH: i32 = 1260;
-pub const OMNIBAR_STUDIO_HEIGHT: i32 = 780;
+pub const OMNIBAR_STUDIO_WIDTH: i32 = 1180;
+pub const OMNIBAR_STUDIO_HEIGHT: i32 = 740;
 
 pub const OMNIBAR_EXTRA_CSS: &str = r#"
     .omnibar-card {
@@ -957,7 +958,156 @@ fn scroll_chat_to_bottom(scrolled: &ScrolledWindow) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn configure_wrappable_chat_label(lbl: &Label) {
+    lbl.set_wrap(true);
+    lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    lbl.set_width_chars(1);
+    lbl.set_xalign(0.0);
+    lbl.set_halign(gtk4::Align::Fill);
+}
+
+/// Computes the interactive Wayland resize edge and cursor name when pointer is near
+/// the border of an undecorated Studio window.
+pub fn studio_resize_edge_at(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Option<(gdk::SurfaceEdge, &'static str)> {
+    if w < 120.0 || h < 120.0 {
+        return None;
+    }
+    let edge = 8.0;
+    let corner = 15.0;
+    let near_left = x <= edge;
+    let near_right = x >= (w - edge);
+    let near_top = y <= edge;
+    let near_bottom = y >= (h - edge);
+
+    if x <= corner && y <= corner && (near_left || near_top) {
+        return Some((gdk::SurfaceEdge::NorthWest, "nwse-resize"));
+    }
+    if x >= (w - corner) && y <= corner && (near_right || near_top) {
+        return Some((gdk::SurfaceEdge::NorthEast, "nesw-resize"));
+    }
+    if x <= corner && y >= (h - corner) && (near_left || near_bottom) {
+        return Some((gdk::SurfaceEdge::SouthWest, "nesw-resize"));
+    }
+    if x >= (w - corner) && y >= (h - corner) && (near_right || near_bottom) {
+        return Some((gdk::SurfaceEdge::SouthEast, "nwse-resize"));
+    }
+    if near_left {
+        Some((gdk::SurfaceEdge::West, "ew-resize"))
+    } else if near_right {
+        Some((gdk::SurfaceEdge::East, "ew-resize"))
+    } else if near_top {
+        Some((gdk::SurfaceEdge::North, "ns-resize"))
+    } else if near_bottom {
+        Some((gdk::SurfaceEdge::South, "ns-resize"))
+    } else {
+        None
+    }
+}
+
+/// Clamps default Full AI Studio dimensions to the active monitor logical geometry so
+/// high-DPI scaled displays (125%–200%) never overflow screen bounds.
+fn compute_clamped_studio_size(window: &Window) -> (i32, i32) {
+    let mut target_w = OMNIBAR_STUDIO_WIDTH;
+    let mut target_h = OMNIBAR_STUDIO_HEIGHT;
+    if let Some(display) = gdk::Display::default() {
+        let mon_opt = window
+            .surface()
+            .and_then(|s| display.monitor_at_surface(&s))
+            .or_else(|| {
+                display
+                    .monitors()
+                    .item(0)
+                    .and_then(|o| o.downcast::<gdk::Monitor>().ok())
+            });
+        if let Some(mon) = mon_opt {
+            let geom = mon.geometry();
+            if geom.width() > 0 && geom.height() > 0 {
+                target_w = OMNIBAR_STUDIO_WIDTH.min((geom.width() - 64).max(600));
+                target_h = OMNIBAR_STUDIO_HEIGHT.min((geom.height() - 88).max(440));
+            }
+        }
+    }
+    (target_w, target_h)
+}
+
+/// Installs native Wayland/Niri interactive edge & corner resizing on an undecorated
+/// GTK4 window (active whenever Full AI Studio mode is enabled).
+fn install_borderless_window_resize(window: &Window, is_studio_flag: Rc<Cell<bool>>) {
+    let resize_motion = EventControllerMotion::new();
+    resize_motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let win_w = window.downgrade();
+        let flag = is_studio_flag.clone();
+        resize_motion.connect_motion(move |_, x, y| {
+            let Some(win) = win_w.upgrade() else {
+                return;
+            };
+            if !flag.get() {
+                win.set_cursor_from_name(None);
+                return;
+            }
+            let w = win.width() as f64;
+            let h = win.height() as f64;
+            if let Some((_edge, cursor_name)) = studio_resize_edge_at(x, y, w, h) {
+                win.set_cursor_from_name(Some(cursor_name));
+            } else {
+                win.set_cursor_from_name(None);
+            }
+        });
+    }
+    {
+        let win_w = window.downgrade();
+        resize_motion.connect_leave(move |_| {
+            if let Some(win) = win_w.upgrade() {
+                win.set_cursor_from_name(None);
+            }
+        });
+    }
+    window.add_controller(resize_motion);
+
+    let resize_click = GestureClick::new();
+    resize_click.set_button(1);
+    resize_click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let win_w = window.downgrade();
+        let flag = is_studio_flag;
+        resize_click.connect_pressed(move |gesture, _n_press, x, y| {
+            if !flag.get() {
+                return;
+            }
+            let Some(win) = win_w.upgrade() else {
+                return;
+            };
+            let w = win.width() as f64;
+            let h = win.height() as f64;
+            let Some((edge, _cursor)) = studio_resize_edge_at(x, y, w, h) else {
+                return;
+            };
+            if let Some(surface) = win.surface() {
+                if let Some(toplevel) = surface.downcast_ref::<gdk::Toplevel>() {
+                    if let Some(device) = gesture.device() {
+                        toplevel.begin_resize(
+                            edge,
+                            Some(&device),
+                            1,
+                            x,
+                            y,
+                            gesture.current_event_time(),
+                        );
+                        gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    }
+                }
+            }
+        });
+    }
+    window.add_controller(resize_click);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rebuild_chat_view(
     chat_box: &GtkBox,
@@ -1039,8 +1189,11 @@ fn rebuild_chat_view(
             hero.append(&sub_lbl);
 
             let starters_box = GtkBox::new(Orientation::Vertical, 8);
-            starters_box.set_size_request(540, -1);
+            starters_box.set_hexpand(true);
+            starters_box.set_halign(gtk4::Align::Fill);
             starters_box.set_margin_top(16);
+            starters_box.set_margin_start(16);
+            starters_box.set_margin_end(16);
             let starters: &[(&str, &str, &str)] = if cfg.ai_layout_engineering {
                 &[
                     (
@@ -1089,6 +1242,8 @@ fn rebuild_chat_view(
                 let slbl = Label::new(Some(label_txt));
                 slbl.set_halign(gtk4::Align::Start);
                 slbl.set_hexpand(true);
+                slbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                slbl.set_max_width_chars(56);
                 srow.append(&slbl);
                 sbtn.set_child(Some(&srow));
                 let prompt_owned = (*cmd_prompt).to_string();
@@ -1148,9 +1303,7 @@ fn rebuild_chat_view(
             ChatRole::SystemNote => {
                 let lbl = Label::new(Some(&msg.content));
                 lbl.add_css_class("blazeai-msg-note");
-                lbl.set_wrap(true);
-                lbl.set_xalign(0.0);
-                lbl.set_halign(gtk4::Align::Start);
+                configure_wrappable_chat_label(&lbl);
                 chat_box.append(&lbl);
             }
             ChatRole::User => {
@@ -1176,9 +1329,7 @@ fn rebuild_chat_view(
 
                 let body = Label::new(Some(&msg.content));
                 body.add_css_class("blazeai-msg-text");
-                body.set_wrap(true);
-                body.set_xalign(0.0);
-                body.set_halign(gtk4::Align::Start);
+                configure_wrappable_chat_label(&body);
                 body.set_selectable(true);
                 card.append(&body);
 
@@ -1267,14 +1418,12 @@ fn rebuild_chat_view(
                             st.status
                         )));
                         st_hdr.add_css_class("blazeai-msg-speaker");
-                        st_hdr.set_halign(gtk4::Align::Start);
-                        st_hdr.set_wrap(true);
+                        configure_wrappable_chat_label(&st_hdr);
                         srow.append(&st_hdr);
                         if !st.preview.trim().is_empty() {
                             let st_prev = Label::new(Some(&truncate_chars(&st.preview, 150)));
                             st_prev.add_css_class("blazeai-proposal-code");
-                            st_prev.set_halign(gtk4::Align::Start);
-                            st_prev.set_wrap(true);
+                            configure_wrappable_chat_label(&st_prev);
                             srow.append(&st_prev);
                         }
                         steps_box.append(&srow);
@@ -1287,18 +1436,14 @@ fn rebuild_chat_view(
                     let exp = Expander::new(Some("Düşünme süreci"));
                     let t_lbl = Label::new(Some(msg.thinking_text.trim()));
                     t_lbl.add_css_class("blazeai-msg-note");
-                    t_lbl.set_wrap(true);
-                    t_lbl.set_xalign(0.0);
-                    t_lbl.set_halign(gtk4::Align::Start);
+                    configure_wrappable_chat_label(&t_lbl);
                     exp.set_child(Some(&t_lbl));
                     card.append(&exp);
                 }
 
                 let body = Label::new(Some(&msg.content));
                 body.add_css_class("blazeai-msg-text");
-                body.set_wrap(true);
-                body.set_xalign(0.0);
-                body.set_halign(gtk4::Align::Start);
+                configure_wrappable_chat_label(&body);
                 body.set_selectable(true);
                 card.append(&body);
 
@@ -1309,15 +1454,12 @@ fn rebuild_chat_view(
 
                     let pl_hdr = Label::new(Some(&format!("Uygulama Planı: {}", plan.title)));
                     pl_hdr.add_css_class("blazeai-msg-speaker");
-                    pl_hdr.set_halign(gtk4::Align::Start);
-                    pl_hdr.set_wrap(true);
+                    configure_wrappable_chat_label(&pl_hdr);
                     pl_card.append(&pl_hdr);
 
                     let pl_body = Label::new(Some(&truncate_chars(&plan.content, 480)));
                     pl_body.add_css_class("blazeai-msg-text");
-                    pl_body.set_halign(gtk4::Align::Start);
-                    pl_body.set_xalign(0.0);
-                    pl_body.set_wrap(true);
+                    configure_wrappable_chat_label(&pl_body);
                     pl_body.set_selectable(true);
                     pl_card.append(&pl_body);
 
@@ -1357,6 +1499,7 @@ fn rebuild_chat_view(
                     for link in &msg.web_links {
                         let lbtn = Button::new();
                         lbtn.add_css_class("blazeai-action-chip");
+                        lbtn.add_css_class("blazeai-web-link-btn");
                         lbtn.set_halign(gtk4::Align::Start);
                         lbtn.set_tooltip_text(Some(&link.url));
                         let lrow = GtkBox::new(Orientation::Horizontal, 6);
@@ -1366,6 +1509,7 @@ fn rebuild_chat_view(
                         ));
                         let llbl = Label::new(Some(&truncate_chars(&link.title, 44)));
                         llbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        llbl.set_max_width_chars(44);
                         lrow.append(&llbl);
                         lbtn.set_child(Some(&lrow));
                         let target_url = link.url.clone();
@@ -1405,9 +1549,7 @@ fn rebuild_chat_view(
 
                     let c_code = Label::new(Some(&truncate_chars(&cprop.command, 260)));
                     c_code.add_css_class("blazeai-proposal-code");
-                    c_code.set_wrap(true);
-                    c_code.set_xalign(0.0);
-                    c_code.set_halign(gtk4::Align::Start);
+                    configure_wrappable_chat_label(&c_code);
                     c_code.set_selectable(true);
                     c_card.append(&c_code);
 
@@ -1489,9 +1631,7 @@ fn rebuild_chat_view(
                         .join("\n");
                     let p_code = Label::new(Some(&truncate_chars(&preview_lines, 240)));
                     p_code.add_css_class("blazeai-proposal-code");
-                    p_code.set_wrap(true);
-                    p_code.set_xalign(0.0);
-                    p_code.set_halign(gtk4::Align::Start);
+                    configure_wrappable_chat_label(&p_code);
                     p_card.append(&p_code);
 
                     let p_btns = GtkBox::new(Orientation::Horizontal, 6);
@@ -1617,6 +1757,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         .resizable(false)
         .build();
 
+    install_borderless_window_resize(&window, is_studio_mode.clone());
+
     let loop_quit = main_loop.clone();
     let spk_on_close = voice_speaker.clone();
     let rec_on_close = active_recording.clone();
@@ -1635,18 +1777,22 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     window_vbox.set_size_request(init_w, init_h);
 
     // =========================================================================
-    // BLAZE AI MOTION TOP CHROME BAR (Visible only in Full AI Studio Mode)
+    // BLAZE AI MOTION TOP CHROME BAR (Draggable via native GTK4 WindowHandle)
     // =========================================================================
+    let studio_topbar_handle = WindowHandle::new();
+    studio_topbar_handle.set_visible(false);
+
     let studio_topbar = GtkBox::new(Orientation::Horizontal, 6);
     studio_topbar.add_css_class("studio-topbar");
     studio_topbar.set_valign(gtk4::Align::Center);
-    studio_topbar.set_visible(false);
 
     let top_brand_mark = build_studio_brand_mark(20);
+    top_brand_mark.set_valign(gtk4::Align::Center);
     studio_topbar.append(&top_brand_mark);
 
     let top_brand_lbl = Label::new(Some("Blaze AI Motion"));
     top_brand_lbl.add_css_class("studio-brand-title");
+    top_brand_lbl.set_valign(gtk4::Align::Center);
     top_brand_lbl.set_margin_end(8);
     studio_topbar.append(&top_brand_lbl);
 
@@ -1761,7 +1907,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     )));
     studio_topbar.append(&studio_close_btn);
 
-    window_vbox.append(&studio_topbar);
+    studio_topbar_handle.set_child(Some(&studio_topbar));
+    window_vbox.append(&studio_topbar_handle);
 
     let root_box = GtkBox::new(Orientation::Horizontal, 0);
     root_box.set_vexpand(true);
@@ -1769,14 +1916,19 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     window_vbox.append(&root_box);
 
     // =========================================================================
-    // BLAZE AI MOTION SIDEBAR (5 Views + Projects + Real Archived Sessions)
+    // BLAZE AI MOTION SIDEBAR (Smooth SlideRight Revealer + 5 Views + Sessions)
     // =========================================================================
+    let studio_sidebar_revealer = Revealer::new();
+    studio_sidebar_revealer.set_transition_type(RevealerTransitionType::SlideRight);
+    studio_sidebar_revealer.set_transition_duration(200);
+    studio_sidebar_revealer.set_reveal_child(false);
+    studio_sidebar_revealer.set_visible(false);
+
     let studio_sidebar = GtkBox::new(Orientation::Vertical, 8);
     studio_sidebar.add_css_class("studio-motion-sidebar");
-    studio_sidebar.set_size_request(252, -1);
+    studio_sidebar.set_size_request(248, -1);
     studio_sidebar.set_hexpand(false);
     studio_sidebar.set_vexpand(true);
-    studio_sidebar.set_visible(false);
 
     let studio_new_chat_btn = Button::new();
     studio_new_chat_btn.add_css_class("studio-new-session-btn");
@@ -1850,6 +2002,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let studio_chats_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .vexpand(true)
         .build();
     let studio_chats_box = GtkBox::new(Orientation::Vertical, 3);
@@ -1875,7 +2029,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     studio_settings_btn.set_child(Some(&sset_row));
     studio_sidebar.append(&studio_settings_btn);
 
-    root_box.append(&studio_sidebar);
+    studio_sidebar_revealer.set_child(Some(&studio_sidebar));
+    root_box.append(&studio_sidebar_revealer);
 
     // =========================================================================
     // CANVAS FRAME & 5-VIEW STUDIO STACK (Classic Left Pane <-> Rounded Canvas)
@@ -1889,7 +2044,9 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let studio_stack = Stack::new();
     studio_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
-    studio_stack.set_transition_duration(150);
+    studio_stack.set_transition_duration(200);
+    studio_stack.set_vhomogeneous(false);
+    studio_stack.set_hhomogeneous(false);
     studio_stack.set_hexpand(true);
     studio_stack.set_vexpand(true);
     studio_canvas_frame.append(&studio_stack);
@@ -2006,17 +2163,66 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     left_top.append(&meta_col);
     left_pane.append(&left_top);
 
-    // Chat stream
+    // Chat stage: docked top-left live character (active Studio chats) + fluid scrollable stream
+    let chat_stage_row = GtkBox::new(Orientation::Horizontal, 14);
+    chat_stage_row.set_hexpand(true);
+    chat_stage_row.set_vexpand(true);
+
+    let docked_avatar_revealer = Revealer::new();
+    docked_avatar_revealer.set_transition_type(RevealerTransitionType::Crossfade);
+    docked_avatar_revealer.set_transition_duration(220);
+    docked_avatar_revealer.set_reveal_child(false);
+    docked_avatar_revealer.set_visible(false);
+    docked_avatar_revealer.set_valign(gtk4::Align::Start);
+    docked_avatar_revealer.set_halign(gtk4::Align::Start);
+
+    let docked_avatar_col = GtkBox::new(Orientation::Vertical, 4);
+    docked_avatar_col.add_css_class("studio-docked-avatar-panel");
+    docked_avatar_col.set_valign(gtk4::Align::Start);
+    docked_avatar_col.set_halign(gtk4::Align::Center);
+
+    let docked_chat_avatar = CompanionAvatarWidget::new_with_glasses(
+        initial_cfg.omnibar.companion_shape,
+        initial_cfg.omnibar.companion_expression,
+        &initial_cfg.omnibar.companion_color,
+        initial_cfg.omnibar.wears_round_glasses(),
+        52,
+    );
+    docked_chat_avatar.bind_window(&window);
+    docked_chat_avatar.set_idle_gaze(0.70, 0.25);
+
+    let docked_avatar_btn = Button::new();
+    docked_avatar_btn.add_css_class("studio-docked-avatar-btn");
+    docked_avatar_btn.set_tooltip_text(Some("Karakter değiştir veya özelleştir"));
+    docked_avatar_btn.set_halign(gtk4::Align::Center);
+    docked_avatar_btn.set_child(Some(docked_chat_avatar.widget()));
+    docked_avatar_col.append(&docked_avatar_btn);
+
+    let docked_avatar_name_lbl = Label::new(Some(&initial_cfg.omnibar.effective_companion_name()));
+    docked_avatar_name_lbl.add_css_class("studio-docked-avatar-caption");
+    docked_avatar_name_lbl.set_halign(gtk4::Align::Center);
+    docked_avatar_name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    docked_avatar_name_lbl.set_max_width_chars(11);
+    docked_avatar_col.append(&docked_avatar_name_lbl);
+
+    docked_avatar_revealer.set_child(Some(&docked_avatar_col));
+    chat_stage_row.append(&docked_avatar_revealer);
+
     let chat_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .hexpand(true)
         .vexpand(true)
         .build();
     chat_scroll.add_css_class("blazeai-chat-scroll");
 
-    let chat_box = GtkBox::new(Orientation::Vertical, 8);
+    let chat_box = GtkBox::new(Orientation::Vertical, 10);
+    chat_box.set_hexpand(true);
     chat_scroll.set_child(Some(&chat_box));
-    left_pane.append(&chat_scroll);
+    chat_stage_row.append(&chat_scroll);
+    left_pane.append(&chat_stage_row);
 
     // =========================================================================
     // DOUBLE-SHELL NESTED COMPOSER DECK (Blaze AI Motion Tray + Inner Card)
@@ -2360,8 +2566,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let name_lbl = companion_name_lbl.clone();
         let arch_lbl = companion_arch_lbl.clone();
         let top_p_lbl = top_persona_name_lbl.clone();
+        let dock_p_lbl = docked_avatar_name_lbl.clone();
+        let dock_rev = docked_avatar_revealer.clone();
         let av_classic = avatar.clone();
         let av_top = top_mini_avatar.clone();
+        let av_docked = docked_chat_avatar.clone();
         let proj_lbl = project_btn_lbl.clone();
         let perm_lbl = perm_btn_lbl.clone();
         let perm_ic = perm_btn_icon.clone();
@@ -2382,14 +2591,20 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             name_lbl.set_text(&eff_name);
             arch_lbl.set_text(cfg.omnibar.effective_companion_subtitle());
             top_p_lbl.set_text(&eff_name);
+            dock_p_lbl.set_text(&eff_name);
             top_m_lbl.set_text(&eff_model);
             comp_m_lbl.set_text(&eff_model);
-            for av in [&av_classic, &av_top] {
+            for av in [&av_classic, &av_top, &av_docked] {
                 av.set_shape(cfg.omnibar.companion_shape);
                 av.set_expression(cfg.omnibar.companion_expression);
                 av.set_color(&cfg.omnibar.companion_color);
                 av.set_glasses(cfg.omnibar.wears_round_glasses());
             }
+            let st_borrow = st_rc.borrow();
+            let show_docked =
+                studio_flag.get() && (!st_borrow.messages.is_empty() || send_flag.get());
+            dock_rev.set_visible(show_docked);
+            dock_rev.set_reveal_child(show_docked);
             model_lbl.set_text(&format_model_chip_for_state(&cfg.omnibar, &secrets));
             proj_lbl.set_text(&cfg.omnibar.active_project_label());
             perm_lbl.set_text(cfg.omnibar.ai_permission_mode.title_tr());
@@ -2400,7 +2615,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             rebuild_chat_view(
                 &chat_b,
                 &chat_s,
-                &st_rc.borrow(),
+                &st_borrow,
                 &cfg.omnibar,
                 &secrets,
                 &cloud_c,
@@ -4881,9 +5096,16 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let pop = suggest_popover.clone();
         let sbox = suggest_box.clone();
         let badge = slash_mode_badge.clone();
+        let av_dock = docked_chat_avatar.clone();
         blazeai_entry.connect_changed(move |ent| {
             let txt = ent.text().to_string();
             let trimmed = txt.trim_start();
+            // Docked character tracks composer typing cleanly when pointer is idle
+            if trimmed.is_empty() {
+                av_dock.set_idle_gaze(0.70, 0.25);
+            } else {
+                av_dock.set_idle_gaze(0.58, 0.72);
+            }
             // Live slash mode indicator pill
             if let Some(first_tok) = trimmed.split_whitespace().next() {
                 if first_tok.starts_with('/') && first_tok.len() >= 2 {
@@ -5148,6 +5370,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     }
     {
         let pop = studio_character_popover.clone();
+        docked_avatar_btn.connect_clicked(move |_| pop.popup());
+    }
+    {
+        let pop = studio_character_popover.clone();
         *on_hero_avatar_click_slot.borrow_mut() = Some(Rc::new(move || pop.popup()));
     }
 
@@ -5323,13 +5549,13 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     };
 
     // =========================================================================
-    // DUAL-MODE SWITCHER: Classic Dual-Pane Omnibar (1040x520) <-> Blaze AI Motion Studio (1260x780)
+    // DUAL-MODE SWITCHER: Classic Dual-Pane Omnibar (1040x520) <-> Blaze AI Motion Studio
     // =========================================================================
     let apply_studio_mode: Rc<dyn Fn(bool)> = {
         let studio_flag = is_studio_mode.clone();
         let sb_open = studio_sidebar_open.clone();
-        let sb = studio_sidebar.clone();
-        let topbar = studio_topbar.clone();
+        let sb_rev = studio_sidebar_revealer.clone();
+        let topbar_h = studio_topbar_handle.clone();
         let win_vbox = window_vbox.clone();
         let canvas_frame = studio_canvas_frame.clone();
         let st_stack = studio_stack.clone();
@@ -5337,6 +5563,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let ch_scroll = chat_scroll.clone();
         let comp_card = composer_card.clone();
         let comp_inner = composer_inner.clone();
+        let in_wrap = blazeai_input_wrap.clone();
         let target_chip = studio_target_chip.clone();
         let comp_model_btn = studio_composer_model_btn.clone();
         let send_b = send_btn.clone();
@@ -5353,7 +5580,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             if studio {
                 win_vbox.remove_css_class("omnibar-card");
                 win_vbox.add_css_class("studio-shell-window");
-                topbar.set_visible(true);
+                topbar_h.set_visible(true);
                 right_p.set_visible(false);
                 classic_top.set_visible(false);
                 canvas_frame.set_visible(true);
@@ -5365,9 +5592,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 ch_scroll.add_css_class("studio-chat-scroll-clean");
                 comp_card.remove_css_class("blazeai-composer-card");
                 comp_card.add_css_class("studio-composer-tray");
-                comp_card.set_margin_start(64);
-                comp_card.set_margin_end(64);
+                comp_card.set_margin_start(16);
+                comp_card.set_margin_end(16);
                 comp_inner.add_css_class("studio-composer-inner");
+                in_wrap.remove_css_class("blazeai-input-wrap");
+                in_wrap.add_css_class("studio-entry-clean-wrap");
                 target_chip.set_visible(true);
                 comp_model_btn.set_visible(true);
                 local_hub_b.set_visible(false);
@@ -5377,12 +5606,15 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     &["go-up-symbolic", "document-send-symbolic"],
                     "omnibar-header-icon",
                 )));
-                sb.set_visible(sb_open.get());
-                win_vbox.set_size_request(960, 640);
+                sb_rev.set_visible(true);
+                sb_rev.set_reveal_child(sb_open.get());
+                // Flexible minimum so HiDPI displays and manual window resizing always adapt cleanly
+                win_vbox.set_size_request(580, 420);
                 if let Some(w) = win_w.upgrade() {
+                    let (target_w, target_h) = compute_clamped_studio_size(&w);
                     w.set_title(Some("Blaze AI Motion"));
                     w.set_resizable(true);
-                    w.set_default_size(OMNIBAR_STUDIO_WIDTH, OMNIBAR_STUDIO_HEIGHT);
+                    w.set_default_size(target_w, target_h);
                 }
                 reb_sb();
                 ref_ui();
@@ -5390,8 +5622,9 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             } else {
                 win_vbox.remove_css_class("studio-shell-window");
                 win_vbox.add_css_class("omnibar-card");
-                topbar.set_visible(false);
-                sb.set_visible(false);
+                topbar_h.set_visible(false);
+                sb_rev.set_reveal_child(false);
+                sb_rev.set_visible(false);
                 nav_go(StudioViewId::Workspace, false);
                 st_stack.set_visible_child_name(StudioViewId::Workspace.as_str());
                 classic_top.set_visible(true);
@@ -5407,6 +5640,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 comp_card.set_margin_start(0);
                 comp_card.set_margin_end(0);
                 comp_inner.remove_css_class("studio-composer-inner");
+                in_wrap.remove_css_class("studio-entry-clean-wrap");
+                in_wrap.add_css_class("blazeai-input-wrap");
                 target_chip.set_visible(false);
                 comp_model_btn.set_visible(false);
                 local_hub_b.set_visible(true);
@@ -5420,6 +5655,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 let (w, h) = window_dimensions_for_panel_state(true);
                 win_vbox.set_size_request(w, h);
                 if let Some(win) = win_w.upgrade() {
+                    win.set_cursor_from_name(None);
                     win.set_title(Some("Solar Omnibar"));
                     win.set_resizable(false);
                     win.set_default_size(w, h);
@@ -5506,7 +5742,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         return_classic_btn.connect_clicked(move |_| sw(false));
     }
     {
-        let sb = studio_sidebar.clone();
+        let sb_rev = studio_sidebar_revealer.clone();
         let open_flag = studio_sidebar_open.clone();
         let reb_sb = rebuild_studio_sidebar.clone();
         sb_show_btn.connect_clicked(move |_| {
@@ -5515,7 +5751,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             if next {
                 reb_sb();
             }
-            sb.set_visible(next);
+            sb_rev.set_reveal_child(next);
         });
     }
     {
@@ -5980,6 +6216,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let sending_rc = is_sending.clone();
         let send_b = send_btn.clone();
         let av = avatar.clone();
+        let av_dock = docked_chat_avatar.clone();
         let refresh_c = refresh_ui_state.clone();
         let reb_sb = rebuild_studio_sidebar.clone();
         let rebuild_mem = rebuild_gear_memory_list.clone();
@@ -6116,6 +6353,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 refresh_c();
                 reb_sb();
                 av.pulse_temporary_expression(CompanionExpression::Happy, 2500);
+                av_dock.pulse_temporary_expression(CompanionExpression::Happy, 2500);
+                av_dock.set_idle_gaze(0.75, 0.35);
                 cloud_c.pulse("Yerel hafıza güncellendi", FluidCloudTone::Success, false);
                 return;
             }
@@ -6222,6 +6461,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             sending_rc.set(true);
             send_b.set_sensitive(false);
             av.set_waiting(true);
+            av_dock.set_waiting(true);
+            av_dock.set_idle_gaze(0.86, 0.20);
             refresh_c();
             reb_sb();
             cloud_c.pulse(
@@ -6260,6 +6501,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             let sending_done = sending_rc.clone();
             let send_b_done = send_b.clone();
             let av_done = av.clone();
+            let av_dock_done = av_dock.clone();
             let refresh_done = refresh_c.clone();
             let reb_sb_done = reb_sb.clone();
             let rebuild_mem_done = rebuild_mem.clone();
@@ -6272,6 +6514,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 sending_done.set(false);
                 send_b_done.set_sensitive(true);
                 av_done.set_waiting(false);
+                av_dock_done.set_waiting(false);
 
                 let latest_cfg = SolarConfig::load();
                 match outcome {
@@ -6358,6 +6601,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         }
                         rebuild_mem_done();
                         av_done.pulse_temporary_expression(CompanionExpression::Happy, 2500);
+                        av_dock_done.pulse_temporary_expression(CompanionExpression::Happy, 2500);
+                        av_dock_done.set_idle_gaze(0.75, 0.42);
                         cloud_done.pulse("Yanıt hazır", FluidCloudTone::Success, false);
 
                         if latest_cfg.omnibar.ai_voice_tts_auto && !speak_copy.trim().is_empty() {
@@ -6400,10 +6645,13 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             latest_cfg.omnibar.ai_persist_chat,
                         );
                         av_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
+                        av_dock_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
+                        av_dock_done.set_idle_gaze(0.70, 0.35);
                         cloud_done.pulse("Bağlantı hatası", FluidCloudTone::Danger, false);
                     }
                     Err(_) => {
                         av_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
+                        av_dock_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
                     }
                 }
                 refresh_done();
@@ -6556,15 +6804,17 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         });
     }
 
-    // Window-wide mouse motion tracking for companion eye gaze (Classic + Studio TopBar + Hero Character)
+    // Window-wide mouse motion tracking for companion eye gaze (Classic + TopBar + Hero + Docked Chat Avatar)
     let motion_ctrl = EventControllerMotion::new();
     {
         let av = avatar.clone();
         let av_top = top_mini_avatar.clone();
+        let av_dock = docked_chat_avatar.clone();
         let av_hero = hero_avatar_slot.clone();
         motion_ctrl.connect_motion(move |_, x, y| {
             av.update_pointer(x, y);
             av_top.update_pointer(x, y);
+            av_dock.update_pointer(x, y);
             if let Some(ref hero) = *av_hero.borrow() {
                 hero.update_pointer(x, y);
             }
@@ -6573,10 +6823,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     {
         let av = avatar.clone();
         let av_top = top_mini_avatar.clone();
+        let av_dock = docked_chat_avatar.clone();
         let av_hero = hero_avatar_slot.clone();
         motion_ctrl.connect_leave(move |_| {
             av.clear_pointer();
             av_top.clear_pointer();
+            av_dock.clear_pointer();
             if let Some(ref hero) = *av_hero.borrow() {
                 hero.clear_pointer();
             }
@@ -6636,7 +6888,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let sw_studio = apply_studio_mode.clone();
         let open_pal = open_studio_palette.clone();
         let open_set = open_studio_settings_tab.clone();
-        let sb_ref = studio_sidebar.clone();
+        let sb_rev_k = studio_sidebar_revealer.clone();
         let sb_open_flag = studio_sidebar_open.clone();
         let reb_sb_k = rebuild_studio_sidebar.clone();
         let nav_k = navigate_studio_view.clone();
@@ -6666,7 +6918,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         if next {
                             reb_sb_k();
                         }
-                        sb_ref.set_visible(next);
+                        sb_rev_k.set_reveal_child(next);
                         return glib::Propagation::Stop;
                     }
                     gdk::Key::_1 => {
@@ -7752,5 +8004,43 @@ mod tests {
             &it.item_type,
             OmnibarItemType::AiQuery(q) if q == "niri klavye"
         )));
+    }
+
+    #[test]
+    fn studio_resize_edge_detection_covers_all_edges_and_corners() {
+        let (w, h) = (1000.0, 700.0);
+        assert_eq!(
+            studio_resize_edge_at(3.0, 3.0, w, h),
+            Some((gdk::SurfaceEdge::NorthWest, "nwse-resize"))
+        );
+        assert_eq!(
+            studio_resize_edge_at(996.0, 4.0, w, h),
+            Some((gdk::SurfaceEdge::NorthEast, "nesw-resize"))
+        );
+        assert_eq!(
+            studio_resize_edge_at(4.0, 696.0, w, h),
+            Some((gdk::SurfaceEdge::SouthWest, "nesw-resize"))
+        );
+        assert_eq!(
+            studio_resize_edge_at(996.0, 696.0, w, h),
+            Some((gdk::SurfaceEdge::SouthEast, "nwse-resize"))
+        );
+        assert_eq!(
+            studio_resize_edge_at(500.0, 2.0, w, h),
+            Some((gdk::SurfaceEdge::North, "ns-resize"))
+        );
+        assert_eq!(
+            studio_resize_edge_at(500.0, 698.0, w, h),
+            Some((gdk::SurfaceEdge::South, "ns-resize"))
+        );
+        assert_eq!(
+            studio_resize_edge_at(2.0, 350.0, w, h),
+            Some((gdk::SurfaceEdge::West, "ew-resize"))
+        );
+        assert_eq!(
+            studio_resize_edge_at(997.0, 350.0, w, h),
+            Some((gdk::SurfaceEdge::East, "ew-resize"))
+        );
+        assert_eq!(studio_resize_edge_at(500.0, 350.0, w, h), None);
     }
 }

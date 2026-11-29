@@ -362,6 +362,8 @@ pub fn build_studio_models_view(
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .hexpand(true)
         .vexpand(true)
         .build();
@@ -945,6 +947,8 @@ pub fn build_studio_providers_view(
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .hexpand(true)
         .vexpand(true)
         .build();
@@ -1243,6 +1247,8 @@ pub fn build_studio_usage_view(
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .hexpand(true)
         .vexpand(true)
         .build();
@@ -1442,6 +1448,8 @@ pub fn build_studio_theme_view(
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .hexpand(true)
         .vexpand(true)
         .build();
@@ -1796,7 +1804,9 @@ pub fn build_studio_theme_view(
             let code_scroll = ScrolledWindow::builder()
                 .hscrollbar_policy(gtk4::PolicyType::Automatic)
                 .vscrollbar_policy(gtk4::PolicyType::Automatic)
-                .min_content_height(360)
+                .propagate_natural_width(false)
+                .propagate_natural_height(false)
+                .min_content_height(260)
                 .vexpand(true)
                 .build();
             let tv = TextView::new();
@@ -1939,6 +1949,8 @@ pub fn open_studio_settings_modal(
     let gen_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .vexpand(true)
         .build();
     let gen_box = GtkBox::new(Orientation::Vertical, 14);
@@ -2188,6 +2200,8 @@ pub fn open_studio_settings_modal(
     let voice_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .vexpand(true)
         .build();
     let voice_box = GtkBox::new(Orientation::Vertical, 14);
@@ -2421,6 +2435,8 @@ pub fn open_studio_settings_modal(
     let mem_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
         .vexpand(true)
         .build();
     let mem_box = GtkBox::new(Orientation::Vertical, 12);

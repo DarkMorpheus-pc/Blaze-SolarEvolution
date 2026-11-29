@@ -12,6 +12,11 @@ hotkey-overlay {
     skip-at-startup
 }
 
+cursor {
+    xcursor-theme "Moga-Cursor"
+    xcursor-size 32
+}
+
 input {
     keyboard {
         xkb {

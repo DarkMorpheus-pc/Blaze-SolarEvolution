@@ -5,9 +5,9 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
-License:        GPL-3.0-or-later
+License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
 BuildArch:      noarch
@@ -61,8 +61,11 @@ PY
 %attr(0755,root,root) /etc/NetworkManager/dispatcher.d/99-blazeos-provision.sh
 %config(noreplace) %attr(0600,root,root) /etc/NetworkManager/system-connections/10-wired-autoconnect.nmconnection
 /etc/anaconda/conf.d/99-blazeos.conf
+%config(noreplace) /etc/environment.d/20-blaze-cursor.conf
 %config(noreplace) /etc/fastfetch/config.jsonc
 /etc/flatpak/remotes.d/flathub.flatpakrepo
+%config(noreplace) /etc/sddm/weston.ini
+%config(noreplace) /etc/sddm.conf.d/10-blaze-theme.conf
 %dir /etc/solarui
 %config(noreplace) /etc/solarui/niri.kdl
 %config(noreplace) /etc/sysctl.d/99-blaze-optimization.conf
@@ -125,9 +128,12 @@ PY
 /usr/share/blazeos/wallpapers
 /usr/share/doc/blazeos
 /usr/share/doc/blaze-style-center
+/usr/share/fonts/blazeos
 /usr/share/licenses/blazeos-control
 /usr/share/glib-2.0/schemas/99_blazeos-background.gschema.override
+/usr/share/glib-2.0/schemas/99_blazeos-cursor.gschema.override
 /usr/share/glib-2.0/schemas/99_blazeos-wm.gschema.override
+/usr/share/icons/Moga-Cursor
 /usr/share/icons/hicolor/128x128/apps/application-generic.png
 /usr/share/icons/hicolor/128x128/apps/blaze-system-monitor.png
 /usr/share/icons/hicolor/128x128/apps/solar-settings.png
@@ -140,6 +146,7 @@ PY
 /usr/share/pixmaps/blaze-logo.png
 /usr/share/pixmaps/solar-logo.png
 /usr/share/plymouth/themes/blazeos
+/usr/share/sddm/themes/pixie
 %attr(0755,root,root) /usr/libexec/blazeos-wallpaper-portal
 /usr/share/dbus-1/services/org.blazeos.WallpaperPortal.service
 /usr/share/wayland-sessions/solarui.desktop
@@ -151,8 +158,24 @@ PY
 if [ -f /etc/xdg/mimeapps.list ] && ! grep -q '^inode/directory=' /etc/xdg/mimeapps.list 2>/dev/null; then
     sed -i '/^\[Default Applications\]/a inode/directory=org.gnome.Nautilus.desktop' /etc/xdg/mimeapps.list 2>/dev/null || :
 fi
+# Refresh font cache and GSettings schemas for bundled OFL typography and Moga-Cursor defaults
+if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f /usr/share/fonts/blazeos >/dev/null 2>&1 || :
+fi
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+    glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || :
+fi
+# Migrate stock maldives SDDM theme in /etc/sddm.conf to Pixie SDDM with visible Moga-Cursor
+if [ -f /etc/sddm.conf ]; then
+    sed -i -E 's/^Current=maldives$/Current=pixie/' /etc/sddm.conf 2>/dev/null || :
+    if grep -q '^#CursorTheme=' /etc/sddm.conf 2>/dev/null; then
+        sed -i -E 's/^#CursorTheme=.*/CursorTheme=Moga-Cursor\nCursorSize=32/' /etc/sddm.conf 2>/dev/null || :
+    fi
+fi
 
 %changelog
+* Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5
+- Port Pixie SDDM theme (upstream https://github.com/xCaptaiN09/pixie-sddm by xCaptaiN09, MIT License) with BlazeOS Turkish defaults and explicit Qt6 Wayland cursor handlers, fix invisible SDDM Wayland mouse cursor via /etc/sddm/weston.ini and /etc/sddm.conf.d/10-blaze-theme.conf, integrate deduplicated Moga-Cursor system-wide (Niri, SDDM, GTK3/4, GSettings, environment.d), and bundle SIL OFL 1.1 Plus Jakarta Sans, DM Sans, and JetBrains Mono variable fonts
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4
 - Bind Super+R (Mod+R) in Niri defaults to active shell stock launcher (end4-pC/Noctalia/Caelestia/We10X) while keeping Super+Space for Solar Omnibar across all shells
 * Fri Nov 27 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-3

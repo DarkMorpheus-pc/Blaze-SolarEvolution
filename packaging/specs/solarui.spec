@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        10%{?dist}
+Release:        11%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -43,6 +43,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/backgrounds/blazeos/we10x
 
 %changelog
+* Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-11
+- Polish Blaze AI Motion Studio: add interactive borderless Wayland edge/corner resizing and native WindowHandle topbar drag, clamp initial Studio window to HiDPI monitor geometry with zero auto-expansion on long chat messages, center top-left brand prism alignment, dock active conversation character to top-left of chat canvas with live pointer and conversation gaze tracking, restore exact Plus Jakarta Sans / DM Sans / JetBrains Mono typography, smooth sidebar revealer transitions, clean double-shell composer and unboxed editorial assistant turns, and wire default Moga-Cursor into solar-session-wrapper
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10
 - Port Blaze AI Motion Full AI Studio design natively to Rust/GTK4: minimalist top chrome bar with live 6-character Cairo avatar switcher and view history, collapsible 5-view sidebar (Workspace, Local Models, API & Providers, Real Local Usage with 52-week Cairo heatmap, Live Theme Studio with 5 dark palettes and 6 accents), cursor-tracking character hero welcome screen, double-shell nested composer deck, split-pane Settings modal (Ctrl+,), and searchable Command Palette (Ctrl+K)
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-9

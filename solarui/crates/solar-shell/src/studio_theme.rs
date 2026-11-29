@@ -204,21 +204,24 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     border: 1px solid {border_subtle};
     border-radius: {r_win}px;
     padding: 0px;
+    font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
     font-size: {base_font};
+    letter-spacing: 0.08px;
 }}
 
 .studio-topbar {{
     background-color: {shell};
     background-image: none;
     padding: 8px 14px;
-    min-height: 46px;
+    min-height: 48px;
 }}
 
 .studio-brand-title {{
     color: {tp};
+    font-family: "Plus Jakarta Sans", "DM Sans", "Adwaita Sans", sans-serif;
     font-size: 14px;
     font-weight: 600;
-    letter-spacing: -0.2px;
+    letter-spacing: -0.25px;
 }}
 
 .studio-breadcrumb {{
@@ -237,7 +240,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     min-width: 28px;
     min-height: 28px;
     box-shadow: none;
-    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms ease, border-color 160ms ease;
 }}
 
 .studio-topbar-btn:hover {{
@@ -260,6 +263,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     font-size: 12.5px;
     font-weight: 500;
     box-shadow: none;
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, color 160ms ease;
 }}
 
 .studio-persona-pill:hover {{
@@ -270,7 +274,8 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 
 .studio-model-readout {{
     color: {ts};
-    font-family: monospace;
+    font-family: "JetBrains Mono", "CaskaydiaCove Nerd Font Mono", "Adwaita Mono", monospace;
+    font-feature-settings: "tnum";
     font-size: 12px;
     padding: 0px 6px;
 }}
@@ -289,10 +294,11 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     border: 1px solid {border_subtle};
     border-radius: {r_ctrl}px;
     padding: 7px 12px;
-    min-height: 34px;
+    min-height: 36px;
     font-size: 13px;
     font-weight: 500;
     box-shadow: none;
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease;
 }}
 
 .studio-new-session-btn:hover {{
@@ -308,9 +314,10 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     border-radius: {r_ctrl}px;
     padding: 7px 11px;
     min-height: 34px;
-    font-size: 13px;
+    font-size: 13.5px;
     font-weight: 500;
     box-shadow: none;
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms ease, border-color 160ms ease;
 }}
 
 .studio-nav-item:hover {{
@@ -345,6 +352,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     min-height: 28px;
     font-size: 12.5px;
     box-shadow: none;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }}
 
 .studio-sidebar-row-btn:hover {{
@@ -363,8 +371,8 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     background-image: none;
     border: 1px solid {border_subtle};
     border-radius: {r_win}px;
-    margin: 0px 12px 12px 0px;
-    padding: 14px 24px 18px 24px;
+    margin: 0px 10px 10px 0px;
+    padding: 14px 20px 16px 20px;
 }}
 
 .studio-chat-scroll-clean {{
@@ -375,11 +383,104 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     padding: 4px 2px;
 }}
 
+.studio-docked-avatar-panel {{
+    padding: 6px 4px 0px 0px;
+}}
+
+.studio-docked-avatar-btn {{
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 9999px;
+    padding: 4px;
+    box-shadow: none;
+    transition: background-color 160ms ease, border-color 160ms ease;
+}}
+
+.studio-docked-avatar-btn:hover {{
+    background-color: {hover};
+    border-color: {accent_border};
+}}
+
+.studio-docked-avatar-caption {{
+    color: {tm};
+    font-family: "Plus Jakarta Sans", "DM Sans", sans-serif;
+    font-size: 11px;
+    font-weight: 500;
+}}
+
+.studio-shell-window .blazeai-msg-user {{
+    background-color: {elevated};
+    background-image: none;
+    border: 1px solid {border_subtle};
+    border-radius: {r_card}px;
+    padding: 12px 16px;
+    margin-top: 6px;
+    margin-bottom: 4px;
+}}
+
+.studio-shell-window .blazeai-msg-assistant {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0px;
+    padding: 8px 4px 16px 4px;
+    margin-bottom: 4px;
+}}
+
+.studio-shell-window .blazeai-msg-speaker {{
+    font-family: "Plus Jakarta Sans", "DM Sans", sans-serif;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: {ts};
+}}
+
+.studio-shell-window .blazeai-msg-text {{
+    font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-size: 14px;
+    color: {tp};
+}}
+
+.studio-shell-window .blazeai-step-row,
+.studio-shell-window .blazeai-proposal-card,
+.studio-shell-window .blazeai-plan-card {{
+    background-color: {elevated};
+    border: 1px solid {border_subtle};
+    border-radius: {r_ctrl}px;
+    padding: 10px 12px;
+}}
+
+.studio-shell-window .blazeai-proposal-code {{
+    font-family: "JetBrains Mono", "CaskaydiaCove Nerd Font Mono", "Adwaita Mono", monospace;
+    font-size: 12px;
+    background-color: {input};
+    border: 1px solid {border_subtle};
+    border-radius: {r_ctrl}px;
+    padding: 8px 10px;
+    color: {tp};
+}}
+
+.studio-shell-window .blazeai-web-link-btn {{
+    background-color: {elevated};
+    border: 1px solid {border_subtle};
+    border-radius: {r_ctrl}px;
+    color: {ts};
+    padding: 6px 10px;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}}
+
+.studio-shell-window .blazeai-web-link-btn:hover {{
+    background-color: {hover};
+    border-color: {accent_border};
+    color: {tp};
+}}
+
 .studio-hero-title-motion {{
     color: {tp};
-    font-size: 26px;
-    font-weight: 600;
-    letter-spacing: -0.4px;
+    font-family: "Plus Jakarta Sans", "DM Sans", "Adwaita Sans", sans-serif;
+    font-size: 28px;
+    font-weight: 500;
+    letter-spacing: -0.5px;
 }}
 
 .studio-hero-sub-motion {{
@@ -397,6 +498,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     padding: 10px 14px;
     font-size: 13.5px;
     box-shadow: none;
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, color 160ms ease;
 }}
 
 .studio-starter-card:hover {{
@@ -411,6 +513,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     border: 1px solid {border_subtle};
     border-radius: {r_tray}px;
     padding: 6px;
+    transition: border-color 160ms ease;
 }}
 
 .studio-composer-inner {{
@@ -419,10 +522,38 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     border: 1px solid {border_strong};
     border-radius: {r_inner}px;
     padding: {pad_inner};
+    transition: border-color 160ms ease;
 }}
 
 .studio-composer-inner:focus-within {{
     border-color: {accent_border};
+}}
+
+.studio-entry-clean-wrap {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+    box-shadow: none;
+}}
+
+.studio-shell-window entry.blazeai-entry {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 4px 2px;
+    min-height: 30px;
+    color: {tp};
+    font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-size: 14px;
+}}
+
+.studio-shell-window entry.blazeai-entry:focus {{
+    border: none;
+    box-shadow: none;
+    outline: none;
 }}
 
 .studio-composer-pill {{
@@ -487,9 +618,10 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 
 .studio-view-title {{
     color: {tp};
+    font-family: "Plus Jakarta Sans", "DM Sans", "Adwaita Sans", sans-serif;
     font-size: 21px;
     font-weight: 600;
-    letter-spacing: -0.3px;
+    letter-spacing: -0.35px;
 }}
 
 .studio-view-sub {{
@@ -507,6 +639,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 
 .studio-card-title {{
     color: {tp};
+    font-family: "Plus Jakarta Sans", "DM Sans", "Adwaita Sans", sans-serif;
     font-size: 15px;
     font-weight: 600;
 }}
@@ -575,6 +708,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 
 .studio-kpi-value {{
     color: {tp};
+    font-family: "Plus Jakarta Sans", "DM Sans", sans-serif;
     font-size: 26px;
     font-weight: 700;
     font-feature-settings: "tnum";
@@ -582,6 +716,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 
 .studio-kpi-accent {{
     color: {accent};
+    font-family: "Plus Jakarta Sans", "DM Sans", sans-serif;
     font-size: 20px;
     font-weight: 700;
     font-feature-settings: "tnum";
@@ -592,20 +727,23 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     border: 1px solid {border_subtle};
     border-radius: {r_ctrl}px;
     padding: 10px 12px;
-    font-family: monospace;
+    font-family: "JetBrains Mono", "CaskaydiaCove Nerd Font Mono", "Adwaita Mono", monospace;
+    font-feature-settings: "tnum";
     font-size: 11.5px;
     color: {ts};
 }}
 
 .studio-kbd-hint {{
     color: {tm};
-    font-family: monospace;
+    font-family: "JetBrains Mono", "CaskaydiaCove Nerd Font Mono", "Adwaita Mono", monospace;
+    font-feature-settings: "tnum";
     font-size: 11px;
 }}
 
 .studio-modal-window {{
     background-color: {canvas};
     color: {tp};
+    font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
     border: 1px solid {border_strong};
     border-radius: {r_win}px;
 }}
@@ -757,23 +895,31 @@ pub fn build_studio_brand_mark(size: i32) -> DrawingArea {
     area.set_content_width(size);
     area.set_content_height(size);
     area.set_size_request(size, size);
+    area.set_halign(gtk4::Align::Center);
+    area.set_valign(gtk4::Align::Center);
+    area.set_hexpand(false);
+    area.set_vexpand(false);
     area.set_draw_func(move |_, cr, w, h| {
         let s = (w.min(h) as f64).max(1.0);
+        let ox = ((w as f64) - s) * 0.5;
+        let oy = ((h as f64) - s) * 0.5;
         cr.save().ok();
-        cr.scale(s / 64.0, s / 64.0);
+        cr.translate(ox, oy);
+        cr.scale(s / 48.0, s / 48.0);
 
-        let grad = cairo::LinearGradient::new(32.0, 6.0, 32.0, 58.0);
+        let grad = cairo::LinearGradient::new(24.0, 6.0, 24.0, 42.0);
         grad.add_color_stop_rgba(0.0, 0.96, 0.96, 0.97, 0.95);
-        grad.add_color_stop_rgba(0.55, 0.68, 0.70, 0.76, 0.90);
-        grad.add_color_stop_rgba(1.0, 0.38, 0.40, 0.46, 0.85);
+        grad.add_color_stop_rgba(0.58, 0.72, 0.74, 0.78, 0.88);
+        grad.add_color_stop_rgba(1.0, 0.42, 0.44, 0.50, 0.55);
 
-        cr.move_to(32.0, 8.0);
-        cr.curve_to(38.0, 8.0, 51.0, 44.0, 53.0, 53.0);
-        cr.curve_to(54.0, 56.5, 50.0, 58.0, 46.5, 55.5);
-        cr.curve_to(41.5, 51.5, 36.5, 45.5, 32.0, 45.5);
-        cr.curve_to(27.5, 45.5, 22.5, 51.5, 17.5, 55.5);
-        cr.curve_to(14.0, 58.0, 10.0, 56.5, 11.0, 53.0);
-        cr.curve_to(13.0, 44.0, 26.0, 8.0, 32.0, 8.0);
+        // Exact BrandMark.tsx 48x48 centered arch path
+        cr.move_to(24.0, 7.0);
+        cr.curve_to(17.8, 7.0, 15.2, 21.8, 9.2, 38.2);
+        cr.curve_to(8.6, 39.8, 10.3, 41.2, 11.8, 40.3);
+        cr.curve_to(16.2, 37.5, 19.6, 33.4, 24.0, 33.4);
+        cr.curve_to(28.4, 33.4, 31.8, 37.5, 36.2, 40.3);
+        cr.curve_to(37.7, 41.2, 39.4, 39.8, 38.8, 38.2);
+        cr.curve_to(32.8, 21.8, 30.2, 7.0, 24.0, 7.0);
         cr.close_path();
 
         let _ = cr.set_source(&grad);

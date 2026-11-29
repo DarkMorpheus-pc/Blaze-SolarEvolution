@@ -2145,8 +2145,73 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             'studio_customizer_popover',
             'navigate_studio_view',
             'ai_send_with_ctrl_enter',
+            'install_borderless_window_resize',
+            'studio_resize_edge_at',
+            'compute_clamped_studio_size',
+            'studio_topbar_handle',
+            'studio_sidebar_revealer',
+            'docked_chat_avatar',
+            'docked_avatar_revealer',
+            'studio-entry-clean-wrap',
+            'configure_wrappable_chat_label',
         ):
             self.assertIn(sym, omni_rs)
+
+    def test_pixie_sddm_visible_cursor_moga_cursor_and_concept_fonts(self) -> None:
+        # 1. Pixie SDDM theme (MIT, xCaptaiN09) + visible Qt6 Wayland cursor wiring
+        pixie_dir = ROOT / 'blazeos_custom_apps/usr/share/sddm/themes/pixie'
+        for rel in (
+            'LICENSE',
+            'metadata.desktop',
+            'theme.conf',
+            'Main.qml',
+            'components/Clock.qml',
+            'components/PowerBar.qml',
+            'assets/fonts/FlexRounded-R.ttf',
+            'assets/fonts/MaterialDesignIcons.ttf',
+        ):
+            self.assertTrue((pixie_dir / rel).is_file(), f'Missing pixie-sddm file: {rel}')
+
+        pixie_qml = (pixie_dir / 'Main.qml').read_text(encoding='utf-8')
+        self.assertIn('xCaptaiN09', pixie_qml)
+        self.assertIn('HoverHandler', pixie_qml)
+        self.assertIn('Qt.ArrowCursor', pixie_qml)
+        self.assertIn('font.family: iconFont.name', pixie_qml)
+
+        sddm_dropin = (ROOT / 'blazeos_custom_apps/etc/sddm.conf.d/10-blaze-theme.conf').read_text(encoding='utf-8')
+        for sym in ('Current=pixie', 'CursorTheme=Moga-Cursor', 'CursorSize=32', '/etc/sddm/weston.ini', 'XCURSOR_THEME=Moga-Cursor'):
+            self.assertIn(sym, sddm_dropin)
+
+        weston_ini = (ROOT / 'blazeos_custom_apps/etc/sddm/weston.ini').read_text(encoding='utf-8')
+        self.assertIn('cursor-theme=Moga-Cursor', weston_ini)
+        self.assertIn('cursor-size=32', weston_ini)
+
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('https://github.com/xCaptaiN09/pixie-sddm', readme)
+
+        # 2. Moga-Cursor deduplicated installation & system-wide defaults
+        moga_dir = ROOT / 'blazeos_custom_apps/usr/share/icons/Moga-Cursor'
+        self.assertTrue((moga_dir / 'index.theme').is_file())
+        self.assertTrue((moga_dir / 'cursors/left_ptr').exists())
+        self.assertTrue((moga_dir / 'cursors/default').exists())
+        self.assertIn('Inherits=Adwaita,hicolor', (moga_dir / 'index.theme').read_text(encoding='utf-8'))
+
+        for kdl_rel in (
+            'blazeos_custom_apps/etc/solarui/niri.kdl',
+            'blazeos_custom_apps/etc/skel/.config/niri/config.kdl',
+        ):
+            kdl = (ROOT / kdl_rel).read_text(encoding='utf-8')
+            self.assertIn('xcursor-theme "Moga-Cursor"', kdl)
+            self.assertIn('xcursor-size 32', kdl)
+
+        wrapper = (ROOT / 'blazeos_custom_apps/usr/bin/solar-session-wrapper').read_text(encoding='utf-8')
+        self.assertIn('XCURSOR_THEME="${XCURSOR_THEME:-Moga-Cursor}"', wrapper)
+        self.assertIn('XCURSOR_SIZE="${XCURSOR_SIZE:-32}"', wrapper)
+
+        # 3. Bundled OFL 1.1 concept fonts (Plus Jakarta Sans, DM Sans, JetBrains Mono)
+        fonts_dir = ROOT / 'blazeos_custom_apps/usr/share/fonts/blazeos'
+        for fn in ('PlusJakartaSans.ttf', 'DMSans.ttf', 'JetBrainsMono.ttf'):
+            self.assertTrue((fonts_dir / fn).is_file(), f'Missing concept font: {fn}')
 
 
 if __name__ == '__main__':

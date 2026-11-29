@@ -853,6 +853,7 @@ struct CompanionAvatarState {
     color_hex: String,
     wears_glasses: bool,
     pointer_pos: Option<(f64, f64)>,
+    idle_gaze: (f64, f64),
     is_blinking: bool,
     blink_generation: u64,
     temp_generation: u64,
@@ -909,6 +910,7 @@ impl CompanionAvatarWidget {
             color_hex: color_hex.to_string(),
             wears_glasses,
             pointer_pos: None,
+            idle_gaze: (0.0, 0.0),
             is_blinking: false,
             blink_generation: 0,
             temp_generation: 0,
@@ -933,7 +935,7 @@ impl CompanionAvatarWidget {
                 }
                 compute_gaze_offset(mx, my, center.0, center.1, max_gaze)
             } else {
-                (0.0, 0.0)
+                (st.idle_gaze.0 * max_gaze, st.idle_gaze.1 * max_gaze)
             };
 
             render_companion_with_accessories(
@@ -1004,6 +1006,13 @@ impl CompanionAvatarWidget {
 
     pub fn clear_pointer(&self) {
         self.state.borrow_mut().pointer_pos = None;
+        self.area.queue_draw();
+    }
+
+    /// Sets normalized gaze target (-1.0..=1.0) used when mouse pointer is idle/outside,
+    /// e.g. looking toward active conversation messages or composer input.
+    pub fn set_idle_gaze(&self, gx_norm: f64, gy_norm: f64) {
+        self.state.borrow_mut().idle_gaze = (gx_norm.clamp(-1.0, 1.0), gy_norm.clamp(-1.0, 1.0));
         self.area.queue_draw();
     }
 
