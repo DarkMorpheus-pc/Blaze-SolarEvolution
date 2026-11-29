@@ -4,9 +4,11 @@
 
 <h3 align="center">Next-Generation Hybrid Desktop Ecosystem & High-Performance Linux Distribution</h3>
 
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/5920c95e-7eb7-45f7-a143-0fc017d98758" />
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/f18d164a-26cb-4410-919f-4ca209b4164b" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/5920c95e-7eb7-45f7-a143-0fc017d98758" /> <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/f18d164a-26cb-4410-919f-4ca209b4164b" />
+
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/d94ad7a8-f480-493c-ba72-4377dc528baf" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/9fde493a-9284-4e0b-819f-8fd292daaaa8" />
+
 
 
 <p align="center">
