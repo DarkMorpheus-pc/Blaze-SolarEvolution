@@ -45,6 +45,23 @@ impl ProcessExt for tokio::process::Command {
     }
 }
 
+pub(crate) fn apply_cursor_env(cmd: &mut tokio::process::Command) {
+    let theme = std::env::var("XCURSOR_THEME")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| {
+            !v.is_empty()
+                && !matches!(v.as_str(), "Adwaita" | "default" | "We10X")
+        })
+        .unwrap_or_else(|| "Moga-Cursor".to_string());
+    let size = std::env::var("XCURSOR_SIZE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "32".to_string());
+    cmd.env("XCURSOR_THEME", theme).env("XCURSOR_SIZE", size);
+}
+
 pub(crate) fn find_uid_process_pids(matches_proc: impl Fn(&str, &str) -> bool) -> Vec<i32> {
     let uid = solar_common::current_uid();
     let Ok(entries) = std::fs::read_dir("/proc") else {

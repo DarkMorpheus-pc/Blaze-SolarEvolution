@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""BlazeOS privileged helper for SDDM Pixie theme customization and user avatars.
+
+Invoked via pkexec from SolarUI Settings ("SDDM Özelleştirme").
+Validates image magic bytes, file size caps, username ownership, and writes
+system-readable (0644) assets under /var/lib/blaze/sddm and /usr/share/sddm/faces.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+PIXIE_DIR = Path("/usr/share/sddm/themes/pixie")
+THEME_CONF_DEFAULT = PIXIE_DIR / "theme.conf"
+THEME_CONF_USER = PIXIE_DIR / "theme.conf.user"
+SDDM_STATE_DIR = Path("/var/lib/blaze/sddm")
+SDDM_FACES_DIR = Path("/usr/share/sddm/faces")
+ACCOUNTS_ICONS_DIR = Path("/var/lib/AccountsService/icons")
+ACCOUNTS_USERS_DIR = Path("/var/lib/AccountsService/users")
+DEFAULT_WALLPAPER = "/usr/share/backgrounds/blazeos/Wallpaperdefault.jpg"
+SDDM_NIRI_KDL = Path("/etc/sddm/niri.kdl")
+SDDM_WESTON_INI = Path("/etc/sddm/weston.ini")
+SDDM_DROPIN = Path("/etc/sddm.conf.d/10-blaze-theme.conf")
+SDDM_MAIN_CONF = Path("/etc/sddm.conf")
+
+MAX_BG_BYTES = 32 * 1024 * 1024
+MAX_AVATAR_BYTES = 16 * 1024 * 1024
+VALID_USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9._-]{0,31}$")
+VALID_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+VALID_CURSOR_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"blazeos-sddm-customize: {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def require_root() -> None:
+    if os.geteuid() != 0:
+        die("Bu işlem yönetici yetkisi (root/pkexec) gerektirir.")
+
+
+def detect_image_ext(path: Path, max_bytes: int) -> str:
+    if not path.is_file():
+        die(f"Görsel dosyası bulunamadı: {path}")
+    st = path.stat()
+    if st.st_size <= 0:
+        die("Seçilen görsel dosyası boş.")
+    if st.st_size > max_bytes:
+        die(f"Seçilen görsel dosyası çok büyük (en fazla {max_bytes // (1024 * 1024)} MiB).")
+    with path.open("rb") as fh:
+        head = fh.read(16)
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    die("Desteklenmeyen görsel biçimi (yalnızca PNG, JPEG veya WebP desteklenir).")
+    return "png"
+
+
+def atomic_write_bytes(dest: Path, data: bytes, mode: int = 0o644, uid: int = 0, gid: int = 0) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=str(dest.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
+        os.chown(tmp_path, uid, gid)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def restorecon_quiet(*paths: Path) -> None:
+    rc = shutil.which("restorecon")
+    if not rc:
+        return
+    existing = [str(p) for p in paths if p.exists()]
+    if existing:
+        subprocess.run([rc, "-F", *existing], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def parse_kv_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("["):
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            values[k.strip()] = v.strip()
+    return values
+
+
+def write_theme_conf_user(updates: dict[str, str]) -> None:
+    merged = parse_kv_file(THEME_CONF_DEFAULT)
+    merged.update(parse_kv_file(THEME_CONF_USER))
+    merged.update(updates)
+    ordered_keys = [
+        "background",
+        "accentColor",
+        "autoColor",
+        "use24HourClock",
+        "backgroundColor",
+        "textColor",
+        "fontFamily",
+    ]
+    lines = [
+        "[General]",
+        "# Managed by SolarUI Settings (blazeos-sddm-customize)",
+    ]
+    seen: set[str] = set()
+    for k in ordered_keys:
+        if k in merged:
+            lines.append(f"{k}={merged[k]}")
+            seen.add(k)
+    for k, v in sorted(merged.items()):
+        if k not in seen:
+            lines.append(f"{k}={v}")
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    atomic_write_bytes(THEME_CONF_USER, payload, mode=0o644)
+    restorecon_quiet(THEME_CONF_USER)
+
+
+def resolve_authorized_user(username: str) -> pwd.struct_passwd:
+    if not VALID_USER_RE.match(username):
+        die(f"Geçersiz kullanıcı adı: {username}")
+    try:
+        pw = pwd.getpwnam(username)
+    except KeyError:
+        die(f"Kullanıcı bulunamadı: {username}")
+    if pw.pw_uid < 1000:
+        die("Sistem hesaplarının profil resmi değiştirilemez.")
+    pkexec_uid = os.environ.get("PKEXEC_UID", "").strip()
+    if pkexec_uid.isdigit():
+        caller_uid = int(pkexec_uid)
+        if caller_uid != 0 and caller_uid != pw.pw_uid:
+            die("Yalnızca kendi kullanıcı hesabınızın profil resmini değiştirebilirsiniz.")
+    return pw
+
+
+def cmd_set_background(image_path_str: str) -> None:
+    src = Path(image_path_str).resolve(strict=True)
+    ext = detect_image_ext(src, MAX_BG_BYTES)
+    SDDM_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(SDDM_STATE_DIR, 0o755)
+    for old in SDDM_STATE_DIR.glob("background.*"):
+        old.unlink(missing_ok=True)
+    dest = SDDM_STATE_DIR / f"background.{ext}"
+    atomic_write_bytes(dest, src.read_bytes(), mode=0o644)
+    restorecon_quiet(SDDM_STATE_DIR, dest)
+    write_theme_conf_user({"background": str(dest)})
+    print(f"SDDM background updated: {dest}")
+
+
+def cmd_reset_background() -> None:
+    if SDDM_STATE_DIR.is_dir():
+        for old in SDDM_STATE_DIR.glob("background.*"):
+            old.unlink(missing_ok=True)
+    write_theme_conf_user({"background": DEFAULT_WALLPAPER})
+    print(f"SDDM background reset to default: {DEFAULT_WALLPAPER}")
+
+
+def update_accounts_service_icon(username: str, icon_path: Path | None) -> None:
+    if not ACCOUNTS_USERS_DIR.is_dir():
+        return
+    user_file = ACCOUNTS_USERS_DIR / username
+    lines = user_file.read_text(encoding="utf-8", errors="ignore").splitlines() if user_file.is_file() else ["[User]"]
+    if not any(ln.strip() == "[User]" for ln in lines):
+        lines.insert(0, "[User]")
+    new_lines: list[str] = []
+    icon_written = False
+    for ln in lines:
+        if ln.strip().startswith("Icon="):
+            if icon_path is not None:
+                new_lines.append(f"Icon={icon_path}")
+                icon_written = True
+            continue
+        new_lines.append(ln)
+    if icon_path is not None and not icon_written:
+        new_lines.append(f"Icon={icon_path}")
+    atomic_write_bytes(user_file, ("\n".join(new_lines) + "\n").encode("utf-8"), mode=0o644)
+    restorecon_quiet(user_file)
+
+
+def cmd_set_avatar(username: str, image_path_str: str) -> None:
+    pw = resolve_authorized_user(username)
+    src = Path(image_path_str).resolve(strict=True)
+    detect_image_ext(src, MAX_AVATAR_BYTES)
+    data = src.read_bytes()
+
+    SDDM_FACES_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(SDDM_FACES_DIR, 0o755)
+    face_dest = SDDM_FACES_DIR / f"{pw.pw_name}.face.icon"
+    atomic_write_bytes(face_dest, data, mode=0o644)
+    restorecon_quiet(face_dest)
+
+    if ACCOUNTS_ICONS_DIR.is_dir():
+        acc_dest = ACCOUNTS_ICONS_DIR / pw.pw_name
+        atomic_write_bytes(acc_dest, data, mode=0o644)
+        restorecon_quiet(acc_dest)
+        update_accounts_service_icon(pw.pw_name, acc_dest)
+
+    home_dir = Path(pw.pw_dir)
+    if home_dir.is_dir():
+        home_face = home_dir / ".face.icon"
+        atomic_write_bytes(home_face, data, mode=0o644, uid=pw.pw_uid, gid=pw.pw_gid)
+        restorecon_quiet(home_face)
+
+    print(f"SDDM avatar updated for {pw.pw_name}: {face_dest}")
+
+
+def cmd_reset_avatar(username: str) -> None:
+    pw = resolve_authorized_user(username)
+    (SDDM_FACES_DIR / f"{pw.pw_name}.face.icon").unlink(missing_ok=True)
+    if ACCOUNTS_ICONS_DIR.is_dir():
+        (ACCOUNTS_ICONS_DIR / pw.pw_name).unlink(missing_ok=True)
+        update_accounts_service_icon(pw.pw_name, None)
+    home_face = Path(pw.pw_dir) / ".face.icon"
+    home_face.unlink(missing_ok=True)
+    print(f"SDDM avatar cleared for {pw.pw_name}")
+
+
+def update_sddm_cursor(theme: str, size: int) -> None:
+    if not VALID_CURSOR_RE.match(theme):
+        die(f"Geçersiz imleç teması adı: {theme}")
+    cursor_dir = Path("/usr/share/icons") / theme / "cursors"
+    if not cursor_dir.is_dir():
+        die(f"İmleç teması bulunamadı: /usr/share/icons/{theme}/cursors")
+    if size not in (24, 32, 48):
+        die("İmleç boyutu yalnızca 24, 32 veya 48 olabilir.")
+
+    if SDDM_NIRI_KDL.is_file():
+        txt = SDDM_NIRI_KDL.read_text(encoding="utf-8")
+        txt = re.sub(r'xcursor-theme\s+"[^"]+"', f'xcursor-theme "{theme}"', txt)
+        txt = re.sub(r'xcursor-size\s+\d+', f'xcursor-size {size}', txt)
+        atomic_write_bytes(SDDM_NIRI_KDL, txt.encode("utf-8"), mode=0o644)
+
+    if SDDM_WESTON_INI.is_file():
+        txt = SDDM_WESTON_INI.read_text(encoding="utf-8")
+        txt = re.sub(r'^cursor-theme=.*$', f'cursor-theme={theme}', txt, flags=re.MULTILINE)
+        txt = re.sub(r'^cursor-size=.*$', f'cursor-size={size}', txt, flags=re.MULTILINE)
+        atomic_write_bytes(SDDM_WESTON_INI, txt.encode("utf-8"), mode=0o644)
+
+    if SDDM_DROPIN.is_file():
+        txt = SDDM_DROPIN.read_text(encoding="utf-8")
+        txt = re.sub(r'XCURSOR_THEME=[^,\n]+', f'XCURSOR_THEME={theme}', txt)
+        txt = re.sub(r'XCURSOR_SIZE=\d+', f'XCURSOR_SIZE={size}', txt)
+        txt = re.sub(r'^CursorTheme=.*$', f'CursorTheme={theme}', txt, flags=re.MULTILINE)
+        txt = re.sub(r'^CursorSize=.*$', f'CursorSize={size}', txt, flags=re.MULTILINE)
+        atomic_write_bytes(SDDM_DROPIN, txt.encode("utf-8"), mode=0o644)
+
+    if SDDM_MAIN_CONF.is_file():
+        txt = SDDM_MAIN_CONF.read_text(encoding="utf-8")
+        txt = re.sub(r'^CursorTheme=.*$', f'CursorTheme={theme}', txt, flags=re.MULTILINE)
+        txt = re.sub(r'^CursorSize=.*$', f'CursorSize={size}', txt, flags=re.MULTILINE)
+        atomic_write_bytes(SDDM_MAIN_CONF, txt.encode("utf-8"), mode=0o644)
+
+    restorecon_quiet(SDDM_NIRI_KDL, SDDM_WESTON_INI, SDDM_DROPIN, SDDM_MAIN_CONF)
+
+
+def cmd_set_options(args: argparse.Namespace) -> None:
+    updates: dict[str, str] = {}
+    if args.clock_24h is not None:
+        updates["use24HourClock"] = "true" if args.clock_24h == "true" else "false"
+    if args.auto_color is not None:
+        updates["autoColor"] = "true" if args.auto_color == "true" else "false"
+    if args.accent_hex is not None:
+        if not VALID_HEX_RE.match(args.accent_hex):
+            die(f"Geçersiz renk kodu: {args.accent_hex}")
+        updates["accentColor"] = args.accent_hex.upper()
+    if updates:
+        write_theme_conf_user(updates)
+    if args.cursor_theme is not None and args.cursor_size is not None:
+        update_sddm_cursor(args.cursor_theme, args.cursor_size)
+    print("SDDM options updated.")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="BlazeOS SDDM customization helper")
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument("--set-background", metavar="IMAGE_PATH")
+    group.add_argument("--reset-background", action="store_true")
+    group.add_argument("--set-avatar", nargs=2, metavar=("USERNAME", "IMAGE_PATH"))
+    group.add_argument("--reset-avatar", metavar="USERNAME")
+    group.add_argument("--set-options", action="store_true")
+
+    ap.add_argument("--clock-24h", choices=("true", "false"), default=None)
+    ap.add_argument("--auto-color", choices=("true", "false"), default=None)
+    ap.add_argument("--accent-hex", default=None)
+    ap.add_argument("--cursor-theme", default=None)
+    ap.add_argument("--cursor-size", type=int, default=None)
+
+    args = ap.parse_args()
+    require_root()
+
+    if args.set_background:
+        cmd_set_background(args.set_background)
+    elif args.reset_background:
+        cmd_reset_background()
+    elif args.set_avatar:
+        cmd_set_avatar(args.set_avatar[0], args.set_avatar[1])
+    elif args.reset_avatar:
+        cmd_reset_avatar(args.reset_avatar)
+    elif args.set_options:
+        cmd_set_options(args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

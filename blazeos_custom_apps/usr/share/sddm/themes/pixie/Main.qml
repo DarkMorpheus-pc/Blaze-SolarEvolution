@@ -438,7 +438,7 @@ Rectangle {
                         }
                     }
 
-                    // Bulletproof Circular Avatar (Canvas method)
+                    // Bulletproof Circular Avatar (Canvas method with aspect-ratio center-crop)
                     Canvas {
                         id: avatarCanvas
                         anchors.fill: parent
@@ -447,17 +447,28 @@ Rectangle {
                         onPaint: {
                             var ctx = getContext("2d");
                             ctx.reset();
+                            ctx.clearRect(0, 0, width, height);
+                            if (avatar.status !== Image.Ready || avatar.implicitWidth <= 0 || avatar.implicitHeight <= 0) {
+                                return;
+                            }
+                            ctx.save();
                             ctx.beginPath();
-                            ctx.arc(width/2, height/2, width/2, 0, 2 * Math.PI);
+                            ctx.arc(width / 2, height / 2, width / 2, 0, 2 * Math.PI);
                             ctx.closePath();
                             ctx.clip();
-                            ctx.drawImage(avatar, 0, 0, width, height);
-                            console.log("Pixie SDDM: Canvas draw complete.");
+                            // Center-crop non-square profile pictures so portraits never stretch
+                            var iw = avatar.implicitWidth;
+                            var ih = avatar.implicitHeight;
+                            var side = Math.min(iw, ih);
+                            var sx = (iw - side) / 2;
+                            var sy = (ih - side) / 2;
+                            ctx.drawImage(avatar, sx, sy, side, side, 0, 0, width, height);
+                            ctx.restore();
                         }
 
                         Timer {
                             id: repaintTimer
-                            interval: 500
+                            interval: 120
                             onTriggered: avatarCanvas.requestPaint()
                         }
 
@@ -466,23 +477,47 @@ Rectangle {
                             anchors.fill: parent
                             fillMode: Image.PreserveAspectCrop
                             smooth: true
+                            cache: false
                             visible: false
 
-                            Component.onCompleted: {
-                                var s = Qt.resolvedUrl("assets/avatar.jpg");
+                            function resolveAvatarSource() {
                                 if (typeof userModel !== "undefined" && userModel.count > 0) {
-                                    var icon = userModel.data(userModel.index(container.userIndex, 0), Qt.UserRole + 3);
-                                    if (icon && icon.toString().match(/\.(jpg|jpeg|png|bmp|webp|svg)$/i)) {
-                                        s = icon.toString();
+                                    var idx = container.userIndex;
+                                    if (idx < 0 || idx >= userModel.count) idx = 0;
+                                    var icon = userModel.data(userModel.index(idx, 0), Qt.UserRole + 3);
+                                    if (icon) {
+                                        var s = icon.toString().trim();
+                                        // Accept standard image files and SDDM <user>.face.icon portraits,
+                                        // while skipping the stock generic /.face.icon fallback stub.
+                                        if (s.length > 0 && !s.endsWith("/.face.icon")) {
+                                            if (s.match(/\.(jpg|jpeg|png|bmp|webp|svg|icon)$/i) || s.indexOf("AccountsService/icons/") !== -1) {
+                                                if (s.indexOf("://") === -1 && s.charAt(0) === "/") {
+                                                    return "file://" + s;
+                                                }
+                                                return s;
+                                            }
+                                        }
                                     }
                                 }
-                                source = s;
+                                return "";
+                            }
+
+                            source: resolveAvatarSource()
+
+                            Connections {
+                                target: container
+                                function onUserIndexChanged() {
+                                    avatar.source = avatar.resolveAvatarSource();
+                                    avatarCanvas.requestPaint();
+                                }
                             }
 
                             onStatusChanged: {
                                 if (status === Image.Ready) {
-                                    console.log("Pixie SDDM: Image ready, repainting Canvas.");
-                                    repaintTimer.start();
+                                    avatarCanvas.requestPaint();
+                                    repaintTimer.restart();
+                                } else {
+                                    avatarCanvas.requestPaint();
                                 }
                             }
                         }

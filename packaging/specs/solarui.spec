@@ -4,9 +4,9 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        11%{?dist}
+Release:        12%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
-License:        GPL-3.0-or-later
+License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
 ExclusiveArch:  x86_64
@@ -41,8 +41,11 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/quickshell/we10x
 /usr/share/icons/We10X
 /usr/share/backgrounds/blazeos/we10x
+/usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-12
+- Add SDDM Customization tab in SolarUI Settings (custom SDDM wallpaper, user avatar, 24-hour clock, auto-color, and cursor theme/size via Polkit helper), fix Caelestia shell switching on Fedora 45 Qt 6.11.2 by launching quickshell-fedora natively with a Fedora 45 Qt 6.11.2 build of M3Shapes (Apache-2.0, soramanew/m3shapes) and clean /usr/lib64 library precedence, and enforce Moga-Cursor (32px) across all 4 shells (Noctalia, Caelestia, end4-pC, We10X) including We10X Niri/GTK/GSettings enter and leave roundtrips
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-11
 - Polish Blaze AI Motion Studio: add interactive borderless Wayland edge/corner resizing and native WindowHandle topbar drag, clamp initial Studio window to HiDPI monitor geometry with zero auto-expansion on long chat messages, center top-left brand prism alignment, dock active conversation character to top-left of chat canvas with live pointer and conversation gaze tracking, restore exact Plus Jakarta Sans / DM Sans / JetBrains Mono typography, smooth sidebar revealer transitions, clean double-shell composer and unboxed editorial assistant turns, and wire default Moga-Cursor into solar-session-wrapper
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10

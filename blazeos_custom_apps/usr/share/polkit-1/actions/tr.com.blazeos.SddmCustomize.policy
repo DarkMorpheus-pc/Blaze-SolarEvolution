@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/polkit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>BlazeOS</vendor>
+  <vendor_url>https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution</vendor_url>
+
+  <action id="tr.com.blazeos.SddmCustomize.apply">
+    <description>Customize SDDM login screen wallpaper, avatar, and cursor theme</description>
+    <description xml:lang="tr">SDDM giriş ekranı arka planı, profil resmi ve imleç temasını özelleştir</description>
+    <message>Administrator authentication is required to update the SDDM login screen appearance.</message>
+    <message xml:lang="tr">SDDM giriş ekranı görünümünü ve profil resmini değiştirmek için yönetici kimlik doğrulaması gereklidir.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/blazeos-sddm-customize</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

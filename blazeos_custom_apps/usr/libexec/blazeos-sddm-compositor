@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# BlazeOS SDDM Wayland Greeter Compositor Launcher
+# Uses Niri (native wp_cursor_shape_manager_v1 + visible cursor across Intel/AMD/NVIDIA/QEMU)
+# with automatic fallback to Weston kiosk if Niri is unavailable.
+set -euo pipefail
+
+export XCURSOR_THEME="${XCURSOR_THEME:-Moga-Cursor}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-32}"
+
+if [ -x /usr/bin/niri ] && [ -f /etc/sddm/niri.kdl ]; then
+    exec /usr/bin/niri -c /etc/sddm/niri.kdl
+fi
+
+exec /usr/bin/weston --shell=kiosk --config=/etc/sddm/weston.ini

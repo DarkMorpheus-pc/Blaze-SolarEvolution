@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -64,6 +64,7 @@ PY
 %config(noreplace) /etc/environment.d/20-blaze-cursor.conf
 %config(noreplace) /etc/fastfetch/config.jsonc
 /etc/flatpak/remotes.d/flathub.flatpakrepo
+%config(noreplace) /etc/sddm/niri.kdl
 %config(noreplace) /etc/sddm/weston.ini
 %config(noreplace) /etc/sddm.conf.d/10-blaze-theme.conf
 %dir /etc/solarui
@@ -90,6 +91,7 @@ PY
 /etc/xdg/autostart/blaze-style-center-first-run.desktop
 %config(noreplace) /etc/xdg/mimeapps.list
 /etc/skel/.config
+/etc/skel/.icons
 /etc/skel/.local
 /etc/skel/Desktop
 /etc/skel/Pictures
@@ -147,8 +149,11 @@ PY
 /usr/share/pixmaps/solar-logo.png
 /usr/share/plymouth/themes/blazeos
 /usr/share/sddm/themes/pixie
+%attr(0755,root,root) /usr/libexec/blazeos-sddm-compositor
+%attr(0755,root,root) /usr/libexec/blazeos-sddm-customize
 %attr(0755,root,root) /usr/libexec/blazeos-wallpaper-portal
 /usr/share/dbus-1/services/org.blazeos.WallpaperPortal.service
+/usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy
 /usr/share/wayland-sessions/solarui.desktop
 /usr/share/xdg-desktop-portal/portals/blazeos.portal
 /usr/share/xdg-desktop-portal/solarui-portals.conf
@@ -172,8 +177,14 @@ if [ -f /etc/sddm.conf ]; then
         sed -i -E 's/^#CursorTheme=.*/CursorTheme=Moga-Cursor\nCursorSize=32/' /etc/sddm.conf 2>/dev/null || :
     fi
 fi
+# Migrate legacy Weston SDDM compositor drop-in to locked-down Niri greeter compositor (fixes invisible cursor on Intel/NVIDIA)
+if [ -f /etc/sddm.conf.d/10-blaze-theme.conf ] && grep -q '^CompositorCommand=weston' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null; then
+    sed -i -E 's|^CompositorCommand=weston.*|CompositorCommand=/usr/libexec/blazeos-sddm-compositor|' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null || :
+fi
 
 %changelog
+* Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
+- Fix invisible mouse cursor in SDDM Wayland greeter by switching CompositorCommand to locked-down zero-keybinding Niri (/etc/sddm/niri.kdl via /usr/libexec/blazeos-sddm-compositor with Weston fallback), add Polkit-authorized /usr/libexec/blazeos-sddm-customize helper and tr.com.blazeos.SddmCustomize.policy for custom SDDM wallpaper/avatar/theme customization, fix Pixie SDDM .face.icon avatar loading and aspect-preserving crop, and ship /etc/skel/.icons/default/index.theme inheriting Moga-Cursor
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5
 - Port Pixie SDDM theme (upstream https://github.com/xCaptaiN09/pixie-sddm by xCaptaiN09, MIT License) with BlazeOS Turkish defaults and explicit Qt6 Wayland cursor handlers, fix invisible SDDM Wayland mouse cursor via /etc/sddm/weston.ini and /etc/sddm.conf.d/10-blaze-theme.conf, integrate deduplicated Moga-Cursor system-wide (Niri, SDDM, GTK3/4, GSettings, environment.d), and bundle SIL OFL 1.1 Plus Jakarta Sans, DM Sans, and JetBrains Mono variable fonts
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4

@@ -109,6 +109,7 @@ impl NoctaliaProvider {
         }
         cmd.env("XDG_CURRENT_DESKTOP", "SolarUI");
         cmd.env("XDG_SESSION_DESKTOP", "SolarUI");
+        super::apply_cursor_env(&mut cmd);
         cmd
     }
 }

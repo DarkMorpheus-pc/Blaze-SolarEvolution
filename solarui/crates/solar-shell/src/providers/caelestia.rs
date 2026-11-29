@@ -1,14 +1,23 @@
 use super::{ProcessExt, ShellProvider};
 use crate::actions::ShellAction;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::sleep;
 use tracing::{info, warn};
 
+/// Native Fedora Qt 6.11.2 Quickshell provider for Caelestia Shell.
+///
+/// Launches `/usr/bin/quickshell-fedora` directly with `/usr/lib64` first in
+/// `LD_LIBRARY_PATH` and `/usr/lib64/qt6/qml` first in `QML2_IMPORT_PATH` so
+/// Fedora's Qt 6.11.2 ABI and our native `M3Shapes` QML module always win over
+/// legacy bundled Arch/Qt 6.12 binaries, while keeping Caelestia's helper libs
+/// (`/usr/lib64/quickshell/qml/Caelestia/lib` and `/usr/lib64/quickshell`) at
+/// the tail of the search path.
 pub struct CaelestiaProvider {
-    caelestia_bin: PathBuf,
+    qs_bin: PathBuf,
+    config_dir: PathBuf,
     is_full_mode: bool,
 }
 
@@ -25,46 +34,135 @@ impl CaelestiaProvider {
 
     pub fn for_full() -> Self {
         Self {
-            caelestia_bin: Self::discover_bin(),
+            qs_bin: Self::discover_qs_bin(),
+            config_dir: Self::discover_config_dir(),
             is_full_mode: true,
         }
     }
 
-    fn discover_bin() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| {
-            std::env::var("USER").map(|u| format!("/home/{}", u)).unwrap_or_else(|_| "/tmp".to_string())
-        });
-        let candidates = [
-            PathBuf::from("/usr/bin/caelestia"),
-            PathBuf::from("/usr/local/bin/caelestia"),
-            PathBuf::from(&home).join(".local/bin/caelestia"),
-        ];
-
-        for c in candidates {
-            if c.exists() {
-                return c;
-            }
-        }
-
-        PathBuf::from("/usr/bin/caelestia")
+    fn user_home() -> String {
+        std::env::var("HOME").unwrap_or_else(|_| {
+            std::env::var("USER")
+                .map(|u| format!("/home/{}", u))
+                .unwrap_or_else(|_| "/tmp".to_string())
+        })
     }
 
-    fn cmd(&self) -> tokio::process::Command {
-        let mut cmd = tokio::process::Command::new(&self.caelestia_bin);
-        cmd.env("QT_QPA_PLATFORMTHEME", "");
-        cmd.env("QT_QPA_PLATFORM", "wayland");
-        cmd.env("QT_PLUGIN_PATH", "/usr/lib64/quickshell/plugins:/usr/lib64/qt6/plugins");
-        cmd.env("QT_QPA_PLATFORM_PLUGIN_PATH", "/usr/lib64/quickshell/plugins/platforms");
-        cmd.env("QML2_IMPORT_PATH", "/usr/lib64/quickshell/qml:/usr/lib64/qt6/qml");
-        cmd.env("QML_IMPORT_PATH", "/usr/lib64/quickshell/qml:/usr/lib64/qt6/qml");
+    fn discover_qs_bin() -> PathBuf {
+        [
+            PathBuf::from("/usr/bin/quickshell-fedora"),
+            PathBuf::from("/usr/bin/qs"),
+            PathBuf::from("/usr/bin/quickshell"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/quickshell-fedora"))
+    }
 
-        let current_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-        let ld_path = if current_ld.is_empty() {
-            "/usr/lib64/quickshell:/usr/lib64/quickshell/qml/Caelestia/lib:/usr/lib64".to_string()
-        } else {
-            format!("/usr/lib64/quickshell:/usr/lib64/quickshell/qml/Caelestia/lib:{}", current_ld)
-        };
-        cmd.env("LD_LIBRARY_PATH", ld_path);
+    fn discover_config_dir() -> PathBuf {
+        let home = Self::user_home();
+        let candidates = [
+            std::env::var_os("SOLARUI_CAELESTIA_DIR").map(PathBuf::from),
+            Some(PathBuf::from(&home).join(".config/quickshell/caelestia")),
+            Some(PathBuf::from("/etc/xdg/quickshell/caelestia")),
+            Some(PathBuf::from("/etc/skel/.config/quickshell/caelestia")),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.join("shell.qml").is_file())
+            .unwrap_or_else(|| PathBuf::from(&home).join(".config/quickshell/caelestia"))
+    }
+
+    fn active_config_dir(&self) -> PathBuf {
+        if self.config_dir.join("shell.qml").is_file() {
+            return self.config_dir.clone();
+        }
+        Self::discover_config_dir()
+    }
+
+    fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let src_path = entry.path();
+            let dst_path = dst.join(entry.file_name());
+            if file_type.is_symlink() {
+                if let Ok(target) = std::fs::read_link(&src_path) {
+                    let _ = std::fs::remove_file(&dst_path);
+                    let _ = std::os::unix::fs::symlink(target, &dst_path);
+                }
+            } else if file_type.is_dir() {
+                Self::copy_dir_recursive(&src_path, &dst_path)?;
+            } else if file_type.is_file() {
+                std::fs::copy(&src_path, &dst_path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_user_config_seeded(&self) -> PathBuf {
+        let user_dir = PathBuf::from(Self::user_home()).join(".config/quickshell/caelestia");
+        if user_dir.join("shell.qml").is_file() {
+            return user_dir;
+        }
+        let skel_dir = PathBuf::from("/etc/skel/.config/quickshell/caelestia");
+        if skel_dir.join("shell.qml").is_file() {
+            if let Err(err) = Self::copy_dir_recursive(&skel_dir, &user_dir) {
+                warn!(
+                    "Caelestia kullanici dizini kopyalanamadi ({err}); sistem dizini kullanilacak."
+                );
+                return skel_dir;
+            }
+            if user_dir.join("shell.qml").is_file() {
+                return user_dir;
+            }
+        }
+        self.active_config_dir()
+    }
+
+    fn base_cmd(&self) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new(&self.qs_bin);
+        cmd.env_remove("QT_PLUGIN_PATH")
+            .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
+            .env("QT_QPA_PLATFORMTHEME", "")
+            .env("QT_QPA_PLATFORM", "wayland")
+            .env("QML2_IMPORT_PATH", "/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml")
+            .env("QML_IMPORT_PATH", "/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml")
+            .env("QS_NO_RELOAD_POPUP", "1")
+            .env("QS_DROP_EXPENSIVE_FONTS", "1")
+            .env("XDG_CURRENT_DESKTOP", "SolarUI:Niri")
+            .env("XDG_SESSION_DESKTOP", "SolarUI:Niri");
+
+        // Keep Fedora /usr/lib64 first so Qt 6.11.2 libraries win cleanly, while
+        // keeping Caelestia's compiled helper libs and auxiliary runtime libs
+        // (libsensors, libaubio, libcava) discoverable at the tail.
+        let mut ld_parts = vec![
+            "/usr/lib64",
+            "/usr/lib64/qt6/qml/M3Shapes",
+            "/usr/lib64/quickshell/qml/Caelestia/lib",
+            "/usr/lib64/quickshell",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        if let Ok(current_ld) = std::env::var("LD_LIBRARY_PATH") {
+            for seg in current_ld.split(':').filter(|s| !s.is_empty()) {
+                if !ld_parts.iter().any(|existing| existing == seg) {
+                    ld_parts.push(seg.to_string());
+                }
+            }
+        }
+        cmd.env("LD_LIBRARY_PATH", ld_parts.join(":"));
+
+        let icon_theme = std::env::var("QS_ICON_THEME")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "Adwaita".to_string());
+        cmd.env("QS_ICON_THEME", icon_theme);
+
+        super::apply_cursor_env(&mut cmd);
 
         if let Ok(d) = std::env::var("WAYLAND_DISPLAY") {
             cmd.env("WAYLAND_DISPLAY", d);
@@ -91,17 +189,52 @@ impl CaelestiaProvider {
         cmd
     }
 
-    pub async fn is_bar_open(&self) -> Result<bool> {
-        let output = self
-            .cmd()
-            .args(["shell", "drawers", "isOpen", "bar"])
+    fn cmd_for_dir(&self, config_dir: &Path) -> tokio::process::Command {
+        let mut cmd = self.base_cmd();
+        cmd.args(["--path"]).arg(config_dir);
+        cmd
+    }
+
+    fn ipc_cmd_for_dir(&self, config_dir: &Path) -> tokio::process::Command {
+        let mut cmd = self.base_cmd();
+        cmd.args(["ipc", "--any-display", "--path"]).arg(config_dir);
+        cmd
+    }
+
+    pub fn cmd(&self) -> tokio::process::Command {
+        let dir = self.active_config_dir();
+        self.cmd_for_dir(&dir)
+    }
+
+    async fn ipc(&self, args: &[&str]) -> Result<std::process::Output> {
+        let dir = self.active_config_dir();
+        self.ipc_cmd_for_dir(&dir)
+            .arg("call")
+            .args(args)
             .output_timeout()
-            .await?;
-        anyhow::ensure!(output.status.success(), "Caelestia bar query failed");
+            .await
+    }
+
+    async fn ipc_checked(&self, args: &[&str]) -> Result<()> {
+        let dir = self.active_config_dir();
+        self.ipc_cmd_for_dir(&dir)
+            .arg("call")
+            .args(args)
+            .checked_status()
+            .await
+    }
+
+    pub async fn is_bar_open(&self) -> Result<bool> {
+        let output = self.ipc(&["drawers", "isOpen", "bar"]).await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "Caelestia bar query failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         match String::from_utf8_lossy(&output.stdout).trim() {
             "1" => Ok(true),
             "0" => Ok(false),
-            _ => bail!("Invalid Caelestia bar response"),
+            other => bail!("Invalid Caelestia bar response: {other}"),
         }
     }
 
@@ -115,11 +248,7 @@ impl CaelestiaProvider {
                             "Caelestia bar durumu ayarlanıyor: mevcut={}, hedeflenen={}",
                             current, should_be_open
                         );
-                        let _ = self
-                            .cmd()
-                            .args(["shell", "drawers", "toggle", "bar"])
-                            .checked_status()
-                            .await;
+                        let _ = self.ipc_checked(&["drawers", "toggle", "bar"]).await;
                     }
                     return Ok(());
                 }
@@ -140,6 +269,7 @@ impl CaelestiaProvider {
             (text.contains("qs") || text.contains("quickshell"))
                 && text.contains("caelestia")
                 && !text.contains(" ipc ")
+                && !text.contains(" log")
                 && !text.contains(" drawers ")
                 && !text.contains(" shell -k")
         })
@@ -153,12 +283,9 @@ impl ShellProvider for CaelestiaProvider {
     }
 
     async fn is_installed(&self) -> bool {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/liveuser".to_string());
-        let qml = PathBuf::from(&home).join(".config/quickshell/caelestia/shell.qml");
-        let xdg_qml = PathBuf::from("/etc/xdg/quickshell/caelestia/shell.qml");
-        let skel_qml = PathBuf::from("/etc/skel/.config/quickshell/caelestia/shell.qml");
-
-        self.caelestia_bin.exists() && (qml.exists() || xdg_qml.exists() || skel_qml.exists())
+        let dir = self.active_config_dir();
+        (self.qs_bin.is_file() || self.qs_bin == Path::new("quickshell-fedora"))
+            && dir.join("shell.qml").is_file()
     }
 
     async fn start(&self) -> Result<()> {
@@ -172,37 +299,65 @@ impl ShellProvider for CaelestiaProvider {
             self.stop().await?;
         }
 
-        if !self.is_installed().await {
-            bail!(
-                "Caelestia kurulu değil veya shell.qml bulunamadı: {:?}",
-                self.caelestia_bin
-            );
-        }
-
-        info!(
-            "Resmi Caelestia Shell başlatılıyor: {:?} (FullMode: {})",
-            self.caelestia_bin, self.is_full_mode
+        let config_dir = self.ensure_user_config_seeded();
+        anyhow::ensure!(
+            self.qs_bin.is_file() && config_dir.join("shell.qml").is_file(),
+            "Caelestia kurulu değil veya shell.qml bulunamadı: {:?} / {:?}",
+            self.qs_bin,
+            config_dir
         );
 
-        let mut cmd = self.cmd();
-        cmd.args(["shell", "-d"]);
+        info!(
+            "Caelestia Shell (Fedora Qt6) başlatılıyor: {:?} --path {:?} (FullMode: {})",
+            self.qs_bin, config_dir, self.is_full_mode
+        );
 
-        let mut child = cmd.spawn()?;
+        let mut cmd = self.cmd_for_dir(&config_dir);
+        cmd.args(["--no-duplicate", "--daemonize"]);
+
+        let mut child = cmd.spawn().context("Cannot start Caelestia shell")?;
         tokio::spawn(async move {
             let _ = child.wait().await;
         });
 
-        // Başlatılmasını doğrula (Guard döngüsü - llvmpipe veya düşük kaynaklı VM'lerde 6 sn)
-        for _ in 0..60 {
+        // Verify real IPC readiness (fail fast if process exits prematurely)
+        for tick in 0..200 {
             sleep(Duration::from_millis(100)).await;
-            if self.health_check().await.unwrap_or(false) {
-                info!("Resmi Caelestia Shell başarıyla aktifleşti.");
+            if self.is_bar_open().await.is_ok() {
+                info!("Caelestia Shell başarıyla aktifleşti ({}ms).", (tick + 1) * 100);
                 self.ensure_bar_state(self.is_full_mode).await?;
                 return Ok(());
             }
+            if tick >= 20 && self.get_pids().await.is_empty() {
+                break;
+            }
         }
 
-        bail!("Caelestia Shell başlatılamadı veya zaman aşımına uğradı!");
+        let diagnostics = self
+            .base_cmd()
+            .args(["log", "--any-display", "--path"])
+            .arg(&config_dir)
+            .output_timeout()
+            .await
+            .map(|out| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+            .unwrap_or_else(|e| format!("log unavailable: {e:#}"));
+        let _ = self.stop().await;
+        let tail = diagnostics
+            .lines()
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        bail!("Caelestia Shell başlatılamadı veya IPC hazır olmadı!\n{tail}");
     }
 
     async fn stop(&self) -> Result<()> {
@@ -213,40 +368,28 @@ impl ShellProvider for CaelestiaProvider {
 
         info!("Caelestia Shell sonlandırılıyor (PID'ler: {:?})...", pids);
 
-        // 1. Resmi Caelestia kill komutu (-k)
-        let _ = self.cmd().args(["shell", "-k"]).checked_status().await;
+        for pid in &pids {
+            let _ = tokio::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status()
+                .await;
+        }
 
-        // 2. Kapanmasını doğrula
-        for _ in 0..15 {
-            sleep(Duration::from_millis(100)).await;
+        for _ in 0..20 {
             if self.get_pids().await.is_empty() {
                 info!("Caelestia Shell başarıyla sonlandırıldı.");
                 return Ok(());
             }
-        }
-
-        // 3. SIGTERM gönder
-        let _ = tokio::process::Command::new("pkill")
-            .args(["-u", &solar_common::current_uid().to_string()])
-            .args(["-15", "-f", "(qs|quickshell).*caelestia"])
-            .checked_status()
-            .await;
-
-        for _ in 0..10 {
             sleep(Duration::from_millis(100)).await;
-            if self.get_pids().await.is_empty() {
-                info!("Caelestia Shell SIGTERM ile temizlendi.");
-                return Ok(());
-            }
         }
 
-        // 4. Zorla kapat
         warn!("Caelestia Shell SIGTERM'e yanıt vermedi, SIGKILL uygulanıyor...");
-        let _ = tokio::process::Command::new("pkill")
-            .args(["-u", &solar_common::current_uid().to_string()])
-            .args(["-9", "-f", "(qs|quickshell).*caelestia"])
-            .checked_status()
-            .await;
+        for pid in self.get_pids().await {
+            let _ = tokio::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status()
+                .await;
+        }
 
         sleep(Duration::from_millis(150)).await;
         if self.get_pids().await.is_empty() {
@@ -262,66 +405,26 @@ impl ShellProvider for CaelestiaProvider {
     }
 
     async fn health_check(&self) -> Result<bool> {
-        let pids = self.get_pids().await;
-        if pids.is_empty() {
+        if self.get_pids().await.is_empty() {
             return Ok(false);
         }
-        let output = self
-            .cmd()
-            .args(["shell", "drawers", "isOpen", "bar"])
-            .output_timeout()
-            .await;
-        if let Ok(out) = output {
-            if out.status.success() && matches!(String::from_utf8_lossy(&out.stdout).trim(), "0" | "1") {
-                return Ok(true);
-            }
-        }
-        // If drawer query hasn't responded yet or returned non-zero, but process is alive:
-        Ok(true)
+        Ok(self.is_bar_open().await.is_ok())
     }
 
     async fn dispatch(&self, action: ShellAction) -> Result<()> {
-        info!("Resmi Caelestia IPC yönlendiriliyor: {:?}", action);
+        info!("Caelestia IPC yönlendiriliyor: {:?}", action);
 
         match action {
-            ShellAction::Launcher => {
-                self.cmd()
-                    .args(["shell", "drawers", "toggle", "launcher"])
-                    .checked_status()
-                    .await?;
-                Ok(())
-            }
-            ShellAction::Dashboard => {
-                self.cmd()
-                    .args(["shell", "drawers", "toggle", "dashboard"])
-                    .checked_status()
-                    .await?;
-                Ok(())
-            }
-            ShellAction::ControlCenter => {
-                self.cmd()
-                    .args(["shell", "drawers", "toggle", "sidebar"])
-                    .checked_status()
-                    .await?;
-                Ok(())
-            }
-            ShellAction::Session => {
-                self.cmd()
-                    .args(["shell", "drawers", "toggle", "session"])
-                    .checked_status()
-                    .await?;
-                Ok(())
-            }
-            ShellAction::Settings => {
-                // SolarUI Settings GUI
-                tokio::process::Command::new("solar-shell")
-                    .arg("settings")
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| anyhow::anyhow!(e))
-            }
+            ShellAction::Launcher => self.ipc_checked(&["drawers", "toggle", "launcher"]).await,
+            ShellAction::Dashboard => self.ipc_checked(&["drawers", "toggle", "dashboard"]).await,
+            ShellAction::ControlCenter => self.ipc_checked(&["drawers", "toggle", "sidebar"]).await,
+            ShellAction::Session => self.ipc_checked(&["drawers", "toggle", "session"]).await,
+            ShellAction::Settings => tokio::process::Command::new("solar-shell")
+                .arg("settings")
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| anyhow::anyhow!(e)),
             ShellAction::Overview | ShellAction::WindowSwitcher => {
-                // Overview
                 let _ = tokio::process::Command::new("niri")
                     .args(["msg", "action", "toggle-overview"])
                     .checked_status()
@@ -329,5 +432,62 @@ impl ShellProvider for CaelestiaProvider {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caelestia_cmd_uses_fedora_qt6_abi_precedence_and_moga_cursor() {
+        let provider = CaelestiaProvider::new();
+        let std_cmd = provider.cmd().into_std();
+        let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = std_cmd.get_envs().collect();
+
+        for removed in ["QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"] {
+            assert!(
+                envs.iter()
+                    .any(|(k, v)| *k == std::ffi::OsStr::new(removed) && v.is_none()),
+                "Expected {removed} to be explicitly removed so Fedora Qt 6.11.2 plugins load"
+            );
+        }
+
+        let ld = envs
+            .iter()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("LD_LIBRARY_PATH"))
+            .and_then(|(_, v)| *v)
+            .and_then(|v| v.to_str())
+            .expect("LD_LIBRARY_PATH must be set");
+        assert!(
+            ld.starts_with("/usr/lib64:"),
+            "LD_LIBRARY_PATH must put /usr/lib64 first, got: {ld}"
+        );
+        assert!(
+            ld.contains("/usr/lib64/quickshell/qml/Caelestia/lib"),
+            "LD_LIBRARY_PATH must retain Caelestia libs at tail, got: {ld}"
+        );
+
+        let qml = envs
+            .iter()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("QML2_IMPORT_PATH"))
+            .and_then(|(_, v)| *v)
+            .and_then(|v| v.to_str())
+            .expect("QML2_IMPORT_PATH must be set");
+        assert!(
+            qml.starts_with("/usr/lib64/qt6/qml:"),
+            "QML2_IMPORT_PATH must put /usr/lib64/qt6/qml first, got: {qml}"
+        );
+
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == std::ffi::OsStr::new("QS_ICON_THEME") && v.is_some()),
+            "QS_ICON_THEME must be explicitly set"
+        );
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == std::ffi::OsStr::new("XCURSOR_THEME") && v.is_some()),
+            "XCURSOR_THEME must be explicitly set"
+        );
     }
 }

@@ -1,12 +1,13 @@
 #!/bin/sh
-export LD_LIBRARY_PATH="/usr/lib64/quickshell:/usr/lib64/quickshell/qml/Caelestia/lib:${LD_LIBRARY_PATH:-/usr/lib64}"
-export QT_PLUGIN_PATH="/usr/lib64/quickshell/plugins:/usr/lib64/qt6/plugins:${QT_PLUGIN_PATH}"
-export QT_QPA_PLATFORM_PLUGIN_PATH="/usr/lib64/quickshell/plugins/platforms"
-export QML2_IMPORT_PATH="/usr/lib64/quickshell/qml:/usr/lib64/qt6/qml:${QML2_IMPORT_PATH}"
-export QML_IMPORT_PATH="/usr/lib64/quickshell/qml:/usr/lib64/qt6/qml:${QML_IMPORT_PATH}"
-export QT_QPA_PLATFORM="wayland;xcb"
-export QS_NO_RELOAD_POPUP=1
-export QS_DROP_EXPENSIVE_FONTS=1
+# BlazeOS Quickshell launcher: prefer Fedora-native Qt 6.11.2 binary with
+# /usr/lib64 and /usr/lib64/qt6/qml first so native QML plugins (M3Shapes,
+# Qt5Compat, QtWayland) match Fedora Qt ABI while keeping Caelestia helper libs
+# discoverable at the tail.
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+export QS_NO_RELOAD_POPUP="${QS_NO_RELOAD_POPUP:-1}"
+export QS_DROP_EXPENSIVE_FONTS="${QS_DROP_EXPENSIVE_FONTS:-1}"
+export XCURSOR_THEME="${XCURSOR_THEME:-Moga-Cursor}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-32}"
 if [ -z "${QSG_RENDER_LOOP:-}" ]; then
     if [ "${LIBGL_ALWAYS_SOFTWARE:-0}" = "1" ] || grep -qE -i 'hypervisor|qemu|kvm|virtualbox|vmware' /proc/cpuinfo /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor 2>/dev/null; then
         export QSG_RENDER_LOOP=basic
@@ -15,4 +16,18 @@ if [ -z "${QSG_RENDER_LOOP:-}" ]; then
     fi
 fi
 export QT_QUICK_FLICKABLE_WHEEL_DECELERATION=10000
+
+if [ -x /usr/bin/quickshell-fedora ]; then
+    unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
+    export QML2_IMPORT_PATH="/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
+    export QML_IMPORT_PATH="/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+    export LD_LIBRARY_PATH="/usr/lib64:/usr/lib64/qt6/qml/M3Shapes:/usr/lib64/quickshell/qml/Caelestia/lib:/usr/lib64/quickshell${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    exec /usr/bin/quickshell-fedora "$@"
+fi
+
+export LD_LIBRARY_PATH="/usr/lib64/quickshell:/usr/lib64/quickshell/qml/Caelestia/lib:${LD_LIBRARY_PATH:-/usr/lib64}"
+export QT_PLUGIN_PATH="/usr/lib64/quickshell/plugins:/usr/lib64/qt6/plugins:${QT_PLUGIN_PATH}"
+export QT_QPA_PLATFORM_PLUGIN_PATH="/usr/lib64/quickshell/plugins/platforms"
+export QML2_IMPORT_PATH="/usr/lib64/quickshell/qml:/usr/lib64/qt6/qml:${QML2_IMPORT_PATH}"
+export QML_IMPORT_PATH="/usr/lib64/quickshell/qml:/usr/lib64/qt6/qml:${QML_IMPORT_PATH}"
 exec /usr/bin/quickshell.bin "$@"

@@ -1,0 +1,56 @@
+// BlazeOS SDDM Locked-Down Wayland Greeter Compositor Configuration (Niri)
+// Provides native wp_cursor_shape_manager_v1 + reliable Moga-Cursor rendering on
+// Intel, AMD, NVIDIA Optimus, and QEMU without exposing any desktop keybindings.
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+prefer-no-csd
+
+cursor {
+    xcursor-theme "Moga-Cursor"
+    xcursor-size 32
+}
+
+input {
+    keyboard {
+        xkb {
+            layout "tr,us"
+            options "grp:alt_shift_toggle"
+        }
+    }
+
+    touchpad {
+        tap
+        dwt
+        natural-scroll
+    }
+}
+
+layout {
+    gaps 0
+    background-color "#0a0a0c"
+    border {
+        off
+    }
+    focus-ring {
+        off
+    }
+}
+
+animations {
+    off
+}
+
+window-rule {
+    open-fullscreen true
+    open-focused true
+    server-titlebar false
+    geometry-corner-radius 0
+    clip-to-geometry false
+}
+
+// Security invariant: zero keybindings on the unauthenticated login greeter.
+binds {
+}

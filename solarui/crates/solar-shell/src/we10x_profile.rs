@@ -76,12 +76,13 @@ fn reload_niri_config() {
         .status();
 }
 
-/// Extracts top-level `input { ... }`, `output ... { ... }`, and `environment { ... }` blocks
-/// from the user's baseline `niri.kdl` so keyboard layouts, display scales, and environment vars
+/// Extracts top-level `input { ... }`, `output ... { ... }`, `cursor { ... }`, and `environment { ... }` blocks
+/// from the user's baseline `niri.kdl` so keyboard layouts, display scales, cursor theme, and environment vars
 /// are preserved across shell switches.
-fn extract_preserved_blocks(base_kdl: &str) -> (String, String, String) {
+fn extract_preserved_blocks(base_kdl: &str) -> (String, String, String, String) {
     let mut input_block = String::new();
     let mut output_blocks = String::new();
+    let mut cursor_block = String::new();
     let mut env_block = String::new();
 
     let lines: Vec<&str> = base_kdl.lines().collect();
@@ -92,6 +93,8 @@ fn extract_preserved_blocks(base_kdl: &str) -> (String, String, String) {
             Some(&mut input_block)
         } else if trimmed.starts_with("output ") {
             Some(&mut output_blocks)
+        } else if trimmed.starts_with("cursor ") || trimmed == "cursor{" || trimmed == "cursor {" {
+            Some(&mut cursor_block)
         } else if trimmed.starts_with("environment ")
             || trimmed == "environment{"
             || trimmed == "environment {"
@@ -150,17 +153,41 @@ fn extract_preserved_blocks(base_kdl: &str) -> (String, String, String) {
         .to_string();
     }
 
+    if cursor_block.trim().is_empty() {
+        cursor_block = r#"cursor {
+    xcursor-theme "Moga-Cursor"
+    xcursor-size 32
+}
+"#
+        .to_string();
+    } else {
+        for legacy in ["\"Adwaita\"", "\"default\"", "\"We10X\""] {
+            if cursor_block.contains(legacy) {
+                cursor_block = cursor_block.replace(legacy, "\"Moga-Cursor\"");
+            }
+        }
+    }
+
     if env_block.trim().is_empty() {
         env_block = r#"environment {
     XDG_SESSION_TYPE "wayland"
     ELECTRON_OZONE_PLATFORM_HINT "wayland"
     MOZ_ENABLE_WAYLAND "1"
+    XCURSOR_THEME "Moga-Cursor"
+    XCURSOR_SIZE "32"
 }
 "#
         .to_string();
+    } else if !env_block.contains("XCURSOR_THEME") {
+        if let Some(pos) = env_block.rfind('}') {
+            env_block.insert_str(
+                pos,
+                "    XCURSOR_THEME \"Moga-Cursor\"\n    XCURSOR_SIZE \"32\"\n",
+            );
+        }
     }
 
-    (input_block, output_blocks, env_block)
+    (input_block, output_blocks, cursor_block, env_block)
 }
 
 pub fn normalize_hex_color(raw: &str) -> String {
@@ -200,7 +227,7 @@ pub fn build_we10x_niri_kdl_with_options(
         tb_active_fg = "#ffffff";
     }
 
-    let (input_block, output_blocks, env_block) = extract_preserved_blocks(base_kdl);
+    let (input_block, output_blocks, cursor_block, env_block) = extract_preserved_blocks(base_kdl);
 
     format!(
         r##"{marker}
@@ -217,6 +244,7 @@ hotkey-overlay {{
     skip-at-startup
 }}
 
+{cursor_block}
 {input_block}
 {output_blocks}
 layout {{
@@ -491,7 +519,7 @@ fn write_gtk_settings_and_css_for_we10x(home: &Path, is_light: bool) {
     let gtk_theme = if is_light { "Adwaita" } else { "Adwaita-dark" };
     let prefer_dark = if is_light { "false" } else { "true" };
     let ini = format!(
-        "[Settings]\ngtk-theme-name={gtk_theme}\ngtk-application-prefer-dark-theme={prefer_dark}\ngtk-icon-theme-name=We10X\ngtk-decoration-layout=appmenu:minimize,maximize,close\ngtk-font-name=Inter 10\n"
+        "[Settings]\ngtk-theme-name={gtk_theme}\ngtk-application-prefer-dark-theme={prefer_dark}\ngtk-icon-theme-name=We10X\ngtk-cursor-theme-name=Moga-Cursor\ngtk-cursor-theme-size=32\ngtk-decoration-layout=appmenu:minimize,maximize,close\ngtk-font-name=Inter 10\n"
     );
     let css = format!(
         "{marker}\nwindow, window.csd, window.background, .background, .background.csd, headerbar, .titlebar {{\n    border-radius: 0px;\n}}\nwindowcontrols > button.close:hover,\nwindowcontrols > button.close:hover > image,\nheaderbar button.titlebutton.close:hover {{\n    background-color: #e81123;\n    color: #ffffff;\n    border-radius: 0px;\n}}\n",
@@ -729,6 +757,24 @@ pub fn enter_we10x_profile_in_paths_with_options(
         let _ = std::process::Command::new("gsettings")
             .args(["set", "org.gnome.desktop.interface", "icon-theme", "We10X"])
             .status();
+        let cur_cursor = read_gsetting("org.gnome.desktop.interface", "cursor-theme")
+            .unwrap_or_default();
+        if matches!(
+            cur_cursor.trim().trim_matches('\''),
+            "" | "Adwaita" | "default" | "We10X"
+        ) {
+            let _ = std::process::Command::new("gsettings")
+                .args([
+                    "set",
+                    "org.gnome.desktop.interface",
+                    "cursor-theme",
+                    "Moga-Cursor",
+                ])
+                .status();
+            let _ = std::process::Command::new("gsettings")
+                .args(["set", "org.gnome.desktop.interface", "cursor-size", "32"])
+                .status();
+        }
         let (gtk_theme, scheme) = if is_light {
             ("Adwaita", "prefer-light")
         } else {
@@ -789,7 +835,19 @@ pub fn leave_we10x_profile_in_paths(
             if let Some(parent) = niri_cfg_path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            solar_common::persistence::atomic_write(niri_cfg_path, snap.niri_kdl.as_bytes())?;
+            let mut restored_kdl = snap.niri_kdl.clone();
+            if apply_system_side_effects
+                && !restored_kdl.contains("xcursor-theme")
+                && Path::new("/usr/share/icons/Moga-Cursor").is_dir()
+            {
+                if !restored_kdl.ends_with('\n') {
+                    restored_kdl.push('\n');
+                }
+                restored_kdl.push_str(
+                    "\ncursor {\n    xcursor-theme \"Moga-Cursor\"\n    xcursor-size 32\n}\n",
+                );
+            }
+            solar_common::persistence::atomic_write(niri_cfg_path, restored_kdl.as_bytes())?;
         }
         if let Some(ref ini3) = snap.gtk3_settings_ini {
             let _ = solar_common::persistence::atomic_write(&gtk3_ini_path, ini3.as_bytes());
@@ -1645,6 +1703,59 @@ window-rule {
         assert_eq!(
             crate::wallpaper::read_noctalia_wallpaper_toml(home).as_deref(),
             Some("/usr/share/backgrounds/blazeos/default.png")
+        );
+    }
+
+    #[test]
+    fn switching_to_we10x_and_back_preserves_moga_cursor_everywhere() {
+        let dir = TestDir::new("cursor-roundtrip");
+        let home = dir.path();
+        let niri_path = home.join(".config/solarui/niri.kdl");
+        let snap_path = home.join(".local/state/solarui/pre-we10x-snapshot.json");
+        let fallback_path = home.join("system-niri.kdl");
+
+        std::fs::create_dir_all(niri_path.parent().unwrap()).unwrap();
+        // Legacy baseline with Adwaita cursor and no XCURSOR_THEME in environment
+        std::fs::write(
+            &niri_path,
+            "layout { gaps 12; }\ncursor {\n    xcursor-theme \"Adwaita\"\n    xcursor-size 24\n}\nenvironment {\n    XDG_SESSION_TYPE \"wayland\"\n}\n",
+        )
+        .unwrap();
+        std::fs::write(&fallback_path, "layout { gaps 14; }\n").unwrap();
+
+        enter_we10x_profile_in_paths(home, &niri_path, &snap_path, &fallback_path, "dark", false)
+            .unwrap();
+
+        let we10x_kdl = std::fs::read_to_string(&niri_path).unwrap();
+        assert!(
+            we10x_kdl.contains("xcursor-theme \"Moga-Cursor\""),
+            "We10X Niri config must normalize legacy cursor to Moga-Cursor:\n{we10x_kdl}"
+        );
+        assert!(
+            we10x_kdl.contains("XCURSOR_THEME \"Moga-Cursor\""),
+            "We10X Niri environment must export XCURSOR_THEME=Moga-Cursor:\n{we10x_kdl}"
+        );
+        for gtk_ini in [
+            home.join(".config/gtk-3.0/settings.ini"),
+            home.join(".config/gtk-4.0/settings.ini"),
+        ] {
+            let content = std::fs::read_to_string(&gtk_ini).unwrap();
+            assert!(
+                content.contains("gtk-cursor-theme-name=Moga-Cursor"),
+                "GTK settings must set Moga-Cursor: {content}"
+            );
+            assert!(
+                content.contains("gtk-cursor-theme-size=32"),
+                "GTK settings must set cursor size 32: {content}"
+            );
+        }
+
+        // Leaving We10X restores the snapshot verbatim without leaking We10X overrides
+        leave_we10x_profile_in_paths(home, &niri_path, &snap_path, &fallback_path, false).unwrap();
+        let restored_kdl = std::fs::read_to_string(&niri_path).unwrap();
+        assert!(
+            !restored_kdl.contains(WE10X_PROFILE_MARKER),
+            "Restored Niri config after leaving We10X must not retain We10X marker:\n{restored_kdl}"
         );
     }
 }

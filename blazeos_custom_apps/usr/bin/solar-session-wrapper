@@ -34,18 +34,39 @@ mkdir -p "$LOG_DIR" 2>/dev/null || :
 LOG_FILE="${LOG_DIR}/session.log"
 
 # One-time gentle migration to Moga-Cursor for upgraded BlazeOS users (never overrides later user changes)
-if [ -d /usr/share/icons/Moga-Cursor ] && [ ! -f "${LOG_DIR}/.moga_cursor_migrated" ]; then
+if [ -d /usr/share/icons/Moga-Cursor ] && [ ! -f "${LOG_DIR}/.moga_cursor_migrated_v3" ]; then
     if command -v gsettings >/dev/null 2>&1; then
         cur_theme="$(gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null || true)"
-        if [ -z "$cur_theme" ] || [ "$cur_theme" = "'Adwaita'" ] || [ "$cur_theme" = "'default'" ]; then
+        if [ -z "$cur_theme" ] || [ "$cur_theme" = "'Adwaita'" ] || [ "$cur_theme" = "'default'" ] || [ "$cur_theme" = "'We10X'" ] || [ "$cur_theme" = "''" ]; then
             gsettings set org.gnome.desktop.interface cursor-theme 'Moga-Cursor' 2>/dev/null || :
             gsettings set org.gnome.desktop.interface cursor-size 32 2>/dev/null || :
         fi
     fi
-    if [ -f "${HOME}/.config/niri/config.kdl" ] && ! grep -q 'xcursor-theme' "${HOME}/.config/niri/config.kdl" 2>/dev/null; then
-        printf '\ncursor {\n    xcursor-theme "Moga-Cursor"\n    xcursor-size 32\n}\n' >> "${HOME}/.config/niri/config.kdl" 2>/dev/null || :
+    default_cursor_dir="${HOME}/.icons/default"
+    default_cursor_ini="${default_cursor_dir}/index.theme"
+    if [ ! -f "$default_cursor_ini" ] || grep -qE '^Inherits=(Adwaita|default|We10X)$' "$default_cursor_ini" 2>/dev/null; then
+        mkdir -p "$default_cursor_dir" 2>/dev/null || :
+        printf '[Icon Theme]\nInherits=Moga-Cursor\n' > "$default_cursor_ini" 2>/dev/null || :
     fi
-    touch "${LOG_DIR}/.moga_cursor_migrated" 2>/dev/null || :
+    for kdl_path in "${HOME}/.config/solarui/niri.kdl" "${HOME}/.config/niri/config.kdl"; do
+        if [ -f "$kdl_path" ]; then
+            if grep -q 'xcursor-theme' "$kdl_path" 2>/dev/null; then
+                sed -i -E 's/xcursor-theme "(Adwaita|default|We10X)"/xcursor-theme "Moga-Cursor"/g' "$kdl_path" 2>/dev/null || :
+            else
+                printf '\ncursor {\n    xcursor-theme "Moga-Cursor"\n    xcursor-size 32\n}\n' >> "$kdl_path" 2>/dev/null || :
+            fi
+        fi
+    done
+    for gtk_ini in "${HOME}/.config/gtk-3.0/settings.ini" "${HOME}/.config/gtk-4.0/settings.ini"; do
+        if [ -f "$gtk_ini" ]; then
+            if grep -q '^gtk-cursor-theme-name=' "$gtk_ini" 2>/dev/null; then
+                sed -i -E 's/^gtk-cursor-theme-name=(Adwaita|default|We10X)$/gtk-cursor-theme-name=Moga-Cursor/' "$gtk_ini" 2>/dev/null || :
+            else
+                printf '\ngtk-cursor-theme-name=Moga-Cursor\ngtk-cursor-theme-size=32\n' >> "$gtk_ini" 2>/dev/null || :
+            fi
+        fi
+    done
+    touch "${LOG_DIR}/.moga_cursor_migrated_v3" 2>/dev/null || :
 fi
 
 echo "=== SolarUI Session Started: $(date) ===" >> "$LOG_FILE" 2>&1

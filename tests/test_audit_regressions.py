@@ -2179,12 +2179,56 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         self.assertIn('font.family: iconFont.name', pixie_qml)
 
         sddm_dropin = (ROOT / 'blazeos_custom_apps/etc/sddm.conf.d/10-blaze-theme.conf').read_text(encoding='utf-8')
-        for sym in ('Current=pixie', 'CursorTheme=Moga-Cursor', 'CursorSize=32', '/etc/sddm/weston.ini', 'XCURSOR_THEME=Moga-Cursor'):
+        for sym in (
+            'Current=pixie',
+            'CursorTheme=Moga-Cursor',
+            'CursorSize=32',
+            'EnableAvatars=true',
+            'FacesDir=/usr/share/sddm/faces',
+            '/usr/libexec/blazeos-sddm-compositor',
+            'XCURSOR_THEME=Moga-Cursor',
+        ):
             self.assertIn(sym, sddm_dropin)
+
+        sddm_niri = (ROOT / 'blazeos_custom_apps/etc/sddm/niri.kdl').read_text(encoding='utf-8')
+        for sym in ('xcursor-theme "Moga-Cursor"', 'xcursor-size 32', 'open-fullscreen true'):
+            self.assertIn(sym, sddm_niri)
+        self.assertRegex(sddm_niri, r'binds\s*\{\s*\}')
+
+        sddm_comp = (ROOT / 'blazeos_custom_apps/usr/libexec/blazeos-sddm-compositor').read_text(encoding='utf-8')
+        self.assertIn('/etc/sddm/niri.kdl', sddm_comp)
+        self.assertIn('/etc/sddm/weston.ini', sddm_comp)
+
+        sddm_helper = (ROOT / 'blazeos_custom_apps/usr/libexec/blazeos-sddm-customize').read_text(encoding='utf-8')
+        self.assertIn('PKEXEC_UID', sddm_helper)
+        self.assertIn('theme.conf.user', sddm_helper)
+        self.assertIn('/usr/share/sddm/faces', sddm_helper)
+
+        sddm_policy = (ROOT / 'blazeos_custom_apps/usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy').read_text(encoding='utf-8')
+        self.assertIn('tr.com.blazeos.SddmCustomize.apply', sddm_policy)
+        self.assertIn('/usr/libexec/blazeos-sddm-customize', sddm_policy)
+
+        settings_rs = (ROOT / 'solarui/crates/solar-shell/src/settings_gui.rs').read_text(encoding='utf-8')
+        for sym in ('SDDM Özelleştirme', 'build_sddm_tab', '/usr/libexec/blazeos-sddm-customize'):
+            self.assertIn(sym, settings_rs)
 
         weston_ini = (ROOT / 'blazeos_custom_apps/etc/sddm/weston.ini').read_text(encoding='utf-8')
         self.assertIn('cursor-theme=Moga-Cursor', weston_ini)
         self.assertIn('cursor-size=32', weston_ini)
+
+        skel_default_cursor = (ROOT / 'blazeos_custom_apps/etc/skel/.icons/default/index.theme').read_text(encoding='utf-8')
+        self.assertIn('Inherits=Moga-Cursor', skel_default_cursor)
+
+        we10x_rs = (ROOT / 'solarui/crates/solar-shell/src/we10x_profile.rs').read_text(encoding='utf-8')
+        self.assertIn('gtk-cursor-theme-name=Moga-Cursor', we10x_rs)
+        self.assertIn('xcursor-theme "Moga-Cursor"', we10x_rs)
+
+        caelestia_rs = (ROOT / 'solarui/crates/solar-shell/src/providers/caelestia.rs').read_text(encoding='utf-8')
+        for sym in ('/usr/bin/quickshell-fedora', '/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml', '/usr/lib64/qt6/qml/M3Shapes'):
+            self.assertIn(sym, caelestia_rs)
+        m3_plugin = ROOT / 'blazeos_custom_apps/usr/lib64/qt6/qml/M3Shapes/libm3shapesplugin.so'
+        self.assertTrue(m3_plugin.is_file(), 'Missing Fedora 45 Qt 6.11.2 M3Shapes QML plugin')
+        self.assertIn(b'Qt_6.11', m3_plugin.read_bytes(), 'M3Shapes plugin must target Fedora 45 Qt 6.11 ABI')
 
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('https://github.com/xCaptaiN09/pixie-sddm', readme)

@@ -208,6 +208,25 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
 
         .kv-key {
             color: #85858b;
+        }
+
+        .sddm-bg-preview-frame {
+            background-color: #101012;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 12px;
+        }
+
+        .sddm-avatar-preview-frame {
+            background-color: #18181c;
+            border: 1px solid rgba(56, 189, 248, 0.36);
+            border-radius: 9999px;
+        }
+
+        .sddm-avatar-monogram {
+            color: #38bdf8;
+            font-size: 30px;
+            font-weight: 700;
+        }
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
@@ -471,6 +490,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     let perf_tab = build_performance_tab();
     let health_tab = build_health_tab();
     let caelestia_tab = build_caelestia_tab();
+    let sddm_tab = build_sddm_tab(fluid_cloud.clone());
 
     // Noctalia Bar Quick Control Page
     let noctalia_tab = GtkBox::new(Orientation::Vertical, 8);
@@ -635,6 +655,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     let default_page = match initial_tab.map(|t| t.trim().to_ascii_lowercase()) {
         Some(ref t) if t == "display" || t == "resolution" || t == "ekran" => "display",
         Some(ref t) if t == "personalize" || t == "wallpaper" || t == "theme" || t == "we10x" => "personalize",
+        Some(ref t) if t == "sddm" || t == "login" || t == "giris" => "sddm",
         Some(ref t) if t == "shell" => "shell",
         Some(ref t) if t == "taskbar" => "taskbar",
         Some(ref t) if t == "clock" => "clock",
@@ -648,6 +669,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
 
     let pages: Vec<(&str, &str, &str, &str, GtkBox)> = vec![
         ("Görünüm", "personalize", "preferences-desktop-wallpaper-symbolic", "Kişiselleştirme", personalize_tab),
+        ("", "sddm", "avatar-default-symbolic", "SDDM Özelleştirme", sddm_tab),
         ("", "display", "video-display-symbolic", "Ekran", display_tab),
         ("", "clock", "preferences-system-time-symbolic", "Masaüstü saati", clock_tab),
         ("", "taskbar", "view-paged-symbolic", "Görev çubuğu", taskbar_tab),
@@ -4375,6 +4397,734 @@ fn build_omnibar_tab() -> GtkBox {
     tab
 }
 
+// ==============================================================================
+// SDDM Özelleştirme (Pixie SDDM Background, Profile Avatar, Clock & Cursor)
+// ==============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SddmThemeState {
+    pub background: String,
+    pub use_24h_clock: bool,
+    pub auto_color: bool,
+    pub accent_color: String,
+    pub cursor_theme: String,
+    pub cursor_size: i32,
+    pub avatar_path: Option<String>,
+}
+
+pub fn parse_sddm_kv_text(content: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            map.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    map
+}
+
+pub fn load_current_sddm_state(username: &str) -> SddmThemeState {
+    let mut merged = std::collections::HashMap::new();
+    for path in [
+        "/usr/share/sddm/themes/pixie/theme.conf",
+        "/usr/share/sddm/themes/pixie/theme.conf.user",
+    ] {
+        if let Ok(txt) = std::fs::read_to_string(path) {
+            for (k, v) in parse_sddm_kv_text(&txt) {
+                merged.insert(k, v);
+            }
+        }
+    }
+
+    let mut cursor_theme = "Moga-Cursor".to_string();
+    let mut cursor_size = 32;
+    for path in ["/etc/sddm.conf", "/etc/sddm.conf.d/10-blaze-theme.conf"] {
+        if let Ok(txt) = std::fs::read_to_string(path) {
+            let kv = parse_sddm_kv_text(&txt);
+            if let Some(ct) = kv.get("CursorTheme").filter(|s| !s.is_empty()) {
+                cursor_theme = ct.clone();
+            }
+            if let Some(cs) = kv.get("CursorSize").and_then(|s| s.parse::<i32>().ok()) {
+                cursor_size = cs;
+            }
+        }
+    }
+
+    let default_bg = "/usr/share/backgrounds/blazeos/Wallpaperdefault.jpg".to_string();
+    let background = merged
+        .get("background")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_bg);
+    let use_24h_clock = merged
+        .get("use24HourClock")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(true);
+    let auto_color = merged
+        .get("autoColor")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(true);
+    let accent_color = merged
+        .get("accentColor")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "#38BDF8".to_string());
+
+    let mut avatar_candidates = vec![
+        format!("/usr/share/sddm/faces/{}.face.icon", username),
+        format!("/var/lib/AccountsService/icons/{}", username),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        avatar_candidates.push(format!("{}/.face.icon", home));
+    }
+    let avatar_path = avatar_candidates
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file());
+
+    SddmThemeState {
+        background,
+        use_24h_clock,
+        auto_color,
+        accent_color,
+        cursor_theme,
+        cursor_size,
+        avatar_path,
+    }
+}
+
+pub fn discover_system_cursor_themes() -> Vec<String> {
+    let mut themes = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/usr/share/icons") {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.join("cursors").is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name != "default" && !name.starts_with('.') {
+                        themes.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    themes.sort();
+    themes.dedup();
+    if let Some(pos) = themes.iter().position(|t| t == "Moga-Cursor") {
+        let m = themes.remove(pos);
+        themes.insert(0, m);
+    }
+    if themes.is_empty() {
+        themes.push("Moga-Cursor".to_string());
+        themes.push("Adwaita".to_string());
+    }
+    themes
+}
+
+struct DecodedPreviewBytes {
+    pixels: Vec<u8>,
+    width: i32,
+    height: i32,
+    rowstride: i32,
+    has_alpha: bool,
+}
+
+fn load_scaled_picture_async(pic: &gtk4::Picture, path: String, max_w: i32, max_h: i32) {
+    let (tx, rx) = async_channel::bounded::<Option<DecodedPreviewBytes>>(1);
+    std::thread::spawn(move || {
+        let decoded = if std::path::Path::new(&path).is_file() {
+            gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, max_w, max_h, true)
+                .ok()
+                .map(|pb| DecodedPreviewBytes {
+                    pixels: pb.read_pixel_bytes().to_vec(),
+                    width: pb.width(),
+                    height: pb.height(),
+                    rowstride: pb.rowstride(),
+                    has_alpha: pb.has_alpha(),
+                })
+        } else {
+            None
+        };
+        let _ = tx.send_blocking(decoded);
+    });
+    let pic_w = pic.downgrade();
+    glib::spawn_future_local(async move {
+        if let Ok(opt_dec) = rx.recv().await {
+            if let Some(p) = pic_w.upgrade() {
+                if let Some(dec) = opt_dec {
+                    let bytes = glib::Bytes::from_owned(dec.pixels);
+                    let pb = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+                        &bytes,
+                        gtk4::gdk_pixbuf::Colorspace::Rgb,
+                        dec.has_alpha,
+                        8,
+                        dec.width,
+                        dec.height,
+                        dec.rowstride,
+                    );
+                    let tex = gdk::Texture::for_pixbuf(&pb);
+                    p.set_paintable(Some(&tex));
+                } else {
+                    p.set_paintable(None::<&gdk::Paintable>);
+                }
+            }
+        }
+    });
+}
+
+fn run_sddm_customize_async(
+    args: Vec<String>,
+    on_done: impl FnOnce(Result<(), String>) + 'static,
+) {
+    let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+    std::thread::spawn(move || {
+        let helper = "/usr/libexec/blazeos-sddm-customize";
+        let res = match Command::new("pkexec").arg(helper).args(&args).output() {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if err.is_empty() {
+                    Err("İşlem iptal edildi veya yönetici onayı alınamadı.".to_string())
+                } else {
+                    Err(err)
+                }
+            }
+            Err(e) => Err(format!("pkexec başlatılamadı: {}", e)),
+        };
+        let _ = tx.send_blocking(res);
+    });
+    glib::spawn_future_local(async move {
+        if let Ok(res) = rx.recv().await {
+            on_done(res);
+        }
+    });
+}
+
+fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
+    let tab = GtkBox::new(Orientation::Vertical, 14);
+    tab.append(&build_page_header(
+        "SDDM Özelleştirme",
+        "Pixie SDDM giriş ekranı arka planını, profil resminizi, saat düzenini ve görünür imleci yönetin",
+    ));
+
+    let current_user = std::env::var("USER")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "user".to_string());
+    let state = load_current_sddm_state(&current_user);
+
+    // =========================================================================
+    // Section 1: SDDM Background (Wallpaper)
+    // =========================================================================
+    let bg_sec = GtkBox::new(Orientation::Vertical, 12);
+    bg_sec.add_css_class("section-box");
+
+    let bg_title = Label::new(Some("Giriş ekranı arka planı"));
+    bg_title.add_css_class("section-title");
+    bg_title.set_halign(gtk4::Align::Start);
+    bg_sec.append(&bg_title);
+
+    let bg_desc = Label::new(Some(
+        "Bilgisayarınızdan herhangi bir PNG, JPG veya WebP görseli seçerek SDDM giriş ekranı duvar kağıdını değiştirebilirsiniz.",
+    ));
+    bg_desc.add_css_class("setting-subtext");
+    bg_desc.set_wrap(true);
+    bg_desc.set_xalign(0.0);
+    bg_desc.set_halign(gtk4::Align::Start);
+    bg_sec.append(&bg_desc);
+
+    let bg_row = GtkBox::new(Orientation::Horizontal, 16);
+    bg_row.set_valign(gtk4::Align::Center);
+
+    let bg_frame = GtkBox::new(Orientation::Vertical, 0);
+    bg_frame.add_css_class("sddm-bg-preview-frame");
+    bg_frame.set_overflow(gtk4::Overflow::Hidden);
+    bg_frame.set_size_request(256, 144);
+    let bg_pic = gtk4::Picture::new();
+    bg_pic.set_can_shrink(true);
+    bg_pic.set_content_fit(gtk4::ContentFit::Cover);
+    bg_pic.set_size_request(256, 144);
+    bg_frame.append(&bg_pic);
+    bg_row.append(&bg_frame);
+
+    load_scaled_picture_async(&bg_pic, state.background.clone(), 512, 288);
+
+    let bg_ctrl_col = GtkBox::new(Orientation::Vertical, 8);
+    bg_ctrl_col.set_hexpand(true);
+    bg_ctrl_col.set_valign(gtk4::Align::Center);
+
+    let bg_path_lbl = Label::new(Some(&format!("Aktif görsel: {}", state.background)));
+    bg_path_lbl.add_css_class("settings-meta");
+    bg_path_lbl.set_halign(gtk4::Align::Start);
+    bg_path_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    bg_ctrl_col.append(&bg_path_lbl);
+
+    let bg_meta_lbl = Label::new(Some("Aktif tema: Pixie SDDM · Dizgici: Niri Wayland"));
+    bg_meta_lbl.add_css_class("setting-subtext");
+    bg_meta_lbl.set_halign(gtk4::Align::Start);
+    bg_ctrl_col.append(&bg_meta_lbl);
+
+    let bg_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    let pick_bg_btn = Button::with_label("Bilgisayardan görsel seç");
+    pick_bg_btn.add_css_class("action-btn");
+    let sync_wp_btn = Button::with_label("Masaüstü duvar kağıdını kullan");
+    sync_wp_btn.add_css_class("secondary-btn");
+    let reset_bg_btn = Button::with_label("Varsayılana dön");
+    reset_bg_btn.add_css_class("secondary-btn");
+    bg_btn_row.append(&pick_bg_btn);
+    bg_btn_row.append(&sync_wp_btn);
+    bg_btn_row.append(&reset_bg_btn);
+    bg_ctrl_col.append(&bg_btn_row);
+
+    let bg_status_lbl = Label::new(None);
+    bg_status_lbl.add_css_class("settings-meta");
+    bg_status_lbl.set_halign(gtk4::Align::Start);
+    bg_status_lbl.set_wrap(true);
+    bg_ctrl_col.append(&bg_status_lbl);
+
+    bg_row.append(&bg_ctrl_col);
+    bg_sec.append(&bg_row);
+
+    {
+        let pic_c = bg_pic.clone();
+        let path_l = bg_path_lbl.clone();
+        let st_l = bg_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        pick_bg_btn.connect_clicked(move |btn| {
+            let win = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let dialog = gtk4::FileDialog::builder()
+                .title("SDDM arka plan görseli seç")
+                .modal(true)
+                .build();
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Görseller (PNG, JPG, JPEG, WEBP)"));
+            filter.add_mime_type("image/png");
+            filter.add_mime_type("image/jpeg");
+            filter.add_mime_type("image/webp");
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            dialog.set_filters(Some(&filters));
+
+            let pic_cb = pic_c.clone();
+            let path_cb = path_l.clone();
+            let st_cb = st_l.clone();
+            let cl_cb = cl.clone();
+            dialog.open(win.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let pstr = path.to_string_lossy().to_string();
+                        st_cb.set_text("SDDM arka planı uygulanıyor (yönetici onayı bekleniyor)...");
+                        let pic_done = pic_cb.clone();
+                        let path_done = path_cb.clone();
+                        let st_done = st_cb.clone();
+                        let cl_done = cl_cb.clone();
+                        let p_preview = pstr.clone();
+                        run_sddm_customize_async(
+                            vec!["--set-background".to_string(), pstr],
+                            move |r| match r {
+                                Ok(()) => {
+                                    load_scaled_picture_async(&pic_done, p_preview.clone(), 512, 288);
+                                    path_done.set_text(&format!("Aktif görsel: {}", p_preview));
+                                    st_done.set_text("SDDM arka planı kaydedildi (sonraki giriş ekranında geçerli).");
+                                    cl_done.pulse("SDDM arka planı güncellendi", FluidCloudTone::Success, false);
+                                }
+                                Err(err) => {
+                                    st_done.set_text(&format!("Hata: {}", err));
+                                    cl_done.pulse("SDDM arka planı güncellenemedi", FluidCloudTone::Warning, false);
+                                }
+                            },
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let pic_c = bg_pic.clone();
+        let path_l = bg_path_lbl.clone();
+        let st_l = bg_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        sync_wp_btn.connect_clicked(move |_| {
+            let wp = crate::wallpaper::current_effective_wallpaper();
+            if wp.trim().is_empty() || !std::path::Path::new(&wp).is_file() {
+                st_l.set_text("Aktif masaüstü duvar kağıdı dosyası bulunamadı.");
+                return;
+            }
+            st_l.set_text("Masaüstü duvar kağıdı SDDM'ye uygulanıyor...");
+            let pic_done = pic_c.clone();
+            let path_done = path_l.clone();
+            let st_done = st_l.clone();
+            let cl_done = cl.clone();
+            let wp_preview = wp.clone();
+            run_sddm_customize_async(
+                vec!["--set-background".to_string(), wp],
+                move |r| match r {
+                    Ok(()) => {
+                        load_scaled_picture_async(&pic_done, wp_preview.clone(), 512, 288);
+                        path_done.set_text(&format!("Aktif görsel: {}", wp_preview));
+                        st_done.set_text("Masaüstü duvar kağıdı SDDM arka planı olarak ayarlandı.");
+                        cl_done.pulse("SDDM duvar kağıdı eşitlendi", FluidCloudTone::Success, false);
+                    }
+                    Err(err) => {
+                        st_done.set_text(&format!("Hata: {}", err));
+                        cl_done.pulse("SDDM duvar kağıdı uygulanamadı", FluidCloudTone::Warning, false);
+                    }
+                },
+            );
+        });
+    }
+
+    {
+        let pic_c = bg_pic.clone();
+        let path_l = bg_path_lbl.clone();
+        let st_l = bg_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        reset_bg_btn.connect_clicked(move |_| {
+            st_l.set_text("Varsayılan BlazeOS SDDM arka planı yükleniyor...");
+            let pic_done = pic_c.clone();
+            let path_done = path_l.clone();
+            let st_done = st_l.clone();
+            let cl_done = cl.clone();
+            run_sddm_customize_async(vec!["--reset-background".to_string()], move |r| match r {
+                Ok(()) => {
+                    let def = "/usr/share/backgrounds/blazeos/Wallpaperdefault.jpg".to_string();
+                    load_scaled_picture_async(&pic_done, def.clone(), 512, 288);
+                    path_done.set_text(&format!("Aktif görsel: {}", def));
+                    st_done.set_text("Varsayılan SDDM arka planına dönüldü.");
+                    cl_done.pulse("SDDM arka planı sıfırlandı", FluidCloudTone::Info, false);
+                }
+                Err(err) => {
+                    st_done.set_text(&format!("Hata: {}", err));
+                }
+            });
+        });
+    }
+
+    tab.append(&bg_sec);
+
+    // =========================================================================
+    // Section 2: User Profile Picture (Avatar)
+    // =========================================================================
+    let av_sec = GtkBox::new(Orientation::Vertical, 12);
+    av_sec.add_css_class("section-box");
+
+    let av_title = Label::new(Some("Kullanıcı profil resmi"));
+    av_title.add_css_class("section-title");
+    av_title.set_halign(gtk4::Align::Start);
+    av_sec.append(&av_title);
+
+    let av_desc = Label::new(Some(
+        "Giriş ekranında kullanıcı adınızın üzerinde görünecek profil fotoğrafını bilgisayardan seçin; SDDM ve AccountsService ile otomatik eşitlenir.",
+    ));
+    av_desc.add_css_class("setting-subtext");
+    av_desc.set_wrap(true);
+    av_desc.set_xalign(0.0);
+    av_desc.set_halign(gtk4::Align::Start);
+    av_sec.append(&av_desc);
+
+    let av_row = GtkBox::new(Orientation::Horizontal, 16);
+    av_row.set_valign(gtk4::Align::Center);
+
+    let av_frame = GtkBox::new(Orientation::Vertical, 0);
+    av_frame.add_css_class("sddm-avatar-preview-frame");
+    av_frame.set_overflow(gtk4::Overflow::Hidden);
+    av_frame.set_size_request(88, 88);
+    av_frame.set_halign(gtk4::Align::Center);
+    av_frame.set_valign(gtk4::Align::Center);
+
+    let av_pic = gtk4::Picture::new();
+    av_pic.set_can_shrink(true);
+    av_pic.set_content_fit(gtk4::ContentFit::Cover);
+    av_pic.set_size_request(88, 88);
+
+    let initial_char = current_user
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "U".to_string());
+    let av_monogram = Label::new(Some(&initial_char));
+    av_monogram.add_css_class("sddm-avatar-monogram");
+    av_monogram.set_hexpand(true);
+    av_monogram.set_vexpand(true);
+    av_monogram.set_halign(gtk4::Align::Center);
+    av_monogram.set_valign(gtk4::Align::Center);
+
+    if let Some(ref ap) = state.avatar_path {
+        av_monogram.set_visible(false);
+        av_pic.set_visible(true);
+        load_scaled_picture_async(&av_pic, ap.clone(), 192, 192);
+    } else {
+        av_pic.set_visible(false);
+        av_monogram.set_visible(true);
+    }
+    av_frame.append(&av_pic);
+    av_frame.append(&av_monogram);
+    av_row.append(&av_frame);
+
+    let av_ctrl_col = GtkBox::new(Orientation::Vertical, 8);
+    av_ctrl_col.set_hexpand(true);
+    av_ctrl_col.set_valign(gtk4::Align::Center);
+
+    let av_user_lbl = Label::new(Some(&format!(
+        "Hesap: {} · {}",
+        current_user,
+        if state.avatar_path.is_some() {
+            "Özel profil resmi etkin"
+        } else {
+            "Varsayılan baş harf rozeti"
+        }
+    )));
+    av_user_lbl.add_css_class("settings-meta");
+    av_user_lbl.set_halign(gtk4::Align::Start);
+    av_ctrl_col.append(&av_user_lbl);
+
+    let av_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    let pick_av_btn = Button::with_label("Profil resmi seç");
+    pick_av_btn.add_css_class("action-btn");
+    let reset_av_btn = Button::with_label("Profil resmini kaldır");
+    reset_av_btn.add_css_class("secondary-btn");
+    av_btn_row.append(&pick_av_btn);
+    av_btn_row.append(&reset_av_btn);
+    av_ctrl_col.append(&av_btn_row);
+
+    let av_status_lbl = Label::new(None);
+    av_status_lbl.add_css_class("settings-meta");
+    av_status_lbl.set_halign(gtk4::Align::Start);
+    av_status_lbl.set_wrap(true);
+    av_ctrl_col.append(&av_status_lbl);
+
+    av_row.append(&av_ctrl_col);
+    av_sec.append(&av_row);
+
+    {
+        let user_c = current_user.clone();
+        let pic_c = av_pic.clone();
+        let mono_c = av_monogram.clone();
+        let u_lbl = av_user_lbl.clone();
+        let st_l = av_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        pick_av_btn.connect_clicked(move |btn| {
+            let win = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let dialog = gtk4::FileDialog::builder()
+                .title("Profil resmi seç")
+                .modal(true)
+                .build();
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Görseller (PNG, JPG, JPEG, WEBP)"));
+            filter.add_mime_type("image/png");
+            filter.add_mime_type("image/jpeg");
+            filter.add_mime_type("image/webp");
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            dialog.set_filters(Some(&filters));
+
+            let user_cb = user_c.clone();
+            let pic_cb = pic_c.clone();
+            let mono_cb = mono_c.clone();
+            let u_cb = u_lbl.clone();
+            let st_cb = st_l.clone();
+            let cl_cb = cl.clone();
+            dialog.open(win.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let pstr = path.to_string_lossy().to_string();
+                        st_cb.set_text("Profil resmi SDDM için kaydediliyor...");
+                        let pic_done = pic_cb.clone();
+                        let mono_done = mono_cb.clone();
+                        let u_done = u_cb.clone();
+                        let st_done = st_cb.clone();
+                        let cl_done = cl_cb.clone();
+                        let uname_done = user_cb.clone();
+                        let p_preview = pstr.clone();
+                        run_sddm_customize_async(
+                            vec!["--set-avatar".to_string(), user_cb, pstr],
+                            move |r| match r {
+                                Ok(()) => {
+                                    mono_done.set_visible(false);
+                                    pic_done.set_visible(true);
+                                    load_scaled_picture_async(&pic_done, p_preview, 192, 192);
+                                    u_done.set_text(&format!(
+                                        "Hesap: {} · Özel profil resmi etkin",
+                                        uname_done
+                                    ));
+                                    st_done.set_text(
+                                        "Profil resmi kaydedildi (/usr/share/sddm/faces ve AccountsService).",
+                                    );
+                                    cl_done.pulse(
+                                        "SDDM profil resmi güncellendi",
+                                        FluidCloudTone::Success,
+                                        false,
+                                    );
+                                }
+                                Err(err) => {
+                                    st_done.set_text(&format!("Hata: {}", err));
+                                    cl_done.pulse(
+                                        "Profil resmi güncellenemedi",
+                                        FluidCloudTone::Warning,
+                                        false,
+                                    );
+                                }
+                            },
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let user_c = current_user.clone();
+        let pic_c = av_pic.clone();
+        let mono_c = av_monogram.clone();
+        let u_lbl = av_user_lbl.clone();
+        let st_l = av_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        reset_av_btn.connect_clicked(move |_| {
+            st_l.set_text("Profil resmi kaldırılıyor...");
+            let pic_done = pic_c.clone();
+            let mono_done = mono_c.clone();
+            let u_done = u_lbl.clone();
+            let st_done = st_l.clone();
+            let cl_done = cl.clone();
+            let uname_done = user_c.clone();
+            run_sddm_customize_async(
+                vec!["--reset-avatar".to_string(), user_c.clone()],
+                move |r| match r {
+                    Ok(()) => {
+                        pic_done.set_paintable(None::<&gdk::Paintable>);
+                        pic_done.set_visible(false);
+                        mono_done.set_visible(true);
+                        u_done.set_text(&format!(
+                            "Hesap: {} · Varsayılan baş harf rozeti",
+                            uname_done
+                        ));
+                        st_done.set_text("Profil resmi kaldırıldı; baş harf rozeti kullanılacak.");
+                        cl_done.pulse("Profil resmi kaldırıldı", FluidCloudTone::Info, false);
+                    }
+                    Err(err) => {
+                        st_done.set_text(&format!("Hata: {}", err));
+                    }
+                },
+            );
+        });
+    }
+
+    tab.append(&av_sec);
+
+    // =========================================================================
+    // Section 3: Pixie SDDM Clock, Auto-Color & Cursor Theme
+    // =========================================================================
+    let opt_sec = GtkBox::new(Orientation::Vertical, 12);
+    opt_sec.add_css_class("section-box");
+
+    let opt_title = Label::new(Some("Saat, renk ve imleç ayarları"));
+    opt_title.add_css_class("section-title");
+    opt_title.set_halign(gtk4::Align::Start);
+    opt_sec.append(&opt_title);
+
+    let chk_24h = CheckButton::with_label("24 saatlik saat formatını kullan (örn. 19:45)");
+    chk_24h.set_active(state.use_24h_clock);
+    opt_sec.append(&chk_24h);
+
+    let chk_auto = CheckButton::with_label(
+        "Duvar kağıdından otomatik vurgu rengi çıkar (Material You)",
+    );
+    chk_auto.set_active(state.auto_color);
+    opt_sec.append(&chk_auto);
+
+    let cursor_themes = discover_system_cursor_themes();
+    let cur_refs: Vec<&str> = cursor_themes.iter().map(|s| s.as_str()).collect();
+    let cursor_dd = DropDown::from_strings(&cur_refs);
+    if let Some(pos) = cursor_themes.iter().position(|t| t == &state.cursor_theme) {
+        cursor_dd.set_selected(pos as u32);
+    }
+
+    let cur_row = GtkBox::new(Orientation::Horizontal, 12);
+    let cur_lbl = Label::new(Some("Giriş ekranı imleç teması"));
+    cur_lbl.set_hexpand(true);
+    cur_lbl.set_halign(gtk4::Align::Start);
+    cur_row.append(&cur_lbl);
+    cur_row.append(&cursor_dd);
+    opt_sec.append(&cur_row);
+
+    let size_dd = DropDown::from_strings(&["24 px", "32 px (Önerilen)", "48 px"]);
+    size_dd.set_selected(match state.cursor_size {
+        24 => 0,
+        48 => 2,
+        _ => 1,
+    });
+    let sz_row = GtkBox::new(Orientation::Horizontal, 12);
+    let sz_lbl = Label::new(Some("Giriş ekranı imleç boyutu"));
+    sz_lbl.set_hexpand(true);
+    sz_lbl.set_halign(gtk4::Align::Start);
+    sz_row.append(&sz_lbl);
+    sz_row.append(&size_dd);
+    opt_sec.append(&sz_row);
+
+    let save_opt_row = GtkBox::new(Orientation::Horizontal, 10);
+    let save_opt_btn = Button::with_label("SDDM ayarlarını kaydet");
+    save_opt_btn.add_css_class("action-btn");
+    let opt_status_lbl = Label::new(None);
+    opt_status_lbl.add_css_class("settings-meta");
+    opt_status_lbl.set_halign(gtk4::Align::Start);
+    opt_status_lbl.set_wrap(true);
+    save_opt_row.append(&save_opt_btn);
+    save_opt_row.append(&opt_status_lbl);
+    opt_sec.append(&save_opt_row);
+
+    {
+        let c24 = chk_24h.clone();
+        let caut = chk_auto.clone();
+        let cdd = cursor_dd.clone();
+        let sdd = size_dd.clone();
+        let themes_c = cursor_themes.clone();
+        let st_l = opt_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        save_opt_btn.connect_clicked(move |_| {
+            let sel_theme = themes_c
+                .get(cdd.selected() as usize)
+                .cloned()
+                .unwrap_or_else(|| "Moga-Cursor".to_string());
+            let sel_size = match sdd.selected() {
+                0 => "24",
+                2 => "48",
+                _ => "32",
+            };
+            st_l.set_text("SDDM yapılandırması kaydediliyor...");
+            let st_done = st_l.clone();
+            let cl_done = cl.clone();
+            run_sddm_customize_async(
+                vec![
+                    "--set-options".to_string(),
+                    "--clock-24h".to_string(),
+                    if c24.is_active() { "true" } else { "false" }.to_string(),
+                    "--auto-color".to_string(),
+                    if caut.is_active() { "true" } else { "false" }.to_string(),
+                    "--cursor-theme".to_string(),
+                    sel_theme,
+                    "--cursor-size".to_string(),
+                    sel_size.to_string(),
+                ],
+                move |r| match r {
+                    Ok(()) => {
+                        st_done.set_text("SDDM görünüm ve imleç ayarları kaydedildi.");
+                        cl_done.pulse("SDDM ayarları kaydedildi", FluidCloudTone::Success, false);
+                    }
+                    Err(err) => {
+                        st_done.set_text(&format!("Hata: {}", err));
+                        cl_done.pulse("SDDM ayarları kaydedilemedi", FluidCloudTone::Warning, false);
+                    }
+                },
+            );
+        });
+    }
+
+    tab.append(&opt_sec);
+    tab
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4427,6 +5177,19 @@ mod tests {
         assert!(custom.contains("mode \"1600x900@75.000\" custom=true"));
         assert!(!custom.contains("1920x1080@60.000"));
         assert!(custom.contains("scale 1.00"));
+    }
+
+    #[test]
+    fn parse_sddm_kv_text_reads_theme_conf_and_ignores_comments() {
+        let sample = "[General]\n# comment\nbackground=/var/lib/blaze/sddm/background.png\nuse24HourClock=true\nautoColor=false\naccentColor=#38BDF8\n";
+        let kv = parse_sddm_kv_text(sample);
+        assert_eq!(
+            kv.get("background").map(String::as_str),
+            Some("/var/lib/blaze/sddm/background.png")
+        );
+        assert_eq!(kv.get("use24HourClock").map(String::as_str), Some("true"));
+        assert_eq!(kv.get("autoColor").map(String::as_str), Some("false"));
+        assert_eq!(kv.get("accentColor").map(String::as_str), Some("#38BDF8"));
     }
 }
 

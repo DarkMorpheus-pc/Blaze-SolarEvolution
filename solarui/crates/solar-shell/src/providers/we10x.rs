@@ -75,6 +75,7 @@ impl We10xProvider {
         if let Ok(sock) = solar_niri::find_niri_socket() {
             cmd.env("NIRI_SOCKET", sock);
         }
+        super::apply_cursor_env(&mut cmd);
         cmd
     }
 

@@ -216,7 +216,7 @@ This project is released under the **GPL-3.0** license. You can contribute by op
 SolarUI ve Blaze SolarEvolution asagidaki acik kaynak projelerin calismalarindan faydalanir. Proje adlari, lisanslari ve upstream kimlikleri korunur:
 
 - [Noctalia](https://github.com/noctalia-dev/noctalia)
-- [Caelestia Shell](https://github.com/caelestia-dots/shell)
+- [Caelestia Shell](https://github.com/caelestia-dots/shell) ve [M3Shapes](https://github.com/soramanew/m3shapes) (Apache-2.0 Material 3 QML sekilleri)
 - [end4-pC](https://github.com/pctrade/end4-pC)
 - [We10XOS-kde](https://github.com/yeyushengfan258/We10XOS-kde) & [We10X-icon-theme](https://github.com/yeyushengfan258/We10X-icon-theme) — GPL-3.0 klasik masaustu gorsel varliklari, duvar kagitlari ve ikon temasi
 - [illogical-impulse / dots-hyprland](https://github.com/end-4/dots-hyprland)

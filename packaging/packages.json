@@ -116,7 +116,7 @@
   "ver": "5.05.1",
   "sum": "SolarUI desktop shell manager, session and settings",
   "desc": "Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), omnibar and settings GUI.",
-  "lic": "GPL-3.0-or-later",
+  "lic": "GPL-3.0-or-later AND Apache-2.0",
   "files": [
    "/usr/bin/solar-shell",
    "/usr/bin/solar-session",
@@ -132,7 +132,8 @@
    "/usr/share/solarui",
    "/usr/share/quickshell/we10x",
    "/usr/share/icons/We10X",
-   "/usr/share/backgrounds/blazeos/we10x"
+   "/usr/share/backgrounds/blazeos/we10x",
+   "/usr/lib64/qt6/qml/M3Shapes"
   ],
   "req": [
    "gtk4"
@@ -153,6 +154,7 @@
    "/etc/environment.d/20-blaze-cursor.conf",
    "/etc/fastfetch/config.jsonc",
    "/etc/flatpak/remotes.d/flathub.flatpakrepo",
+   "/etc/sddm/niri.kdl",
    "/etc/sddm/weston.ini",
    "/etc/sddm.conf.d/10-blaze-theme.conf",
    "/etc/solarui/niri.kdl",
@@ -178,6 +180,7 @@
    "/etc/xdg/autostart/blaze-style-center-first-run.desktop",
    "/etc/xdg/mimeapps.list",
    "/etc/skel/.config",
+   "/etc/skel/.icons",
    "/etc/skel/.local",
    "/etc/skel/Desktop",
    "/etc/skel/Pictures",
@@ -235,8 +238,11 @@
    "/usr/share/pixmaps/solar-logo.png",
    "/usr/share/plymouth/themes/blazeos",
    "/usr/share/sddm/themes/pixie",
+   "/usr/libexec/blazeos-sddm-compositor",
+   "/usr/libexec/blazeos-sddm-customize",
    "/usr/libexec/blazeos-wallpaper-portal",
    "/usr/share/dbus-1/services/org.blazeos.WallpaperPortal.service",
+   "/usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy",
    "/usr/share/wayland-sessions/solarui.desktop",
    "/usr/share/xdg-desktop-portal/portals/blazeos.portal",
    "/usr/share/xdg-desktop-portal/solarui-portals.conf"
