@@ -90,13 +90,24 @@ bash -n \
     "$OVERLAY/usr/lib/dracut/modules.d/99blaze-bere/module-setup.sh" \
     "$OVERLAY/usr/lib/dracut/modules.d/99blaze-bere/blaze-bere-overlay-mount.sh"
 sh -n "$OVERLAY/etc/sddm/wayland-session" "$OVERLAY/usr/bin/blaze-death-screen" "$OVERLAY/etc/grub.d/09_berp" "$OVERLAY/etc/grub.d/99_berp"
-node --check "$OVERLAY/usr/share/cockpit/anaconda-webui/index.js"
-node --check "$OVERLAY/usr/share/berp-recovery/app.js"
+check_js_syntax() {
+    local js_file="$1"
+    if command -v node >/dev/null 2>&1; then
+        node --check "$js_file"
+    elif command -v gjs >/dev/null 2>&1; then
+        gjs -c "const Gio = imports.gi.Gio; const [, b] = Gio.File.new_for_path(ARGV[0]).load_contents(null); new Function(new TextDecoder().decode(b));" "$js_file"
+    else
+        echo "Refusing to build: neither node nor gjs available to check $js_file" >&2
+        exit 1
+    fi
+}
+check_js_syntax "$OVERLAY/usr/share/cockpit/anaconda-webui/index.js"
+check_js_syntax "$OVERLAY/usr/share/berp-recovery/app.js"
 grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLAY/etc/solarui/niri.kdl"
 grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLAY/etc/skel/.config/solarui/niri.kdl"
 grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLAY/etc/skel/.config/niri/config.kdl"
 grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLAY/usr/share/solarui/niri.kdl"
-python3 -B -c 'compile(open("'"$OVERLAY/usr/bin/blazeos-welcome"'", encoding="utf-8").read(), "blazeos-welcome", "exec")'
+bash -n "$OVERLAY/usr/bin/blazeos-welcome"
 python3 -B -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-sddm-customize"'", encoding="utf-8").read(), "blazeos-sddm-customize", "exec")'
 sh -n "$OVERLAY/usr/libexec/blazeos-sddm-compositor"
 python3 -c 'compile(open("'"$OVERLAY/usr/bin/blaze-setup"'", encoding="utf-8").read(), "blaze-setup", "exec")'
@@ -206,6 +217,20 @@ chroot "$ROOTFS" dnf5 -y --disablerepo="*" \
     --setopt=blaze-local.gpgkey="file:///tmp/blaze-build-repo/RPM-GPG-KEY-blaze" \
     --setopt=install_weak_deps=False \
     install "${BLAZE_PKG_NAMES[@]}"
+chroot "$ROOTFS" dnf5 -y --disablerepo="*" \
+    --repofrompath="blaze-local,/tmp/blaze-build-repo" \
+    --setopt=blaze-local.gpgcheck=1 \
+    --setopt=blaze-local.repo_gpgcheck=1 \
+    --setopt=blaze-local.gpgkey="file:///tmp/blaze-build-repo/RPM-GPG-KEY-blaze" \
+    --setopt=install_weak_deps=False \
+    upgrade "${BLAZE_PKG_NAMES[@]}"
+chroot "$ROOTFS" dnf5 -y --disablerepo="*" \
+    --repofrompath="blaze-local,/tmp/blaze-build-repo" \
+    --setopt=blaze-local.gpgcheck=1 \
+    --setopt=blaze-local.repo_gpgcheck=1 \
+    --setopt=blaze-local.gpgkey="file:///tmp/blaze-build-repo/RPM-GPG-KEY-blaze" \
+    --setopt=install_weak_deps=False \
+    reinstall "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 umount "$ROOTFS/proc" "$ROOTFS/dev/zero" "$ROOTFS/dev/urandom" "$ROOTFS/dev/null"
 rm -rf "$ROOTFS/tmp/blaze-build-repo" "$ROOTFS/var/cache/libdnf5/"*
 rm -f "$ROOTFS/etc/dnf/protected.d/fedora-workstation.conf"
@@ -849,34 +874,66 @@ unsquashfs -s "$NEW_SQUASHFS" | grep -i xattr
 
 echo "=== [3/5] Building hybrid ISO with xorriso ==="
 rm -f "$OUT_ISO"
-xorriso \
-  -indev "$BASE_ISO" \
-  -outdev "$OUT_ISO" \
-  -volid "Blaze-SE-5" \
-  -publisher "BlazeOS Project" \
-  -application_id "Blaze SolarEvolution 5" \
-  -map "$NEW_SQUASHFS" /LiveOS/squashfs.img \
-  -map "$PATCHED_INITRD" /boot/x86_64/loader/initrd \
-  -map "$GRUB_CFG" /boot/grub2/grub.cfg \
-  -boot_image any replay \
-  -padding 0
+if command -v xorriso >/dev/null 2>&1; then
+    xorriso \
+      -indev "$BASE_ISO" \
+      -outdev "$OUT_ISO" \
+      -volid "Blaze-SE-5" \
+      -publisher "BlazeOS Project" \
+      -application_id "Blaze SolarEvolution 5" \
+      -map "$NEW_SQUASHFS" /LiveOS/squashfs.img \
+      -map "$PATCHED_INITRD" /boot/x86_64/loader/initrd \
+      -map "$GRUB_CFG" /boot/grub2/grub.cfg \
+      -boot_image any replay \
+      -padding 0
 
-echo "=== [4/5] Implanting ISO checksum ==="
-if command -v implantisomd5 >/dev/null 2>&1; then
-    implantisomd5 "$OUT_ISO"
-elif [ -x "${HOME}/bin/implantisomd5" ]; then
-    "${HOME}/bin/implantisomd5" "$OUT_ISO"
-else
-    echo "  (implantisomd5 not found in PATH, skipping checksum embedding)"
-fi
+    echo "=== [4/5] Implanting ISO checksum ==="
+    if command -v implantisomd5 >/dev/null 2>&1; then
+        implantisomd5 "$OUT_ISO"
+    elif [ -x "${HOME}/bin/implantisomd5" ]; then
+        "${HOME}/bin/implantisomd5" "$OUT_ISO"
+    else
+        echo "  (implantisomd5 not found in PATH, skipping checksum embedding)"
+    fi
 
-echo "=== [5/5] Verifying ISO checksum ==="
-if command -v checkisomd5 >/dev/null 2>&1; then
-    checkisomd5 --verbose "$OUT_ISO"
-elif [ -x "${HOME}/bin/checkisomd5" ]; then
-    "${HOME}/bin/checkisomd5" --verbose "$OUT_ISO"
+    echo "=== [5/5] Verifying ISO checksum ==="
+    if command -v checkisomd5 >/dev/null 2>&1; then
+        checkisomd5 --verbose "$OUT_ISO"
+    elif [ -x "${HOME}/bin/checkisomd5" ]; then
+        "${HOME}/bin/checkisomd5" --verbose "$OUT_ISO"
+    else
+        echo "  (checkisomd5 not found in PATH, skipping checksum verification)"
+    fi
+elif command -v podman >/dev/null 2>&1; then
+    echo "  -> Host xorriso not found; running xorriso + implantisomd5 + checkisomd5 in Fedora 45 podman..."
+    BLAZE_ROOT_MOUNT="${BLAZEOS_ROOT:-$(pwd)}"
+    podman run --rm --security-opt label=disable \
+      -v "$BLAZE_ROOT_MOUNT:$BLAZE_ROOT_MOUNT" \
+      -w "$BLAZE_ROOT_MOUNT" \
+      registry.fedoraproject.org/fedora:45 \
+      bash -euo pipefail -c '
+        dnf install -y --setopt=install_weak_deps=False --setopt=ip_resolve=4 \
+          --setopt=fastestmirror=True --setopt=timeout=20 \
+          --disablerepo=fedora-cisco-openh264 xorriso isomd5sum
+        xorriso \
+          -indev "'"$BASE_ISO"'" \
+          -outdev "'"$OUT_ISO"'" \
+          -volid "Blaze-SE-5" \
+          -publisher "BlazeOS Project" \
+          -application_id "Blaze SolarEvolution 5" \
+          -map "'"$NEW_SQUASHFS"'" /LiveOS/squashfs.img \
+          -map "'"$PATCHED_INITRD"'" /boot/x86_64/loader/initrd \
+          -map "'"$GRUB_CFG"'" /boot/grub2/grub.cfg \
+          -boot_image any replay \
+          -padding 0
+        echo "=== [4/5] Implanting ISO checksum ==="
+        implantisomd5 "'"$OUT_ISO"'"
+        echo "=== [5/5] Verifying ISO checksum ==="
+        checkisomd5 --verbose "'"$OUT_ISO"'"
+      '
 else
-    echo "  (checkisomd5 not found in PATH, skipping checksum verification)"
+    echo "FATAL: xorriso not found and podman is unavailable" >&2
+    exit 1
 fi
 
 echo "=== BUILD COMPLETE! ==="
