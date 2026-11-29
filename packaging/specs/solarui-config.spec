@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -183,6 +183,8 @@ if [ -f /etc/sddm.conf.d/10-blaze-theme.conf ] && grep -q '^CompositorCommand=we
 fi
 
 %changelog
+* Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
+- Add automatic Turkish and English (TR/EN) locale support across Pixie SDDM login greeter (Main.qml prompts/errors/tooltips, Clock.qml locale-aware date formatting, and PowerBar.qml tooltips)
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
 - Fix invisible mouse cursor in SDDM Wayland greeter by switching CompositorCommand to locked-down zero-keybinding Niri (/etc/sddm/niri.kdl via /usr/libexec/blazeos-sddm-compositor with Weston fallback), add Polkit-authorized /usr/libexec/blazeos-sddm-customize helper and tr.com.blazeos.SddmCustomize.policy for custom SDDM wallpaper/avatar/theme customization, fix Pixie SDDM .face.icon avatar loading and aspect-preserving crop, and ship /etc/skel/.icons/default/index.theme inheriting Moga-Cursor
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5

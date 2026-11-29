@@ -17,7 +17,8 @@ use gtk4::{
     WindowHandle,
 };
 use solar_common::{
-    AgentPermissionMode, BlazeAiProvider, CompanionExpression, OmnibarConfig, SolarConfig,
+    refresh_ui_lang, t, ui_lang, AgentPermissionMode, BlazeAiProvider, CompanionExpression,
+    OmnibarConfig, SolarConfig,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -52,9 +53,12 @@ use crate::local_ai::{
 };
 use crate::studio_theme::{build_studio_brand_mark, LiveStudioCssManager};
 use crate::studio_views::{
-    build_studio_character_popover, build_studio_models_view, build_studio_providers_view,
-    build_studio_theme_view, build_studio_usage_view, open_studio_command_palette,
-    open_studio_settings_modal, CommandPaletteCallbacks, StudioNavHistory, StudioViewId,
+    active_project_label_i18n, build_studio_character_popover, build_studio_models_view,
+    build_studio_providers_view, build_studio_theme_view, build_studio_usage_view,
+    effective_companion_subtitle_i18n, effective_companion_summary_i18n, hardware_profile_summary,
+    local_tier_desc, local_tier_label, open_studio_command_palette, open_studio_settings_modal,
+    permission_mode_description, permission_mode_title, provider_display_name, voice_profile_tone,
+    CommandPaletteCallbacks, StudioNavHistory, StudioViewId,
 };
 use crate::voice_pipeline::{
     capture_wayland_screen_for_vision, install_turkish_tts_pack, install_whisper_stt_model,
@@ -63,8 +67,10 @@ use crate::voice_pipeline::{
 };
 use crate::workspace_agent::{
     available_slash_commands, list_workspace_files_for_mention, parse_slash_invocation,
-    ParsedSlashInvocation,
+    ParsedSlashInvocation, SlashCommandDef,
 };
+
+static OMNIBAR_REBUILDING_FOR_LANG: AtomicBool = AtomicBool::new(false);
 
 pub const OMNIBAR_OPEN_WIDTH: i32 = 1040;
 pub const OMNIBAR_OPEN_HEIGHT: i32 = 520;
@@ -765,14 +771,14 @@ pub fn format_model_chip_label(cfg: &OmnibarConfig) -> String {
     let short_model = truncate_chars(&model, 22);
     match cfg.ai_provider {
         BlazeAiProvider::Ollama => format!("Ollama · {}", short_model),
-        BlazeAiProvider::OpenAiCompatible => format!("Özel · {}", short_model),
+        BlazeAiProvider::OpenAiCompatible => format!("{} · {}", t("Özel", "Custom"), short_model),
         _ => short_model,
     }
 }
 
 pub fn format_model_chip_for_state(cfg: &OmnibarConfig, secrets: &BlazeAiSecrets) -> String {
     if cfg.ai_provider.requires_api_key() && !secrets.has_key_for(cfg.ai_provider) {
-        "API anahtarı ekle".to_string()
+        t("API anahtarı ekle", "Add API key").to_string()
     } else {
         format_model_chip_label(cfg)
     }
@@ -780,18 +786,67 @@ pub fn format_model_chip_for_state(cfg: &OmnibarConfig, secrets: &BlazeAiSecrets
 
 pub fn blazeai_placeholder_text(cfg: &OmnibarConfig, secrets: &BlazeAiSecrets) -> &'static str {
     if !cfg.ai_provider.requires_api_key() || secrets.has_key_for(cfg.ai_provider) {
-        "Herhangi bir şey sor, @ dosya, / komut, Ctrl+V görsel"
+        t(
+            "Herhangi bir şey sor, @ dosya, / komut, Ctrl+V görsel",
+            "Ask anything, @ file, / command, Ctrl+V image",
+        )
     } else {
-        "BlazeAI'a sor (anahtar yoksa web'de arar)"
+        t(
+            "BlazeAI'a sor (anahtar yoksa web'de arar)",
+            "Ask BlazeAI (searches the web if no key is set)",
+        )
+    }
+}
+
+fn slash_command_title(cmd: &SlashCommandDef) -> &str {
+    match cmd.command.as_str() {
+        "/plan" => t("Plan Oluştur", "Create Plan"),
+        "/learn" => t("Kalıcı Öğren", "Learn Permanently"),
+        "/browser" => t("Tarayıcı Kontrol (Chrome CDP)", "Browser Control (Chrome CDP)"),
+        "/incele" => t("Kod ve Proje İncele", "Inspect Code & Project"),
+        "/temizle" => t("Yeni Sohbet", "New Chat"),
+        _ => &cmd.title_tr,
+    }
+}
+
+fn slash_command_desc(cmd: &SlashCommandDef) -> &str {
+    match cmd.command.as_str() {
+        "/plan" => t(
+            "Kodlamadan önce adım adım onaylanabilir uygulama planı çıkarır",
+            "Builds a step-by-step approvable implementation plan before coding",
+        ),
+        "/learn" => t(
+            "Kural, tercih veya iş akışını yerel beyin klasörüne kalıcı kaydeder",
+            "Saves a rule, preference, or workflow permanently into your local brain folder",
+        ),
+        "/browser" => t(
+            "Google Chrome'da sayfa açar, DOM/konsol hatalarını inceler, ekran görüntüsü alır",
+            "Opens pages in Google Chrome, inspects DOM/console errors, and captures screenshots",
+        ),
+        "/incele" => t(
+            "Seçili proje klasörünü ve kaynak kodlarını tarayıp teknik analiz yapar",
+            "Scans the active project folder and source files for technical analysis",
+        ),
+        "/temizle" => t(
+            "Mevcut sohbeti arşivleyip temiz yeni sohbet başlatır",
+            "Archives the current chat and starts a fresh session",
+        ),
+        _ if cmd.is_custom => t(
+            "Özel beyin komutu (brain/commands)",
+            "Custom brain command (brain/commands)",
+        ),
+        _ => &cmd.description_tr,
     }
 }
 
 fn resolve_user_greeting_name(store: &LocalMemoryStore) -> String {
     for fact in &store.memory_facts {
-        if let Some(rest) = fact.text.strip_prefix("Kullanıcının adı:") {
-            let clean = rest.trim();
-            if !clean.is_empty() {
-                return clean.to_string();
+        for prefix in ["Kullanıcının adı:", "User's name:", "User name:"] {
+            if let Some(rest) = fact.text.strip_prefix(prefix) {
+                let clean = rest.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
             }
         }
     }
@@ -847,6 +902,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 pub fn launch_omnibar_window() {
+    refresh_ui_lang();
     glib::set_prgname(Some("solar-omnibar"));
     glib::set_application_name("SolarUI Omnibar");
 
@@ -861,8 +917,12 @@ pub fn launch_omnibar_window() {
     }
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
 
+    apply_living_flow_theme(OMNIBAR_EXTRA_CSS);
+    let init_theme = SolarConfig::load().omnibar.studio_theme;
+    let studio_css_mgr = LiveStudioCssManager::attach(&init_theme);
+
     let main_loop = glib::MainLoop::new(None, false);
-    build_omnibar_ui(main_loop.clone());
+    build_omnibar_ui_with_studio(main_loop.clone(), studio_css_mgr, false);
     main_loop.run();
 
     let _ = std::fs::remove_file(&pid_file);
@@ -1155,7 +1215,10 @@ fn rebuild_chat_view(
             let hero_av_btn = Button::new();
             hero_av_btn.add_css_class("studio-topbar-btn");
             hero_av_btn.set_halign(gtk4::Align::Center);
-            hero_av_btn.set_tooltip_text(Some("Karakter değiştir veya özelleştir"));
+            hero_av_btn.set_tooltip_text(Some(t(
+                "Karakter değiştir veya özelleştir",
+                "Switch or customize character",
+            )));
             hero_av_btn.set_child(Some(hero_av.widget()));
             {
                 let click_slot = on_hero_avatar_click.clone();
@@ -1169,9 +1232,11 @@ fn rebuild_chat_view(
 
             let user_name = resolve_user_greeting_name(store);
             let greeting = if user_name.is_empty() {
-                "Hoş geldin. Nereden başlayalım?".to_string()
+                t("Hoş geldin. Sıradaki ne?", "Welcome back. What's next?").to_string()
+            } else if ui_lang().is_tr() {
+                format!("Hoş geldin, {}. Sıradaki ne?", user_name)
             } else {
-                format!("Hoş geldin, {}. Nereden başlayalım?", user_name)
+                format!("Welcome back, {}. What's next?", user_name)
             };
             let greet_lbl = Label::new(Some(&greeting));
             greet_lbl.add_css_class("studio-hero-title-motion");
@@ -1179,10 +1244,11 @@ fn rebuild_chat_view(
             hero.append(&greet_lbl);
 
             let sub_lbl = Label::new(Some(&format!(
-                "Blaze AI Motion · {} ({}) · İzin: {}",
+                "Blaze AI Motion · {} ({}) · {}: {}",
                 cfg.effective_companion_name(),
-                cfg.effective_companion_subtitle(),
-                cfg.ai_permission_mode.title_tr()
+                effective_companion_subtitle_i18n(cfg),
+                t("İzin", "Permission"),
+                permission_mode_title(cfg.ai_permission_mode)
             )));
             sub_lbl.add_css_class("studio-hero-sub-motion");
             sub_lbl.set_halign(gtk4::Align::Center);
@@ -1194,40 +1260,76 @@ fn rebuild_chat_view(
             starters_box.set_margin_top(16);
             starters_box.set_margin_start(16);
             starters_box.set_margin_end(16);
-            let starters: &[(&str, &str, &str)] = if cfg.ai_layout_engineering {
-                &[
+            let starters: [(&'static str, &'static str, &'static str); 3] = if cfg.ai_layout_engineering {
+                [
                     (
                         "document-properties-symbolic",
-                        "/incele Aktif projenin kaynak kodlarını ve modül yapısını incele",
-                        "Aktif projenin kaynak kodlarını ve modül yapısını incele",
+                        t(
+                            "/incele Aktif projenin kaynak kodlarını ve modül yapısını incele",
+                            "/incele Inspect the active project's source code and module layout",
+                        ),
+                        t(
+                            "Aktif projenin kaynak kodlarını ve modül yapısını incele",
+                            "Inspect the active project's source code and module layout",
+                        ),
                     ),
                     (
                         "view-list-symbolic",
-                        "/plan Yeni özellik için adım adım onaylanabilir uygulama planı oluştur",
-                        "Yeni özellik için adım adım onaylanabilir uygulama planı oluştur",
+                        t(
+                            "/plan Yeni özellik için adım adım onaylanabilir uygulama planı oluştur",
+                            "/plan Create a step-by-step approvable implementation plan for a new feature",
+                        ),
+                        t(
+                            "Yeni özellik için adım adım onaylanabilir uygulama planı oluştur",
+                            "Create a step-by-step approvable implementation plan for a new feature",
+                        ),
                     ),
                     (
                         "web-browser-symbolic",
-                        "/browser Google Chrome'da açık sayfayı, DOM ve konsol hatalarını denetle",
-                        "Chrome CDP ile sayfa aç, DOM ve konsol hatalarını denetle",
+                        t(
+                            "/browser Google Chrome'da açık sayfayı, DOM ve konsol hatalarını denetle",
+                            "/browser Inspect the open page, DOM, and console errors in Google Chrome",
+                        ),
+                        t(
+                            "Chrome CDP ile sayfa aç, DOM ve konsol hatalarını denetle",
+                            "Open a page with Chrome CDP and inspect DOM & console errors",
+                        ),
                     ),
                 ]
             } else {
-                &[
+                [
                     (
                         "system-search-symbolic",
-                        "Güncel bir konuyu web ve GitHub üzerinden derinlemesine araştır",
-                        "Güncel bir konuyu web ve GitHub üzerinden derinlemesine araştır",
+                        t(
+                            "Güncel bir konuyu web ve GitHub üzerinden derinlemesine araştır",
+                            "Research a current topic in depth across the web and GitHub",
+                        ),
+                        t(
+                            "Güncel bir konuyu web ve GitHub üzerinden derinlemesine araştır",
+                            "Research a current topic in depth across the web and GitHub",
+                        ),
                     ),
                     (
                         "accessories-dictionary-symbolic",
-                        "Karmaşık bir konuyu adım adım öğretici özetle anlat",
-                        "Karmaşık bir konuyu adım adım öğretici özetle anlat",
+                        t(
+                            "Karmaşık bir konuyu adım adım öğretici özetle anlat",
+                            "Explain a complex topic with a clear step-by-step summary",
+                        ),
+                        t(
+                            "Karmaşık bir konuyu adım adım öğretici özetle anlat",
+                            "Explain a complex topic with a clear step-by-step summary",
+                        ),
                     ),
                     (
                         "web-browser-symbolic",
-                        "/browser Google Chrome'da bir web sayfasını açıp içeriğini özetle",
-                        "Chrome tarayıcıda bir web sayfasını açıp içeriğini özetle",
+                        t(
+                            "/browser Google Chrome'da bir web sayfasını açıp içeriğini özetle",
+                            "/browser Open a web page in Google Chrome and summarize its content",
+                        ),
+                        t(
+                            "Chrome tarayıcıda bir web sayfasını açıp içeriğini özetle",
+                            "Open a web page in Chrome and summarize its content",
+                        ),
                     ),
                 ]
             };
@@ -1246,7 +1348,7 @@ fn rebuild_chat_view(
                 slbl.set_max_width_chars(56);
                 srow.append(&slbl);
                 sbtn.set_child(Some(&srow));
-                let prompt_owned = (*cmd_prompt).to_string();
+                let prompt_owned = cmd_prompt.to_string();
                 let d_slot = dispatch_slot.clone();
                 sbtn.connect_clicked(move |_| {
                     if let Some(ref f) = *d_slot.borrow() {
@@ -1267,13 +1369,13 @@ fn rebuild_chat_view(
         let title = Label::new(Some(&format!(
             "{} · {}",
             cfg.effective_companion_name(),
-            cfg.effective_companion_subtitle()
+            effective_companion_subtitle_i18n(cfg)
         )));
         title.add_css_class("blazeai-msg-speaker");
         title.set_halign(gtk4::Align::Start);
         card.append(&title);
 
-        let desc = Label::new(Some(cfg.effective_companion_summary()));
+        let desc = Label::new(Some(effective_companion_summary_i18n(cfg)));
         desc.add_css_class("companion-banner-desc");
         desc.set_wrap(true);
         desc.set_xalign(0.0);
@@ -1281,9 +1383,15 @@ fn rebuild_chat_view(
         card.append(&desc);
 
         let mode_note = if !cfg.ai_provider.requires_api_key() || secrets.has_key_for(cfg.ai_provider) {
-            "Tam AI Stüdyo için genişlet (Ctrl+Shift+E); /plan, /learn, /browser komutlarını veya Ctrl+V ile ekran görüntüsü yapıştırmayı kullanabilirsin."
+            t(
+                "Tam AI Stüdyo için genişlet (Ctrl+Shift+E); /plan, /learn, /browser komutlarını veya Ctrl+V ile ekran görüntüsü yapıştırmayı kullanabilirsin.",
+                "Expand to Full AI Studio (Ctrl+Shift+E); use /plan, /learn, /browser commands or Ctrl+V to paste screenshots.",
+            )
         } else {
-            "Dişli simgesinden API anahtarı girebilir, Yerel Modeller sekmesinden çevrimdışı model indirebilir veya doğrudan web araması başlatabilirsin"
+            t(
+                "Dişli simgesinden API anahtarı girebilir, Yerel Modeller sekmesinden çevrimdışı model indirebilir veya doğrudan web araması başlatabilirsin",
+                "Add an API key from the gear menu, download an offline model from Local Models, or start a web search directly.",
+            )
         };
         let hint = Label::new(Some(mode_note));
         hint.add_css_class("blazeai-msg-note");
@@ -1316,12 +1424,24 @@ fn rebuild_chat_view(
                     "omnibar-header-icon",
                 );
                 head.append(&icon);
-                let who = Label::new(Some("Sen"));
+                let who = Label::new(Some(t("Sen", "You")));
                 who.add_css_class("blazeai-msg-speaker");
                 who.set_halign(gtk4::Align::Start);
                 head.append(&who);
                 if msg.attached_image_count > 0 {
-                    let img_b = Label::new(Some(&format!("{} görsel", msg.attached_image_count)));
+                    let img_b = Label::new(Some(&if ui_lang().is_tr() {
+                        format!("{} görsel", msg.attached_image_count)
+                    } else {
+                        format!(
+                            "{} {}",
+                            msg.attached_image_count,
+                            if msg.attached_image_count == 1 {
+                                "image"
+                            } else {
+                                "images"
+                            }
+                        )
+                    }));
                     img_b.add_css_class("blazeai-local-rec-badge");
                     head.append(&img_b);
                 }
@@ -1354,7 +1474,10 @@ fn rebuild_chat_view(
                 // Inline speak aloud button (Piper Turkish TTS)
                 let speak_btn = Button::new();
                 speak_btn.add_css_class("blazeai-copy-btn");
-                speak_btn.set_tooltip_text(Some("Türkçe sesli oku (Piper TTS)"));
+                speak_btn.set_tooltip_text(Some(t(
+                    "Türkçe sesli oku (Piper TTS)",
+                    "Read aloud (Piper TTS)",
+                )));
                 speak_btn.set_child(Some(&build_symbolic_icon(
                     &["audio-speakers-symbolic"],
                     "omnibar-header-icon",
@@ -1390,21 +1513,29 @@ fn rebuild_chat_view(
 
                 let copy_btn = Button::new();
                 copy_btn.add_css_class("blazeai-copy-btn");
-                copy_btn.set_tooltip_text(Some("Yanıtı panoya kopyala"));
+                copy_btn.set_tooltip_text(Some(t(
+                    "Yanıtı panoya kopyala",
+                    "Copy reply to clipboard",
+                )));
                 let copy_ic = build_symbolic_icon(&["edit-copy-symbolic"], "omnibar-header-icon");
                 copy_btn.set_child(Some(&copy_ic));
                 let content_to_copy = msg.content.clone();
                 let cloud_copy = fluid_cloud.clone();
                 copy_btn.connect_clicked(move |_| {
                     copy_text_to_clipboard(&content_to_copy);
-                    cloud_copy.pulse("Yanıt panoya kopyalandı", FluidCloudTone::Success, false);
+                    cloud_copy.pulse(
+                        t("Yanıt panoya kopyalandı", "Reply copied to clipboard"),
+                        FluidCloudTone::Success,
+                        false,
+                    );
                 });
                 head.append(&copy_btn);
                 card.append(&head);
 
                 if !msg.tool_steps.is_empty() {
                     let steps_exp = Expander::new(Some(&format!(
-                        "Çalıştırılan adımlar ({})",
+                        "{} ({})",
+                        t("Çalıştırılan adımlar", "Executed steps"),
                         msg.tool_steps.len()
                     )));
                     let steps_box = GtkBox::new(Orientation::Vertical, 4);
@@ -1433,7 +1564,7 @@ fn rebuild_chat_view(
                 }
 
                 if !msg.thinking_text.trim().is_empty() {
-                    let exp = Expander::new(Some("Düşünme süreci"));
+                    let exp = Expander::new(Some(t("Düşünme süreci", "Thinking process")));
                     let t_lbl = Label::new(Some(msg.thinking_text.trim()));
                     t_lbl.add_css_class("blazeai-msg-note");
                     configure_wrappable_chat_label(&t_lbl);
@@ -1447,12 +1578,16 @@ fn rebuild_chat_view(
                 body.set_selectable(true);
                 card.append(&body);
 
-                // Interactive /plan Artifact Cards with Onayla ve Uygula
+                // Interactive /plan Artifact Cards with Approve & Apply
                 for plan in &msg.plan_cards {
                     let pl_card = GtkBox::new(Orientation::Vertical, 6);
                     pl_card.add_css_class("blazeai-plan-card");
 
-                    let pl_hdr = Label::new(Some(&format!("Uygulama Planı: {}", plan.title)));
+                    let pl_hdr = Label::new(Some(&format!(
+                        "{}: {}",
+                        t("Uygulama Planı", "Implementation Plan"),
+                        plan.title
+                    )));
                     pl_hdr.add_css_class("blazeai-msg-speaker");
                     configure_wrappable_chat_label(&pl_hdr);
                     pl_card.append(&pl_hdr);
@@ -1464,24 +1599,31 @@ fn rebuild_chat_view(
                     pl_card.append(&pl_body);
 
                     let pl_btns = GtkBox::new(Orientation::Horizontal, 6);
-                    let proceed_btn = Button::with_label("Onayla ve Uygula");
+                    let proceed_btn = Button::with_label(t("Onayla ve Uygula", "Approve & Apply"));
                     proceed_btn.add_css_class("companion-reset-btn");
                     let d_slot = dispatch_slot.clone();
                     let plan_title = plan.title.clone();
                     proceed_btn.connect_clicked(move |b| {
                         b.set_sensitive(false);
-                        b.set_label("Uygulanıyor...");
+                        b.set_label(t("Uygulanıyor...", "Applying..."));
                         if let Some(ref f) = *d_slot.borrow() {
-                            f(format!(
-                                "'{}' planını onayladım; şimdi adım adım uygula.",
-                                plan_title
-                            ));
+                            f(if ui_lang().is_tr() {
+                                format!(
+                                    "'{}' planını onayladım; şimdi adım adım uygula.",
+                                    plan_title
+                                )
+                            } else {
+                                format!(
+                                    "I approved the '{}' plan; proceed to implement it step by step.",
+                                    plan_title
+                                )
+                            });
                         }
                     });
                     pl_btns.append(&proceed_btn);
 
                     if !plan.path.trim().is_empty() {
-                        let open_pl = Button::with_label("Planı aç");
+                        let open_pl = Button::with_label(t("Planı aç", "Open plan"));
                         open_pl.add_css_class("blazeai-chip-toggle");
                         let p_str = plan.path.clone();
                         open_pl.connect_clicked(move |_| {
@@ -1516,7 +1658,11 @@ fn rebuild_chat_view(
                         let cloud_lnk = fluid_cloud.clone();
                         lbtn.connect_clicked(move |_| {
                             let _ = Command::new("xdg-open").arg(&target_url).spawn();
-                            cloud_lnk.pulse("Bağlantı tarayıcıda açılıyor", FluidCloudTone::Info, false);
+                            cloud_lnk.pulse(
+                                t("Bağlantı tarayıcıda açılıyor", "Opening link in browser"),
+                                FluidCloudTone::Info,
+                                false,
+                            );
                         });
                         links_box.append(&lbtn);
                     }
@@ -1528,18 +1674,30 @@ fn rebuild_chat_view(
                     let c_card = GtkBox::new(Orientation::Vertical, 6);
                     c_card.add_css_class("blazeai-proposal-card");
 
-                    let c_hdr = Label::new(Some(&format!("Komut önerisi: {}", cprop.title)));
+                    let c_hdr = Label::new(Some(&format!(
+                        "{}: {}",
+                        t("Komut önerisi", "Command proposal"),
+                        cprop.title
+                    )));
                     c_hdr.add_css_class("blazeai-msg-speaker");
                     c_hdr.set_halign(gtk4::Align::Start);
                     c_hdr.set_wrap(true);
                     c_card.append(&c_hdr);
 
                     let c_badge_text = if let Some(ref reason) = cprop.blocked_reason {
-                        format!("Güvenlik engeli: {}", reason)
+                        format!("{}: {}", t("Güvenlik engeli", "Security block"), reason)
                     } else if cprop.needs_sudo {
-                        "Yönetici yetkisi (sudo) gerektirir · Terminalde etkileşimli çalışır".to_string()
+                        t(
+                            "Yönetici yetkisi (sudo) gerektirir · Terminalde etkileşimli çalışır",
+                            "Requires administrator privileges (sudo) · Runs interactively in terminal",
+                        )
+                        .to_string()
                     } else {
-                        "BlazeOS terminalinde etkileşimli olarak çalışır".to_string()
+                        t(
+                            "BlazeOS terminalinde etkileşimli olarak çalışır",
+                            "Runs interactively in the BlazeOS terminal",
+                        )
+                        .to_string()
                     };
                     let c_badge = Label::new(Some(&c_badge_text));
                     c_badge.add_css_class("blazeai-msg-note");
@@ -1554,14 +1712,17 @@ fn rebuild_chat_view(
                     c_card.append(&c_code);
 
                     let c_btns = GtkBox::new(Orientation::Horizontal, 6);
-                    let run_btn = Button::with_label("Terminalde Çalıştır (Onayla)");
+                    let run_btn = Button::with_label(t(
+                        "Terminalde Çalıştır (Onayla)",
+                        "Run in Terminal (Approve)",
+                    ));
                     run_btn.add_css_class("companion-reset-btn");
                     if cprop.blocked_reason.is_some() {
                         run_btn.set_sensitive(false);
                     }
-                    let copy_cmd_btn = Button::with_label("Kopyala");
+                    let copy_cmd_btn = Button::with_label(t("Kopyala", "Copy"));
                     copy_cmd_btn.add_css_class("blazeai-chip-toggle");
-                    let rej_cmd_btn = Button::with_label("Reddet");
+                    let rej_cmd_btn = Button::with_label(t("Reddet", "Reject"));
                     rej_cmd_btn.add_css_class("blazeai-chip-toggle");
                     c_btns.append(&run_btn);
                     c_btns.append(&copy_cmd_btn);
@@ -1575,14 +1736,21 @@ fn rebuild_chat_view(
                         match launch_approved_command_in_terminal(&cprop_run) {
                             Ok(()) => {
                                 let _ = BrainStore::open_default().record_task_summary(
-                                    &format!("Onaylı komut başlatıldı: {}", cprop_run.title),
+                                    &format!(
+                                        "{}: {}",
+                                        t("Onaylı komut başlatıldı", "Approved command launched"),
+                                        cprop_run.title
+                                    ),
                                     &cprop_run.command,
                                 );
-                                btn.set_label("Terminal açıldı");
+                                btn.set_label(t("Terminal açıldı", "Terminal opened"));
                                 btn.set_sensitive(false);
                                 rej_ref_c.set_visible(false);
                                 cloud_run.pulse(
-                                    "Komut terminalde başlatıldı",
+                                    t(
+                                        "Komut terminalde başlatıldı",
+                                        "Command launched in terminal",
+                                    ),
                                     FluidCloudTone::Success,
                                     false,
                                 );
@@ -1600,7 +1768,11 @@ fn rebuild_chat_view(
                     let cloud_cp = fluid_cloud.clone();
                     copy_cmd_btn.connect_clicked(move |_| {
                         copy_text_to_clipboard(&cmd_copy_str);
-                        cloud_cp.pulse("Komut panoya kopyalandı", FluidCloudTone::Info, false);
+                        cloud_cp.pulse(
+                            t("Komut panoya kopyalandı", "Command copied to clipboard"),
+                            FluidCloudTone::Info,
+                            false,
+                        );
                     });
                     let run_ref_c = run_btn.clone();
                     let card_ref_c = c_card.clone();
@@ -1617,7 +1789,11 @@ fn rebuild_chat_view(
                     let p_card = GtkBox::new(Orientation::Vertical, 6);
                     p_card.add_css_class("blazeai-proposal-card");
 
-                    let p_hdr = Label::new(Some(&format!("Dosya önerisi: {}", prop.display_path)));
+                    let p_hdr = Label::new(Some(&format!(
+                        "{}: {}",
+                        t("Dosya önerisi", "File proposal"),
+                        prop.display_path
+                    )));
                     p_hdr.add_css_class("blazeai-msg-speaker");
                     p_hdr.set_halign(gtk4::Align::Start);
                     p_hdr.set_wrap(true);
@@ -1635,9 +1811,9 @@ fn rebuild_chat_view(
                     p_card.append(&p_code);
 
                     let p_btns = GtkBox::new(Orientation::Horizontal, 6);
-                    let approve_btn = Button::with_label("Onayla ve Oluştur");
+                    let approve_btn = Button::with_label(t("Onayla ve Oluştur", "Approve & Create"));
                     approve_btn.add_css_class("companion-reset-btn");
-                    let reject_btn = Button::with_label("Reddet");
+                    let reject_btn = Button::with_label(t("Reddet", "Reject"));
                     reject_btn.add_css_class("blazeai-chip-toggle");
                     p_btns.append(&approve_btn);
                     p_btns.append(&reject_btn);
@@ -1653,14 +1829,18 @@ fn rebuild_chat_view(
                         match apply_approved_file_proposal(&prop_clone, &home) {
                             Ok(saved_path) => {
                                 let _ = BrainStore::open_default().record_task_summary(
-                                    &format!("Dosya oluşturuldu: {}", prop_clone.display_path),
-                                    &format!("Hedef: {}", saved_path.display()),
+                                    &format!(
+                                        "{}: {}",
+                                        t("Dosya oluşturuldu", "File created"),
+                                        prop_clone.display_path
+                                    ),
+                                    &format!("{}: {}", t("Hedef", "Target"), saved_path.display()),
                                 );
-                                btn.set_label("Oluşturuldu");
+                                btn.set_label(t("Oluşturuldu", "Created"));
                                 btn.set_sensitive(false);
                                 rej_ref.set_visible(false);
                                 cloud_prop.pulse(
-                                    "Dosya güvenle oluşturuldu",
+                                    t("Dosya güvenle oluşturuldu", "File created safely"),
                                     FluidCloudTone::Success,
                                     false,
                                 );
@@ -1694,7 +1874,11 @@ fn rebuild_chat_view(
                         let cloud_act = fluid_cloud.clone();
                         abtn.connect_clicked(move |_| {
                             if execute_suggested_action(&cmd) {
-                                cloud_act.pulse("Uygulama açılıyor", FluidCloudTone::Info, false);
+                                cloud_act.pulse(
+                                    t("Uygulama açılıyor", "Launching application"),
+                                    FluidCloudTone::Info,
+                                    false,
+                                );
                             }
                         });
                         action_box.append(&abtn);
@@ -1708,10 +1892,11 @@ fn rebuild_chat_view(
     }
 
     if pending_wait {
-        let wait_lbl = Label::new(Some(&format!(
-            "{} yanıt hazırlıyor...",
-            cfg.effective_companion_name()
-        )));
+        let wait_lbl = Label::new(Some(&if ui_lang().is_tr() {
+            format!("{} yanıt hazırlıyor...", cfg.effective_companion_name())
+        } else {
+            format!("{} is thinking...", cfg.effective_companion_name())
+        }));
         wait_lbl.add_css_class("blazeai-msg-note");
         wait_lbl.set_halign(gtk4::Align::Start);
         chat_box.append(&wait_lbl);
@@ -1720,12 +1905,14 @@ fn rebuild_chat_view(
     scroll_chat_to_bottom(chat_scroll);
 }
 
-fn build_omnibar_ui(main_loop: glib::MainLoop) {
-    apply_living_flow_theme(OMNIBAR_EXTRA_CSS);
-
+fn build_omnibar_ui_with_studio(
+    main_loop: glib::MainLoop,
+    studio_css_mgr: LiveStudioCssManager,
+    start_in_studio: bool,
+) {
     let _migrated_secrets = migrate_legacy_api_key_if_needed();
     let initial_cfg = SolarConfig::load();
-    let studio_css_mgr = LiveStudioCssManager::attach(&initial_cfg.omnibar.studio_theme);
+    studio_css_mgr.apply(&initial_cfg.omnibar.studio_theme);
     let panel_open_init = initial_cfg.omnibar.companion_panel_open;
     let (init_w, init_h) = window_dimensions_for_panel_state(panel_open_init);
 
@@ -1767,8 +1954,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         if let Some(rec) = rec_on_close.borrow_mut().take() {
             rec.cancel();
         }
-        let _ = std::fs::remove_file(omnibar_pid_file());
-        loop_quit.quit();
+        if !OMNIBAR_REBUILDING_FOR_LANG.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_file(omnibar_pid_file());
+            loop_quit.quit();
+        }
         glib::Propagation::Proceed
     });
 
@@ -1798,7 +1987,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let sb_show_btn = Button::new();
     sb_show_btn.add_css_class("studio-topbar-btn");
-    sb_show_btn.set_tooltip_text(Some("Kenar çubuğunu göster veya gizle (Ctrl+B)"));
+    sb_show_btn.set_tooltip_text(Some(t(
+        "Kenar çubuğunu göster veya gizle (Ctrl+B)",
+        "Show or hide sidebar (Ctrl+B)",
+    )));
     sb_show_btn.set_child(Some(&build_symbolic_icon(
         &["sidebar-show-symbolic", "view-list-symbolic"],
         "omnibar-header-icon",
@@ -1807,7 +1999,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let nav_back_btn = Button::new();
     nav_back_btn.add_css_class("studio-topbar-btn");
-    nav_back_btn.set_tooltip_text(Some("Önceki görünüm"));
+    nav_back_btn.set_tooltip_text(Some(t("Önceki görünüm", "Previous view")));
     nav_back_btn.set_sensitive(false);
     nav_back_btn.set_child(Some(&build_symbolic_icon(
         &["go-previous-symbolic"],
@@ -1817,7 +2009,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let nav_fwd_btn = Button::new();
     nav_fwd_btn.add_css_class("studio-topbar-btn");
-    nav_fwd_btn.set_tooltip_text(Some("Sonraki görünüm"));
+    nav_fwd_btn.set_tooltip_text(Some(t("Sonraki görünüm", "Next view")));
     nav_fwd_btn.set_sensitive(false);
     nav_fwd_btn.set_child(Some(&build_symbolic_icon(
         &["go-next-symbolic"],
@@ -1827,7 +2019,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let cmd_palette_btn = Button::new();
     cmd_palette_btn.add_css_class("studio-topbar-btn");
-    cmd_palette_btn.set_tooltip_text(Some("Komut paletini aç (Ctrl+K)"));
+    cmd_palette_btn.set_tooltip_text(Some(t(
+        "Komut paletini aç (Ctrl+K)",
+        "Open Command Palette (Ctrl+K)",
+    )));
     cmd_palette_btn.set_child(Some(&build_symbolic_icon(
         &["system-search-symbolic", "edit-find-symbolic"],
         "omnibar-header-icon",
@@ -1839,7 +2034,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     top_vdiv.set_margin_end(4);
     studio_topbar.append(&top_vdiv);
 
-    let breadcrumb_lbl = Label::new(Some("Çalışma Alanı"));
+    let breadcrumb_lbl = Label::new(Some(StudioViewId::Workspace.title()));
     breadcrumb_lbl.add_css_class("studio-breadcrumb");
     studio_topbar.append(&breadcrumb_lbl);
 
@@ -1850,7 +2045,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     // Live 6-Character Selector Pill (replaces concept's persona dropdown)
     let studio_persona_btn = Button::new();
     studio_persona_btn.add_css_class("studio-persona-pill");
-    studio_persona_btn.set_tooltip_text(Some("BlazeAI karakterini değiştir veya özelleştir"));
+    studio_persona_btn.set_tooltip_text(Some(t(
+        "BlazeAI karakterini değiştir veya özelleştir",
+        "Switch or customize BlazeAI character",
+    )));
     let persona_pill_row = GtkBox::new(Orientation::Horizontal, 7);
     let top_mini_avatar = CompanionAvatarWidget::new_with_glasses(
         initial_cfg.omnibar.companion_shape,
@@ -1876,7 +2074,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let top_theme_btn = Button::new();
     top_theme_btn.add_css_class("studio-topbar-btn");
-    top_theme_btn.set_tooltip_text(Some("Tema Stüdyosunu aç"));
+    top_theme_btn.set_tooltip_text(Some(t("Tema Stüdyosunu aç", "Open Theme Studio")));
     top_theme_btn.set_child(Some(&build_symbolic_icon(
         &["preferences-desktop-theme-symbolic", "applications-graphics-symbolic"],
         "omnibar-header-icon",
@@ -1885,22 +2083,25 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let top_settings_btn = Button::new();
     top_settings_btn.add_css_class("studio-topbar-btn");
-    top_settings_btn.set_tooltip_text(Some("Ayarları aç (Ctrl+,)"));
+    top_settings_btn.set_tooltip_text(Some(t("Ayarları aç (Ctrl+,)", "Open Settings (Ctrl+,)")));
     top_settings_btn.set_child(Some(&build_symbolic_icon(
         &["emblem-system-symbolic", "preferences-system-symbolic"],
         "omnibar-header-icon",
     )));
     studio_topbar.append(&top_settings_btn);
 
-    let return_classic_btn = Button::with_label("Klasik Omnibar");
+    let return_classic_btn = Button::with_label(t("Klasik Omnibar", "Classic Omnibar"));
     return_classic_btn.add_css_class("studio-secondary-btn");
-    return_classic_btn.set_tooltip_text(Some("Klasik Omnibar (AI + Uygulama Arama) görünümüne dön (Ctrl+Shift+E)"));
+    return_classic_btn.set_tooltip_text(Some(t(
+        "Klasik Omnibar (AI + Uygulama Arama) görünümüne dön (Ctrl+Shift+E)",
+        "Return to Classic Omnibar (AI + App Launcher) (Ctrl+Shift+E)",
+    )));
     studio_topbar.append(&return_classic_btn);
 
     let studio_close_btn = Button::new();
     studio_close_btn.add_css_class("studio-topbar-btn");
     studio_close_btn.add_css_class("lf-win-close");
-    studio_close_btn.set_tooltip_text(Some("Kapat"));
+    studio_close_btn.set_tooltip_text(Some(t("Kapat", "Close")));
     studio_close_btn.set_child(Some(&build_symbolic_icon(
         &["window-close-symbolic"],
         "omnibar-header-icon",
@@ -1937,7 +2138,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         &["list-add-symbolic", "document-new-symbolic"],
         "omnibar-header-icon",
     ));
-    snc_row.append(&Label::new(Some("Yeni Oturum")));
+    snc_row.append(&Label::new(Some(t("Yeni Oturum", "New Session"))));
     studio_new_chat_btn.set_child(Some(&snc_row));
     studio_sidebar.append(&studio_new_chat_btn);
 
@@ -1960,7 +2161,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             vid.icon_candidates(),
             "omnibar-header-icon",
         ));
-        let nlbl = Label::new(Some(vid.title_tr()));
+        let nlbl = Label::new(Some(vid.title()));
         nlbl.set_hexpand(true);
         nlbl.set_halign(gtk4::Align::Start);
         nrow.append(&nlbl);
@@ -1975,14 +2176,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     studio_sidebar.append(&Separator::new(Orientation::Horizontal));
 
     let sb_proj_hdr = GtkBox::new(Orientation::Horizontal, 6);
-    let sb_proj_lbl = Label::new(Some("Projeler"));
+    let sb_proj_lbl = Label::new(Some(t("Projeler", "Projects")));
     sb_proj_lbl.add_css_class("studio-sidebar-heading");
     sb_proj_lbl.set_hexpand(true);
     sb_proj_lbl.set_halign(gtk4::Align::Start);
     sb_proj_hdr.append(&sb_proj_lbl);
     let studio_add_proj_btn = Button::new();
     studio_add_proj_btn.add_css_class("studio-topbar-btn");
-    studio_add_proj_btn.set_tooltip_text(Some("Yeni proje klasörü ekle"));
+    studio_add_proj_btn.set_tooltip_text(Some(t("Yeni proje klasörü ekle", "Add project folder")));
     studio_add_proj_btn.set_child(Some(&build_symbolic_icon(
         &["folder-new-symbolic", "list-add-symbolic"],
         "omnibar-header-icon",
@@ -1993,7 +2194,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let studio_projects_box = GtkBox::new(Orientation::Vertical, 3);
     studio_sidebar.append(&studio_projects_box);
 
-    let sb_chats_lbl = Label::new(Some("Oturumlar"));
+    let sb_chats_lbl = Label::new(Some(t("Oturumlar", "Sessions")));
     sb_chats_lbl.add_css_class("studio-sidebar-heading");
     sb_chats_lbl.set_halign(gtk4::Align::Start);
     sb_chats_lbl.set_margin_top(6);
@@ -2019,7 +2220,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         &["emblem-system-symbolic", "preferences-system-symbolic"],
         "omnibar-header-icon",
     ));
-    let sset_lbl = Label::new(Some("Ayarlar"));
+    let sset_lbl = Label::new(Some(t("Ayarlar", "Settings")));
     sset_lbl.set_hexpand(true);
     sset_lbl.set_halign(gtk4::Align::Start);
     let sset_kbd = Label::new(Some("Ctrl+,"));
@@ -2085,7 +2286,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let edit_btn = Button::new();
     edit_btn.add_css_class("lf-win-btn");
-    edit_btn.set_tooltip_text(Some("Karakteri özelleştir"));
+    edit_btn.set_tooltip_text(Some(t("Karakteri özelleştir", "Customize character")));
     edit_btn.set_child(Some(&build_symbolic_icon(
         &["document-edit-symbolic"],
         "omnibar-header-icon",
@@ -2094,7 +2295,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let chats_btn = Button::new();
     chats_btn.add_css_class("lf-win-btn");
-    chats_btn.set_tooltip_text(Some("Sohbetler (geçmiş konuşmalar)"));
+    chats_btn.set_tooltip_text(Some(t(
+        "Sohbetler (geçmiş konuşmalar)",
+        "Chats (past conversations)",
+    )));
     chats_btn.set_child(Some(&build_symbolic_icon(
         &["document-open-recent-symbolic", "view-list-symbolic"],
         "omnibar-header-icon",
@@ -2103,7 +2307,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let new_chat_btn = Button::new();
     new_chat_btn.add_css_class("lf-win-btn");
-    new_chat_btn.set_tooltip_text(Some("Yeni sohbet (önceki sohbet kaydedilir)"));
+    new_chat_btn.set_tooltip_text(Some(t(
+        "Yeni sohbet (önceki sohbet kaydedilir)",
+        "New chat (previous chat is saved)",
+    )));
     new_chat_btn.set_child(Some(&build_symbolic_icon(
         &["list-add-symbolic", "document-new-symbolic"],
         "omnibar-header-icon",
@@ -2112,7 +2319,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let expand_studio_btn = Button::new();
     expand_studio_btn.add_css_class("lf-win-btn");
-    expand_studio_btn.set_tooltip_text(Some("Tam AI Stüdyo moduna büyüt (Ctrl+Shift+E)"));
+    expand_studio_btn.set_tooltip_text(Some(t(
+        "Tam AI Stüdyo moduna büyüt (Ctrl+Shift+E)",
+        "Expand to Full AI Studio mode (Ctrl+Shift+E)",
+    )));
     expand_studio_btn.set_child(Some(&build_symbolic_icon(
         &["view-fullscreen-symbolic", "window-maximize-symbolic"],
         "omnibar-header-icon",
@@ -2121,7 +2331,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let gear_btn = Button::new();
     gear_btn.add_css_class("lf-win-btn");
-    gear_btn.set_tooltip_text(Some("BlazeAI ve yerel hafıza ayarları"));
+    gear_btn.set_tooltip_text(Some(t(
+        "BlazeAI ve yerel hafıza ayarları",
+        "BlazeAI & local memory settings",
+    )));
     gear_btn.set_child(Some(&build_symbolic_icon(
         &["emblem-system-symbolic", "preferences-system-symbolic"],
         "omnibar-header-icon",
@@ -2133,7 +2346,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let sub_model_row = GtkBox::new(Orientation::Horizontal, 6);
     sub_model_row.set_valign(gtk4::Align::Center);
 
-    let companion_arch_lbl = Label::new(Some(initial_cfg.omnibar.effective_companion_subtitle()));
+    let companion_arch_lbl = Label::new(Some(effective_companion_subtitle_i18n(&initial_cfg.omnibar)));
     companion_arch_lbl.add_css_class("companion-archetype-sub");
     companion_arch_lbl.set_hexpand(true);
     companion_arch_lbl.set_halign(gtk4::Align::Start);
@@ -2142,7 +2355,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let model_btn = Button::new();
     model_btn.add_css_class("model-pill-btn");
-    model_btn.set_tooltip_text(Some("Desteklenen modelleri seç"));
+    model_btn.set_tooltip_text(Some(t("Desteklenen modelleri seç", "Select supported models")));
     let model_btn_box = GtkBox::new(Orientation::Horizontal, 4);
     let initial_secrets = BlazeAiSecrets::load();
     let model_btn_lbl = Label::new(Some(&format_model_chip_for_state(
@@ -2193,7 +2406,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let docked_avatar_btn = Button::new();
     docked_avatar_btn.add_css_class("studio-docked-avatar-btn");
-    docked_avatar_btn.set_tooltip_text(Some("Karakter değiştir veya özelleştir"));
+    docked_avatar_btn.set_tooltip_text(Some(t(
+        "Karakter değiştir veya özelleştir",
+        "Switch or customize character",
+    )));
     docked_avatar_btn.set_halign(gtk4::Align::Center);
     docked_avatar_btn.set_child(Some(docked_chat_avatar.widget()));
     docked_avatar_col.append(&docked_avatar_btn);
@@ -2238,7 +2454,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         &["computer-symbolic"],
         "omnibar-header-icon",
     ));
-    let target_lbl = Label::new(Some("Bu Bilgisayar"));
+    let target_lbl = Label::new(Some(t("Bu Bilgisayar", "This Computer")));
     target_lbl.add_css_class("studio-view-sub");
     studio_target_chip.append(&target_lbl);
     studio_target_chip.set_visible(false);
@@ -2246,13 +2462,16 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let project_btn = Button::new();
     project_btn.add_css_class("blazeai-ctx-pill");
-    project_btn.set_tooltip_text(Some("Çalışma alanı / proje klasörü seç"));
+    project_btn.set_tooltip_text(Some(t(
+        "Çalışma alanı / proje klasörü seç",
+        "Select workspace / project folder",
+    )));
     let project_btn_row = GtkBox::new(Orientation::Horizontal, 4);
     project_btn_row.append(&build_symbolic_icon(
         &["folder-symbolic"],
         "omnibar-header-icon",
     ));
-    let project_btn_lbl = Label::new(Some(&initial_cfg.omnibar.active_project_label()));
+    let project_btn_lbl = Label::new(Some(&active_project_label_i18n(&initial_cfg.omnibar)));
     project_btn_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     project_btn_lbl.set_max_width_chars(18);
     project_btn_row.append(&project_btn_lbl);
@@ -2274,13 +2493,18 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let perm_btn = Button::new();
     perm_btn.add_css_class("blazeai-ctx-pill");
-    perm_btn.set_tooltip_text(Some("Yerel İzinler (İnceleme İste / Varsayılan / Otomatik / Turbo)"));
+    perm_btn.set_tooltip_text(Some(t(
+        "Yerel İzinler (İnceleme İste / Varsayılan / Otomatik / Turbo)",
+        "Local Permissions (Request Review / Default / Auto / Turbo)",
+    )));
     let perm_btn_row = GtkBox::new(Orientation::Horizontal, 4);
     let perm_btn_icon = build_symbolic_icon(
         initial_cfg.omnibar.ai_permission_mode.icon_candidates(),
         "omnibar-header-icon",
     );
-    let perm_btn_lbl = Label::new(Some(initial_cfg.omnibar.ai_permission_mode.title_tr()));
+    let perm_btn_lbl = Label::new(Some(permission_mode_title(
+        initial_cfg.omnibar.ai_permission_mode,
+    )));
     perm_btn_row.append(&perm_btn_icon);
     perm_btn_row.append(&perm_btn_lbl);
     perm_btn_row.append(&build_symbolic_icon(
@@ -2321,7 +2545,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let send_btn = Button::new();
     send_btn.add_css_class("blazeai-send-btn");
-    send_btn.set_tooltip_text(Some("Gönder"));
+    send_btn.set_tooltip_text(Some(t("Gönder", "Send")));
     send_btn.set_child(Some(&build_symbolic_icon(
         &["document-send-symbolic", "mail-send-symbolic", "go-next-symbolic"],
         "omnibar-header-icon",
@@ -2329,13 +2553,16 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     blazeai_input_wrap.append(&send_btn);
     composer_inner.append(&blazeai_input_wrap);
 
-    // Bottom multimodal toolbar inside composer: [+], Model (Studio), Ekran, Düşün, Web, Mic, Stop TTS, Yerel Modeller
+    // Bottom multimodal toolbar inside composer: [+], Model (Studio), Screen, Think, Web, Mic, Stop TTS, Local Models
     let blazeai_tool_bar = GtkBox::new(Orientation::Horizontal, 4);
     blazeai_tool_bar.add_css_class("blazeai-tool-bar");
 
     let attach_btn = Button::new();
     attach_btn.add_css_class("blazeai-chip-toggle");
-    attach_btn.set_tooltip_text(Some("Görsel veya kod dosyası ekle (+ / Ctrl+V)"));
+    attach_btn.set_tooltip_text(Some(t(
+        "Görsel veya kod dosyası ekle (+ / Ctrl+V)",
+        "Attach image or code file (+ / Ctrl+V)",
+    )));
     attach_btn.set_child(Some(&build_symbolic_icon(
         &["list-add-symbolic"],
         "omnibar-header-icon",
@@ -2344,7 +2571,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let studio_composer_model_btn = Button::new();
     studio_composer_model_btn.add_css_class("studio-composer-pill");
-    studio_composer_model_btn.set_tooltip_text(Some("Bulut veya yerel model değiştir"));
+    studio_composer_model_btn.set_tooltip_text(Some(t(
+        "Bulut veya yerel model değiştir",
+        "Switch cloud or local model",
+    )));
     let scm_row = GtkBox::new(Orientation::Horizontal, 5);
     scm_row.append(&build_symbolic_icon(
         &["network-server-symbolic", "computer-symbolic"],
@@ -2364,25 +2594,34 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let vision_btn = Button::new();
     vision_btn.add_css_class("blazeai-chip-toggle");
-    vision_btn.set_tooltip_text(Some("Ekran görüntüsü yakala ve modele göster (grim)"));
+    vision_btn.set_tooltip_text(Some(t(
+        "Ekran görüntüsü yakala ve modele göster (grim)",
+        "Capture screenshot and attach to prompt (grim)",
+    )));
     let vision_btn_row = GtkBox::new(Orientation::Horizontal, 4);
     vision_btn_row.append(&build_symbolic_icon(
         &["camera-photo-symbolic"],
         "omnibar-header-icon",
     ));
-    vision_btn_row.append(&Label::new(Some("Ekran")));
+    vision_btn_row.append(&Label::new(Some(t("Ekran", "Screen"))));
     vision_btn.set_child(Some(&vision_btn_row));
     blazeai_tool_bar.append(&vision_btn);
 
-    let think_toggle = ToggleButton::with_label("Düşün");
+    let think_toggle = ToggleButton::with_label(t("Düşün", "Think"));
     think_toggle.add_css_class("blazeai-chip-toggle");
     think_toggle.set_active(initial_cfg.omnibar.ai_thinking_mode);
-    think_toggle.set_tooltip_text(Some("Hibrit derin düşünme / hızlı yanıt modu"));
+    think_toggle.set_tooltip_text(Some(t(
+        "Hibrit derin düşünme / hızlı yanıt modu",
+        "Hybrid deep thinking / fast response mode",
+    )));
     blazeai_tool_bar.append(&think_toggle);
 
     let web_toggle = ToggleButton::with_label("Web");
     web_toggle.add_css_class("blazeai-chip-toggle");
-    web_toggle.set_tooltip_text(Some("Sonraki soruda ücretsiz canlı web ve GitHub araştırması yap"));
+    web_toggle.set_tooltip_text(Some(t(
+        "Sonraki soruda ücretsiz canlı web ve GitHub araştırması yap",
+        "Run live web and GitHub research for the next prompt",
+    )));
     blazeai_tool_bar.append(&web_toggle);
 
     let tool_spacer = GtkBox::new(Orientation::Horizontal, 0);
@@ -2391,7 +2630,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let mic_btn = Button::new();
     mic_btn.add_css_class("blazeai-chip-toggle");
-    mic_btn.set_tooltip_text(Some("Türkçe sesli sor (Bas-başlat / tekrar bas-gönder)"));
+    mic_btn.set_tooltip_text(Some(t(
+        "Türkçe sesli sor (Bas-başlat / tekrar bas-gönder)",
+        "Voice input (click to start / click again to send)",
+    )));
     mic_btn.set_child(Some(&build_symbolic_icon(
         &["audio-input-microphone-symbolic"],
         "omnibar-header-icon",
@@ -2400,7 +2642,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let stop_speak_btn = Button::new();
     stop_speak_btn.add_css_class("blazeai-chip-toggle");
-    stop_speak_btn.set_tooltip_text(Some("Konuşmayı durdur (Barge-in)"));
+    stop_speak_btn.set_tooltip_text(Some(t(
+        "Konuşmayı durdur (Barge-in)",
+        "Stop speaking (Barge-in)",
+    )));
     stop_speak_btn.set_child(Some(&build_symbolic_icon(
         &["audio-volume-muted-symbolic"],
         "omnibar-header-icon",
@@ -2410,7 +2655,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let local_hub_shortcut_btn = Button::new();
     local_hub_shortcut_btn.add_css_class("blazeai-chip-toggle");
-    local_hub_shortcut_btn.set_tooltip_text(Some("Yerel model indir veya yönet (1.5B–16B)"));
+    local_hub_shortcut_btn.set_tooltip_text(Some(t(
+        "Yerel model indir veya yönet (1.5B–16B)",
+        "Download or manage local models (1.5B–16B)",
+    )));
     local_hub_shortcut_btn.set_child(Some(&build_symbolic_icon(
         &["folder-download-symbolic"],
         "omnibar-header-icon",
@@ -2448,7 +2696,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     b_title.set_halign(gtk4::Align::Start);
     brand_col.append(&b_title);
 
-    let b_sub = Label::new(Some("Uygulama, hesaplama, kur, pano ve sistem"));
+    let b_sub = Label::new(Some(t(
+        "Uygulama, hesaplama, kur, pano ve sistem",
+        "Apps, calculator, currency, clipboard & system",
+    )));
     b_sub.add_css_class("omnibar-brand-sub");
     b_sub.set_halign(gtk4::Align::Start);
     brand_col.append(&b_sub);
@@ -2458,12 +2709,15 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     spacer.set_hexpand(true);
     header_row.append(&spacer);
 
-    let fluid_cloud = FluidCloud::new("Hazır");
+    let fluid_cloud = FluidCloud::new(t("Hazır", "Ready"));
     header_row.append(fluid_cloud.widget());
 
     let toggle_panel_btn = Button::new();
     toggle_panel_btn.add_css_class("lf-win-btn");
-    toggle_panel_btn.set_tooltip_text(Some("BlazeAI panelini göster veya gizle"));
+    toggle_panel_btn.set_tooltip_text(Some(t(
+        "BlazeAI panelini göster veya gizle",
+        "Show or hide BlazeAI panel",
+    )));
     toggle_panel_btn.set_child(Some(&build_symbolic_icon(
         &["sidebar-show-symbolic", "view-left-pane-symbolic", "pan-start-symbolic"],
         "omnibar-header-icon",
@@ -2475,7 +2729,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     close_btn.set_child(Some(&close_icon));
     close_btn.add_css_class("lf-win-btn");
     close_btn.add_css_class("lf-win-close");
-    close_btn.set_tooltip_text(Some("Kapat"));
+    close_btn.set_tooltip_text(Some(t("Kapat", "Close")));
     let win_close = window.downgrade();
     let loop_close = main_loop.clone();
     let spk_close_btn = voice_speaker.clone();
@@ -2507,7 +2761,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     // Search input (initial focus always starts here!)
     let entry = Entry::new();
     entry.add_css_class("omnibar-entry");
-    entry.set_placeholder_text(Some("Uygulama, komut, =hesaplama, kur veya pano (cb) ara"));
+    entry.set_placeholder_text(Some(t(
+        "Uygulama, komut, =hesaplama, kur veya pano (cb) ara",
+        "Search apps, commands, =math, units, or clipboard (cb)",
+    )));
     right_pane.append(&entry);
 
     let scrolled = ScrolledWindow::builder()
@@ -2526,10 +2783,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let footer_box = GtkBox::new(Orientation::Horizontal, 16);
     footer_box.add_css_class("omnibar-footer");
     footer_box.set_valign(gtk4::Align::Center);
-    append_footer_keycap_hint(&footer_box, &["Tab"], "Panel değiştir");
-    append_footer_keycap_hint(&footer_box, &["↑", "↓"], "Seç");
-    append_footer_keycap_hint(&footer_box, &["Enter"], "Çalıştır veya gönder");
-    append_footer_keycap_hint(&footer_box, &["Esc"], "Kapat");
+    append_footer_keycap_hint(&footer_box, &["Tab"], t("Panel değiştir", "Switch pane"));
+    append_footer_keycap_hint(&footer_box, &["↑", "↓"], t("Seç", "Select"));
+    append_footer_keycap_hint(
+        &footer_box,
+        &["Enter"],
+        t("Çalıştır veya gönder", "Launch or send"),
+    );
+    append_footer_keycap_hint(&footer_box, &["Esc"], t("Kapat", "Close"));
     right_pane.append(&footer_box);
 
     root_box.append(&right_pane);
@@ -2589,7 +2850,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             let eff_name = cfg.omnibar.effective_companion_name();
             let eff_model = cfg.omnibar.effective_ai_model();
             name_lbl.set_text(&eff_name);
-            arch_lbl.set_text(cfg.omnibar.effective_companion_subtitle());
+            arch_lbl.set_text(effective_companion_subtitle_i18n(&cfg.omnibar));
             top_p_lbl.set_text(&eff_name);
             dock_p_lbl.set_text(&eff_name);
             top_m_lbl.set_text(&eff_model);
@@ -2606,8 +2867,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             dock_rev.set_visible(show_docked);
             dock_rev.set_reveal_child(show_docked);
             model_lbl.set_text(&format_model_chip_for_state(&cfg.omnibar, &secrets));
-            proj_lbl.set_text(&cfg.omnibar.active_project_label());
-            perm_lbl.set_text(cfg.omnibar.ai_permission_mode.title_tr());
+            proj_lbl.set_text(&active_project_label_i18n(&cfg.omnibar));
+            perm_lbl.set_text(permission_mode_title(cfg.omnibar.ai_permission_mode));
             if let Some(first_ic) = cfg.omnibar.ai_permission_mode.icon_candidates().first() {
                 perm_ic.set_icon_name(Some(first_ic));
             }
@@ -2645,7 +2906,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             CompanionCustomizerCallbacks {
                 on_appearance_changed: Rc::new(move |omnibar_cfg: &OmnibarConfig| {
                     name_lbl_c.set_text(&omnibar_cfg.effective_companion_name());
-                    arch_lbl_c.set_text(omnibar_cfg.effective_companion_subtitle());
+                    arch_lbl_c.set_text(effective_companion_subtitle_i18n(omnibar_cfg));
                     refresh_c();
                 }),
                 on_persona_transition: Rc::new(move |from_n, to_n, expr| {
@@ -2691,21 +2952,24 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let gear_outer = GtkBox::new(Orientation::Vertical, 8);
     gear_outer.add_css_class("blazeai-gear-box");
 
-    let gear_title = Label::new(Some("BlazeAI, Yerel Modeller ve Ses"));
+    let gear_title = Label::new(Some(t(
+        "BlazeAI, Yerel Modeller ve Ses",
+        "BlazeAI, Local Models & Voice",
+    )));
     gear_title.add_css_class("companion-banner-title");
     gear_title.set_halign(gtk4::Align::Start);
     gear_outer.append(&gear_title);
 
     // 3-tab navigation row inside Gear Popover
     let gear_tabs_row = GtkBox::new(Orientation::Horizontal, 4);
-    let tab_api_btn = Button::with_label("API & Genel");
+    let tab_api_btn = Button::with_label(t("API & Genel", "API & General"));
     tab_api_btn.add_css_class("blazeai-tab-btn");
     tab_api_btn.add_css_class("blazeai-tab-active");
     tab_api_btn.set_hexpand(true);
-    let tab_local_btn = Button::with_label("Yerel Modeller");
+    let tab_local_btn = Button::with_label(t("Yerel Modeller", "Local Models"));
     tab_local_btn.add_css_class("blazeai-tab-btn");
     tab_local_btn.set_hexpand(true);
-    let tab_voice_btn = Button::with_label("Ses & Beyin");
+    let tab_voice_btn = Button::with_label(t("Ses & Beyin", "Voice & Brain"));
     tab_voice_btn.add_css_class("blazeai-tab-btn");
     tab_voice_btn.set_hexpand(true);
     gear_tabs_row.append(&tab_api_btn);
@@ -2756,13 +3020,13 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     let provider_labels: Vec<&str> = BlazeAiProvider::ALL
         .iter()
-        .map(|p| p.display_name())
+        .map(|p| provider_display_name(*p))
         .collect();
     let provider_dropdown =
         DropDown::new(Some(StringList::new(&provider_labels)), None::<gtk4::Expression>);
     gear_box.append(&provider_dropdown);
 
-    let gear_model_lbl = Label::new(Some("Model adı"));
+    let gear_model_lbl = Label::new(Some(t("Model adı", "Model name")));
     gear_model_lbl.add_css_class("companion-section-lbl");
     gear_model_lbl.set_halign(gtk4::Align::Start);
     gear_box.append(&gear_model_lbl);
@@ -2771,7 +3035,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     gear_model_entry.set_placeholder_text(Some("gemini-3.8-flash"));
     gear_box.append(&gear_model_entry);
 
-    let gear_url_lbl = Label::new(Some("Özel API veya Ollama adresi"));
+    let gear_url_lbl = Label::new(Some(t(
+        "Özel API veya Ollama adresi",
+        "Custom API or Ollama URL",
+    )));
     gear_url_lbl.add_css_class("companion-section-lbl");
     gear_url_lbl.set_halign(gtk4::Align::Start);
     gear_box.append(&gear_url_lbl);
@@ -2780,20 +3047,27 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     gear_url_entry.set_placeholder_text(Some("http://127.0.0.1:11434"));
     gear_box.append(&gear_url_entry);
 
-    let gear_key_lbl = Label::new(Some("API anahtarı (0600 yerel kasa)"));
+    let gear_key_lbl = Label::new(Some(t(
+        "API anahtarı (0600 yerel kasa)",
+        "API key (0600 local vault)",
+    )));
     gear_key_lbl.add_css_class("companion-section-lbl");
     gear_key_lbl.set_halign(gtk4::Align::Start);
     gear_box.append(&gear_key_lbl);
 
     let gear_key_entry = PasswordEntry::builder()
-        .placeholder_text("Anahtar girin (Ollama için gerekmez)")
+        .placeholder_text(t(
+            "Anahtar girin (Ollama için gerekmez)",
+            "Enter key (not required for Ollama)",
+        ))
         .show_peek_icon(true)
         .build();
     gear_box.append(&gear_key_entry);
 
-    let gear_probe_status_lbl = Label::new(Some(
+    let gear_probe_status_lbl = Label::new(Some(t(
         "API anahtarı girildiğinde destekli modeller otomatik listelenir",
-    ));
+        "Supported models are listed automatically once an API key is entered",
+    )));
     gear_probe_status_lbl.add_css_class("blazeai-msg-note");
     gear_probe_status_lbl.set_wrap(true);
     gear_probe_status_lbl.set_xalign(0.0);
@@ -2804,15 +3078,31 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         Rc::new(RefCell::new(HashMap::new()));
     let probe_generation = Rc::new(Cell::new(0u64));
 
-    let chk_persist = CheckButton::with_label("Sohbet geçmişini koru");
-    let chk_local_mem = CheckButton::with_label("Uzun vadeli hafıza ve sohbetler arası erişim");
-    let chk_guide = CheckButton::with_label("Yerleşik BlazeOS rehberini ekle");
-    let chk_web_research = CheckButton::with_label("Otomatik web araştırması (DuckDuckGo)");
-    let chk_agent_tools = CheckButton::with_label("Onay kartlı dosya oluşturma araçları");
-    let chk_slang = CheckButton::with_label("Argo serbest (samimi halk dili)");
-    chk_slang.set_tooltip_text(Some(
-        "Açıldığında tüm karakterler yakın arkadaş muhabbeti tadında doğal Türkçe argo kullanabilir (varsayılan: kapalı)",
+    let chk_persist = CheckButton::with_label(t("Sohbet geçmişini koru", "Persist chat history"));
+    let chk_local_mem = CheckButton::with_label(t(
+        "Uzun vadeli hafıza ve sohbetler arası erişim",
+        "Long-term memory & cross-chat recall",
     ));
+    let chk_guide = CheckButton::with_label(t(
+        "Yerleşik BlazeOS rehberini ekle",
+        "Include built-in BlazeOS guide",
+    ));
+    let chk_web_research = CheckButton::with_label(t(
+        "Otomatik web araştırması (DuckDuckGo)",
+        "Automatic web research (DuckDuckGo)",
+    ));
+    let chk_agent_tools = CheckButton::with_label(t(
+        "Onay kartlı dosya oluşturma araçları",
+        "File creation tools with approval cards",
+    ));
+    let chk_slang = CheckButton::with_label(t(
+        "Argo serbest (samimi halk dili)",
+        "Casual slang mode",
+    ));
+    chk_slang.set_tooltip_text(Some(t(
+        "Açıldığında tüm karakterler yakın arkadaş muhabbeti tadında doğal Türkçe argo kullanabilir (varsayılan: kapalı)",
+        "When enabled, all characters can speak in relaxed, friendly casual slang (default: off)",
+    )));
     gear_box.append(&chk_persist);
     gear_box.append(&chk_local_mem);
     gear_box.append(&chk_guide);
@@ -2822,7 +3112,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
     gear_box.append(&Separator::new(Orientation::Horizontal));
 
-    let mem_hdr = Label::new(Some("Yerel hafıza notları"));
+    let mem_hdr = Label::new(Some(t("Yerel hafıza notları", "Local memory notes")));
     mem_hdr.add_css_class("companion-section-lbl");
     mem_hdr.set_halign(gtk4::Align::Start);
     gear_box.append(&mem_hdr);
@@ -2833,21 +3123,24 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let mem_add_row = GtkBox::new(Orientation::Horizontal, 6);
     let mem_add_entry = Entry::new();
     mem_add_entry.set_hexpand(true);
-    mem_add_entry.set_placeholder_text(Some("Yeni hafıza notu ekle"));
+    mem_add_entry.set_placeholder_text(Some(t("Yeni hafıza notu ekle", "Add a new memory note")));
     mem_add_row.append(&mem_add_entry);
-    let mem_add_btn = Button::with_label("Ekle");
+    let mem_add_btn = Button::with_label(t("Ekle", "Add"));
     mem_add_btn.add_css_class("companion-reset-btn");
     mem_add_row.append(&mem_add_btn);
     gear_box.append(&mem_add_row);
 
-    let clear_all_btn = Button::with_label("Sohbeti ve yerel hafızayı temizle");
+    let clear_all_btn = Button::with_label(t(
+        "Sohbeti ve yerel hafızayı temizle",
+        "Clear chat & local memory",
+    ));
     clear_all_btn.add_css_class("danger-btn");
     gear_box.append(&clear_all_btn);
 
     // =========================================================================
     // TAB 2: LOCAL MODEL HUB (1.5B-16B, Hardware Probe, User-Space Ollama)
     // =========================================================================
-    let hw_summary_lbl = Label::new(Some("Donanım algılanıyor..."));
+    let hw_summary_lbl = Label::new(Some(t("Donanım algılanıyor...", "Detecting hardware...")));
     hw_summary_lbl.add_css_class("companion-banner-desc");
     hw_summary_lbl.set_wrap(true);
     hw_summary_lbl.set_xalign(0.0);
@@ -2855,7 +3148,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     local_hub_box.append(&hw_summary_lbl);
 
     let ollama_engine_row = GtkBox::new(Orientation::Horizontal, 6);
-    let ollama_status_lbl = Label::new(Some("Yerel motor durumu kontrol ediliyor..."));
+    let ollama_status_lbl = Label::new(Some(t(
+        "Yerel motor durumu kontrol ediliyor...",
+        "Checking local engine status...",
+    )));
     ollama_status_lbl.add_css_class("blazeai-msg-note");
     ollama_status_lbl.set_hexpand(true);
     ollama_status_lbl.set_wrap(true);
@@ -2863,14 +3159,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     ollama_status_lbl.set_halign(gtk4::Align::Start);
     ollama_engine_row.append(&ollama_status_lbl);
 
-    let ollama_setup_btn = Button::with_label("Motoru kur");
+    let ollama_setup_btn = Button::with_label(t("Motoru kur", "Install engine"));
     ollama_setup_btn.add_css_class("companion-reset-btn");
     ollama_engine_row.append(&ollama_setup_btn);
     local_hub_box.append(&ollama_engine_row);
 
     let pull_progress_box = GtkBox::new(Orientation::Vertical, 4);
     pull_progress_box.set_visible(false);
-    let pull_status_lbl = Label::new(Some("İndiriliyor..."));
+    let pull_status_lbl = Label::new(Some(t("İndiriliyor...", "Downloading...")));
     pull_status_lbl.add_css_class("blazeai-msg-note");
     pull_status_lbl.set_halign(gtk4::Align::Start);
     pull_progress_box.append(&pull_status_lbl);
@@ -2879,7 +3175,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     pull_progress_bar.set_hexpand(true);
     pull_progress_bar.set_show_text(true);
     pull_bar_row.append(&pull_progress_bar);
-    let pull_cancel_btn = Button::with_label("İptal");
+    let pull_cancel_btn = Button::with_label(t("İptal", "Cancel"));
     pull_cancel_btn.add_css_class("danger-btn");
     pull_bar_row.append(&pull_cancel_btn);
     pull_progress_box.append(&pull_bar_row);
@@ -2891,18 +3187,30 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     // =========================================================================
     // TAB 3: VOICE GALLERY (Gemini/Siri/Grok style) & LOCAL BRAIN FOLDER
     // =========================================================================
-    let voice_hdr = Label::new(Some("Ses Galerisi ve Türkçe Sesli Sohbet"));
+    let voice_hdr = Label::new(Some(t(
+        "Ses Galerisi ve Türkçe Sesli Sohbet",
+        "Voice Gallery & Voice Chat",
+    )));
     voice_hdr.add_css_class("companion-section-lbl");
     voice_hdr.set_halign(gtk4::Align::Start);
     voice_brain_box.append(&voice_hdr);
 
-    let chk_tts_auto = CheckButton::with_label("Yanıtları otomatik Türkçe seslendir");
+    let chk_tts_auto = CheckButton::with_label(t(
+        "Yanıtları otomatik Türkçe seslendir",
+        "Auto-speak replies aloud",
+    ));
     voice_brain_box.append(&chk_tts_auto);
 
-    let chk_voice_auto_char = CheckButton::with_label("Karaktere göre otomatik ses seç");
+    let chk_voice_auto_char = CheckButton::with_label(t(
+        "Karaktere göre otomatik ses seç",
+        "Auto-match voice to character",
+    ));
     voice_brain_box.append(&chk_voice_auto_char);
 
-    let voice_sel_lbl = Label::new(Some("Ses profili seç veya önizle (Dinle)"));
+    let voice_sel_lbl = Label::new(Some(t(
+        "Ses profili seç veya önizle (Dinle)",
+        "Select or preview voice profile",
+    )));
     voice_sel_lbl.add_css_class("companion-section-lbl");
     voice_sel_lbl.set_halign(gtk4::Align::Start);
     voice_brain_box.append(&voice_sel_lbl);
@@ -2923,7 +3231,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let v_name = Label::new(Some(prof.display_name));
         v_name.add_css_class("blazeai-msg-speaker");
         v_name.set_halign(gtk4::Align::Start);
-        let v_tone = Label::new(Some(prof.tone_tr));
+        let v_tone = Label::new(Some(voice_profile_tone(prof)));
         v_tone.add_css_class("companion-opt-lbl");
         v_tone.set_halign(gtk4::Align::Start);
         txt_col.append(&v_name);
@@ -2932,7 +3240,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
         let play_btn = Button::new();
         play_btn.add_css_class("blazeai-copy-btn");
-        play_btn.set_tooltip_text(Some(&format!("{} sesini dinle", prof.display_name)));
+        play_btn.set_tooltip_text(Some(&if ui_lang().is_tr() {
+            format!("{} sesini dinle", prof.display_name)
+        } else {
+            format!("Preview {} voice", prof.display_name)
+        }));
         play_btn.set_child(Some(&build_symbolic_icon(
             &["audio-speakers-symbolic"],
             "omnibar-header-icon",
@@ -2968,35 +3280,51 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     }
     voice_brain_box.append(&voice_gallery_grid);
 
-    let voice_status_lbl = Label::new(Some("Ses paketleri kontrol ediliyor..."));
+    let voice_status_lbl = Label::new(Some(t(
+        "Ses paketleri kontrol ediliyor...",
+        "Checking voice packs...",
+    )));
     voice_status_lbl.add_css_class("blazeai-msg-note");
     voice_status_lbl.set_wrap(true);
     voice_status_lbl.set_xalign(0.0);
     voice_status_lbl.set_halign(gtk4::Align::Start);
     voice_brain_box.append(&voice_status_lbl);
 
-    let dl_tts_btn = Button::with_label("Türkçe ses galerisini indir (6 ses · Piper)");
+    let dl_tts_btn = Button::with_label(t(
+        "Türkçe ses galerisini indir (6 ses · Piper)",
+        "Download voice gallery (6 voices · Piper)",
+    ));
     dl_tts_btn.add_css_class("companion-reset-btn");
     voice_brain_box.append(&dl_tts_btn);
 
-    let dl_stt_btn = Button::with_label("Çevrimdışı Whisper modelini indir (~142 MB)");
+    let dl_stt_btn = Button::with_label(t(
+        "Çevrimdışı Whisper modelini indir (~142 MB)",
+        "Download offline Whisper model (~142 MB)",
+    ));
     dl_stt_btn.add_css_class("companion-reset-btn");
     voice_brain_box.append(&dl_stt_btn);
 
-    let install_whisper_bin_btn = Button::with_label("whisper-cpp motorunu kur (Çevrimdışı STT)");
+    let install_whisper_bin_btn = Button::with_label(t(
+        "whisper-cpp motorunu kur (Çevrimdışı STT)",
+        "Install whisper-cpp engine (Offline STT)",
+    ));
     install_whisper_bin_btn.add_css_class("blazeai-chip-toggle");
     voice_brain_box.append(&install_whisper_bin_btn);
 
     voice_brain_box.append(&Separator::new(Orientation::Horizontal));
 
-    let brain_hdr = Label::new(Some("Yerel Beyin Klasörü (Antigravity mantığı)"));
+    let brain_hdr = Label::new(Some(t(
+        "Yerel Beyin Klasörü (Antigravity mantığı)",
+        "Local Brain Folder",
+    )));
     brain_hdr.add_css_class("companion-section-lbl");
     brain_hdr.set_halign(gtk4::Align::Start);
     voice_brain_box.append(&brain_hdr);
 
-    let brain_desc = Label::new(Some(
+    let brain_desc = Label::new(Some(t(
         "memory.md, tasks/ ve knowledge/ dosyaları yerel bilgisayarında 0600 izniyle tutulur; doğrudan açıp düzenleyebilirsin.",
-    ));
+        "memory.md, tasks/, and knowledge/ are stored locally with 0600 permissions; you can open and edit them directly.",
+    )));
     brain_desc.add_css_class("blazeai-msg-note");
     brain_desc.set_wrap(true);
     brain_desc.set_xalign(0.0);
@@ -3008,7 +3336,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     let open_brain_row = GtkBox::new(Orientation::Horizontal, 6);
     open_brain_row.set_halign(gtk4::Align::Center);
     open_brain_row.append(&build_symbolic_icon(&["folder-open-symbolic"], "omnibar-header-icon"));
-    open_brain_row.append(&Label::new(Some("Beyin klasörünü aç")));
+    open_brain_row.append(&Label::new(Some(t("Beyin klasörünü aç", "Open Brain folder"))));
     open_brain_btn.set_child(Some(&open_brain_row));
     voice_brain_box.append(&open_brain_btn);
 
@@ -3025,7 +3353,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             }
             let facts = st_c.borrow().memory_facts.clone();
             if facts.is_empty() {
-                let empty_lbl = Label::new(Some("Kayıtlı yerel hafıza notu yok"));
+                let empty_lbl = Label::new(Some(t(
+                    "Kayıtlı yerel hafıza notu yok",
+                    "No saved local memory notes",
+                )));
                 empty_lbl.add_css_class("blazeai-msg-note");
                 empty_lbl.set_halign(gtk4::Align::Start);
                 list_c.append(&empty_lbl);
@@ -3044,7 +3375,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
                 let del_btn = Button::new();
                 del_btn.add_css_class("blazeai-copy-btn");
-                del_btn.set_tooltip_text(Some("Notu sil"));
+                del_btn.set_tooltip_text(Some(t("Notu sil", "Delete note")));
                 del_btn.set_child(Some(&build_symbolic_icon(
                     &["edit-delete-symbolic", "window-close-symbolic"],
                     "omnibar-header-icon",
@@ -3058,12 +3389,19 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     let _ = st_del.borrow_mut().remove_memory_fact(&fact_id);
                     list_del.remove(&row_del);
                     if st_del.borrow().memory_facts.is_empty() {
-                        let empty_lbl = Label::new(Some("Kayıtlı yerel hafıza notu yok"));
+                        let empty_lbl = Label::new(Some(t(
+                            "Kayıtlı yerel hafıza notu yok",
+                            "No saved local memory notes",
+                        )));
                         empty_lbl.add_css_class("blazeai-msg-note");
                         empty_lbl.set_halign(gtk4::Align::Start);
                         list_del.append(&empty_lbl);
                     }
-                    cloud_del.pulse("Hafıza notu silindi", FluidCloudTone::Info, false);
+                    cloud_del.pulse(
+                        t("Hafıza notu silindi", "Memory note deleted"),
+                        FluidCloudTone::Info,
+                        false,
+                    );
                 });
                 row.append(&del_btn);
                 list_c.append(&row);
@@ -3125,24 +3463,45 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             let vp = VoicePackStatus::probe(&cfg.omnibar.ai_voice_stt_model);
             let has_gemini = secrets.has_key_for(BlazeAiProvider::Gemini);
             w_bin_btn.set_visible(!vp.whisper_ready);
-            v_lbl.set_text(&format!(
-                "Konuşma (Piper): {} ({}/3 Türkçe motor) · Dinleme: {}",
-                if vp.piper_ready && vp.ready_onnx_voice_count() > 0 {
-                    "Hazır"
-                } else {
-                    "İndirilmedi"
-                },
-                vp.ready_onnx_voice_count(),
-                if vp.stt_ready() {
-                    "Çevrimdışı Whisper hazır"
-                } else if has_gemini {
-                    "Gemini canlı ses hazır (çevrimdışı için whisper-cpp kurulabilir)"
-                } else if vp.whisper_model_ready {
-                    "Model indi (whisper-cpp kurulumu bekliyor)"
-                } else {
-                    "İndirilmedi"
-                }
-            ));
+            v_lbl.set_text(&if ui_lang().is_tr() {
+                format!(
+                    "Konuşma (Piper): {} ({}/3 Türkçe motor) · Dinleme: {}",
+                    if vp.piper_ready && vp.ready_onnx_voice_count() > 0 {
+                        "Hazır"
+                    } else {
+                        "İndirilmedi"
+                    },
+                    vp.ready_onnx_voice_count(),
+                    if vp.stt_ready() {
+                        "Çevrimdışı Whisper hazır"
+                    } else if has_gemini {
+                        "Gemini canlı ses hazır (çevrimdışı için whisper-cpp kurulabilir)"
+                    } else if vp.whisper_model_ready {
+                        "Model indi (whisper-cpp kurulumu bekliyor)"
+                    } else {
+                        "İndirilmedi"
+                    }
+                )
+            } else {
+                format!(
+                    "Speech (Piper): {} ({}/3 Turkish engines) · Listening: {}",
+                    if vp.piper_ready && vp.ready_onnx_voice_count() > 0 {
+                        "Ready"
+                    } else {
+                        "Not downloaded"
+                    },
+                    vp.ready_onnx_voice_count(),
+                    if vp.stt_ready() {
+                        "Offline Whisper ready"
+                    } else if has_gemini {
+                        "Gemini live audio ready (install whisper-cpp for offline)"
+                    } else if vp.whisper_model_ready {
+                        "Model downloaded (waiting for whisper-cpp install)"
+                    } else {
+                        "Not downloaded"
+                    }
+                )
+            });
             rebuild_mem();
             sync_flag.set(false);
         })
@@ -3208,24 +3567,25 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
             if visible_providers.is_empty() {
                 let title = Label::new(Some(if is_loading {
-                    "Modeller kontrol ediliyor..."
+                    t("Modeller kontrol ediliyor...", "Checking models...")
                 } else {
-                    "Henüz API anahtarı eklenmedi"
+                    t("Henüz API anahtarı eklenmedi", "No API key added yet")
                 }));
                 title.add_css_class("companion-section-lbl");
                 title.set_halign(gtk4::Align::Start);
                 wrap.append(&title);
 
-                let note = Label::new(Some(
+                let note = Label::new(Some(t(
                     "Desteklenen modeller, API anahtarını girdiğinde veya yerel Ollama çalıştırdığında burada otomatik listelenir.",
-                ));
+                    "Supported models appear here automatically once you enter an API key or run local Ollama.",
+                )));
                 note.add_css_class("blazeai-msg-note");
                 note.set_wrap(true);
                 note.set_xalign(0.0);
                 note.set_halign(gtk4::Align::Start);
                 wrap.append(&note);
 
-                let open_gear_btn = Button::with_label("API anahtarı gir");
+                let open_gear_btn = Button::with_label(t("API anahtarı gir", "Enter API key"));
                 open_gear_btn.add_css_class("companion-reset-btn");
                 open_gear_btn.set_margin_top(6);
                 let pop_c = pop.clone();
@@ -3240,7 +3600,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 });
                 wrap.append(&open_gear_btn);
 
-                let open_local_btn = Button::with_label("Yerel model indir (1.5B–16B)");
+                let open_local_btn = Button::with_label(t(
+                    "Yerel model indir (1.5B–16B)",
+                    "Download local model (1.5B–16B)",
+                ));
                 open_local_btn.add_css_class("companion-reset-btn");
                 open_local_btn.set_margin_top(4);
                 let pop_c2 = pop.clone();
@@ -3258,7 +3621,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             }
 
             for provider in visible_providers {
-                let hdr = Label::new(Some(provider.display_name()));
+                let hdr = Label::new(Some(provider_display_name(provider)));
                 hdr.add_css_class("companion-section-lbl");
                 hdr.set_halign(gtk4::Align::Start);
                 hdr.set_margin_top(4);
@@ -3267,9 +3630,9 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 match cache.get(&provider) {
                     None => {
                         let loading_lbl = Label::new(Some(if is_loading {
-                            "Desteklenen modeller yükleniyor..."
+                            t("Desteklenen modeller yükleniyor...", "Loading supported models...")
                         } else {
-                            "Liste hazırlanıyor..."
+                            t("Liste hazırlanıyor...", "Preparing list...")
                         }));
                         loading_lbl.add_css_class("blazeai-msg-note");
                         loading_lbl.set_halign(gtk4::Align::Start);
@@ -3277,7 +3640,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     }
                     Some(Err(err_msg)) => {
                         let err_lbl = Label::new(Some(&format!(
-                            "Modeller alınamadı: {}",
+                            "{}: {}",
+                            t("Modeller alınamadı", "Failed to fetch models"),
                             truncate_chars(err_msg, 110)
                         )));
                         err_lbl.add_css_class("blazeai-msg-note");
@@ -3288,9 +3652,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     }
                     Some(Ok(models)) if models.is_empty() => {
                         let empty_lbl = Label::new(Some(if provider == BlazeAiProvider::Ollama {
-                            "Yerel Ollama modeli bulunamadı"
+                            t("Yerel Ollama modeli bulunamadı", "No local Ollama models found")
                         } else {
-                            "Bu anahtar için uyumlu sohbet modeli bulunamadı"
+                            t(
+                                "Bu anahtar için uyumlu sohbet modeli bulunamadı",
+                                "No compatible chat models found for this key",
+                            )
                         }));
                         empty_lbl.add_css_class("blazeai-msg-note");
                         empty_lbl.set_wrap(true);
@@ -3345,7 +3712,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             }
 
             wrap.append(&Separator::new(Orientation::Horizontal));
-            let footer_local_btn = Button::with_label("Yerel model indir / yönet (1.5B–16B)");
+            let footer_local_btn = Button::with_label(t(
+                "Yerel model indir / yönet (1.5B–16B)",
+                "Download / manage local models (1.5B–16B)",
+            ));
             footer_local_btn.add_css_class("companion-reset-btn");
             footer_local_btn.set_margin_top(4);
             let pop_fl = pop.clone();
@@ -3398,9 +3768,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
                 if provider.requires_api_key() && key.is_empty() {
                     cache_in.borrow_mut().remove(&provider);
-                    status_in.set_text(
+                    status_in.set_text(t(
                         "API anahtarı girildiğinde destekli modeller otomatik listelenir",
-                    );
+                        "Supported models are listed automatically once an API key is entered",
+                    ));
                     refresh_in();
                     if pop_w_in.upgrade().is_some_and(|p| p.is_visible()) {
                         pop_fill_in(false);
@@ -3408,15 +3779,25 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     return;
                 }
                 if provider.requires_api_key() && key.len() < 8 {
-                    status_in.set_text("Anahtar tamamlandığında modeller sorgulanacak...");
+                    status_in.set_text(t(
+                        "Anahtar tamamlandığında modeller sorgulanacak...",
+                        "Models will be queried once the key is complete...",
+                    ));
                     return;
                 }
 
                 let base_url = cfg.omnibar.effective_ai_base_url();
-                status_in.set_text(&format!(
-                    "{} destekli modelleri sorgulanıyor...",
-                    provider.display_name()
-                ));
+                status_in.set_text(&if ui_lang().is_tr() {
+                    format!(
+                        "{} destekli modelleri sorgulanıyor...",
+                        provider_display_name(provider)
+                    )
+                } else {
+                    format!(
+                        "Querying supported {} models...",
+                        provider_display_name(provider)
+                    )
+                });
 
                 let (tx, rx) = async_channel::bounded::<Result<Vec<String>, String>>(1);
                 std::thread::spawn(move || {
@@ -3448,34 +3829,50 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                             m_entry_in.set_text(&chosen);
                                             sync_in.set(false);
                                         }
-                                        status_in.set_text(&format!(
-                                            "{} destekli model bulundu ({})",
-                                            models.len(),
-                                            chosen
-                                        ));
+                                        status_in.set_text(&if ui_lang().is_tr() {
+                                            format!(
+                                                "{} destekli model bulundu ({})",
+                                                models.len(),
+                                                chosen
+                                            )
+                                        } else {
+                                            format!(
+                                                "{} supported models found ({})",
+                                                models.len(),
+                                                chosen
+                                            )
+                                        });
                                     } else {
-                                        status_in.set_text(&format!(
-                                            "{} destekli model bulundu",
-                                            models.len()
-                                        ));
+                                        status_in.set_text(&if ui_lang().is_tr() {
+                                            format!("{} destekli model bulundu", models.len())
+                                        } else {
+                                            format!("{} supported models found", models.len())
+                                        });
                                     }
                                 }
                                 cloud_in.pulse(
-                                    "Destekli modeller yüklendi",
+                                    t("Destekli modeller yüklendi", "Supported models loaded"),
                                     FluidCloudTone::Success,
                                     false,
                                 );
                             }
                             Ok(_) => {
                                 status_in.set_text(if provider == BlazeAiProvider::Ollama {
-                                    "Yerel Ollama modeli bulunamadı"
+                                    t(
+                                        "Yerel Ollama modeli bulunamadı",
+                                        "No local Ollama models found",
+                                    )
                                 } else {
-                                    "Bu anahtar için destekli sohbet modeli bulunamadı"
+                                    t(
+                                        "Bu anahtar için destekli sohbet modeli bulunamadı",
+                                        "No supported chat models found for this key",
+                                    )
                                 });
                             }
                             Err(err) => {
                                 status_in.set_text(&format!(
-                                    "Modeller alınamadı: {}",
+                                    "{}: {}",
+                                    t("Modeller alınamadı", "Failed to fetch models"),
                                     truncate_chars(err, 90)
                                 ));
                             }
@@ -3706,7 +4103,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             sync_g();
             let p = resolve_voice_profile(vid);
             cloud_vs.pulse(
-                &format!("Ses seçildi: {} ({})", p.display_name, p.tone_tr),
+                &format!(
+                    "{}: {} ({})",
+                    t("Ses seçildi", "Voice selected"),
+                    p.display_name,
+                    voice_profile_tone(p)
+                ),
                 FluidCloudTone::Success,
                 false,
             );
@@ -3718,7 +4120,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         install_whisper_bin_btn.connect_clicked(move |_| {
             match launch_install_whisper_cpp_in_terminal() {
                 Ok(()) => {
-                    cloud_wb.pulse("Terminalde whisper-cpp kurulumu açıldı", FluidCloudTone::Info, false);
+                    cloud_wb.pulse(
+                        t(
+                            "Terminalde whisper-cpp kurulumu açıldı",
+                            "Opened whisper-cpp setup in terminal",
+                        ),
+                        FluidCloudTone::Info,
+                        false,
+                    );
                 }
                 Err(err) => {
                     cloud_wb.pulse(&truncate_chars(&err, 44), FluidCloudTone::Danger, false);
@@ -3732,7 +4141,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         open_brain_btn.connect_clicked(move |_| {
             let brain_dir = BrainStore::open_default().root_dir;
             let _ = Command::new("xdg-open").arg(&brain_dir).spawn();
-            cloud_b.pulse("Beyin klasörü açıldı", FluidCloudTone::Info, false);
+            cloud_b.pulse(
+                t("Beyin klasörü açıldı", "Brain folder opened"),
+                FluidCloudTone::Info,
+                false,
+            );
         });
     }
 
@@ -3771,14 +4184,26 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         Ok(s) if s == "__DONE__" => {
                             btn_ref.set_sensitive(true);
                             sync_ref();
-                            cloud_ref.pulse("Türkçe ses galerisi hazır", FluidCloudTone::Success, false);
+                            cloud_ref.pulse(
+                                t("Türkçe ses galerisi hazır", "Voice gallery ready"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                             break;
                         }
                         Ok(msg) => st_ref.set_text(&msg),
                         Err(e) => {
                             btn_ref.set_sensitive(true);
-                            st_ref.set_text(&format!("Hata: {}", truncate_chars(&e, 140)));
-                            cloud_ref.pulse("Ses paketi indirilemedi", FluidCloudTone::Danger, false);
+                            st_ref.set_text(&format!(
+                                "{}: {}",
+                                t("Hata", "Error"),
+                                truncate_chars(&e, 140)
+                            ));
+                            cloud_ref.pulse(
+                                t("Ses paketi indirilemedi", "Failed to download voice pack"),
+                                FluidCloudTone::Danger,
+                                false,
+                            );
                             break;
                         }
                     }
@@ -3823,14 +4248,26 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         Ok(s) if s == "__DONE__" => {
                             btn_ref.set_sensitive(true);
                             sync_ref();
-                            cloud_ref.pulse("Whisper modeli hazır", FluidCloudTone::Success, false);
+                            cloud_ref.pulse(
+                                t("Whisper modeli hazır", "Whisper model ready"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                             break;
                         }
                         Ok(msg) => st_ref.set_text(&msg),
                         Err(e) => {
                             btn_ref.set_sensitive(true);
-                            st_ref.set_text(&format!("Hata: {}", truncate_chars(&e, 100)));
-                            cloud_ref.pulse("Whisper indirilemedi", FluidCloudTone::Danger, false);
+                            st_ref.set_text(&format!(
+                                "{}: {}",
+                                t("Hata", "Error"),
+                                truncate_chars(&e, 100)
+                            ));
+                            cloud_ref.pulse(
+                                t("Whisper indirilemedi", "Failed to download Whisper"),
+                                FluidCloudTone::Danger,
+                                false,
+                            );
                             break;
                         }
                     }
@@ -3901,23 +4338,36 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     return;
                 };
                 *hw_rc_c.borrow_mut() = Some(hw.clone());
-                hw_lbl_c.set_text(&hw.summary_tr());
+                hw_lbl_c.set_text(&hardware_profile_summary(&hw));
                 if serving {
                     cache_rc_c
                         .borrow_mut()
                         .insert(BlazeAiProvider::Ollama, Ok(installed_models.clone()));
-                    eng_lbl_c.set_text(&format!(
-                        "Yerel Ollama hazır (127.0.0.1:11434 · {} yüklü model)",
-                        installed_models.len()
-                    ));
+                    eng_lbl_c.set_text(&if ui_lang().is_tr() {
+                        format!(
+                            "Yerel Ollama hazır (127.0.0.1:11434 · {} yüklü model)",
+                            installed_models.len()
+                        )
+                    } else {
+                        format!(
+                            "Local Ollama ready (127.0.0.1:11434 · {} installed models)",
+                            installed_models.len()
+                        )
+                    });
                     eng_btn_c.set_visible(false);
                 } else if has_bin {
-                    eng_lbl_c.set_text("Yerel Ollama kurulu ancak duraklatılmış");
-                    eng_btn_c.set_label("Motoru başlat");
+                    eng_lbl_c.set_text(t(
+                        "Yerel Ollama kurulu ancak duraklatılmış",
+                        "Local Ollama is installed but stopped",
+                    ));
+                    eng_btn_c.set_label(t("Motoru başlat", "Start engine"));
                     eng_btn_c.set_visible(true);
                 } else {
-                    eng_lbl_c.set_text("Yerel motor kurulu değil (sudo gerektirmez)");
-                    eng_btn_c.set_label("Motoru kur");
+                    eng_lbl_c.set_text(t(
+                        "Yerel motor kurulu değil (sudo gerektirmez)",
+                        "Local engine not installed (no sudo required)",
+                    ));
+                    eng_btn_c.set_label(t("Motoru kur", "Install engine"));
                     eng_btn_c.set_visible(true);
                 }
 
@@ -3942,7 +4392,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     let top = GtkBox::new(Orientation::Horizontal, 6);
                     let title = Label::new(Some(&format!(
                         "{} ({})",
-                        tier.label_tr, tier.primary_tag
+                        local_tier_label(tier),
+                        tier.primary_tag
                     )));
                     title.add_css_class("blazeai-msg-speaker");
                     title.set_hexpand(true);
@@ -3950,7 +4401,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     top.append(&title);
 
                     if is_rec {
-                        let rec_b = Label::new(Some("Önerilen"));
+                        let rec_b = Label::new(Some(t("Önerilen", "Recommended")));
                         rec_b.add_css_class("blazeai-local-rec-badge");
                         top.append(&rec_b);
                     }
@@ -3959,9 +4410,17 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     let meta_lbl = Label::new(Some(&format!(
                         "{} · {} · {}{}",
                         tier.size_hint,
-                        tier.desc_tr,
-                        if tier.supports_vision { "Görsel" } else { "Metin" },
-                        if tier.supports_thinking { " + Düşünme" } else { "" }
+                        local_tier_desc(tier),
+                        if tier.supports_vision {
+                            t("Görsel", "Vision")
+                        } else {
+                            t("Metin", "Text")
+                        },
+                        if tier.supports_thinking {
+                            t(" + Düşünme", " + Thinking")
+                        } else {
+                            ""
+                        }
                     )));
                     meta_lbl.add_css_class("blazeai-msg-note");
                     meta_lbl.set_wrap(true);
@@ -3971,7 +4430,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
                     let btn_row = GtkBox::new(Orientation::Horizontal, 6);
                     if is_installed {
-                        let use_btn = Button::with_label(if is_active { "Aktif" } else { "Kullan" });
+                        let use_btn = Button::with_label(if is_active {
+                            t("Aktif", "Active")
+                        } else {
+                            t("Kullan", "Use")
+                        });
                         use_btn.add_css_class("companion-reset-btn");
                         use_btn.set_sensitive(!is_active);
                         let tag = tier.primary_tag.to_string();
@@ -3991,11 +4454,15 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             sync_u();
                             ref_u();
                             pop_u.popdown();
-                            cl_u.pulse("Yerel model seçildi", FluidCloudTone::Success, false);
+                            cl_u.pulse(
+                                t("Yerel model seçildi", "Local model selected"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                         });
                         btn_row.append(&use_btn);
 
-                        let del_btn = Button::with_label("Sil");
+                        let del_btn = Button::with_label(t("Sil", "Remove"));
                         del_btn.add_css_class("danger-btn");
                         let tag_d = tier.primary_tag.to_string();
                         let cl_d = cloud_l_c.clone();
@@ -4015,19 +4482,31 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                 match drx.recv().await {
                                     Ok(Ok(())) => {
                                         card_in.set_opacity(0.65);
-                                        b_in.set_label("Silindi");
-                                        cl_in.pulse("Yerel model silindi", FluidCloudTone::Info, false);
+                                        b_in.set_label(t("Silindi", "Removed"));
+                                        cl_in.pulse(
+                                            t("Yerel model silindi", "Local model removed"),
+                                            FluidCloudTone::Info,
+                                            false,
+                                        );
                                     }
                                     _ => {
                                         b_in.set_sensitive(true);
-                                        cl_in.pulse("Model silinemedi", FluidCloudTone::Danger, false);
+                                        cl_in.pulse(
+                                            t("Model silinemedi", "Failed to remove model"),
+                                            FluidCloudTone::Danger,
+                                            false,
+                                        );
                                     }
                                 }
                             });
                         });
                         btn_row.append(&del_btn);
                     } else {
-                        let dl_btn = Button::with_label(&format!("İndir ({})", tier.size_hint));
+                        let dl_btn = Button::with_label(&format!(
+                            "{} ({})",
+                            t("İndir", "Download"),
+                            tier.size_hint
+                        ));
                         dl_btn.add_css_class("companion-reset-btn");
                         let tag_p = tier.primary_tag.to_string();
                         let p_box_in = p_box_c.clone();
@@ -4041,7 +4520,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         let cl_in = cloud_l_c.clone();
                         dl_btn.connect_clicked(move |btn| {
                             if p_busy_in.get() {
-                                cl_in.pulse("Başka bir indirme sürüyor", FluidCloudTone::Warning, false);
+                                cl_in.pulse(
+                                    t(
+                                        "Başka bir indirme sürüyor",
+                                        "Another download is already in progress",
+                                    ),
+                                    FluidCloudTone::Warning,
+                                    false,
+                                );
                                 return;
                             }
                             p_busy_in.set(true);
@@ -4050,7 +4536,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             p_box_in.set_visible(true);
                             p_bar_in.set_fraction(0.0);
                             p_bar_in.set_text(Some("0%"));
-                            p_lbl_in.set_text(&format!("{} hazırlanıyor...", tag_p));
+                            p_lbl_in.set_text(&if ui_lang().is_tr() {
+                                format!("{} hazırlanıyor...", tag_p)
+                            } else {
+                                format!("Preparing {}...", tag_p)
+                            });
 
                             let cancel_t = p_cancel_in.clone();
                             let tag_t = tag_p.clone();
@@ -4116,7 +4606,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                         Ok(p) if p.status == "__PULL_DONE__" => {
                                             busy_u.set(false);
                                             pb_u.set_visible(false);
-                                            btn_u.set_label("Yüklendi (Aktif)");
+                                            btn_u.set_label(t(
+                                                "Yüklendi (Aktif)",
+                                                "Installed (Active)",
+                                            ));
                                             let _ = SolarConfig::update(|c| {
                                                 c.omnibar.ai_provider = BlazeAiProvider::Ollama;
                                                 c.omnibar.ai_model = tag_done.clone();
@@ -4129,7 +4622,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                             sync_done();
                                             ref_done();
                                             cl_done.pulse(
-                                                "Yerel model indirildi ve seçildi",
+                                                t(
+                                                    "Yerel model indirildi ve seçildi",
+                                                    "Local model downloaded and selected",
+                                                ),
                                                 FluidCloudTone::Success,
                                                 false,
                                             );
@@ -4201,6 +4697,8 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             p_bar_e.pulse();
             let cancel_t = cancel_e.clone();
             let url_t = BlazeAiProvider::Ollama.default_base_url().to_string();
+            let ollama_starting_msg =
+                t("Yerel Ollama başlatılıyor...", "Starting local Ollama...").to_string();
             let (tx, rx) = async_channel::unbounded::<Result<String, String>>();
             std::thread::spawn(move || {
                 if find_ollama_binary().is_none() {
@@ -4212,7 +4710,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         return;
                     }
                 }
-                let _ = tx.send_blocking(Ok("Yerel Ollama başlatılıyor...".to_string()));
+                let _ = tx.send_blocking(Ok(ollama_starting_msg));
                 match ensure_ollama_serving(&url_t) {
                     Ok(()) => {
                         let _ = tx.send_blocking(Ok("__OK__".to_string()));
@@ -4236,7 +4734,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             btn_u.set_sensitive(true);
                             pb_u.set_visible(false);
                             ref_u();
-                            cl_u.pulse("Yerel Ollama motoru hazır", FluidCloudTone::Success, false);
+                            cl_u.pulse(
+                                t("Yerel Ollama motoru hazır", "Local Ollama engine ready"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                             break;
                         }
                         Ok(s) => pl_u.set_text(&s),
@@ -4283,9 +4785,9 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             });
             cloud_t.pulse(
                 if active {
-                    "Derin düşünme modu açık"
+                    t("Derin düşünme modu açık", "Deep thinking mode enabled")
                 } else {
-                    "Hızlı yanıt modu aktif"
+                    t("Hızlı yanıt modu aktif", "Fast response mode active")
                 },
                 FluidCloudTone::Info,
                 false,
@@ -4329,7 +4831,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
                 let rm = Button::new();
                 rm.add_css_class("blazeai-copy-btn");
-                rm.set_tooltip_text(Some("Görseli kaldır"));
+                rm.set_tooltip_text(Some(t("Görseli kaldır", "Remove image")));
                 rm.set_child(Some(&build_symbolic_icon(
                     &["window-close-symbolic"],
                     "omnibar-header-icon",
@@ -4362,7 +4864,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
                 let rm = Button::new();
                 rm.add_css_class("blazeai-copy-btn");
-                rm.set_tooltip_text(Some("Dosyayı kaldır"));
+                rm.set_tooltip_text(Some(t("Dosyayı kaldır", "Remove file")));
                 rm.set_child(Some(&build_symbolic_icon(
                     &["window-close-symbolic"],
                     "omnibar-header-icon",
@@ -4395,7 +4897,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let v_btn = vision_btn.clone();
         Rc::new(move || {
             if imgs_rc.borrow().len() >= MAX_ATTACHED_IMAGES {
-                cloud_v.pulse("En fazla 4 görsel eklenebilir", FluidCloudTone::Warning, false);
+                cloud_v.pulse(
+                    t("En fazla 4 görsel eklenebilir", "Up to 4 images can be attached"),
+                    FluidCloudTone::Warning,
+                    false,
+                );
                 return;
             }
             v_btn.set_sensitive(false);
@@ -4420,7 +4926,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     btn_in.set_sensitive(true);
                     match rx.recv().await {
                         Ok(Ok(att)) => {
-                            let label = format!("Ekran {}x{}", att.width, att.height);
+                            let label = format!("{} {}x{}", t("Ekran", "Screen"), att.width, att.height);
                             // Decode JPEG preview or reuse empty fallback safely
                             let staged = StagedImage {
                                 label,
@@ -4429,7 +4935,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             };
                             imgs_in.borrow_mut().push(staged);
                             reb_in();
-                            cl_in.pulse("Ekran görüntüsü eklendi", FluidCloudTone::Success, false);
+                            cl_in.pulse(
+                                t("Ekran görüntüsü eklendi", "Screenshot attached"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                         }
                         Ok(Err(err)) => {
                             cl_in.pulse(&truncate_chars(&err, 44), FluidCloudTone::Danger, false);
@@ -4451,7 +4961,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let cloud_p = fluid_cloud.clone();
         Rc::new(move || {
             if imgs_rc.borrow().len() >= MAX_ATTACHED_IMAGES {
-                cloud_p.pulse("En fazla 4 görsel eklenebilir", FluidCloudTone::Warning, false);
+                cloud_p.pulse(
+                    t("En fazla 4 görsel eklenebilir", "Up to 4 images can be attached"),
+                    FluidCloudTone::Warning,
+                    false,
+                );
                 return;
             }
             let Some(display) = gdk::Display::default() else {
@@ -4464,13 +4978,13 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             clipboard.read_texture_async(gio::Cancellable::NONE, move |res| {
                 if let Ok(Some(tex)) = res {
                     let png = tex.save_to_png_bytes();
-                    match stage_image_from_bytes(png.as_ref(), "Pano görseli") {
+                    match stage_image_from_bytes(png.as_ref(), t("Pano görseli", "Clipboard image")) {
                         Ok(staged) => {
                             if imgs_cb.borrow().len() < MAX_ATTACHED_IMAGES {
                                 imgs_cb.borrow_mut().push(staged);
                                 reb_cb();
                                 cl_cb.pulse(
-                                    "Görsel panodan yapıştırıldı",
+                                    t("Görsel panodan yapıştırıldı", "Image pasted from clipboard"),
                                     FluidCloudTone::Success,
                                     false,
                                 );
@@ -4484,10 +4998,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     }
                 }
                 // Fallback to Wayland wl-paste for grim/slurp/external screenshot tools
+                let clip_img_lbl = t("Pano görseli", "Clipboard image");
                 let (tx, rx) = async_channel::bounded::<Option<Result<StagedImage, String>>>(1);
                 std::thread::spawn(move || {
                     let out = read_wayland_clipboard_image_bytes()
-                        .map(|b| stage_image_from_bytes(&b, "Pano görseli"));
+                        .map(|b| stage_image_from_bytes(&b, clip_img_lbl));
                     let _ = tx.send_blocking(out);
                 });
                 let imgs_fb = imgs_cb.clone();
@@ -4500,7 +5015,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                                 imgs_fb.borrow_mut().push(staged);
                                 reb_fb();
                                 cl_fb.pulse(
-                                    "Görsel panodan yapıştırıldı",
+                                    t("Görsel panodan yapıştırıldı", "Image pasted from clipboard"),
                                     FluidCloudTone::Success,
                                     false,
                                 );
@@ -4510,7 +5025,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             cl_fb.pulse(&truncate_chars(&e, 44), FluidCloudTone::Warning, false);
                         }
                         _ => {
-                            cl_fb.pulse("Panoda görsel bulunamadı", FluidCloudTone::Info, false);
+                            cl_fb.pulse(
+                                t("Panoda görsel bulunamadı", "No image found in clipboard"),
+                                FluidCloudTone::Info,
+                                false,
+                            );
                         }
                     }
                 });
@@ -4562,11 +5081,20 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     attach_box.add_css_class("companion-popover-box");
     attach_box.set_size_request(248, -1);
 
-    let att_pick_btn = Button::with_label("Görsel veya kod dosyası seç...");
+    let att_pick_btn = Button::with_label(t(
+        "Görsel veya kod dosyası seç...",
+        "Choose image or code file...",
+    ));
     att_pick_btn.add_css_class("companion-opt-btn");
-    let att_paste_btn = Button::with_label("Panodan görsel yapıştır (Ctrl+V)");
+    let att_paste_btn = Button::with_label(t(
+        "Panodan görsel yapıştır (Ctrl+V)",
+        "Paste image from clipboard (Ctrl+V)",
+    ));
     att_paste_btn.add_css_class("companion-opt-btn");
-    let att_screen_btn = Button::with_label("Ekran görüntüsü yakala (grim)");
+    let att_screen_btn = Button::with_label(t(
+        "Ekran görüntüsü yakala (grim)",
+        "Capture screenshot (grim)",
+    ));
     att_screen_btn.add_css_class("companion-opt-btn");
     attach_box.append(&att_pick_btn);
     attach_box.append(&att_paste_btn);
@@ -4606,7 +5134,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 return;
             };
             let dialog = FileDialog::builder()
-                .title("Görsel veya Kod Dosyası Ekle")
+                .title(t("Görsel veya Kod Dosyası Ekle", "Attach Image or Code File"))
                 .modal(true)
                 .build();
             let imgs_in = imgs_rc.clone();
@@ -4622,14 +5150,22 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 };
                 if is_supported_image_extension(&path) {
                     if imgs_in.borrow().len() >= MAX_ATTACHED_IMAGES {
-                        cl_in.pulse("En fazla 4 görsel eklenebilir", FluidCloudTone::Warning, false);
+                        cl_in.pulse(
+                            t("En fazla 4 görsel eklenebilir", "Up to 4 images can be attached"),
+                            FluidCloudTone::Warning,
+                            false,
+                        );
                         return;
                     }
                     match stage_image_from_file(&path) {
                         Ok(staged) => {
                             imgs_in.borrow_mut().push(staged);
                             reb_in();
-                            cl_in.pulse("Görsel eklendi", FluidCloudTone::Success, false);
+                            cl_in.pulse(
+                                t("Görsel eklendi", "Image attached"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                         }
                         Err(e) => {
                             cl_in.pulse(&truncate_chars(&e, 44), FluidCloudTone::Danger, false);
@@ -4640,7 +5176,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         Ok(tf) => {
                             files_in.borrow_mut().push(tf);
                             reb_in();
-                            cl_in.pulse("Dosya eklendi", FluidCloudTone::Success, false);
+                            cl_in.pulse(
+                                t("Dosya eklendi", "File attached"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                         }
                         Err(e) => {
                             cl_in.pulse(&truncate_chars(&e, 44), FluidCloudTone::Danger, false);
@@ -4681,7 +5221,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 pbox.remove(&ch);
             }
             let cur_mode = SolarConfig::load().omnibar.ai_permission_mode;
-            let hdr = Label::new(Some("Yerel İzinler"));
+            let hdr = Label::new(Some(t("Yerel İzinler", "Local Permissions")));
             hdr.add_css_class("companion-section-lbl");
             hdr.set_halign(gtk4::Align::Start);
             pbox.append(&hdr);
@@ -4701,18 +5241,18 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 let col = GtkBox::new(Orientation::Vertical, 2);
                 col.set_hexpand(true);
                 let title_row = GtkBox::new(Orientation::Horizontal, 6);
-                let t_lbl = Label::new(Some(mode.title_tr()));
+                let t_lbl = Label::new(Some(permission_mode_title(mode)));
                 t_lbl.add_css_class("blazeai-msg-speaker");
                 t_lbl.set_halign(gtk4::Align::Start);
                 title_row.append(&t_lbl);
                 if mode == AgentPermissionMode::Default {
-                    let def_b = Label::new(Some("Önerilen"));
+                    let def_b = Label::new(Some(t("Önerilen", "Recommended")));
                     def_b.add_css_class("blazeai-local-rec-badge");
                     title_row.append(&def_b);
                 }
                 col.append(&title_row);
 
-                let d_lbl = Label::new(Some(mode.description_tr()));
+                let d_lbl = Label::new(Some(permission_mode_description(mode)));
                 d_lbl.add_css_class("companion-opt-lbl");
                 d_lbl.set_halign(gtk4::Align::Start);
                 d_lbl.set_xalign(0.0);
@@ -4738,7 +5278,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     ref_c();
                     pop_c.popdown();
                     cl_c.pulse(
-                        &format!("İzin modu: {}", mode.title_tr()),
+                        &format!(
+                            "{}: {}",
+                            t("İzin modu", "Permission mode"),
+                            permission_mode_title(mode)
+                        ),
                         FluidCloudTone::Info,
                         false,
                     );
@@ -4803,7 +5347,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             }
             let cfg = SolarConfig::load();
             if cfg.omnibar.ai_recent_projects.is_empty() {
-                let empty = Label::new(Some("Henüz proje klasörü eklenmedi"));
+                let empty = Label::new(Some(t(
+                    "Henüz proje klasörü eklenmedi",
+                    "No project folders added yet",
+                )));
                 empty.add_css_class("blazeai-msg-note");
                 empty.set_halign(gtk4::Align::Start);
                 p_box.append(&empty);
@@ -4845,13 +5392,20 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         if let Some(ref f) = *slot_p.borrow() {
                             f();
                         }
-                        cl_p.pulse("Aktif proje değiştirildi", FluidCloudTone::Success, false);
+                        cl_p.pulse(
+                            t("Aktif proje değiştirildi", "Active project switched"),
+                            FluidCloudTone::Success,
+                            false,
+                        );
                     });
                     row.append(&btn);
 
                     let rm_p = Button::new();
                     rm_p.add_css_class("studio-topbar-btn");
-                    rm_p.set_tooltip_text(Some("Projeyi listeden çıkar"));
+                    rm_p.set_tooltip_text(Some(t(
+                        "Projeyi listeden çıkar",
+                        "Remove project from list",
+                    )));
                     rm_p.set_child(Some(&build_symbolic_icon(
                         &["window-close-symbolic"],
                         "omnibar-header-icon",
@@ -4881,7 +5435,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 (st.list_sessions(), st.active_session_id.clone())
             };
             if sessions.is_empty() {
-                let empty = Label::new(Some("Henüz kayıtlı oturum yok"));
+                let empty = Label::new(Some(t("Henüz kayıtlı oturum yok", "No saved sessions yet")));
                 empty.add_css_class("blazeai-msg-note");
                 empty.set_halign(gtk4::Align::Start);
                 c_box.append(&empty);
@@ -4919,14 +5473,18 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             if let Some(ref f) = *slot_o.borrow() {
                                 f();
                             }
-                            cl_o.pulse("Oturum yüklendi", FluidCloudTone::Success, false);
+                            cl_o.pulse(
+                                t("Oturum yüklendi", "Session loaded"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                         }
                     });
                     row.append(&btn);
 
                     let del = Button::new();
                     del.add_css_class("studio-topbar-btn");
-                    del.set_tooltip_text(Some("Oturumu sil"));
+                    del.set_tooltip_text(Some(t("Oturumu sil", "Delete session")));
                     del.set_child(Some(&build_symbolic_icon(
                         &["edit-delete-symbolic", "window-close-symbolic"],
                         "omnibar-header-icon",
@@ -4962,7 +5520,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 return;
             };
             let dialog = FileDialog::builder()
-                .title("Proje Klasörü Seç")
+                .title(t("Proje Klasörü Seç", "Select Project Folder"))
                 .modal(true)
                 .build();
             let ref_in = ref_ui.clone();
@@ -4981,7 +5539,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 });
                 ref_in();
                 sb_in();
-                cl_in.pulse("Proje çalışma alanı bağlandı", FluidCloudTone::Success, false);
+                cl_in.pulse(
+                    t("Proje çalışma alanı bağlandı", "Project workspace connected"),
+                    FluidCloudTone::Success,
+                    false,
+                );
             });
         })
     };
@@ -5002,12 +5564,18 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 pbox.remove(&ch);
             }
             let cfg = SolarConfig::load();
-            let hdr = Label::new(Some("Çalışma Alanı / Proje Klasörü"));
+            let hdr = Label::new(Some(t(
+                "Çalışma Alanı / Proje Klasörü",
+                "Workspace / Project Folder",
+            )));
             hdr.add_css_class("companion-section-lbl");
             hdr.set_halign(gtk4::Align::Start);
             pbox.append(&hdr);
 
-            let add_btn = Button::with_label("+ Proje Ekle (Klasör Seç...)");
+            let add_btn = Button::with_label(t(
+                "+ Proje Ekle (Klasör Seç...)",
+                "+ Add Project (Select Folder...)",
+            ));
             add_btn.add_css_class("companion-reset-btn");
             let pop_a = pop.clone();
             let pick_a = pick.clone();
@@ -5018,7 +5586,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             pbox.append(&add_btn);
 
             if !cfg.omnibar.ai_active_project_dir.is_empty() {
-                let none_btn = Button::with_label("Proje bağlantısını kaldır");
+                let none_btn = Button::with_label(t(
+                    "Proje bağlantısını kaldır",
+                    "Disconnect project",
+                ));
                 none_btn.add_css_class("blazeai-chip-toggle");
                 let pop_n = pop.clone();
                 let ref_n = ref_ui.clone();
@@ -5109,7 +5680,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             // Live slash mode indicator pill
             if let Some(first_tok) = trimmed.split_whitespace().next() {
                 if first_tok.starts_with('/') && first_tok.len() >= 2 {
-                    badge.set_text(&format!("Mod: {}", first_tok));
+                    badge.set_text(&format!("{}: {}", t("Mod", "Mode"), first_tok));
                     badge.set_visible(true);
                 } else {
                     badge.set_visible(false);
@@ -5139,10 +5710,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     let b = Button::new();
                     b.add_css_class("companion-opt-btn");
                     let col = GtkBox::new(Orientation::Vertical, 1);
-                    let top = Label::new(Some(&format!("{} — {}", cmd.command, cmd.title_tr)));
+                    let top = Label::new(Some(&format!(
+                        "{} — {}",
+                        cmd.command,
+                        slash_command_title(&cmd)
+                    )));
                     top.add_css_class("blazeai-msg-speaker");
                     top.set_halign(gtk4::Align::Start);
-                    let desc = Label::new(Some(&truncate_chars(&cmd.description_tr, 54)));
+                    let desc = Label::new(Some(&truncate_chars(slash_command_desc(&cmd), 54)));
                     desc.add_css_class("companion-opt-lbl");
                     desc.set_halign(gtk4::Align::Start);
                     col.append(&top);
@@ -5274,7 +5849,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 nav_hist.borrow_mut().push(view);
             }
             st_stack.set_visible_child_name(view.as_str());
-            bc_lbl.set_text(view.title_tr());
+            bc_lbl.set_text(view.title());
             for (vid, btn) in nav_btns.borrow().iter() {
                 if *vid == view {
                     btn.add_css_class("studio-nav-item-active");
@@ -5409,11 +5984,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             let cur_prov = cfg.omnibar.ai_provider;
 
             let hdr1 = GtkBox::new(Orientation::Horizontal, 6);
-            let hl1 = Label::new(Some("Bulut API Modelleri"));
+            let hl1 = Label::new(Some(t("Bulut API Modelleri", "Cloud API Models")));
             hl1.add_css_class("studio-sidebar-heading");
             hl1.set_hexpand(true);
             hl1.set_halign(gtk4::Align::Start);
-            let mg1 = Button::with_label("Yönet");
+            let mg1 = Button::with_label(t("Yönet", "Manage"));
             mg1.add_css_class("studio-topbar-btn");
             {
                 let pop_c = pop.clone();
@@ -5447,7 +6022,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 let l1 = Label::new(Some(&m_id));
                 l1.add_css_class("blazeai-msg-speaker");
                 l1.set_halign(gtk4::Align::Start);
-                let l2 = Label::new(Some(prov.display_name()));
+                let l2 = Label::new(Some(provider_display_name(prov)));
                 l2.add_css_class("companion-opt-lbl");
                 l2.set_halign(gtk4::Align::Start);
                 col.append(&l1);
@@ -5470,11 +6045,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             pbox.append(&Separator::new(Orientation::Horizontal));
 
             let hdr2 = GtkBox::new(Orientation::Horizontal, 6);
-            let hl2 = Label::new(Some("İndirilen Yerel Modeller"));
+            let hl2 = Label::new(Some(t(
+                "İndirilen Yerel Modeller",
+                "Downloaded Local Models",
+            )));
             hl2.add_css_class("studio-sidebar-heading");
             hl2.set_hexpand(true);
             hl2.set_halign(gtk4::Align::Start);
-            let mg2 = Button::with_label("İndir");
+            let mg2 = Button::with_label(t("İndir", "Download"));
             mg2.add_css_class("studio-topbar-btn");
             {
                 let pop_c = pop.clone();
@@ -5490,7 +6068,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
 
             let locals = probe_ollama_models("http://127.0.0.1:11434").unwrap_or_default();
             if locals.is_empty() {
-                let emp = Label::new(Some("Henüz yerel model indirilmedi."));
+                let emp = Label::new(Some(t(
+                    "Henüz yerel model indirilmedi.",
+                    "No local models downloaded yet.",
+                )));
                 emp.add_css_class("blazeai-msg-note");
                 emp.set_halign(gtk4::Align::Start);
                 pbox.append(&emp);
@@ -5521,6 +6102,37 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         });
     }
 
+    // Live language rebuild callback: saves pref in Studio Settings, closes old window, rebuilds in new language
+    let on_language_changed: Rc<dyn Fn()> = {
+        let win_w = window.downgrade();
+        let loop_c = main_loop.clone();
+        let css_c = studio_css_mgr.clone();
+        let studio_flag = is_studio_mode.clone();
+        let spk_c = voice_speaker.clone();
+        let rec_c = active_recording.clone();
+        Rc::new(move || {
+            let win_in = win_w.clone();
+            let loop_in = loop_c.clone();
+            let css_in = css_c.clone();
+            let was_studio = studio_flag.get();
+            let spk_in = spk_c.clone();
+            let rec_in = rec_c.clone();
+            glib::idle_add_local_once(move || {
+                spk_in.stop();
+                if let Some(rec) = rec_in.borrow_mut().take() {
+                    rec.cancel();
+                }
+                OMNIBAR_REBUILDING_FOR_LANG.store(true, Ordering::SeqCst);
+                if let Some(w) = win_in.upgrade() {
+                    w.close();
+                }
+                OMNIBAR_REBUILDING_FOR_LANG.store(false, Ordering::SeqCst);
+                refresh_ui_lang();
+                build_omnibar_ui_with_studio(loop_in, css_in, was_studio);
+            });
+        })
+    };
+
     // Split-Pane Studio Settings Modal helper (Ctrl+,)
     let open_studio_settings_tab: Rc<dyn Fn(&'static str)> = {
         let win_w = window.downgrade();
@@ -5531,6 +6143,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let tts_c = tts_dl_cancel.clone();
         let stt_c = stt_dl_cancel.clone();
         let on_ch = on_studio_state_changed.clone();
+        let on_lang = on_language_changed.clone();
         Rc::new(move |tab: &'static str| {
             if let Some(w) = win_w.upgrade() {
                 open_studio_settings_modal(
@@ -5543,6 +6156,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     tts_c.clone(),
                     stt_c.clone(),
                     on_ch.clone(),
+                    on_lang.clone(),
                 );
             }
         })
@@ -5702,7 +6316,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         let _ = SolarConfig::update(|c| c.omnibar.studio_theme = next.clone());
                         css_c.apply(&next);
                         on_t();
-                        cl_t.pulse(&format!("Tema: {}", preset.name()), FluidCloudTone::Info, false);
+                        cl_t.pulse(
+                            &format!("{}: {}", t("Tema", "Theme"), preset.name()),
+                            FluidCloudTone::Info,
+                            false,
+                        );
                     }),
                     on_select_character: Rc::new(move |ch| {
                         let prev = SolarConfig::load();
@@ -5786,9 +6404,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             reb_sb();
             cloud_new.pulse(
                 if archived {
-                    "Yeni oturum açıldı (önceki kaydedildi)"
+                    t(
+                        "Yeni oturum açıldı (önceki kaydedildi)",
+                        "New session opened (previous saved)",
+                    )
                 } else {
-                    "Yeni sohbet hazır"
+                    t("Yeni sohbet hazır", "New chat ready")
                 },
                 FluidCloudTone::Info,
                 false,
@@ -5814,7 +6435,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             if st_add.borrow_mut().add_memory_fact(&txt).unwrap_or(false) {
                 m_entry.set_text("");
                 rebuild_mem();
-                cloud_add.pulse("Yerel hafızaya eklendi", FluidCloudTone::Success, false);
+                cloud_add.pulse(
+                    t("Yerel hafızaya eklendi", "Added to local memory"),
+                    FluidCloudTone::Success,
+                    false,
+                );
             }
         });
         let add_click = add_fact_fn.clone();
@@ -5833,7 +6458,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             rebuild_mem();
             refresh_c();
             reb_sb();
-            cloud_clr.pulse("Sohbet ve hafıza temizlendi", FluidCloudTone::Info, false);
+            cloud_clr.pulse(
+                t("Sohbet ve hafıza temizlendi", "Chat and memory cleared"),
+                FluidCloudTone::Info,
+                false,
+            );
         });
     }
 
@@ -5865,20 +6494,21 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
     chats_outer.set_size_request(312, -1);
 
     let chats_hdr_row = GtkBox::new(Orientation::Horizontal, 6);
-    let chats_title = Label::new(Some("Sohbetler"));
+    let chats_title = Label::new(Some(t("Sohbetler", "Chats")));
     chats_title.add_css_class("companion-banner-title");
     chats_title.set_hexpand(true);
     chats_title.set_halign(gtk4::Align::Start);
     chats_hdr_row.append(&chats_title);
 
-    let chats_new_btn = Button::with_label("+ Yeni sohbet");
+    let chats_new_btn = Button::with_label(t("+ Yeni sohbet", "+ New chat"));
     chats_new_btn.add_css_class("companion-reset-btn");
     chats_hdr_row.append(&chats_new_btn);
     chats_outer.append(&chats_hdr_row);
 
-    let chats_sub = Label::new(Some(
+    let chats_sub = Label::new(Some(t(
         "Önceki sohbetler silinmez; model gerektiğinde diğer sohbetlerden ve hafızasından bilgi alabilir.",
-    ));
+        "Previous chats are kept; the model can draw context from other chats and memory when needed.",
+    )));
     chats_sub.add_css_class("blazeai-msg-note");
     chats_sub.set_wrap(true);
     chats_sub.set_xalign(0.0);
@@ -5912,7 +6542,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 (st.list_sessions(), st.active_session_id.clone())
             };
             if sessions.is_empty() {
-                let empty_lbl = Label::new(Some("Henüz kayıtlı geçmiş sohbet yok"));
+                let empty_lbl = Label::new(Some(t(
+                    "Henüz kayıtlı geçmiş sohbet yok",
+                    "No saved chat history yet",
+                )));
                 empty_lbl.add_css_class("blazeai-msg-note");
                 empty_lbl.set_halign(gtk4::Align::Start);
                 list_c.append(&empty_lbl);
@@ -5938,21 +6571,29 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 t_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                 top_r.append(&t_lbl);
                 if is_active {
-                    let badge = Label::new(Some("Aktif"));
+                    let badge = Label::new(Some(t("Aktif", "Active")));
                     badge.add_css_class("blazeai-local-rec-badge");
                     top_r.append(&badge);
                 }
                 col.append(&top_r);
 
                 let date_short: String = meta.updated_at.chars().take(16).collect::<String>().replace('T', " ");
+                let msg_word = if ui_lang().is_tr() {
+                    "mesaj"
+                } else if meta.message_count == 1 {
+                    "message"
+                } else {
+                    "messages"
+                };
                 let meta_lbl = Label::new(Some(&format!(
-                    "{} · {} mesaj · {}",
+                    "{} · {} {} · {}",
                     if meta.character_name.is_empty() {
                         "BlazeAI"
                     } else {
                         &meta.character_name
                     },
                     meta.message_count,
+                    msg_word,
                     date_short
                 )));
                 meta_lbl.add_css_class("companion-opt-lbl");
@@ -5985,7 +6626,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         ref_open();
                         sb_open();
                         pop_open.popdown();
-                        cl_open.pulse("Sohbet yüklendi", FluidCloudTone::Success, false);
+                        cl_open.pulse(t("Sohbet yüklendi", "Chat loaded"), FluidCloudTone::Success, false);
                     }
                 });
                 row.append(&open_btn);
@@ -5993,7 +6634,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 let del_btn = Button::new();
                 del_btn.add_css_class("blazeai-copy-btn");
                 del_btn.set_valign(gtk4::Align::Center);
-                del_btn.set_tooltip_text(Some("Bu sohbeti sil"));
+                del_btn.set_tooltip_text(Some(t("Bu sohbeti sil", "Delete this chat")));
                 del_btn.set_child(Some(&build_symbolic_icon(
                     &["edit-delete-symbolic", "window-close-symbolic"],
                     "omnibar-header-icon",
@@ -6009,14 +6650,17 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     if st_del.borrow_mut().delete_session(&sid_del).unwrap_or(false) {
                         list_del.remove(&row_del);
                         if st_del.borrow().list_sessions().is_empty() {
-                            let empty_lbl = Label::new(Some("Henüz kayıtlı geçmiş sohbet yok"));
+                            let empty_lbl = Label::new(Some(t(
+                                "Henüz kayıtlı geçmiş sohbet yok",
+                                "No saved chat history yet",
+                            )));
                             empty_lbl.add_css_class("blazeai-msg-note");
                             empty_lbl.set_halign(gtk4::Align::Start);
                             list_del.append(&empty_lbl);
                         }
                         ref_del();
                         sb_del();
-                        cl_del.pulse("Sohbet silindi", FluidCloudTone::Info, false);
+                        cl_del.pulse(t("Sohbet silindi", "Chat deleted"), FluidCloudTone::Info, false);
                     }
                 });
                 row.append(&del_btn);
@@ -6054,9 +6698,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             pop_c.popdown();
             cloud_new.pulse(
                 if archived {
-                    "Yeni sohbet açıldı (önceki kaydedildi)"
+                    t(
+                        "Yeni sohbet açıldı (önceki kaydedildi)",
+                        "New chat opened (previous saved)",
+                    )
                 } else {
-                    "Yeni sohbet hazır"
+                    t("Yeni sohbet hazır", "New chat ready")
                 },
                 FluidCloudTone::Info,
                 false,
@@ -6083,9 +6730,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             reb_sb();
             cloud_new.pulse(
                 if archived {
-                    "Yeni sohbet açıldı (önceki kaydedildi)"
+                    t(
+                        "Yeni sohbet açıldı (önceki kaydedildi)",
+                        "New chat opened (previous saved)",
+                    )
                 } else {
-                    "Yeni sohbet hazır"
+                    t("Yeni sohbet hazır", "New chat ready")
                 },
                 FluidCloudTone::Info,
                 false,
@@ -6240,7 +6890,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             let has_staged = !imgs_d.borrow().is_empty() || !files_d.borrow().is_empty();
             let prompt = if raw_prompt.trim().is_empty() {
                 if has_staged {
-                    "Eklediğim görsel ve dosyaları inceleyip açıkla.".to_string()
+                    t(
+                        "Eklediğim görsel ve dosyaları inceleyip açıkla.",
+                        "Inspect and explain the attached images and files.",
+                    )
+                    .to_string()
                 } else {
                     return;
                 }
@@ -6265,7 +6919,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 refresh_c();
                 reb_sb();
                 cloud_c.pulse(
-                    "Yeni sohbet açıldı (önceki kaydedildi)",
+                    t(
+                        "Yeni sohbet açıldı (önceki kaydedildi)",
+                        "New chat opened (previous saved)",
+                    ),
                     FluidCloudTone::Info,
                     false,
                 );
@@ -6298,7 +6955,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             role: ChatRole::User,
                             content: prompt.clone(),
                             timestamp: ts.clone(),
-                            speaker_name: "Sen".to_string(),
+                            speaker_name: t("Sen", "You").to_string(),
                             suggested_actions: Vec::new(),
                             thinking_text: String::new(),
                             file_proposals: Vec::new(),
@@ -6315,7 +6972,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         let _ = st.append_message(
                             ChatMessage {
                                 role: ChatRole::Assistant,
-                                content: format!("Yerel hafızaya kaydedildi: {}", fact),
+                                content: format!(
+                                    "{}: {}",
+                                    t("Yerel hafızaya kaydedildi", "Saved to local memory"),
+                                    fact
+                                ),
                                 timestamp: chrono::Local::now().to_rfc3339(),
                                 speaker_name: cfg.omnibar.effective_companion_name(),
                                 suggested_actions: Vec::new(),
@@ -6333,7 +6994,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         let _ = st.append_message(
                             ChatMessage {
                                 role: ChatRole::SystemNote,
-                                content: "Uzun vadeli yerel hafıza ayarlardan kapalı".to_string(),
+                                content: t(
+                                    "Uzun vadeli yerel hafıza ayarlardan kapalı",
+                                    "Long-term local memory is disabled in settings",
+                                )
+                                .to_string(),
                                 timestamp: chrono::Local::now().to_rfc3339(),
                                 speaker_name: cfg.omnibar.effective_companion_name(),
                                 suggested_actions: Vec::new(),
@@ -6355,7 +7020,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 av.pulse_temporary_expression(CompanionExpression::Happy, 2500);
                 av_dock.pulse_temporary_expression(CompanionExpression::Happy, 2500);
                 av_dock.set_idle_gaze(0.75, 0.35);
-                cloud_c.pulse("Yerel hafıza güncellendi", FluidCloudTone::Success, false);
+                cloud_c.pulse(
+                    t("Yerel hafıza güncellendi", "Local memory updated"),
+                    FluidCloudTone::Success,
+                    false,
+                );
                 return;
             }
 
@@ -6367,10 +7036,17 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 let _ = st_rc.borrow_mut().append_message(
                     ChatMessage {
                         role: ChatRole::SystemNote,
-                        content: format!(
-                            "{} ile web'de arandı (API anahtarı tanımlı değil): {}",
-                            engine, prompt
-                        ),
+                        content: if ui_lang().is_tr() {
+                            format!(
+                                "{} ile web'de arandı (API anahtarı tanımlı değil): {}",
+                                engine, prompt
+                            )
+                        } else {
+                            format!(
+                                "Searched the web with {} (no API key configured): {}",
+                                engine, prompt
+                            )
+                        },
                         timestamp: chrono::Local::now().to_rfc3339(),
                         speaker_name: cfg.omnibar.effective_companion_name(),
                         suggested_actions: Vec::new(),
@@ -6386,7 +7062,15 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                 );
                 refresh_c();
                 reb_sb();
-                cloud_c.pulse(&format!("{} ile açıldı", engine), FluidCloudTone::Info, false);
+                cloud_c.pulse(
+                    &if ui_lang().is_tr() {
+                        format!("{} ile açıldı", engine)
+                    } else {
+                        format!("Opened with {}", engine)
+                    },
+                    FluidCloudTone::Info,
+                    false,
+                );
                 return;
             }
 
@@ -6404,8 +7088,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             if !attached_files.is_empty() {
                 for tf in &attached_files {
                     model_prompt.push_str(&format!(
-                        "\n\n[Ekli Dosya: {}]\n{}",
-                        tf.display_name, tf.content
+                        "\n\n[{}: {}]\n{}",
+                        t("Ekli Dosya", "Attached File"),
+                        tf.display_name,
+                        tf.content
                     ));
                 }
             }
@@ -6415,7 +7101,12 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     .iter()
                     .map(|f| f.display_name.as_str())
                     .collect();
-                format!("[Ekli dosya: {}] {}", names.join(", "), prompt)
+                format!(
+                    "[{}: {}] {}",
+                    t("Ekli dosya", "Attached file"),
+                    names.join(", "),
+                    prompt
+                )
             } else {
                 prompt.clone()
             };
@@ -6433,7 +7124,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         role: ChatRole::User,
                         content: display_prompt,
                         timestamp: chrono::Local::now().to_rfc3339(),
-                        speaker_name: "Sen".to_string(),
+                        speaker_name: t("Sen", "You").to_string(),
                         suggested_actions: Vec::new(),
                         thinking_text: String::new(),
                         file_proposals: Vec::new(),
@@ -6467,13 +7158,16 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
             reb_sb();
             cloud_c.pulse(
                 if prompt.starts_with("/browser") {
-                    "Chrome CDP ile inceleniyor"
+                    t("Chrome CDP ile inceleniyor", "Inspecting with Chrome CDP")
                 } else if prompt.starts_with("/plan") {
-                    "Uygulama planı hazırlanıyor"
+                    t("Uygulama planı hazırlanıyor", "Preparing implementation plan")
                 } else if force_web {
-                    "Web araştırılıyor ve yanıt hazırlanıyor"
+                    t(
+                        "Web araştırılıyor ve yanıt hazırlanıyor",
+                        "Searching the web and preparing reply",
+                    )
                 } else {
-                    "BlazeAI çalışıyor"
+                    t("BlazeAI çalışıyor", "BlazeAI is working")
                 },
                 FluidCloudTone::Info,
                 false,
@@ -6523,10 +7217,17 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         let _ = st_done.borrow_mut().append_message(
                             ChatMessage {
                                 role: ChatRole::SystemNote,
-                                content: format!(
-                                    "Yerel Ollama kapalı; {} ile web araması açıldı",
-                                    engine
-                                ),
+                                content: if ui_lang().is_tr() {
+                                    format!(
+                                        "Yerel Ollama kapalı; {} ile web araması açıldı",
+                                        engine
+                                    )
+                                } else {
+                                    format!(
+                                        "Local Ollama is offline; opened web search with {}",
+                                        engine
+                                    )
+                                },
                                 timestamp: chrono::Local::now().to_rfc3339(),
                                 speaker_name: latest_cfg.omnibar.effective_companion_name(),
                                 suggested_actions: Vec::new(),
@@ -6541,7 +7242,15 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             latest_cfg.omnibar.ai_persist_chat,
                         );
                         av_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
-                        cloud_done.pulse(&format!("{} ile açıldı", engine), FluidCloudTone::Warning, false);
+                        cloud_done.pulse(
+                            &if ui_lang().is_tr() {
+                                format!("{} ile açıldı", engine)
+                            } else {
+                                format!("Opened with {}", engine)
+                            },
+                            FluidCloudTone::Warning,
+                            false,
+                        );
                     }
                     Ok(Ok(ChatCompletionOutcome::Reply {
                         cleaned_text,
@@ -6566,9 +7275,10 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         }
                         let speaker_badge = if let Some(ref fb) = fallback_model_used {
                             format!(
-                                "{} · {} (yoğunluk yedeği)",
+                                "{} · {} ({})",
                                 latest_cfg.omnibar.effective_companion_name(),
-                                fb
+                                fb,
+                                t("yoğunluk yedeği", "load fallback")
                             )
                         } else {
                             latest_cfg.omnibar.effective_companion_name()
@@ -6603,7 +7313,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         av_done.pulse_temporary_expression(CompanionExpression::Happy, 2500);
                         av_dock_done.pulse_temporary_expression(CompanionExpression::Happy, 2500);
                         av_dock_done.set_idle_gaze(0.75, 0.42);
-                        cloud_done.pulse("Yanıt hazır", FluidCloudTone::Success, false);
+                        cloud_done.pulse(
+                            t("Yanıt hazır", "Reply ready"),
+                            FluidCloudTone::Success,
+                            false,
+                        );
 
                         if latest_cfg.omnibar.ai_voice_tts_auto && !speak_copy.trim().is_empty() {
                             let (stx, srx) = async_channel::bounded::<()>(1);
@@ -6630,7 +7344,7 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         let _ = st_done.borrow_mut().append_message(
                             ChatMessage {
                                 role: ChatRole::SystemNote,
-                                content: format!("Hata: {}", err_msg),
+                                content: format!("{}: {}", t("Hata", "Error"), err_msg),
                                 timestamp: chrono::Local::now().to_rfc3339(),
                                 speaker_name: latest_cfg.omnibar.effective_companion_name(),
                                 suggested_actions: Vec::new(),
@@ -6647,7 +7361,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                         av_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
                         av_dock_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
                         av_dock_done.set_idle_gaze(0.70, 0.35);
-                        cloud_done.pulse("Bağlantı hatası", FluidCloudTone::Danger, false);
+                        cloud_done.pulse(
+                            t("Bağlantı hatası", "Connection error"),
+                            FluidCloudTone::Danger,
+                            false,
+                        );
                     }
                     Err(_) => {
                         av_done.pulse_temporary_expression(CompanionExpression::Confused, 2500);
@@ -6682,7 +7400,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     &["audio-input-microphone-symbolic"],
                     "omnibar-header-icon",
                 )));
-                cloud_m.pulse("Ses çözülüyor...", FluidCloudTone::Info, false);
+                cloud_m.pulse(
+                    t("Ses çözülüyor...", "Transcribing audio..."),
+                    FluidCloudTone::Info,
+                    false,
+                );
                 let stt_model = SolarConfig::load().omnibar.ai_voice_stt_model;
                 let gemini_key = BlazeAiSecrets::load().gemini_key;
                 let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
@@ -6698,7 +7420,11 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                     btn_u.set_sensitive(true);
                     match rx.recv().await {
                         Ok(Ok(transcript)) => {
-                            cl_u.pulse("Ses anlaşıldı", FluidCloudTone::Success, false);
+                            cl_u.pulse(
+                                t("Ses anlaşıldı", "Speech recognized"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                             disp_u(transcript);
                         }
                         Ok(Err(err)) => {
@@ -6717,7 +7443,14 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
                             "omnibar-header-icon",
                         )));
                         av_m.pulse_temporary_expression(CompanionExpression::Curious, 3500);
-                        cloud_m.pulse("Dinliyorum (bitirmek için tekrar bas)", FluidCloudTone::Info, false);
+                        cloud_m.pulse(
+                            t(
+                                "Dinliyorum (bitirmek için tekrar bas)",
+                                "Listening (press again to finish)",
+                            ),
+                            FluidCloudTone::Info,
+                            false,
+                        );
                     }
                     Err(err) => {
                         cloud_m.pulse(&truncate_chars(&err, 44), FluidCloudTone::Danger, false);
@@ -7107,10 +7840,24 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         let new_items = generate_omnibar_items(query, &apps_clone);
         let count = new_items.len();
         if query.trim().is_empty() {
-            cloud_search.pulse(&format!("{} öneri", count), FluidCloudTone::Info, false);
+            let msg = if ui_lang().is_tr() {
+                format!("{} öneri", count)
+            } else if count == 1 {
+                "1 suggestion".to_string()
+            } else {
+                format!("{} suggestions", count)
+            };
+            cloud_search.pulse(&msg, FluidCloudTone::Info, false);
         } else {
+            let msg = if ui_lang().is_tr() {
+                format!("{} eşleşme", count)
+            } else if count == 1 {
+                "1 match".to_string()
+            } else {
+                format!("{} matches", count)
+            };
             cloud_search.pulse(
-                &format!("{} eşleşme", count),
+                &msg,
                 if count > 0 {
                     FluidCloudTone::Success
                 } else {
@@ -7178,8 +7925,15 @@ fn build_omnibar_ui(main_loop: glib::MainLoop) {
         update_box(&e.text());
     });
 
+    if start_in_studio {
+        apply_studio_mode(true);
+    }
     window.present();
-    entry.grab_focus();
+    if start_in_studio {
+        blazeai_entry.grab_focus();
+    } else {
+        entry.grab_focus();
+    }
 }
 
 fn resolve_omnibar_item_icon(item: &OmnibarItem) -> Image {
@@ -7288,14 +8042,24 @@ fn execute_omnibar_item(item: &OmnibarItem) {
             println!("Calculation copied: {}", res_str);
             let _ = Command::new("wl-copy").arg(&res_str).spawn();
             let _ = Command::new("notify-send")
-                .args(["-a", "Solar Omnibar", "Sonuç panoya kopyalandı", &res_str])
+                .args([
+                    "-a",
+                    "Solar Omnibar",
+                    t("Sonuç panoya kopyalandı", "Result copied to clipboard"),
+                    &res_str,
+                ])
                 .spawn();
         }
         OmnibarItemType::Conversion(_, val) => {
             println!("Conversion copied: {}", val);
             let _ = Command::new("wl-copy").arg(val).spawn();
             let _ = Command::new("notify-send")
-                .args(["-a", "Solar Omnibar", "Çeviri panoya kopyalandı", val])
+                .args([
+                    "-a",
+                    "Solar Omnibar",
+                    t("Çeviri panoya kopyalandı", "Conversion copied to clipboard"),
+                    val,
+                ])
                 .spawn();
         }
         OmnibarItemType::Clipboard(raw_entry, text) => {
@@ -7349,7 +8113,12 @@ fn execute_omnibar_item(item: &OmnibarItem) {
 
             let preview_short = truncate_chars(text, 50);
             let _ = Command::new("notify-send")
-                .args(["-a", "Solar Omnibar", "Panoya kopyalandı", &preview_short])
+                .args([
+                    "-a",
+                    "Solar Omnibar",
+                    t("Panoya kopyalandı", "Copied to clipboard"),
+                    &preview_short,
+                ])
                 .spawn();
         }
         OmnibarItemType::ProcessKill(pid, name) => {
@@ -7359,7 +8128,7 @@ fn execute_omnibar_item(item: &OmnibarItem) {
                 .args([
                     "-a",
                     "Solar Omnibar",
-                    "Süreç sonlandırıldı",
+                    t("Süreç sonlandırıldı", "Process terminated"),
                     &format!("{} (PID {})", name, pid),
                 ])
                 .spawn();
@@ -7388,22 +8157,22 @@ fn execute_omnibar_item(item: &OmnibarItem) {
 
 fn format_category_badge(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "game" => "Oyun".to_string(),
-        "network" => "Ağ".to_string(),
-        "utility" => "Araç".to_string(),
-        "system" => "Sistem".to_string(),
-        "development" => "Geliştirme".to_string(),
-        "graphics" => "Grafik".to_string(),
-        "audiovideo" | "audio" | "video" => "Medya".to_string(),
-        "office" => "Ofis".to_string(),
-        "settings" => "Ayarlar".to_string(),
-        "education" | "science" => "Eğitim".to_string(),
-        "" => "Uygulama".to_string(),
+        "game" => t("Oyun", "Game").to_string(),
+        "network" => t("Ağ", "Network").to_string(),
+        "utility" => t("Araç", "Utility").to_string(),
+        "system" => t("Sistem", "System").to_string(),
+        "development" => t("Geliştirme", "Development").to_string(),
+        "graphics" => t("Grafik", "Graphics").to_string(),
+        "audiovideo" | "audio" | "video" => t("Medya", "Media").to_string(),
+        "office" => t("Ofis", "Office").to_string(),
+        "settings" => t("Ayarlar", "Settings").to_string(),
+        "education" | "science" => t("Eğitim", "Education").to_string(),
+        "" => t("Uygulama", "App").to_string(),
         other => {
             let mut chars = other.chars();
             match chars.next() {
                 Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-                None => "Uygulama".to_string(),
+                None => t("Uygulama", "App").to_string(),
             }
         }
     }
@@ -7430,15 +8199,15 @@ fn scan_clipboard_items(filter: &str, limit: usize) -> Vec<OmnibarItem> {
                 if q_lower.is_empty() || preview.to_lowercase().contains(&q_lower) {
                     let title = truncate_chars(preview, 65);
                     let subtitle = if !id_str.is_empty() {
-                        format!("Pano kaydı #{}", id_str)
+                        format!("{} #{}", t("Pano kaydı", "Clipboard item"), id_str)
                     } else {
-                        "Pano kaydı".to_string()
+                        t("Pano kaydı", "Clipboard item").to_string()
                     };
 
                     items.push(OmnibarItem {
                         title,
                         subtitle,
-                        badge: "Pano".to_string(),
+                        badge: t("Pano", "Clipboard").to_string(),
                         icon_name: Some("edit-paste-symbolic".to_string()),
                         item_type: OmnibarItemType::Clipboard(
                             line.to_string(),
@@ -7464,8 +8233,8 @@ fn scan_clipboard_items(filter: &str, limit: usize) -> Vec<OmnibarItem> {
                     let title = truncate_chars(&text, 65);
                     items.push(OmnibarItem {
                         title,
-                        subtitle: "Mevcut pano içeriği".to_string(),
-                        badge: "Pano".to_string(),
+                        subtitle: t("Mevcut pano içeriği", "Current clipboard content").to_string(),
+                        badge: t("Pano", "Clipboard").to_string(),
                         icon_name: Some("edit-paste-symbolic".to_string()),
                         item_type: OmnibarItemType::Clipboard(text.clone(), text),
                     });
@@ -7522,8 +8291,8 @@ fn generate_omnibar_items_with_cfg(
         if let Some(result) = evaluate_simple_math(clean) {
             items.push(OmnibarItem {
                 title: format!("= {}", result),
-                subtitle: format!("Hesaplama: {}", clean),
-                badge: "Hesaplama".to_string(),
+                subtitle: format!("{}: {}", t("Hesaplama", "Calculation"), clean),
+                badge: t("Hesaplama", "Math").to_string(),
                 icon_name: Some("accessories-calculator-symbolic".to_string()),
                 item_type: OmnibarItemType::Calculation(clean.to_string(), result),
             });
@@ -7540,8 +8309,12 @@ fn generate_omnibar_items_with_cfg(
         if let Some((title, res_str)) = evaluate_units(query) {
             items.push(OmnibarItem {
                 title,
-                subtitle: format!("Çevrimdışı yaklaşık çeviri: {}", query),
-                badge: "Çeviri".to_string(),
+                subtitle: format!(
+                    "{}: {}",
+                    t("Çevrimdışı yaklaşık çeviri", "Offline approximate conversion"),
+                    query
+                ),
+                badge: t("Çeviri", "Convert").to_string(),
                 icon_name: Some("accessories-calculator-symbolic".to_string()),
                 item_type: OmnibarItemType::Conversion(query.to_string(), res_str),
             });
@@ -7558,9 +8331,14 @@ fn generate_omnibar_items_with_cfg(
         let running_procs = scan_running_processes(&proc_query);
         for (pid, name) in running_procs.into_iter().take(5) {
             items.push(OmnibarItem {
-                title: format!("Süreci sonlandır: {} (PID {})", name, pid),
-                subtitle: "Seçilen süreci kapat".to_string(),
-                badge: "Süreç".to_string(),
+                title: format!(
+                    "{}: {} (PID {})",
+                    t("Süreci sonlandır", "Kill process"),
+                    name,
+                    pid
+                ),
+                subtitle: t("Seçilen süreci kapat", "Terminate selected process").to_string(),
+                badge: t("Süreç", "Process").to_string(),
                 icon_name: Some("process-stop-symbolic".to_string()),
                 item_type: OmnibarItemType::ProcessKill(pid, name),
             });
@@ -7575,36 +8353,48 @@ fn generate_omnibar_items_with_cfg(
         | solar_common::ShellEngine::We10x => "solar-shell switch noctalia",
     };
     let toggle_shell_desc = match cfg.shell.engine {
-        solar_common::ShellEngine::Noctalia => "Etkin: Noctalia · Caelestia kabuğuna geç",
-        solar_common::ShellEngine::Caelestia => "Etkin: Caelestia · Noctalia kabuğuna geç",
-        solar_common::ShellEngine::End4Pc => "Etkin: end4-pC · Noctalia kabuğuna geç",
-        solar_common::ShellEngine::We10x => "Etkin: We10X · Noctalia kabuğuna geç",
+        solar_common::ShellEngine::Noctalia => t(
+            "Etkin: Noctalia · Caelestia kabuğuna geç",
+            "Active: Noctalia · Switch to Caelestia shell",
+        ),
+        solar_common::ShellEngine::Caelestia => t(
+            "Etkin: Caelestia · Noctalia kabuğuna geç",
+            "Active: Caelestia · Switch to Noctalia shell",
+        ),
+        solar_common::ShellEngine::End4Pc => t(
+            "Etkin: end4-pC · Noctalia kabuğuna geç",
+            "Active: end4-pC · Switch to Noctalia shell",
+        ),
+        solar_common::ShellEngine::We10x => t(
+            "Etkin: We10X · Noctalia kabuğuna geç",
+            "Active: We10X · Switch to Noctalia shell",
+        ),
     };
 
     let sys_commands = [
-        ("game", "Blaze GameZone", "Tam ekran oyun kabuğunu aç", "solar-shell gamezone", "input-gaming-symbolic"),
-        ("store", "FireHub yazılım mağazası", "Portadora ve Flathub uygulamalarını aç", "firehub", "system-software-install-symbolic"),
-        ("welcome", "SolarUI kısayol rehberi", "Masaüstü ve pencere kısayollarını aç", "solar-shell welcome", "preferences-desktop-keyboard-shortcuts-symbolic"),
-        ("oobe", "BlazeOS kurulum asistanı", "Dil, bölge, kullanıcı ve masaüstü ilk kurulumu", "/usr/bin/blaze-setup", "system-software-install-symbolic"),
-        ("setup", "İlk kurulum asistanı", "Sistem ayarlarını ve kullanıcı tercihlerini yapılandır", "/usr/bin/blaze-setup", "system-software-install-symbolic"),
-        ("berp", "Blaze Acil Kurtarma (BERP)", "Kurtarma ve anlık görüntü konsolunu aç", "ptyxis -- blaze-recovery", "dialog-warning-symbolic"),
-        ("kurtarma", "Acil kurtarma ve geri yükleme", "Sistem geri yükleme ve donanım denetim konsolu", "ptyxis -- blaze-recovery", "dialog-warning-symbolic"),
-        ("akrep", "Akrep güvenlik merkezi", "SELinux, güvenlik duvarı, Flatpak ve cihaz güvenliği", "akrep-ui", "security-high-symbolic"),
-        ("security", "Akrep güvenlik durumu", "Sistem güvenlik duruşu ve bütünlük görünümü", "akrep-ui", "security-high-symbolic"),
-        ("konami", "SolarEvolution retro modu", "CRT ve terminal görünümünü aç", "solar-shell konami", "input-gaming-symbolic"),
-        ("season", "Mevsimsel tema", "Gündönümü ve ekinoks renk tonunu göster", "solar-shell season", "preferences-desktop-wallpaper-symbolic"),
-        ("theme", "Masaüstü kabuğunu değiştir", toggle_shell_desc, toggle_shell_cmd, "preferences-desktop-appearance-symbolic"),
-        ("noctalia", "Noctalia kabuğuna geç", "Noctalia masaüstü kabuğunu etkinleştir", "solar-shell switch noctalia", "preferences-desktop-appearance-symbolic"),
-        ("caelestia", "Caelestia kabuğuna geç", "Caelestia masaüstü kabuğunu etkinleştir", "solar-shell switch caelestia", "preferences-desktop-appearance-symbolic"),
-        ("end4", "end4-pC kabuğuna geç", "end4-pC masaüstü kabuğunu etkinleştir", "solar-shell switch end4-pc", "preferences-desktop-appearance-symbolic"),
-        ("we10x", "We10X kabuğuna geç", "Klasik başlat menüsü, görev çubuğu ve masaüstü simgeleri", "solar-shell switch we10x", "preferences-desktop-appearance-symbolic"),
-        ("launcher", "Kabuk uygulama menüsünü aç", "Etkin kabuğun yerel uygulama başlatıcısını aç", "solar-shell route launcher", "view-app-grid-symbolic"),
-        ("settings", "SolarUI masaüstü ayarları", "Görev çubuğu, tema, ekran ve sistem tercihleri", "solar-shell settings", "preferences-system-symbolic"),
-        ("ekran", "Ekran ve ölçekleme ayarları", "Çoklu monitör çözünürlüğü ve arayüz ölçeği", "solar-shell settings", "video-display-symbolic"),
-        ("pano", "Pano geçmişi", "Kopyalanan metinleri filtrele (cb)", "fuzzel-clipboard", "edit-paste-symbolic"),
-        ("lock", "Ekranı kilitle", "Oturumu kilitle", "solar-lock", "system-lock-screen-symbolic"),
-        ("reboot", "Sistemi yeniden başlat", "Bilgisayarı yeniden başlat", "systemctl reboot", "system-reboot-symbolic"),
-        ("power", "Bilgisayarı kapat", "Sistemi kapat", "systemctl poweroff", "system-shutdown-symbolic"),
+        ("game", t("Blaze GameZone", "Blaze GameZone"), t("Tam ekran oyun kabuğunu aç", "Open fullscreen gaming shell"), "solar-shell gamezone", "input-gaming-symbolic"),
+        ("store", t("FireHub yazılım mağazası", "FireHub Software Store"), t("Portadora ve Flathub uygulamalarını aç", "Browse Portadora and Flathub apps"), "firehub", "system-software-install-symbolic"),
+        ("welcome", t("SolarUI kısayol rehberi", "SolarUI Shortcut Guide"), t("Masaüstü ve pencere kısayollarını aç", "View desktop and window shortcuts"), "solar-shell welcome", "preferences-desktop-keyboard-shortcuts-symbolic"),
+        ("oobe", t("BlazeOS kurulum asistanı", "BlazeOS Setup Assistant"), t("Dil, bölge, kullanıcı ve masaüstü ilk kurulumu", "Language, region, user, and initial desktop setup"), "/usr/bin/blaze-setup", "system-software-install-symbolic"),
+        ("setup", t("İlk kurulum asistanı", "First-Time Setup Assistant"), t("Sistem ayarlarını ve kullanıcı tercihlerini yapılandır", "Configure system settings and user preferences"), "/usr/bin/blaze-setup", "system-software-install-symbolic"),
+        ("berp", t("Blaze Acil Kurtarma (BERP)", "Blaze Emergency Recovery (BERP)"), t("Kurtarma ve anlık görüntü konsolunu aç", "Open recovery and snapshot console"), "ptyxis -- blaze-recovery", "dialog-warning-symbolic"),
+        ("kurtarma", t("Acil kurtarma ve geri yükleme", "Emergency Recovery & Restore"), t("Sistem geri yükleme ve donanım denetim konsolu", "System restore and hardware audit console"), "ptyxis -- blaze-recovery", "dialog-warning-symbolic"),
+        ("akrep", t("Akrep güvenlik merkezi", "Akrep Security Center"), t("SELinux, güvenlik duvarı, Flatpak ve cihaz güvenliği", "SELinux, firewall, Flatpak, and device security"), "akrep-ui", "security-high-symbolic"),
+        ("security", t("Akrep güvenlik durumu", "Akrep Security Status"), t("Sistem güvenlik duruşu ve bütünlük görünümü", "System security posture and integrity view"), "akrep-ui", "security-high-symbolic"),
+        ("konami", t("SolarEvolution retro modu", "SolarEvolution Retro Mode"), t("CRT ve terminal görünümünü aç", "Open CRT and retro terminal mode"), "solar-shell konami", "input-gaming-symbolic"),
+        ("season", t("Mevsimsel tema", "Seasonal Theme"), t("Gündönümü ve ekinoks renk tonunu göster", "Show solstice and equinox accent palette"), "solar-shell season", "preferences-desktop-wallpaper-symbolic"),
+        ("theme", t("Masaüstü kabuğunu değiştir", "Switch Desktop Shell"), toggle_shell_desc, toggle_shell_cmd, "preferences-desktop-appearance-symbolic"),
+        ("noctalia", t("Noctalia kabuğuna geç", "Switch to Noctalia Shell"), t("Noctalia masaüstü kabuğunu etkinleştir", "Activate the Noctalia desktop shell"), "solar-shell switch noctalia", "preferences-desktop-appearance-symbolic"),
+        ("caelestia", t("Caelestia kabuğuna geç", "Switch to Caelestia Shell"), t("Caelestia masaüstü kabuğunu etkinleştir", "Activate the Caelestia desktop shell"), "solar-shell switch caelestia", "preferences-desktop-appearance-symbolic"),
+        ("end4", t("end4-pC kabuğuna geç", "Switch to end4-pC Shell"), t("end4-pC masaüstü kabuğunu etkinleştir", "Activate the end4-pC desktop shell"), "solar-shell switch end4-pc", "preferences-desktop-appearance-symbolic"),
+        ("we10x", t("We10X kabuğuna geç", "Switch to We10X Shell"), t("Klasik başlat menüsü, görev çubuğu ve masaüstü simgeleri", "Classic start menu, taskbar, and desktop icons"), "solar-shell switch we10x", "preferences-desktop-appearance-symbolic"),
+        ("launcher", t("Kabuk uygulama menüsünü aç", "Open Shell App Launcher"), t("Etkin kabuğun yerel uygulama başlatıcısını aç", "Open the active shell's native app launcher"), "solar-shell route launcher", "view-app-grid-symbolic"),
+        ("settings", t("SolarUI masaüstü ayarları", "SolarUI Desktop Settings"), t("Görev çubuğu, tema, ekran ve sistem tercihleri", "Taskbar, theme, display, and system preferences"), "solar-shell settings", "preferences-system-symbolic"),
+        ("ekran", t("Ekran ve ölçekleme ayarları", "Display & Scaling Settings"), t("Çoklu monitör çözünürlüğü ve arayüz ölçeği", "Multi-monitor resolution and UI scaling"), "solar-shell settings", "video-display-symbolic"),
+        ("pano", t("Pano geçmişi", "Clipboard History"), t("Kopyalanan metinleri filtrele (cb)", "Filter copied items (cb)"), "fuzzel-clipboard", "edit-paste-symbolic"),
+        ("lock", t("Ekranı kilitle", "Lock Screen"), t("Oturumu kilitle", "Lock the current session"), "solar-lock", "system-lock-screen-symbolic"),
+        ("reboot", t("Sistemi yeniden başlat", "Restart System"), t("Bilgisayarı yeniden başlat", "Reboot the computer"), "systemctl reboot", "system-reboot-symbolic"),
+        ("power", t("Bilgisayarı kapat", "Shut Down"), t("Sistemi kapat", "Power off the computer"), "systemctl poweroff", "system-shutdown-symbolic"),
     ];
 
     for (cmd_id, title, desc, action, icon) in sys_commands {
@@ -7612,7 +8402,7 @@ fn generate_omnibar_items_with_cfg(
             items.push(OmnibarItem {
                 title: title.to_string(),
                 subtitle: desc.to_string(),
-                badge: "Sistem".to_string(),
+                badge: t("Sistem", "System").to_string(),
                 icon_name: Some(icon.to_string()),
                 item_type: OmnibarItemType::SystemAction(
                     cmd_id.to_string(),
@@ -7640,7 +8430,7 @@ fn generate_omnibar_items_with_cfg(
                 .categories
                 .first()
                 .map(|c| format_category_badge(c))
-                .unwrap_or_else(|| "Uygulama".to_string());
+                .unwrap_or_else(|| t("Uygulama", "App").to_string());
             items.push(OmnibarItem {
                 title: app.name.clone(),
                 subtitle: app.comment.clone().unwrap_or_else(|| app.exec.clone()),
@@ -7669,8 +8459,17 @@ fn generate_omnibar_items_with_cfg(
         if cfg.omnibar.enable_web_search {
             let search_url = build_web_search_url(&cfg.omnibar.search_engine, query);
             items.push(OmnibarItem {
-                title: format!("Web'de ara ({}): {}", cfg.omnibar.search_engine, query),
-                subtitle: format!("{} ile varsayılan tarayıcıda aç", cfg.omnibar.search_engine),
+                title: format!(
+                    "{} ({}): {}",
+                    t("Web'de ara", "Search web"),
+                    cfg.omnibar.search_engine,
+                    query
+                ),
+                subtitle: if ui_lang().is_tr() {
+                    format!("{} ile varsayılan tarayıcıda aç", cfg.omnibar.search_engine)
+                } else {
+                    format!("Open in default browser with {}", cfg.omnibar.search_engine)
+                },
                 badge: "Web".to_string(),
                 icon_name: Some("web-browser-symbolic".to_string()),
                 item_type: OmnibarItemType::WebSearch(query.to_string(), search_url),
@@ -7679,11 +8478,18 @@ fn generate_omnibar_items_with_cfg(
 
         if secrets.has_key_for(cfg.omnibar.ai_provider) {
             items.push(OmnibarItem {
-                title: format!("BlazeAI'a sor: {}", query),
-                subtitle: format!(
-                    "{} ile sol panelde yanıtla",
-                    cfg.omnibar.effective_companion_name()
-                ),
+                title: format!("{}: {}", t("BlazeAI'a sor", "Ask BlazeAI"), query),
+                subtitle: if ui_lang().is_tr() {
+                    format!(
+                        "{} ile sol panelde yanıtla",
+                        cfg.omnibar.effective_companion_name()
+                    )
+                } else {
+                    format!(
+                        "Answer in left pane with {}",
+                        cfg.omnibar.effective_companion_name()
+                    )
+                },
                 badge: "BlazeAI".to_string(),
                 icon_name: Some("system-help-symbolic".to_string()),
                 item_type: OmnibarItemType::AiQuery(query.to_string()),
@@ -7857,7 +8663,7 @@ fn evaluate_units(query: &str) -> Option<(String, String)> {
 
     if from_unit == "km" && (to_unit == "mi" || to_unit == "miles") {
         let res = val * 0.621371;
-        return Some((format!("{:.2} Mil", res), format!("{:.2}", res)));
+        return Some((format!("{:.2} {}", res, t("Mil", "Miles")), format!("{:.2}", res)));
     }
     if (from_unit == "mi" || from_unit == "miles") && to_unit == "km" {
         let res = val * 1.60934;
@@ -7979,7 +8785,7 @@ mod tests {
         // Without API key on Gemini, web search shows up, model chip prompts for key, and AiQuery does not
         assert_eq!(
             format_model_chip_for_state(&cfg.omnibar, &secrets),
-            "API anahtarı ekle"
+            t("API anahtarı ekle", "Add API key")
         );
         let mut with_key = BlazeAiSecrets::default();
         with_key.set_key_for(BlazeAiProvider::Gemini, "AIza-test-key");

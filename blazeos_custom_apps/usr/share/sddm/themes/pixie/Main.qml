@@ -22,6 +22,13 @@ Rectangle {
         cursorShape: Qt.ArrowCursor
     }
 
+    // System locale detection (TR / EN)
+    readonly property bool isTurkish: Qt.locale().name.toLowerCase().indexOf("tr") === 0
+
+    function trEn(trText, enText) {
+        return isTurkish ? trText : enText;
+    }
+
     // User & Session Logic (Root Level)
     property int userIndex: 0
     property int sessionIndex: 0
@@ -69,6 +76,7 @@ Rectangle {
         if (!user) return;
 
         container.isLoggingIn = true;
+        loginState.errorMessage = "";
         var pass = passwordField.text;
         var sess = container.sessionIndex;
 
@@ -95,12 +103,14 @@ Rectangle {
             container.isLoggingIn = false
             loginTimeout.stop()
             loginState.isError = true
+            loginState.errorMessage = container.trEn("Parola hatalı", "Incorrect password")
             shakeAnimation.start()
             passwordField.text = ""
             passwordField.forceActiveFocus()
         }
         function onLoginSucceeded() {
             loginTimeout.stop()
+            loginState.errorMessage = ""
         }
     }
 
@@ -284,6 +294,7 @@ Rectangle {
             rightMargin: 40
         }
         textColor: container.extractedAccent
+        fontFamily: container.activeFontRegular
         z: 100
         opacity: container.uiReady ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 300 } }
@@ -295,6 +306,7 @@ Rectangle {
         onActivated: {
             loginState.visible = false;
             loginState.isError = false;
+            loginState.errorMessage = "";
             passwordField.text = "";
             container.focus = true;
         }
@@ -308,7 +320,7 @@ Rectangle {
 
     Text {
         id: dateText
-        text: Qt.formatDateTime(new Date(), "dddd, MMMM d")
+        text: mainClock.dateStr
         color: container.extractedAccent
         font.pixelSize: 22
         font.family: activeFontRegular
@@ -340,7 +352,7 @@ Rectangle {
         }
 
         Text {
-            text: "Kilidi açmak için bir tuşa basın veya tıklayın"
+            text: container.trEn("Kilidi açmak için bir tuşa basın veya tıklayın", "Press any key or click to unlock")
             color: config.textColor
             font.pixelSize: 16
             font.family: activeFontRegular
@@ -375,6 +387,7 @@ Rectangle {
         }
 
         property bool isError: false
+        property string errorMessage: ""
         SequentialAnimation {
             id: shakeAnimation
             loops: 2
@@ -387,8 +400,8 @@ Rectangle {
         Rectangle {
             id: loginCard
             width: 380
-            // Dynamic height: Expands smoothly when NumLock text appears
-            height: 480 + (numLockIndicator.visible ? 40 : 0)
+            // Dynamic height: Expands smoothly when error or NumLock text appears
+            height: 480 + (numLockIndicator.visible ? 40 : 0) + (loginErrorText.visible ? 28 : 0)
             x: (parent.width - width) / 2
             y: (parent.height - 480) / 2
             color: loginState.isError ? "#442222" : baseColor
@@ -549,10 +562,10 @@ Rectangle {
                                 var edit = userModel.data(modelIdx, Qt.EditRole);
                                 var nr = userModel.data(modelIdx, Qt.UserRole + 1);
                                 var realName = userModel.data(modelIdx, Qt.UserRole + 2);
-                                var finalName = display ? display.toString() : (realName ? realName.toString() : (nr ? nr.toString() : (edit ? edit.toString() : "User")));
+                                var finalName = display ? display.toString() : (realName ? realName.toString() : (nr ? nr.toString() : (edit ? edit.toString() : container.trEn("Kullanıcı", "User"))));
                                 return cleanName(finalName) + (userModel.count > 1 ? " ▾" : "");
                             }
-                            return cleanName(sddm.lastUser ? sddm.lastUser : "User");
+                            return cleanName(sddm.lastUser ? sddm.lastUser : container.trEn("Kullanıcı", "User"));
                         }
                         color: "white"
                         font.pixelSize: 24
@@ -563,9 +576,13 @@ Rectangle {
                     MouseArea {
                         id: userClickArea
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: userPopup.open()
                     }
+                    ToolTip.visible: userClickArea.containsMouse && typeof userModel !== "undefined" && userModel.count > 1
+                    ToolTip.delay: 250
+                    ToolTip.text: container.trEn("Kullanıcı değiştir", "Switch user")
 
                     scale: userClickArea.pressed ? 0.95 : 1.0
                     Behavior on scale { NumberAnimation { duration: 100 } }
@@ -602,7 +619,7 @@ Rectangle {
                                     var n = sessionModel.data(modelIdx, Qt.UserRole + 4);
                                     var f = sessionModel.data(modelIdx, Qt.UserRole + 2);
                                     var d = sessionModel.data(modelIdx, Qt.DisplayRole);
-                                    var finalName = n ? n.toString() : (f ? f.toString() : (d ? d.toString() : "Oturum " + (idx + 1)));
+                                    var finalName = n ? n.toString() : (f ? f.toString() : (d ? d.toString() : container.trEn("Oturum ", "Session ") + (idx + 1)));
                                     return cleanName(finalName) + (sessionModel.count > 1 ? " ▾" : "");
                                 }
                                 return "SolarUI";
@@ -617,9 +634,13 @@ Rectangle {
                     MouseArea {
                         id: sessionClickArea
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: sessionPopup.open()
                     }
+                    ToolTip.visible: sessionClickArea.containsMouse
+                    ToolTip.delay: 250
+                    ToolTip.text: container.trEn("Oturum seç", "Select session")
                 }
 
                 TextField {
@@ -642,7 +663,7 @@ Rectangle {
                     }
 
                     Text {
-                        text: "Parolanızı girin"
+                        text: container.trEn("Parolanızı girin", "Enter password")
                         color: "gray"
                         font.pixelSize: 16
                         font.family: activeFontRegular
@@ -651,12 +672,31 @@ Rectangle {
                         opacity: 0.6
                     }
 
+                    onTextChanged: {
+                        if (text.length > 0 && loginState.errorMessage.length > 0) {
+                            loginState.errorMessage = "";
+                        }
+                    }
+
                     onAccepted: container.doLogin()
                 }
 
                 Text {
+                    id: loginErrorText
+                    text: loginState.errorMessage
+                    color: "#F87171"
+                    font.pixelSize: 13
+                    font.family: activeFontRegular
+                    font.weight: Font.Medium
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: loginState.errorMessage.length > 0
+                    opacity: visible ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 200 } }
+                }
+
+                Text {
                     id: numLockIndicator
-                    text: "Num Lock açık"
+                    text: container.trEn("Num Lock açık", "Num Lock on")
                     color: container.extractedAccent
                     font.pixelSize: 14
                     font.family: activeFontRegular
@@ -678,6 +718,9 @@ Rectangle {
                     focusPolicy: Qt.NoFocus
                     enabled: !container.isLoggingIn
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    ToolTip.visible: loginButton.hovered
+                    ToolTip.delay: 250
+                    ToolTip.text: container.trEn("Giriş yap", "Sign in")
 
                     contentItem: Text {
                         text: container.isLoggingIn ? "⋯" : "→"

@@ -2257,6 +2257,53 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         for fn in ('PlusJakartaSans.ttf', 'DMSans.ttf', 'JetBrainsMono.ttf'):
             self.assertTrue((fonts_dir / fn).is_file(), f'Missing concept font: {fn}')
 
+    def test_bilingual_tr_en_support_and_dm_sans_opsz_fix(self) -> None:
+        # 1. Shared solar-common i18n core
+        i18n_rs = (ROOT / 'solarui/crates/solar-common/src/i18n.rs').read_text(encoding='utf-8')
+        for sym in ('enum UiLanguagePref', 'enum UiLang', 'pub fn ui_lang()', 'pub fn save_ui_language_pref', 'pub fn t<'):
+            self.assertIn(sym, i18n_rs)
+        cfg_rs = (ROOT / 'solarui/crates/solar-common/src/config.rs').read_text(encoding='utf-8')
+        self.assertIn('pub ui_language:', cfg_rs)
+
+        # 2. Blaze AI Motion DM Sans 14px VulkanRenderer top-clipping fix
+        studio_css = (ROOT / 'solarui/crates/solar-shell/src/studio_theme.rs').read_text(encoding='utf-8')
+        self.assertGreaterEqual(studio_css.count('font-variation-settings: "opsz" 14;'), 5)
+
+        # 3. Bilingual wiring across all solar-shell GUI & AI modules
+        for rel in (
+            'solarui/crates/solar-shell/src/settings_gui.rs',
+            'solarui/crates/solar-shell/src/omnibar.rs',
+            'solarui/crates/solar-shell/src/studio_views.rs',
+            'solarui/crates/solar-shell/src/blazeai.rs',
+            'solarui/crates/solar-shell/src/workspace_agent.rs',
+            'solarui/crates/solar-shell/src/voice_pipeline.rs',
+            'solarui/crates/solar-shell/src/local_ai.rs',
+            'solarui/crates/solar-shell/src/companion_avatar.rs',
+            'solarui/crates/solar-shell/src/welcome_gui.rs',
+            'solarui/crates/solar-shell/src/snap_gui.rs',
+            'solarui/crates/solar-shell/src/installer_gui.rs',
+            'solarui/crates/solar-shell/src/living_flow.rs',
+        ):
+            src = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertTrue('solar_common' in src and ('t(' in src or 'ui_lang' in src), f'Missing i18n wiring in {rel}')
+
+        # 4. System tools & Pixie SDDM bilingual TR/EN support
+        welcome = (ROOT / 'blazeos_custom_apps/usr/bin/blazeos-welcome').read_text(encoding='utf-8')
+        self.assertIn('detect_lang', welcome)
+        self.assertIn('tr_en', welcome)
+
+        bere = (ROOT / 'blazeos_custom_apps/usr/bin/berp-recovery-gui').read_text(encoding='utf-8')
+        self.assertIn('def detect_lang', bere)
+        self.assertIn('endpoint == "lang"', bere)
+
+        pixie_main = (ROOT / 'blazeos_custom_apps/usr/share/sddm/themes/pixie/Main.qml').read_text(encoding='utf-8')
+        self.assertIn('isTurkish', pixie_main)
+        self.assertIn('Enter password', pixie_main)
+        pixie_clock = (ROOT / 'blazeos_custom_apps/usr/share/sddm/themes/pixie/components/Clock.qml').read_text(encoding='utf-8')
+        self.assertIn('dateStr', pixie_clock)
+        pixie_power = (ROOT / 'blazeos_custom_apps/usr/share/sddm/themes/pixie/components/PowerBar.qml').read_text(encoding='utf-8')
+        self.assertIn('Shut Down', pixie_power)
+
 
 if __name__ == '__main__':
     unittest.main()

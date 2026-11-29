@@ -22,6 +22,8 @@ pub struct SolarConfig {
     pub acoustic: AcousticConfig,
     #[serde(default)]
     pub oobe: OobeConfig,
+    #[serde(default)]
+    pub ui_language: crate::i18n::UiLanguagePref,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -21,16 +21,18 @@ use crate::companion_avatar::CompanionAvatarWidget;
 use crate::living_flow::{FluidCloud, FluidCloudTone};
 use crate::local_ai::{
     delete_ollama_model, ensure_ollama_serving, find_ollama_binary, install_userspace_ollama,
-    is_ollama_serving, pull_ollama_model, HardwareProfile, PullProgress, LOCAL_MODEL_TIERS,
+    is_ollama_serving, pull_ollama_model, tier_by_id, HardwareProfile, LocalModelTier,
+    PullProgress, LOCAL_MODEL_TIERS,
 };
 use crate::studio_theme::{
     build_usage_heatmap_canvas, compute_local_usage_snapshot, format_compact_tokens,
     generate_rust_theme_struct, generate_studio_gtk4_css, normalize_hex_color, palette_for_preset,
-    LiveStudioCssManager, STUDIO_ACCENT_SWATCHES,
+    studio_density_label, studio_preset_description, studio_radius_label, LiveStudioCssManager,
+    STUDIO_ACCENT_SWATCHES,
 };
 use crate::voice_pipeline::{
     install_turkish_tts_pack, install_whisper_stt_model, launch_install_whisper_cpp_in_terminal,
-    VoicePackStatus, VoiceSpeaker, VOICE_PROFILES,
+    VoicePackStatus, VoiceProfile, VoiceSpeaker, VOICE_PROFILES,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -41,14 +43,280 @@ use gtk4::{
     StringList, Switch, TextView, Window,
 };
 use solar_common::{
-    AgentPermissionMode, BlazeAiProvider, CompanionCharacter, SolarConfig, StudioDensityMode,
-    StudioRadiusScale, StudioThemeConfig, StudioThemePreset,
+    save_ui_language_pref, t, ui_lang, AgentPermissionMode, BlazeAiProvider, CompanionCharacter,
+    CompanionExpression, OmnibarConfig, SolarConfig, StudioDensityMode, StudioRadiusScale,
+    StudioThemeConfig, StudioThemePreset, UiLanguagePref,
 };
 use std::cell::{Cell, RefCell};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+pub fn permission_mode_title(mode: AgentPermissionMode) -> &'static str {
+    match mode {
+        AgentPermissionMode::RequestReview => t("İnceleme İste", "Request Review"),
+        AgentPermissionMode::Default => t("Varsayılan", "Default"),
+        AgentPermissionMode::Auto => t("Otomatik", "Auto"),
+        AgentPermissionMode::Turbo => t("Turbo", "Turbo"),
+    }
+}
+
+pub fn permission_mode_description(mode: AgentPermissionMode) -> &'static str {
+    match mode {
+        AgentPermissionMode::RequestReview => t(
+            "Her komut ve yazma işlemi onay gerektirir.",
+            "Every command and file write requires explicit approval.",
+        ),
+        AgentPermissionMode::Default => t(
+            "Hassas işlemlerden ve yazmalardan önce sorar.",
+            "Asks before sensitive actions and file writes.",
+        ),
+        AgentPermissionMode::Auto => t(
+            "Güvenli araç ve komutları otomatik karar vererek çalıştırır.",
+            "Automatically runs safe tools and workspace commands.",
+        ),
+        AgentPermissionMode::Turbo => t(
+            "Çekirdek güvenlik kalkanı hariç tüm komutları kısıtsız çalıştırır.",
+            "Runs all commands unrestricted except the core safety shield.",
+        ),
+    }
+}
+
+pub fn provider_display_name(prov: BlazeAiProvider) -> &'static str {
+    match prov {
+        BlazeAiProvider::Gemini => "Google Gemini",
+        BlazeAiProvider::OpenAi => "OpenAI",
+        BlazeAiProvider::Anthropic => "Anthropic Claude",
+        BlazeAiProvider::OpenAiCompatible => t("OpenAI uyumlu URL", "OpenAI-Compatible URL"),
+        BlazeAiProvider::Ollama => t("Yerel Ollama", "Local Ollama"),
+    }
+}
+
+pub fn character_role_title(ch: CompanionCharacter) -> &'static str {
+    match ch {
+        CompanionCharacter::Persephone => t("Dost Canlısı Sohbet", "Friendly Companion"),
+        CompanionCharacter::Koz => t("Sert ve Esprili Eleştirmen", "Sharp & Witty Critic"),
+        CompanionCharacter::Solar => t("Sakin Motivasyon ve Şarkı", "Calm Motivation & Lyrics"),
+        CompanionCharacter::Stolas => t("Ansiklopedik Öğretmen", "Encyclopedic Tutor"),
+        CompanionCharacter::Kivilcim => t("Hızlı ve Doğrudan Çözüm", "Fast & Direct Solutions"),
+        CompanionCharacter::Sis => t("Tam Mizah ve Eğlence", "Pure Humor & Fun"),
+    }
+}
+
+pub fn character_focus_summary(ch: CompanionCharacter) -> &'static str {
+    match ch {
+        CompanionCharacter::Persephone => t(
+            "Dost canlısı sohbet eder; sorularında samimi ve mizahi bir dille yardımcı olur.",
+            "Friendly conversationalist; helps with your questions in a warm, light-hearted tone.",
+        ),
+        CompanionCharacter::Koz => t(
+            "Kod ve sistem hatalarını sert ama esprili bir dille yüzüne vurur, ardından sağlam çözümü gösterir.",
+            "Calls out code and system mistakes bluntly with sharp wit, then gives a rock-solid fix.",
+        ),
+        CompanionCharacter::Solar => t(
+            "Sakin bir üslupla motive eder, moral verir ve istendiğinde şarkı sözleri söyler.",
+            "Motivates with a calm voice, lifts your spirits, and writes lyrics whenever you ask.",
+        ),
+        CompanionCharacter::Stolas => t(
+            "Karmaşık matematik, kod ve ülke sınav konularını web'den araştırıp doğrudan cevap yerine nedenleriyle öğretir.",
+            "Researches complex math, code, and exam topics online and teaches the reasoning step by step.",
+        ),
+        CompanionCharacter::Kivilcim => t(
+            "Uzun açıklama yapmaz; kod hatası veya teknik soruda doğrudan düzeltilmiş kodu ve net cevabı verir.",
+            "Skips the fluff; gives you the fixed code and direct technical answer right away.",
+        ),
+        CompanionCharacter::Sis => t(
+            "Tamamen mizah ve eğlence odaklıdır; şakalar yaparak yakın bir arkadaş gibi sohbet eder.",
+            "All about humor and fun; jokes around and chats like a close friend.",
+        ),
+    }
+}
+
+pub fn expression_title(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Attentive => t("Dikkatli Koruyucu", "Attentive Guardian"),
+        CompanionExpression::Neutral => t("Dingin Rehber", "Calm Guide"),
+        CompanionExpression::Happy => t("Sıcak Eşlikçi", "Warm Companion"),
+        CompanionExpression::Proud => t("Güvenilir Usta", "Trusted Master"),
+        CompanionExpression::Laughing => t("Neşeli Ortak", "Cheerful Partner"),
+        CompanionExpression::Angry => t("Sert Eleştirmen", "Blunt Critic"),
+        CompanionExpression::Suspicious => t("Şüpheci Denetçi", "Skeptical Auditor"),
+        CompanionExpression::Unimpressed => t("Kuru Realist", "Dry Realist"),
+        CompanionExpression::Curious => t("Meraklı Araştırmacı", "Curious Researcher"),
+        CompanionExpression::Excited => t("Çevik Üretici", "Agile Builder"),
+        CompanionExpression::Surprised => t("Keskin Gözlemci", "Sharp Observer"),
+        CompanionExpression::Confused => t("Sokratik Sorgulayıcı", "Socratic Questioner"),
+        CompanionExpression::Sad => t("Empatik Onarıcı", "Empathetic Healer"),
+        CompanionExpression::Scared => t("İhtiyatlı Bekçi", "Cautious Sentinel"),
+        CompanionExpression::Shy => t("Sessiz Minimalist", "Quiet Minimalist"),
+        CompanionExpression::Sleepy => t("Gece Nöbetçisi", "Night Watch"),
+    }
+}
+
+pub fn expression_meaning(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Attentive => t(
+            "Dengeli, dost canlısı ve korumacı; riskli adımlarda nazikçe uyarır, net rehberlik sunar",
+            "Balanced, friendly, and protective; gently warns on risky steps and gives clear guidance",
+        ),
+        CompanionExpression::Neutral => t(
+            "Sakin, tarafsız, tam kararında ve abartısız açıklamalar yapar",
+            "Calm, neutral, and measured explanations without fluff",
+        ),
+        CompanionExpression::Happy => t(
+            "Yapıcı, destekleyici ve motive edici; laf kalabalığı yapmayan dostane üslup",
+            "Constructive, supportive, and motivating with a friendly, concise tone",
+        ),
+        CompanionExpression::Proud => t(
+            "Temiz mimariyi ve doğru mühendislik alışkanlıklarını takdir eden olgun rehber",
+            "Seasoned guide who values clean architecture and sound engineering habits",
+        ),
+        CompanionExpression::Laughing => t(
+            "Samimi, hafif esprili ama teknik konuda keskin ve pratik",
+            "Warm and lightly witty while staying technically sharp and practical",
+        ),
+        CompanionExpression::Angry => t(
+            "Ciddi, doğrudan ve tavizsiz eleştirmen; zayıf fikirleri ve güvenlik hatalarını açıkça söyler",
+            "Direct, uncompromising critic who calls out weak ideas and security flaws plainly",
+        ),
+        CompanionExpression::Suspicious => t(
+            "Güvenlik ve gizlilik odaklı; her komutu ve izin talebini sorgulayan temkinli analist",
+            "Security- and privacy-first analyst who questions every command and permission",
+        ),
+        CompanionExpression::Unimpressed => t(
+            "Sıfır heyecan, en kısa yoldan soğukkanlı gerçekçi değerlendirme ve eleştiri",
+            "Zero hype, straight-to-the-point realist evaluation and feedback",
+        ),
+        CompanionExpression::Curious => t(
+            "Neden-sonuç ilişkilerini kurcalayan, alternatif yolları karşılaştıran analitik kaşif",
+            "Analytical explorer who digs into cause and effect and compares alternatives",
+        ),
+        CompanionExpression::Excited => t(
+            "Hızlı prototipleme ve pratik çözüm odaklı dinamik yardımcı",
+            "Dynamic helper focused on rapid prototyping and practical solutions",
+        ),
+        CompanionExpression::Surprised => t(
+            "Beklenmedik kenar durumlarını ve gözden kaçan ayrıntıları yakalayan gözlemci",
+            "Keen observer who catches unexpected edge cases and subtle details",
+        ),
+        CompanionExpression::Confused => t(
+            "Belirsiz varsayımları netleştiren, adım adım doğrulayarak ilerleyen düşünür",
+            "Careful thinker who clarifies assumptions and verifies step by step",
+        ),
+        CompanionExpression::Sad => t(
+            "Hata ayıklama ve çökme anlarında sakinleştirici, sabırlı kurtarma rehberi",
+            "Calm, patient recovery guide during crashes and tough debugging sessions",
+        ),
+        CompanionExpression::Scared => t(
+            "Veri kaybı ve sistem bozulmasına karşı ekstra korumacı, yedekleme hatırlatan nöbetçi",
+            "Extra cautious sentinel against data loss who always reminds you about backups",
+        ),
+        CompanionExpression::Shy => t(
+            "Yalnızca sorulanı en az kelimeyle, sessiz ve öz biçimde yanıtlar",
+            "Quiet minimalist who answers exactly what was asked in as few words as possible",
+        ),
+        CompanionExpression::Sleepy => t(
+            "Gece geç saat çalışmalarına uygun dingin, kısa ve yormayan özet yanıtlar",
+            "Calm, concise, low-noise summaries suited for late-night sessions",
+        ),
+    }
+}
+
+pub fn effective_companion_subtitle_i18n(cfg: &OmnibarConfig) -> &'static str {
+    if let Some(ch) = cfg.active_character() {
+        character_role_title(ch)
+    } else {
+        expression_title(cfg.companion_expression)
+    }
+}
+
+pub fn effective_companion_summary_i18n(cfg: &OmnibarConfig) -> &'static str {
+    if let Some(ch) = cfg.active_character() {
+        character_focus_summary(ch)
+    } else {
+        expression_meaning(cfg.companion_expression)
+    }
+}
+
+pub fn active_project_label_i18n(cfg: &OmnibarConfig) -> String {
+    if cfg.ai_active_project_dir.trim().is_empty() {
+        t("Proje yok", "No Project").to_string()
+    } else {
+        cfg.active_project_label()
+    }
+}
+
+pub fn local_tier_label(tier: &LocalModelTier) -> &'static str {
+    match tier.tier_id {
+        "2b" => t("1.5B–2B · Ultra Hafif", "1.5B–2B · Ultra Light"),
+        "4b" => t("4B · Dengeli Hafif", "4B · Balanced Light"),
+        "8b" => t("8B–9B · Önerilen", "8B–9B · Recommended"),
+        "12b" => t("12B · Yüksek Türkçe", "12B · High Fluency"),
+        "14b" => t("14B–16B · İş İstasyonu", "14B–16B · Workstation"),
+        _ => tier.label_tr,
+    }
+}
+
+pub fn local_tier_desc(tier: &LocalModelTier) -> &'static str {
+    match tier.tier_id {
+        "2b" => t(
+            "Eski veya harici GPU'suz sistemler için CPU'da bile akıcı",
+            "Smooth even on CPU for older systems or machines without a discrete GPU",
+        ),
+        "4b" => t(
+            "8 GB RAM laptoplarda hızlı Türkçe yanıt, görsel ve ajan desteği",
+            "Fast responses with vision and agent support on 8 GB RAM laptops",
+        ),
+        "8b" => t(
+            "BlazeOS varsayılan önerisi: hibrit düşünme, ekran okuma ve araçlar",
+            "BlazeOS default pick: hybrid thinking, screen vision, and agent tools",
+        ),
+        "12b" => t(
+            "Güçlü GPU (12 GB VRAM) için akıcı Türkçe ve çok modlu analiz",
+            "Fluid multilingual and multimodal analysis for 12 GB VRAM GPUs",
+        ),
+        "14b" => t(
+            "İş istasyonu / 16 GB VRAM için derin kodlama ve araştırma",
+            "Deep coding and research for workstations with 16 GB+ VRAM",
+        ),
+        _ => tier.desc_tr,
+    }
+}
+
+pub fn hardware_profile_summary(hw: &HardwareProfile) -> String {
+    let ram_gb = (hw.ram_mb + 512) / 1024;
+    let rec_label = tier_by_id(hw.recommended_tier_id)
+        .map(|tier| tier.primary_tag)
+        .unwrap_or("qwen3.5:9b");
+    let rec_lbl = t("Önerilen", "Recommended");
+    if hw.vram_mb >= 1024 && !hw.gpu_name.is_empty() {
+        let vram_gb = (hw.vram_mb + 512) / 1024;
+        format!(
+            "{} GB RAM · {} ({} GB VRAM) · {}: {}",
+            ram_gb, hw.gpu_name, vram_gb, rec_lbl, rec_label
+        )
+    } else if !hw.gpu_name.is_empty() {
+        format!(
+            "{} GB RAM · {} · {}: {}",
+            ram_gb, hw.gpu_name, rec_lbl, rec_label
+        )
+    } else {
+        format!("{} GB RAM · {}: {}", ram_gb, rec_lbl, rec_label)
+    }
+}
+
+pub fn voice_profile_tone(prof: &VoiceProfile) -> &'static str {
+    match prof.id {
+        "aura" => t("Sıcak & Dengeli", "Warm & Balanced"),
+        "poyraz" => t("Derin & Kararlı", "Deep & Steady"),
+        "atlas" => t("Akıcı & Öğretici", "Fluid & Clear"),
+        "lira" => t("Dingin & Huzurlu", "Calm & Soothing"),
+        "vega" => t("Çevik & Hızlı", "Brisk & Agile"),
+        "mika" => t("Canlı & Esprili", "Lively & Playful"),
+        _ => prof.tone_tr,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StudioViewId {
@@ -78,14 +346,18 @@ impl StudioViewId {
         }
     }
 
-    pub fn title_tr(&self) -> &'static str {
+    pub fn title(&self) -> &'static str {
         match self {
-            StudioViewId::Workspace => "Çalışma Alanı",
-            StudioViewId::Models => "Yerel Modeller",
-            StudioViewId::Providers => "API & Sağlayıcılar",
-            StudioViewId::Usage => "Kullanım",
-            StudioViewId::Theme => "Tema Stüdyosu",
+            StudioViewId::Workspace => t("Çalışma Alanı", "Workspace"),
+            StudioViewId::Models => t("Yerel Modeller", "Local Models"),
+            StudioViewId::Providers => t("API & Sağlayıcılar", "API & Providers"),
+            StudioViewId::Usage => t("Kullanım", "Usage"),
+            StudioViewId::Theme => t("Tema Stüdyosu", "Theme Studio"),
         }
+    }
+
+    pub fn title_tr(&self) -> &'static str {
+        self.title()
     }
 
     pub fn icon_candidates(&self) -> &'static [&'static str] {
@@ -254,7 +526,10 @@ pub fn build_studio_character_popover(
             let cfg = SolarConfig::load();
             let active_ch = cfg.omnibar.active_character();
 
-            let hdr = Label::new(Some("BlazeAI Karakter Profili"));
+            let hdr = Label::new(Some(t(
+                "BlazeAI Karakter Profili",
+                "BlazeAI Character Profile",
+            )));
             hdr.add_css_class("studio-sidebar-heading");
             hdr.set_halign(gtk4::Align::Start);
             lb.append(&hdr);
@@ -281,7 +556,7 @@ pub fn build_studio_character_popover(
                 let nl = Label::new(Some(ch.display_name()));
                 nl.add_css_class("blazeai-msg-speaker");
                 nl.set_halign(gtk4::Align::Start);
-                let rl = Label::new(Some(ch.role_title_tr()));
+                let rl = Label::new(Some(character_role_title(ch)));
                 rl.add_css_class("companion-opt-lbl");
                 rl.set_halign(gtk4::Align::Start);
                 rl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -330,7 +605,10 @@ pub fn build_studio_character_popover(
                 &["document-edit-symbolic"],
                 "omnibar-header-icon",
             ));
-            crow.append(&Label::new(Some("Şekil, İfade ve Renk Özelleştir")));
+            crow.append(&Label::new(Some(t(
+                "Şekil, İfade ve Renk Özelleştir",
+                "Customize Shape, Expression & Color",
+            ))));
             cust_btn.set_child(Some(&crow));
             let pop_c2 = pop_ref.clone();
             let cust_cb = on_cust.clone();
@@ -378,12 +656,13 @@ pub fn build_studio_models_view(
     let hdr_row = GtkBox::new(Orientation::Horizontal, 12);
     let hdr_col = GtkBox::new(Orientation::Vertical, 4);
     hdr_col.set_hexpand(true);
-    let title = Label::new(Some("Yerel Modeller"));
+    let title = Label::new(Some(t("Yerel Modeller", "Local Models")));
     title.add_css_class("studio-view-title");
     title.set_halign(gtk4::Align::Start);
-    let sub = Label::new(Some(
+    let sub = Label::new(Some(t(
         "Çevrimdışı çalışan açık ağırlıklı modelleri donanım profilinize göre indirin ve yönetin.",
-    ));
+        "Download and manage offline open-weight models tailored to your hardware profile.",
+    )));
     sub.add_css_class("studio-view-sub");
     sub.set_halign(gtk4::Align::Start);
     sub.set_wrap(true);
@@ -392,7 +671,7 @@ pub fn build_studio_models_view(
     hdr_col.append(&sub);
     hdr_row.append(&hdr_col);
 
-    let disk_summary_lbl = Label::new(Some("0 kurulu"));
+    let disk_summary_lbl = Label::new(Some(t("0 kurulu", "0 installed")));
     disk_summary_lbl.add_css_class("studio-model-readout");
     disk_summary_lbl.set_valign(gtk4::Align::End);
     hdr_row.append(&disk_summary_lbl);
@@ -405,10 +684,13 @@ pub fn build_studio_models_view(
 
     let hw_card = GtkBox::new(Orientation::Vertical, 8);
     hw_card.add_css_class("studio-card");
-    let hw_title = Label::new(Some("Algılanan Donanım Profili (VRAM Önerisi)"));
+    let hw_title = Label::new(Some(t(
+        "Algılanan Donanım Profili (VRAM Önerisi)",
+        "Detected Hardware Profile (VRAM Recommendation)",
+    )));
     hw_title.add_css_class("studio-sidebar-heading");
     hw_title.set_halign(gtk4::Align::Start);
-    let hw_info_lbl = Label::new(Some("Donanım algılanıyor..."));
+    let hw_info_lbl = Label::new(Some(t("Donanım algılanıyor...", "Detecting hardware...")));
     hw_info_lbl.add_css_class("blazeai-msg-speaker");
     hw_info_lbl.set_halign(gtk4::Align::Start);
     hw_info_lbl.set_wrap(true);
@@ -419,24 +701,30 @@ pub fn build_studio_models_view(
     let eng_card = GtkBox::new(Orientation::Vertical, 8);
     eng_card.add_css_class("studio-card");
     let eng_hdr = GtkBox::new(Orientation::Horizontal, 8);
-    let eng_title = Label::new(Some("Yerel Çıkarım Motoru (Ollama)"));
+    let eng_title = Label::new(Some(t(
+        "Yerel Çıkarım Motoru (Ollama)",
+        "Local Inference Engine (Ollama)",
+    )));
     eng_title.add_css_class("studio-sidebar-heading");
     eng_title.set_hexpand(true);
     eng_title.set_halign(gtk4::Align::Start);
-    let eng_badge = Label::new(Some("Kontrol ediliyor..."));
+    let eng_badge = Label::new(Some(t("Kontrol ediliyor...", "Checking...")));
     eng_badge.add_css_class("studio-model-readout");
     eng_hdr.append(&eng_title);
     eng_hdr.append(&eng_badge);
     eng_card.append(&eng_hdr);
 
     let eng_action_row = GtkBox::new(Orientation::Horizontal, 8);
-    let eng_desc = Label::new(Some("Kullanıcı dizinine sudo gerektirmeden kurulur."));
+    let eng_desc = Label::new(Some(t(
+        "Kullanıcı dizinine sudo gerektirmeden kurulur.",
+        "Installs into your user directory without sudo.",
+    )));
     eng_desc.add_css_class("studio-view-sub");
     eng_desc.set_hexpand(true);
     eng_desc.set_halign(gtk4::Align::Start);
     eng_desc.set_wrap(true);
     eng_desc.set_xalign(0.0);
-    let eng_btn = Button::with_label("Motoru Kur");
+    let eng_btn = Button::with_label(t("Motoru Kur", "Install Engine"));
     eng_btn.add_css_class("studio-accent-btn");
     eng_action_row.append(&eng_desc);
     eng_action_row.append(&eng_btn);
@@ -450,14 +738,14 @@ pub fn build_studio_models_view(
     let pull_card = GtkBox::new(Orientation::Vertical, 6);
     pull_card.add_css_class("studio-card");
     pull_card.set_visible(false);
-    let pull_lbl = Label::new(Some("İndiriliyor..."));
+    let pull_lbl = Label::new(Some(t("İndiriliyor...", "Downloading...")));
     pull_lbl.add_css_class("studio-view-sub");
     pull_lbl.set_halign(gtk4::Align::Start);
     let pull_row = GtkBox::new(Orientation::Horizontal, 8);
     let pull_bar = ProgressBar::new();
     pull_bar.set_hexpand(true);
     pull_bar.set_show_text(true);
-    let pull_cancel_btn = Button::with_label("İptal");
+    let pull_cancel_btn = Button::with_label(t("İptal", "Cancel"));
     pull_cancel_btn.add_css_class("danger-btn");
     pull_row.append(&pull_bar);
     pull_row.append(&pull_cancel_btn);
@@ -468,18 +756,21 @@ pub fn build_studio_models_view(
     // Search + Filter pills
     let filter_row = GtkBox::new(Orientation::Horizontal, 8);
     let search_entry = Entry::new();
-    search_entry.set_placeholder_text(Some("Model adı veya yetenek ara (qwen, gemma, görsel)..."));
+    search_entry.set_placeholder_text(Some(t(
+        "Model adı veya yetenek ara (qwen, gemma, görsel)...",
+        "Search model name or capability (qwen, gemma, vision)...",
+    )));
     search_entry.set_hexpand(true);
     filter_row.append(&search_entry);
 
     let active_filter = Rc::new(RefCell::new(String::from("all")));
     let filter_btns: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     for (fid, flabel) in [
-        ("all", "Tümü"),
-        ("installed", "İndirilenler"),
-        ("vision", "Görsel"),
-        ("thinking", "Düşünme"),
-        ("turkish", "Türkçe"),
+        ("all", t("Tümü", "All")),
+        ("installed", t("İndirilenler", "Installed")),
+        ("vision", t("Görsel", "Vision")),
+        ("thinking", t("Düşünme", "Thinking")),
+        ("turkish", t("Türkçe", "Turkish")),
     ] {
         let fb = Button::with_label(flabel);
         fb.add_css_class("studio-secondary-btn");
@@ -527,7 +818,7 @@ pub fn build_studio_models_view(
             };
             btn_c.set_sensitive(false);
             if find_ollama_binary().is_some() {
-                badge_c.set_text("Başlatılıyor...");
+                badge_c.set_text(t("Başlatılıyor...", "Starting..."));
                 let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
                 std::thread::spawn(move || {
                     let _ = tx.send_blocking(ensure_ollama_serving(&base_url));
@@ -543,9 +834,19 @@ pub fn build_studio_models_view(
                         b2.set_sensitive(true);
                         match res {
                             Ok(()) => {
-                                bg2.set_text("Hazır · 127.0.0.1:11434");
-                                d2.set_text("Yerel motor aktif ve model indirmeye hazır.");
-                                cl2.pulse("Ollama başlatıldı", FluidCloudTone::Success, false);
+                                bg2.set_text(t(
+                                    "Hazır · 127.0.0.1:11434",
+                                    "Ready · 127.0.0.1:11434",
+                                ));
+                                d2.set_text(t(
+                                    "Yerel motor aktif ve model indirmeye hazır.",
+                                    "Local engine is active and ready to pull models.",
+                                ));
+                                cl2.pulse(
+                                    t("Ollama başlatıldı", "Ollama started"),
+                                    FluidCloudTone::Success,
+                                    false,
+                                );
                                 if let Some(ref f) = *rs.borrow() {
                                     f();
                                 }
@@ -558,7 +859,7 @@ pub fn build_studio_models_view(
                     }
                 });
             } else {
-                badge_c.set_text("Kuruluyor...");
+                badge_c.set_text(t("Kuruluyor...", "Installing..."));
                 canc_eng.store(false, Ordering::Relaxed);
                 let c_bg = canc_eng.clone();
                 let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
@@ -579,15 +880,22 @@ pub fn build_studio_models_view(
                         b2.set_sensitive(true);
                         match res {
                             Ok(_) => {
-                                bg2.set_text("Hazır · 127.0.0.1:11434");
-                                cl2.pulse("Yerel Ollama motoru kuruldu", FluidCloudTone::Success, false);
+                                bg2.set_text(t(
+                                    "Hazır · 127.0.0.1:11434",
+                                    "Ready · 127.0.0.1:11434",
+                                ));
+                                cl2.pulse(
+                                    t("Yerel Ollama motoru kuruldu", "Local Ollama engine installed"),
+                                    FluidCloudTone::Success,
+                                    false,
+                                );
                                 if let Some(ref f) = *rs.borrow() {
                                     f();
                                 }
                                 oc();
                             }
                             Err(e) => {
-                                bg2.set_text("Kurulum başarısız");
+                                bg2.set_text(t("Kurulum başarısız", "Installation failed"));
                                 cl2.pulse(&e, FluidCloudTone::Warning, false);
                             }
                         }
@@ -616,23 +924,32 @@ pub fn build_studio_models_view(
 
         Rc::new(move || {
             let hw = HardwareProfile::probe();
-            hw_l.set_text(&hw.summary_tr());
+            hw_l.set_text(&hardware_profile_summary(&hw));
             let base_url = "http://127.0.0.1:11434";
             let serving = is_ollama_serving(base_url);
             let installed_bin = find_ollama_binary().is_some();
             if serving {
-                e_badge.set_text("Hazır · 127.0.0.1:11434");
-                e_desc.set_text("Yerel çıkarım motoru aktif ve çevrimdışı çalışmaya hazır.");
+                e_badge.set_text(t("Hazır · 127.0.0.1:11434", "Ready · 127.0.0.1:11434"));
+                e_desc.set_text(t(
+                    "Yerel çıkarım motoru aktif ve çevrimdışı çalışmaya hazır.",
+                    "Local inference engine is active and ready for offline use.",
+                ));
                 e_btn.set_visible(false);
             } else if installed_bin {
-                e_badge.set_text("Kurulu · Kapalı");
-                e_desc.set_text("Ollama kurulu ancak servis şu an durdurulmuş.");
-                e_btn.set_label("Motoru Başlat");
+                e_badge.set_text(t("Kurulu · Kapalı", "Installed · Stopped"));
+                e_desc.set_text(t(
+                    "Ollama kurulu ancak servis şu an durdurulmuş.",
+                    "Ollama is installed, but the service is currently stopped.",
+                ));
+                e_btn.set_label(t("Motoru Başlat", "Start Engine"));
                 e_btn.set_visible(true);
             } else {
-                e_badge.set_text("Kurulu değil");
-                e_desc.set_text("Kullanıcı dizinine sudo gerektirmeden indirilir (~/.local/bin).");
-                e_btn.set_label("Motoru Kur");
+                e_badge.set_text(t("Kurulu değil", "Not installed"));
+                e_desc.set_text(t(
+                    "Kullanıcı dizinine sudo gerektirmeden indirilir (~/.local/bin).",
+                    "Downloads into your user directory without sudo (~/.local/bin).",
+                ));
+                e_btn.set_label(t("Motoru Kur", "Install Engine"));
                 e_btn.set_visible(true);
             }
 
@@ -650,11 +967,19 @@ pub fn build_studio_models_view(
                     installed_cnt += 1;
                 }
             }
-            disk_l.set_text(&format!(
-                "{} kurulu · {} toplam Ollama etiketi",
-                installed_cnt,
-                installed_models.len()
-            ));
+            disk_l.set_text(&if ui_lang().is_tr() {
+                format!(
+                    "{} kurulu · {} toplam Ollama etiketi",
+                    installed_cnt,
+                    installed_models.len()
+                )
+            } else {
+                format!(
+                    "{} installed · {} total Ollama tags",
+                    installed_cnt,
+                    installed_models.len()
+                )
+            });
 
             while let Some(child) = grid.first_child() {
                 grid.remove(&child);
@@ -684,8 +1009,15 @@ pub fn build_studio_models_view(
                 }
                 if !q.is_empty() {
                     let hay = format!(
-                        "{} {} {} {}",
-                        tier.label_tr, tier.primary_tag, tier.desc_tr, tier.size_hint
+                        "{} {} {} {} {} {} {} {}",
+                        tier.label_tr,
+                        local_tier_label(tier),
+                        tier.primary_tag,
+                        tier.desc_tr,
+                        local_tier_desc(tier),
+                        tier.size_hint,
+                        if tier.supports_vision { "vision görsel" } else { "" },
+                        if tier.supports_thinking { "thinking düşünme" } else { "" }
                     )
                     .to_lowercase();
                     if !hay.contains(&q) {
@@ -699,13 +1031,20 @@ pub fn build_studio_models_view(
                 let top_r = GtkBox::new(Orientation::Horizontal, 8);
                 let title_col = GtkBox::new(Orientation::Vertical, 2);
                 title_col.set_hexpand(true);
-                let t_lbl = Label::new(Some(tier.label_tr));
+                let t_lbl = Label::new(Some(local_tier_label(tier)));
                 t_lbl.add_css_class("studio-card-title");
                 t_lbl.set_halign(gtk4::Align::Start);
-                let tag_lbl = Label::new(Some(&format!(
-                    "{} · {} · En az {} GB RAM",
-                    tier.primary_tag, tier.size_hint, tier.min_ram_gb
-                )));
+                let tag_lbl = Label::new(Some(&if ui_lang().is_tr() {
+                    format!(
+                        "{} · {} · En az {} GB RAM",
+                        tier.primary_tag, tier.size_hint, tier.min_ram_gb
+                    )
+                } else {
+                    format!(
+                        "{} · {} · Min {} GB RAM",
+                        tier.primary_tag, tier.size_hint, tier.min_ram_gb
+                    )
+                }));
                 tag_lbl.add_css_class("studio-kbd-hint");
                 tag_lbl.set_halign(gtk4::Align::Start);
                 title_col.append(&t_lbl);
@@ -713,19 +1052,22 @@ pub fn build_studio_models_view(
                 top_r.append(&title_col);
 
                 if is_active {
-                    let b = Label::new(Some("Aktif"));
+                    let b = Label::new(Some(t("Aktif", "Active")));
                     b.add_css_class("blazeai-local-rec-badge");
                     b.set_valign(gtk4::Align::Start);
                     top_r.append(&b);
                 } else if is_rec {
-                    let b = Label::new(Some("Donanımına Önerilen"));
+                    let b = Label::new(Some(t(
+                        "Donanımına Önerilen",
+                        "Recommended for Hardware",
+                    )));
                     b.add_css_class("blazeai-local-rec-badge");
                     b.set_valign(gtk4::Align::Start);
                     top_r.append(&b);
                 }
                 card.append(&top_r);
 
-                let desc = Label::new(Some(tier.desc_tr));
+                let desc = Label::new(Some(local_tier_desc(tier)));
                 desc.add_css_class("studio-view-sub");
                 desc.set_halign(gtk4::Align::Start);
                 desc.set_wrap(true);
@@ -735,16 +1077,16 @@ pub fn build_studio_models_view(
 
                 let caps_row = GtkBox::new(Orientation::Horizontal, 6);
                 if tier.supports_vision {
-                    let c = Label::new(Some("Görsel"));
+                    let c = Label::new(Some(t("Görsel", "Vision")));
                     c.add_css_class("result-badge");
                     caps_row.append(&c);
                 }
                 if tier.supports_thinking {
-                    let c = Label::new(Some("Düşünme"));
+                    let c = Label::new(Some(t("Düşünme", "Thinking")));
                     c.add_css_class("result-badge");
                     caps_row.append(&c);
                 }
-                let tr_b = Label::new(Some("Türkçe"));
+                let tr_b = Label::new(Some(t("Türkçe", "Turkish")));
                 tr_b.add_css_class("result-badge");
                 caps_row.append(&tr_b);
                 card.append(&caps_row);
@@ -752,9 +1094,9 @@ pub fn build_studio_models_view(
                 let act_row = GtkBox::new(Orientation::Horizontal, 8);
                 if is_installed {
                     let use_btn = Button::with_label(if is_active {
-                        "Aktif Model"
+                        t("Aktif Model", "Active Model")
                     } else {
-                        "Aktif Et"
+                        t("Aktif Et", "Activate")
                     });
                     use_btn.add_css_class(if is_active {
                         "studio-secondary-btn"
@@ -771,7 +1113,11 @@ pub fn build_studio_models_view(
                             c.omnibar.ai_provider = BlazeAiProvider::Ollama;
                             c.omnibar.ai_model = tag_u.clone();
                         });
-                        cl_u.pulse(&format!("Yerel model aktif: {}", tag_u), FluidCloudTone::Success, false);
+                        cl_u.pulse(
+                            &format!("{}: {}", t("Yerel model aktif", "Local model active"), tag_u),
+                            FluidCloudTone::Success,
+                            false,
+                        );
                         on_u();
                         if let Some(ref f) = *rs_u.borrow() {
                             f();
@@ -779,7 +1125,7 @@ pub fn build_studio_models_view(
                     });
                     act_row.append(&use_btn);
 
-                    let del_btn = Button::with_label("Sil");
+                    let del_btn = Button::with_label(t("Sil", "Remove"));
                     del_btn.add_css_class("danger-btn");
                     let tag_d = tier.primary_tag.to_string();
                     let on_d = on_ch.clone();
@@ -788,7 +1134,11 @@ pub fn build_studio_models_view(
                     del_btn.connect_clicked(move |_| {
                         match delete_ollama_model("http://127.0.0.1:11434", &tag_d) {
                             Ok(()) => {
-                                cl_d.pulse("Yerel model silindi", FluidCloudTone::Info, false);
+                                cl_d.pulse(
+                                    t("Yerel model silindi", "Local model removed"),
+                                    FluidCloudTone::Info,
+                                    false,
+                                );
                                 on_d();
                                 if let Some(ref f) = *rs_d.borrow() {
                                     f();
@@ -799,7 +1149,11 @@ pub fn build_studio_models_view(
                     });
                     act_row.append(&del_btn);
                 } else {
-                    let dl_btn = Button::with_label(&format!("İndir ({})", tier.size_hint));
+                    let dl_btn = Button::with_label(&format!(
+                        "{} ({})",
+                        t("İndir", "Download"),
+                        tier.size_hint
+                    ));
                     dl_btn.add_css_class("studio-secondary-btn");
                     dl_btn.set_hexpand(true);
                     let tag_dl = tier.primary_tag.to_string();
@@ -813,15 +1167,24 @@ pub fn build_studio_models_view(
                     dl_btn.connect_clicked(move |_| {
                         pcanc.store(false, Ordering::Relaxed);
                         pc.set_visible(true);
-                        pl.set_text(&format!("{} hazırlanıyor...", tag_dl));
+                        pl.set_text(&if ui_lang().is_tr() {
+                            format!("{} hazırlanıyor...", tag_dl)
+                        } else {
+                            format!("Preparing {}...", tag_dl)
+                        });
                         pb.set_fraction(0.02);
                         let (tx, rx) = async_channel::unbounded::<Result<PullProgress, String>>();
                         let tag_bg = tag_dl.clone();
                         let canc_bg = pcanc.clone();
+                        let ollama_inst_msg = t(
+                            "Yerel Ollama motoru kuruluyor...",
+                            "Installing local Ollama engine...",
+                        )
+                        .to_string();
                         std::thread::spawn(move || {
                             if find_ollama_binary().is_none() {
                                 let _ = tx.send_blocking(Ok(PullProgress {
-                                    status: "Yerel Ollama motoru kuruluyor...".to_string(),
+                                    status: ollama_inst_msg,
                                     completed: 0,
                                     total: 0,
                                     fraction: Some(0.05),
@@ -864,10 +1227,12 @@ pub fn build_studio_models_view(
                                         pl2.set_text(&format!("{}: {}", tag_done, prog.status));
                                         let frac = prog.fraction.unwrap_or(0.1).clamp(0.0, 1.0);
                                         pb2.set_fraction(frac);
-                                        pb2.set_text(Some(&format!(
-                                            "%{}",
-                                            (frac * 100.0).round() as i32
-                                        )));
+                                        let pct_num = (frac * 100.0).round() as i32;
+                                        pb2.set_text(Some(&if ui_lang().is_tr() {
+                                            format!("%{}", pct_num)
+                                        } else {
+                                            format!("{}%", pct_num)
+                                        }));
                                         if prog.done {
                                             pc2.set_visible(false);
                                             let _ = SolarConfig::update(|c| {
@@ -875,7 +1240,11 @@ pub fn build_studio_models_view(
                                                 c.omnibar.ai_model = tag_done.clone();
                                             });
                                             cl2.pulse(
-                                                &format!("{} indirildi ve aktif edildi", tag_done),
+                                                &if ui_lang().is_tr() {
+                                                    format!("{} indirildi ve aktif edildi", tag_done)
+                                                } else {
+                                                    format!("{} downloaded and activated", tag_done)
+                                                },
                                                 FluidCloudTone::Success,
                                                 false,
                                             );
@@ -959,12 +1328,13 @@ pub fn build_studio_providers_view(
     outer.set_margin_start(14);
     outer.set_margin_end(14);
 
-    let title = Label::new(Some("API & Sağlayıcılar"));
+    let title = Label::new(Some(t("API & Sağlayıcılar", "API & Providers")));
     title.add_css_class("studio-view-title");
     title.set_halign(gtk4::Align::Start);
-    let sub = Label::new(Some(
+    let sub = Label::new(Some(t(
         "Google Gemini, OpenAI, Anthropic veya yerel Ollama / OpenAI-uyumlu uç noktaları 0600 yerel kasa ile yapılandırın.",
-    ));
+        "Configure Google Gemini, OpenAI, Anthropic, or local Ollama / OpenAI-compatible endpoints with a 0600 local vault.",
+    )));
     sub.add_css_class("studio-view-sub");
     sub.set_halign(gtk4::Align::Start);
     sub.set_wrap(true);
@@ -1021,20 +1391,39 @@ pub fn build_studio_providers_view(
                 }
                 let col = GtkBox::new(Orientation::Vertical, 4);
                 let top = GtkBox::new(Orientation::Horizontal, 8);
-                let name = Label::new(Some(prov.display_name()));
+                let name = Label::new(Some(provider_display_name(prov)));
                 name.add_css_class("blazeai-msg-speaker");
                 name.set_hexpand(true);
                 name.set_halign(gtk4::Align::Start);
-                let st = Label::new(Some(if ready { "Hazır" } else { "Pasif" }));
+                let st = Label::new(Some(if ready {
+                    t("Hazır", "Ready")
+                } else {
+                    t("Pasif", "Inactive")
+                }));
                 st.add_css_class("studio-kbd-hint");
                 top.append(&name);
                 top.append(&st);
                 let desc_txt = match prov {
-                    BlazeAiProvider::Gemini => "Yüksek bağlamlı çok modlu bulut modelleri",
-                    BlazeAiProvider::OpenAi => "GPT serisi ve akıl yürütme modelleri",
-                    BlazeAiProvider::Anthropic => "Kod üretimi ve uzun doküman analizi",
-                    BlazeAiProvider::Ollama => "Tamamen çevrimdışı yerel HTTP çalışma zamanı",
-                    BlazeAiProvider::OpenAiCompatible => "LM Studio, vLLM, llama.cpp veya OpenRouter",
+                    BlazeAiProvider::Gemini => t(
+                        "Yüksek bağlamlı çok modlu bulut modelleri",
+                        "High-context multimodal cloud models",
+                    ),
+                    BlazeAiProvider::OpenAi => t(
+                        "GPT serisi ve akıl yürütme modelleri",
+                        "GPT series and reasoning models",
+                    ),
+                    BlazeAiProvider::Anthropic => t(
+                        "Kod üretimi ve uzun doküman analizi",
+                        "Code generation and long-document analysis",
+                    ),
+                    BlazeAiProvider::Ollama => t(
+                        "Tamamen çevrimdışı yerel HTTP çalışma zamanı",
+                        "Fully offline local HTTP inference runtime",
+                    ),
+                    BlazeAiProvider::OpenAiCompatible => t(
+                        "LM Studio, vLLM, llama.cpp veya OpenRouter",
+                        "LM Studio, vLLM, llama.cpp, Groq, or OpenRouter",
+                    ),
                 };
                 let dl = Label::new(Some(desc_txt));
                 dl.add_css_class("companion-opt-lbl");
@@ -1060,19 +1449,19 @@ pub fn build_studio_providers_view(
             }
 
             let d_hdr = GtkBox::new(Orientation::Horizontal, 8);
-            let d_title = Label::new(Some(current_sel.display_name()));
+            let d_title = Label::new(Some(provider_display_name(current_sel)));
             d_title.add_css_class("studio-card-title");
             d_title.set_hexpand(true);
             d_title.set_halign(gtk4::Align::Start);
             d_hdr.append(&d_title);
             if cfg.omnibar.ai_provider == current_sel {
-                let act_b = Label::new(Some("Aktif Sağlayıcı"));
+                let act_b = Label::new(Some(t("Aktif Sağlayıcı", "Active Provider")));
                 act_b.add_css_class("blazeai-local-rec-badge");
                 d_hdr.append(&act_b);
             }
             card_c.append(&d_hdr);
 
-            let m_lbl = Label::new(Some("Model adı"));
+            let m_lbl = Label::new(Some(t("Model adı", "Model name")));
             m_lbl.add_css_class("studio-sidebar-heading");
             m_lbl.set_halign(gtk4::Align::Start);
             card_c.append(&m_lbl);
@@ -1103,7 +1492,10 @@ pub fn build_studio_providers_view(
             }
             card_c.append(&chips_row);
 
-            let u_lbl = Label::new(Some("Özel API veya Ollama adresi"));
+            let u_lbl = Label::new(Some(t(
+                "Özel API veya Ollama adresi",
+                "Custom API or Ollama base URL",
+            )));
             u_lbl.add_css_class("studio-sidebar-heading");
             u_lbl.set_halign(gtk4::Align::Start);
             card_c.append(&u_lbl);
@@ -1117,15 +1509,24 @@ pub fn build_studio_providers_view(
                 current_sel.default_base_url().to_string()
             };
             u_entry.set_text(&init_url);
-            u_entry.set_placeholder_text(Some("https://... veya http://127.0.0.1:11434"));
+            u_entry.set_placeholder_text(Some(t(
+                "https://... veya http://127.0.0.1:11434",
+                "https://... or http://127.0.0.1:11434",
+            )));
             card_c.append(&u_entry);
 
             let k_entry = PasswordEntry::builder()
-                .placeholder_text("API anahtarınızı girin (0600 yerel kasa)")
+                .placeholder_text(t(
+                    "API anahtarınızı girin (0600 yerel kasa)",
+                    "Enter your API key (0600 local vault)",
+                ))
                 .show_peek_icon(true)
                 .build();
             if current_sel.requires_api_key() {
-                let k_lbl = Label::new(Some("API Anahtarı (0600 yerel kasa · diskte korumalı)"));
+                let k_lbl = Label::new(Some(t(
+                    "API Anahtarı (0600 yerel kasa · diskte korumalı)",
+                    "API Key (0600 local vault · protected on disk)",
+                )));
                 k_lbl.add_css_class("studio-sidebar-heading");
                 k_lbl.set_halign(gtk4::Align::Start);
                 card_c.append(&k_lbl);
@@ -1141,9 +1542,12 @@ pub fn build_studio_providers_view(
             card_c.append(&status_lbl);
 
             let foot_row = GtkBox::new(Orientation::Horizontal, 8);
-            let probe_btn = Button::with_label("Modelleri Test Et / Listele");
+            let probe_btn = Button::with_label(t(
+                "Modelleri Test Et / Listele",
+                "Test / List Models",
+            ));
             probe_btn.add_css_class("studio-secondary-btn");
-            let save_btn = Button::with_label("Kaydet ve Aktif Yap");
+            let save_btn = Button::with_label(t("Kaydet ve Aktif Yap", "Save & Activate"));
             save_btn.add_css_class("studio-accent-btn");
             let spc = GtkBox::new(Orientation::Horizontal, 0);
             spc.set_hexpand(true);
@@ -1159,7 +1563,10 @@ pub fn build_studio_providers_view(
                 probe_btn.connect_clicked(move |_| {
                     let key = ke.text().to_string();
                     let url = ue.text().to_string();
-                    sl.set_text("Sağlayıcıdan desteklenen modeller sorgulanıyor...");
+                    sl.set_text(t(
+                        "Sağlayıcıdan desteklenen modeller sorgulanıyor...",
+                        "Querying supported models from provider...",
+                    ));
                     let (tx, rx) = async_channel::bounded::<Result<Vec<String>, String>>(1);
                     std::thread::spawn(move || {
                         let _ = tx.send_blocking(probe_provider_models(current_sel, &key, &url));
@@ -1169,14 +1576,27 @@ pub fn build_studio_providers_view(
                         if let Ok(res) = rx.recv().await {
                             match res {
                                 Ok(models) if !models.is_empty() => {
-                                    sl2.set_text(&format!(
-                                        "{} model doğrulandı: {}",
-                                        models.len(),
-                                        models.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
-                                    ));
+                                    let sample = models
+                                        .iter()
+                                        .take(5)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    sl2.set_text(&if ui_lang().is_tr() {
+                                        format!("{} model doğrulandı: {}", models.len(), sample)
+                                    } else {
+                                        format!("{} models verified: {}", models.len(), sample)
+                                    });
                                 }
-                                Ok(_) => sl2.set_text("Bağlantı başarılı; model listesi boş döndü."),
-                                Err(err) => sl2.set_text(&format!("Doğrulama hatası: {}", err)),
+                                Ok(_) => sl2.set_text(t(
+                                    "Bağlantı başarılı; model listesi boş döndü.",
+                                    "Connected successfully; model list was empty.",
+                                )),
+                                Err(err) => sl2.set_text(&format!(
+                                    "{}: {}",
+                                    t("Doğrulama hatası", "Verification error"),
+                                    err
+                                )),
                             }
                         }
                     });
@@ -1196,7 +1616,7 @@ pub fn build_studio_providers_view(
                     let url_val = ue.text().trim().to_string();
                     if !url_val.is_empty() {
                         if let Err(err) = validate_http_url(&url_val) {
-                            sl.set_text(&format!("Geçersiz adres: {}", err));
+                            sl.set_text(&format!("{}: {}", t("Geçersiz adres", "Invalid URL"), err));
                             return;
                         }
                     }
@@ -1214,16 +1634,29 @@ pub fn build_studio_providers_view(
                         };
                         c.omnibar.ai_custom_base_url = url_val.clone();
                     });
-                    sl.set_text(&format!(
-                        "{} ({}) kaydedildi ve aktif edildi.",
-                        current_sel.display_name(),
-                        if model_val.is_empty() {
-                            current_sel.default_model()
-                        } else {
-                            &model_val
-                        }
-                    ));
-                    cl_s.pulse("Sağlayıcı kaydedildi", FluidCloudTone::Success, false);
+                    let eff_m = if model_val.is_empty() {
+                        current_sel.default_model()
+                    } else {
+                        &model_val
+                    };
+                    sl.set_text(&if ui_lang().is_tr() {
+                        format!(
+                            "{} ({}) kaydedildi ve aktif edildi.",
+                            provider_display_name(current_sel),
+                            eff_m
+                        )
+                    } else {
+                        format!(
+                            "{} ({}) saved and activated.",
+                            provider_display_name(current_sel),
+                            eff_m
+                        )
+                    });
+                    cl_s.pulse(
+                        t("Sağlayıcı kaydedildi", "Provider saved"),
+                        FluidCloudTone::Success,
+                        false,
+                    );
                     on_s();
                     if let Some(ref f) = *rs_s.borrow() {
                         f();
@@ -1279,12 +1712,13 @@ pub fn build_studio_usage_view(
                 installed_local,
             );
 
-            let title = Label::new(Some("Kullanım"));
+            let title = Label::new(Some(t("Kullanım", "Usage & Analytics")));
             title.add_css_class("studio-view-title");
             title.set_halign(gtk4::Align::Start);
-            let sub = Label::new(Some(
+            let sub = Label::new(Some(t(
                 "Yerel BlazeAI oturum arşivinizden hesaplanan canlı kullanım ve 52 haftalık aktivite özeti",
-            ));
+                "Live usage metrics and 52-week activity summary computed from your local BlazeAI session archive",
+            )));
             sub.add_css_class("studio-view-sub");
             sub.set_halign(gtk4::Align::Start);
             out_c.append(&title);
@@ -1295,10 +1729,19 @@ pub fn build_studio_usage_view(
             kpi_grid.set_column_spacing(12);
             kpi_grid.set_column_homogeneous(true);
             for (idx, (val, label)) in [
-                (snap.project_count.to_string(), "Projeler"),
-                (snap.installed_local_models.to_string(), "Yerel Modeller"),
-                (snap.configured_providers.to_string(), "Hazır Sağlayıcılar"),
-                (snap.total_sessions.to_string(), "Kayıtlı Oturum"),
+                (snap.project_count.to_string(), t("Projeler", "Projects")),
+                (
+                    snap.installed_local_models.to_string(),
+                    t("Yerel Modeller", "Local Models"),
+                ),
+                (
+                    snap.configured_providers.to_string(),
+                    t("Hazır Sağlayıcılar", "Ready Providers"),
+                ),
+                (
+                    snap.total_sessions.to_string(),
+                    t("Kayıtlı Oturum", "Saved Sessions"),
+                ),
             ]
             .iter()
             .enumerate()
@@ -1323,20 +1766,50 @@ pub fn build_studio_usage_view(
             win_grid.set_column_homogeneous(true);
             let pct_5h = ((snap.last_5h_messages as f64) / 40.0).clamp(0.0, 1.0);
             let pct_7d = ((snap.last_7d_messages as f64) / 250.0).clamp(0.0, 1.0);
+            let foot_5h = if ui_lang().is_tr() {
+                format!("{} mesaj işlendi", snap.last_5h_messages)
+            } else {
+                format!(
+                    "{} {} processed",
+                    snap.last_5h_messages,
+                    if snap.last_5h_messages == 1 {
+                        "message"
+                    } else {
+                        "messages"
+                    }
+                )
+            };
+            let foot_7d = if ui_lang().is_tr() {
+                format!(
+                    "{} mesaj · {} toplam",
+                    snap.last_7d_messages, snap.total_messages
+                )
+            } else {
+                format!(
+                    "{} {} · {} total",
+                    snap.last_7d_messages,
+                    if snap.last_7d_messages == 1 {
+                        "message"
+                    } else {
+                        "messages"
+                    },
+                    snap.total_messages
+                )
+            };
             for (idx, (hdr_t, hdr_sub, pct, foot_l, foot_r)) in [
                 (
-                    "Mevcut oturum penceresi",
-                    "Son 5 saatlik kayan aktivite",
+                    t("Mevcut oturum penceresi", "Current session window"),
+                    t("Son 5 saatlik kayan aktivite", "Rolling 5-hour activity"),
                     pct_5h,
-                    format!("{} mesaj işlendi", snap.last_5h_messages),
-                    "Bulut & Yerel Karma".to_string(),
+                    foot_5h,
+                    t("Bulut & Yerel Karma", "Cloud & Local Hybrid").to_string(),
                 ),
                 (
-                    "Haftalık aktivite",
-                    "Son 7 gündeki tüm oturumlar",
+                    t("Haftalık aktivite", "Weekly activity"),
+                    t("Son 7 gündeki tüm oturumlar", "All sessions over the last 7 days"),
                     pct_7d,
-                    format!("{} mesaj · {} toplam", snap.last_7d_messages, snap.total_messages),
-                    "Yerel Arşiv Verisi".to_string(),
+                    foot_7d,
+                    t("Yerel Arşiv Verisi", "Local Archive Data").to_string(),
                 ),
             ]
             .into_iter()
@@ -1355,7 +1828,12 @@ pub fn build_studio_usage_view(
                 hs.set_halign(gtk4::Align::Start);
                 left.append(&ht);
                 left.append(&hs);
-                let pct_lbl = Label::new(Some(&format!("%{}", (pct * 100.0).round() as u32)));
+                let pct_int = (pct * 100.0).round() as u32;
+                let pct_lbl = Label::new(Some(&if ui_lang().is_tr() {
+                    format!("%{}", pct_int)
+                } else {
+                    format!("{}%", pct_int)
+                }));
                 pct_lbl.add_css_class("studio-kpi-accent");
                 top.append(&left);
                 top.append(&pct_lbl);
@@ -1387,10 +1865,13 @@ pub fn build_studio_usage_view(
             let h_top = GtkBox::new(Orientation::Horizontal, 12);
             let h_left = GtkBox::new(Orientation::Vertical, 2);
             h_left.set_hexpand(true);
-            let h_title = Label::new(Some("Token Aktivitesi"));
+            let h_title = Label::new(Some(t("Token Aktivitesi", "Token Activity")));
             h_title.add_css_class("studio-card-title");
             h_title.set_halign(gtk4::Align::Start);
-            let h_sub = Label::new(Some("Son 52 haftalık günlük yerel sohbet aktivite haritası"));
+            let h_sub = Label::new(Some(t(
+                "Son 52 haftalık günlük yerel sohbet aktivite haritası",
+                "Daily local chat activity heatmap across the last 52 weeks",
+            )));
             h_sub.add_css_class("studio-kbd-hint");
             h_sub.set_halign(gtk4::Align::Start);
             h_left.append(&h_title);
@@ -1398,10 +1879,16 @@ pub fn build_studio_usage_view(
             h_top.append(&h_left);
 
             for (lbl_t, val_t) in [
-                ("Girdi Token", format_compact_tokens(snap.input_tokens_est)),
-                ("Çıktı Token", format_compact_tokens(snap.output_tokens_est)),
                 (
-                    "Toplam Token",
+                    t("Girdi Token", "Input Tokens"),
+                    format_compact_tokens(snap.input_tokens_est),
+                ),
+                (
+                    t("Çıktı Token", "Output Tokens"),
+                    format_compact_tokens(snap.output_tokens_est),
+                ),
+                (
+                    t("Toplam Token", "Total Tokens"),
                     format_compact_tokens(snap.input_tokens_est + snap.output_tokens_est),
                 ),
             ] {
@@ -1418,7 +1905,10 @@ pub fn build_studio_usage_view(
             }
             heat_card.append(&h_top);
 
-            let hover_lbl = Label::new(Some("Detay görmek için bir gün hücresinin üzerine gelin"));
+            let hover_lbl = Label::new(Some(t(
+                "Detay görmek için bir gün hücresinin üzerine gelin",
+                "Hover over a day cell to inspect details",
+            )));
             hover_lbl.add_css_class("studio-kbd-hint");
             hover_lbl.set_halign(gtk4::Align::End);
 
@@ -1482,21 +1972,25 @@ pub fn build_studio_theme_view(
             let hdr = GtkBox::new(Orientation::Horizontal, 12);
             let hcol = GtkBox::new(Orientation::Vertical, 4);
             hcol.set_hexpand(true);
-            let t = Label::new(Some("Tema Stüdyosu & Rust Dışa Aktarım"));
-            t.add_css_class("studio-view-title");
-            t.set_halign(gtk4::Align::Start);
-            let s = Label::new(Some(
+            let t_lbl = Label::new(Some(t(
+                "Tema Stüdyosu & Rust Dışa Aktarım",
+                "Theme Studio & Rust Export",
+            )));
+            t_lbl.add_css_class("studio-view-title");
+            t_lbl.set_halign(gtk4::Align::Start);
+            let s = Label::new(Some(t(
                 "Karanlık yüzey paletini, vurgu rengini, köşe yuvarlaklığını ve kenarlık kontrastını canlı özelleştirin.",
-            ));
+                "Customize dark surface palettes, accent color, corner radius, and border contrast live.",
+            )));
             s.add_css_class("studio-view-sub");
             s.set_halign(gtk4::Align::Start);
             s.set_wrap(true);
             s.set_xalign(0.0);
-            hcol.append(&t);
+            hcol.append(&t_lbl);
             hcol.append(&s);
             hdr.append(&hcol);
 
-            let reset_btn = Button::with_label("Varsayılana Dön");
+            let reset_btn = Button::with_label(t("Varsayılana Dön", "Reset to Default"));
             reset_btn.add_css_class("studio-secondary-btn");
             reset_btn.set_valign(gtk4::Align::End);
             {
@@ -1511,7 +2005,14 @@ pub fn build_studio_theme_view(
                     });
                     css_r.apply(&def);
                     on_r();
-                    cl_r.pulse("Varsayılan Obsidian tema yüklendi", FluidCloudTone::Info, false);
+                    cl_r.pulse(
+                        t(
+                            "Varsayılan Obsidian tema yüklendi",
+                            "Default Obsidian theme restored",
+                        ),
+                        FluidCloudTone::Info,
+                        false,
+                    );
                     if let Some(ref f) = *rs_r.borrow() {
                         f();
                     }
@@ -1527,7 +2028,7 @@ pub fn build_studio_theme_view(
             // 1. Dark Surface Presets Card
             let pal_card = GtkBox::new(Orientation::Vertical, 10);
             pal_card.add_css_class("studio-card");
-            let pal_t = Label::new(Some("Karanlık Yüzey Paleti"));
+            let pal_t = Label::new(Some(t("Karanlık Yüzey Paleti", "Dark Surface Palette")));
             pal_t.add_css_class("studio-card-title");
             pal_t.set_halign(gtk4::Align::Start);
             pal_card.append(&pal_t);
@@ -1554,7 +2055,7 @@ pub fn build_studio_theme_view(
                 top.append(&color_swatch_chip(p.canvas, 13, false));
                 top.append(&color_swatch_chip(p.shell, 13, false));
                 top.append(&color_swatch_chip(p.elevated, 13, false));
-                let dl = Label::new(Some(preset.description_tr()));
+                let dl = Label::new(Some(studio_preset_description(*preset)));
                 dl.add_css_class("companion-opt-lbl");
                 dl.set_halign(gtk4::Align::Start);
                 dl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -1586,7 +2087,7 @@ pub fn build_studio_theme_view(
             acc_card.add_css_class("studio-card");
 
             let acc_hdr = GtkBox::new(Orientation::Horizontal, 8);
-            let acc_t = Label::new(Some("Vurgu Rengi"));
+            let acc_t = Label::new(Some(t("Vurgu Rengi", "Accent Color")));
             acc_t.add_css_class("studio-card-title");
             acc_t.set_hexpand(true);
             acc_t.set_halign(gtk4::Align::Start);
@@ -1608,7 +2109,7 @@ pub fn build_studio_theme_view(
                 }
                 let r = GtkBox::new(Orientation::Horizontal, 6);
                 r.append(&color_swatch_chip(sw.hex, 12, true));
-                r.append(&Label::new(Some(sw.name_tr)));
+                r.append(&Label::new(Some(sw.display_name())));
                 btn.set_child(Some(&r));
                 let hex_s = sw.hex.to_string();
                 let css_a = css_c.clone();
@@ -1630,10 +2131,10 @@ pub fn build_studio_theme_view(
 
             let custom_hex_row = GtkBox::new(Orientation::Horizontal, 8);
             let hex_entry = Entry::new();
-            hex_entry.set_placeholder_text(Some("Özel hex (#38bdf8)"));
+            hex_entry.set_placeholder_text(Some(t("Özel hex (#38bdf8)", "Custom hex (#38bdf8)")));
             hex_entry.set_text(&normalize_hex_color(&theme_cfg.accent_hex));
             hex_entry.set_hexpand(true);
-            let hex_apply = Button::with_label("Uygula");
+            let hex_apply = Button::with_label(t("Uygula", "Apply"));
             hex_apply.add_css_class("studio-secondary-btn");
             {
                 let he = hex_entry.clone();
@@ -1661,12 +2162,12 @@ pub fn build_studio_theme_view(
             // Radius & Density row
             let geom_row = GtkBox::new(Orientation::Horizontal, 16);
             let rad_col = GtkBox::new(Orientation::Vertical, 6);
-            let rad_l = Label::new(Some("Köşe Yuvarlaklığı"));
+            let rad_l = Label::new(Some(t("Köşe Yuvarlaklığı", "Corner Radius")));
             rad_l.add_css_class("studio-sidebar-heading");
             rad_l.set_halign(gtk4::Align::Start);
             let rad_btns = GtkBox::new(Orientation::Horizontal, 6);
             for rs in StudioRadiusScale::ALL {
-                let b = Button::with_label(rs.label_tr());
+                let b = Button::with_label(studio_radius_label(rs));
                 b.add_css_class("studio-secondary-btn");
                 if theme_cfg.radius_scale == rs {
                     b.add_css_class("studio-pill-selected");
@@ -1690,12 +2191,12 @@ pub fn build_studio_theme_view(
             rad_col.append(&rad_btns);
 
             let den_col = GtkBox::new(Orientation::Vertical, 6);
-            let den_l = Label::new(Some("Yoğunluk"));
+            let den_l = Label::new(Some(t("Yoğunluk", "Density")));
             den_l.add_css_class("studio-sidebar-heading");
             den_l.set_halign(gtk4::Align::Start);
             let den_btns = GtkBox::new(Orientation::Horizontal, 6);
             for dm in StudioDensityMode::ALL {
-                let b = Button::with_label(dm.label_tr());
+                let b = Button::with_label(studio_density_label(dm));
                 b.add_css_class("studio-secondary-btn");
                 if theme_cfg.density == dm {
                     b.add_css_class("studio-pill-selected");
@@ -1723,11 +2224,15 @@ pub fn build_studio_theme_view(
 
             // Border Contrast Slider
             let bc_hdr = GtkBox::new(Orientation::Horizontal, 8);
-            let bc_l = Label::new(Some("Kenarlık Kontrastı"));
+            let bc_l = Label::new(Some(t("Kenarlık Kontrastı", "Border Contrast")));
             bc_l.add_css_class("studio-sidebar-heading");
             bc_l.set_hexpand(true);
             bc_l.set_halign(gtk4::Align::Start);
-            let bc_val_l = Label::new(Some(&format!("%{}", theme_cfg.border_contrast)));
+            let bc_val_l = Label::new(Some(&if ui_lang().is_tr() {
+                format!("%{}", theme_cfg.border_contrast)
+            } else {
+                format!("{}%", theme_cfg.border_contrast)
+            }));
             bc_val_l.add_css_class("studio-model-readout");
             bc_hdr.append(&bc_l);
             bc_hdr.append(&bc_val_l);
@@ -1741,7 +2246,11 @@ pub fn build_studio_theme_view(
                 let vl = bc_val_l.clone();
                 bc_scale.connect_value_changed(move |sc| {
                     let v = sc.value().round().clamp(10.0, 100.0) as u8;
-                    vl.set_text(&format!("%{}", v));
+                    vl.set_text(&if ui_lang().is_tr() {
+                        format!("%{}", v)
+                    } else {
+                        format!("{}%", v)
+                    });
                     let mut next = SolarConfig::load().omnibar.studio_theme;
                     if next.border_contrast != v {
                         next.border_contrast = v;
@@ -1760,11 +2269,14 @@ pub fn build_studio_theme_view(
             code_card.set_size_request(360, -1);
 
             let c_hdr = GtkBox::new(Orientation::Horizontal, 8);
-            let c_title = Label::new(Some("Rust / GTK4 Entegrasyon Kodu"));
+            let c_title = Label::new(Some(t(
+                "Rust / GTK4 Entegrasyon Kodu",
+                "Rust / GTK4 Integration Code",
+            )));
             c_title.add_css_class("studio-card-title");
             c_title.set_hexpand(true);
             c_title.set_halign(gtk4::Align::Start);
-            let copy_btn = Button::with_label("Kopyala");
+            let copy_btn = Button::with_label(t("Kopyala", "Copy"));
             copy_btn.add_css_class("studio-secondary-btn");
             c_hdr.append(&c_title);
             c_hdr.append(&copy_btn);
@@ -1824,7 +2336,11 @@ pub fn build_studio_theme_view(
                 copy_btn.connect_clicked(move |_| {
                     if let Some(disp) = gdk::Display::default() {
                         disp.clipboard().set_text(&cs);
-                        cl_cp.pulse("Tema kodu panoya kopyalandı", FluidCloudTone::Success, false);
+                        cl_cp.pulse(
+                            t("Tema kodu panoya kopyalandı", "Theme code copied to clipboard"),
+                            FluidCloudTone::Success,
+                            false,
+                        );
                     }
                 });
             }
@@ -1844,16 +2360,29 @@ pub fn build_studio_theme_view(
 
 fn format_voice_pack_summary() -> String {
     let vs = VoicePackStatus::probe("ggml-base.bin");
-    format!(
-        "Piper TTS: {} ({}/3 Türkçe ONNX ses) · Whisper STT: {}",
-        if vs.piper_ready { "Hazır" } else { "Kurulu değil" },
-        vs.ready_onnx_voice_count(),
-        if vs.stt_ready() {
-            "Hazır (çevrimdışı)"
-        } else {
-            "Kurulu değil (Gemini ses yedekli)"
-        }
-    )
+    if ui_lang().is_tr() {
+        format!(
+            "Piper TTS: {} ({}/3 Türkçe ONNX ses) · Whisper STT: {}",
+            if vs.piper_ready { "Hazır" } else { "Kurulu değil" },
+            vs.ready_onnx_voice_count(),
+            if vs.stt_ready() {
+                "Hazır (çevrimdışı)"
+            } else {
+                "Kurulu değil (Gemini ses yedekli)"
+            }
+        )
+    } else {
+        format!(
+            "Piper TTS: {} ({}/3 Turkish ONNX voices) · Whisper STT: {}",
+            if vs.piper_ready { "Ready" } else { "Not installed" },
+            vs.ready_onnx_voice_count(),
+            if vs.stt_ready() {
+                "Ready (offline)"
+            } else {
+                "Not installed (Gemini audio fallback)"
+            }
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1867,9 +2396,10 @@ pub fn open_studio_settings_modal(
     tts_dl_cancel: Arc<AtomicBool>,
     stt_dl_cancel: Arc<AtomicBool>,
     on_state_changed: Rc<dyn Fn()>,
+    on_language_changed: Rc<dyn Fn()>,
 ) {
     let modal = Window::builder()
-        .title("Blaze AI Motion · Ayarlar")
+        .title(t("Blaze AI Motion · Ayarlar", "Blaze AI Motion · Settings"))
         .transient_for(parent_win)
         .modal(true)
         .decorated(false)
@@ -1900,7 +2430,7 @@ pub fn open_studio_settings_modal(
     rail.add_css_class("studio-modal-rail");
     rail.set_size_request(210, -1);
 
-    let rail_hdr = Label::new(Some("Ayarlar"));
+    let rail_hdr = Label::new(Some(t("Ayarlar", "Settings")));
     rail_hdr.add_css_class("studio-sidebar-heading");
     rail_hdr.set_halign(gtk4::Align::Start);
     rail_hdr.set_margin_bottom(6);
@@ -1917,7 +2447,7 @@ pub fn open_studio_settings_modal(
     top_bar.set_margin_start(22);
     top_bar.set_margin_end(16);
 
-    let tab_title_lbl = Label::new(Some("Genel"));
+    let tab_title_lbl = Label::new(Some(t("Genel", "General")));
     tab_title_lbl.add_css_class("studio-view-title");
     tab_title_lbl.set_hexpand(true);
     tab_title_lbl.set_halign(gtk4::Align::Start);
@@ -1945,7 +2475,7 @@ pub fn open_studio_settings_modal(
     stack.set_hexpand(true);
     right.append(&stack);
 
-    // --- TAB 1: GENEL ---
+    // --- TAB 1: GENEL / GENERAL ---
     let gen_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -1959,15 +2489,93 @@ pub fn open_studio_settings_modal(
     gen_box.set_margin_bottom(22);
 
     let cfg0 = SolarConfig::load();
-    let g_sub = Label::new(Some(
-        "Arayüz düzeni, yürütme izinleri ve asistan davranışlarını yapılandırın.",
-    ));
+    let g_sub = Label::new(Some(t(
+        "Arayüz düzeni, dil, yürütme izinleri ve asistan davranışlarını yapılandırın.",
+        "Configure interface layout, language, execution permissions, and assistant behavior.",
+    )));
     g_sub.add_css_class("studio-view-sub");
     g_sub.set_halign(gtk4::Align::Start);
     gen_box.append(&g_sub);
 
+    // Language selector card (Otomatik / Auto, Türkçe, English)
+    let lang_card = GtkBox::new(Orientation::Vertical, 10);
+    lang_card.add_css_class("studio-card");
+    let lang_row = GtkBox::new(Orientation::Horizontal, 12);
+    let lang_col = GtkBox::new(Orientation::Vertical, 2);
+    lang_col.set_hexpand(true);
+    let lang_t = Label::new(Some("Dil / Language"));
+    lang_t.add_css_class("blazeai-msg-speaker");
+    lang_t.set_halign(gtk4::Align::Start);
+    let lang_d = Label::new(Some(t(
+        "Blaze AI Motion ve Solar Omnibar arayüz dilini değiştirir.",
+        "Changes the interface language for Blaze AI Motion and Solar Omnibar.",
+    )));
+    lang_d.add_css_class("companion-opt-lbl");
+    lang_d.set_halign(gtk4::Align::Start);
+    lang_d.set_wrap(true);
+    lang_d.set_xalign(0.0);
+    lang_col.append(&lang_t);
+    lang_col.append(&lang_d);
+    lang_row.append(&lang_col);
+
+    let lang_btns_box = GtkBox::new(Orientation::Horizontal, 6);
+    lang_btns_box.set_valign(gtk4::Align::Center);
+    let cur_lang_pref = cfg0.ui_language;
+    let lang_btn_refs: Rc<RefCell<Vec<(UiLanguagePref, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    for (pref, label_str) in [
+        (UiLanguagePref::Auto, "Otomatik / Auto"),
+        (UiLanguagePref::Tr, "Türkçe"),
+        (UiLanguagePref::En, "English"),
+    ] {
+        let lb = Button::with_label(label_str);
+        lb.add_css_class("studio-secondary-btn");
+        if cur_lang_pref == pref {
+            lb.add_css_class("studio-pill-selected");
+        }
+        lang_btns_box.append(&lb);
+        lang_btn_refs.borrow_mut().push((pref, lb));
+    }
+    for (pref, lb) in lang_btn_refs.borrow().iter().cloned() {
+        let all_lb = lang_btn_refs.clone();
+        let mw_lang = modal.downgrade();
+        let cl_lang = fluid_cloud.clone();
+        let on_lang = on_language_changed.clone();
+        lb.connect_clicked(move |_| {
+            match save_ui_language_pref(pref) {
+                Ok(_) => {
+                    for (p_i, b_i) in all_lb.borrow().iter() {
+                        if *p_i == pref {
+                            b_i.add_css_class("studio-pill-selected");
+                        } else {
+                            b_i.remove_css_class("studio-pill-selected");
+                        }
+                    }
+                    if let Some(w) = mw_lang.upgrade() {
+                        w.close();
+                    }
+                    on_lang();
+                }
+                Err(e) => {
+                    cl_lang.pulse(
+                        &format!(
+                            "{}: {}",
+                            t("Dil kaydedilemedi", "Failed to save language"),
+                            e
+                        ),
+                        FluidCloudTone::Warning,
+                        false,
+                    );
+                }
+            }
+        });
+    }
+    lang_row.append(&lang_btns_box);
+    lang_card.append(&lang_row);
+    gen_box.append(&lang_card);
+
     // 2-card Interface Layout selector
-    let lay_lbl = Label::new(Some("Arayüz Düzeni"));
+    let lay_lbl = Label::new(Some(t("Arayüz Düzeni", "Interface Layout")));
     lay_lbl.add_css_class("studio-sidebar-heading");
     lay_lbl.set_halign(gtk4::Align::Start);
     gen_box.append(&lay_lbl);
@@ -1981,10 +2589,13 @@ pub fn open_studio_settings_modal(
         btn_know.add_css_class("studio-card-active");
     }
     let kb_col = GtkBox::new(Orientation::Vertical, 4);
-    let kt = Label::new(Some("Bilgi Çalışması"));
+    let kt = Label::new(Some(t("Bilgi Çalışması", "Knowledge Work")));
     kt.add_css_class("blazeai-msg-speaker");
     kt.set_halign(gtk4::Align::Start);
-    let kd = Label::new(Some("Araştırma, yazım ve günlük görevler için sade görünüm."));
+    let kd = Label::new(Some(t(
+        "Araştırma, yazım ve günlük görevler için sade görünüm.",
+        "Clean layout for research, writing, and everyday tasks.",
+    )));
     kd.add_css_class("companion-opt-lbl");
     kd.set_wrap(true);
     kd.set_xalign(0.0);
@@ -1998,10 +2609,13 @@ pub fn open_studio_settings_modal(
         btn_eng.add_css_class("studio-card-active");
     }
     let eb_col = GtkBox::new(Orientation::Vertical, 4);
-    let et = Label::new(Some("Yazılım Mühendisliği"));
+    let et = Label::new(Some(t("Yazılım Mühendisliği", "Software Engineering")));
     et.add_css_class("blazeai-msg-speaker");
     et.set_halign(gtk4::Align::Start);
-    let ed = Label::new(Some("Kodlama, yerel modeller ve geliştirici araçları için tam arayüz."));
+    let ed = Label::new(Some(t(
+        "Kodlama, yerel modeller ve geliştirici araçları için tam arayüz.",
+        "Full interface for coding, local models, and developer tools.",
+    )));
     ed.add_css_class("companion-opt-lbl");
     ed.set_wrap(true);
     ed.set_xalign(0.0);
@@ -2041,15 +2655,24 @@ pub fn open_studio_settings_modal(
     let perm_row = GtkBox::new(Orientation::Horizontal, 12);
     let p_col = GtkBox::new(Orientation::Vertical, 2);
     p_col.set_hexpand(true);
-    let pl1 = Label::new(Some("Bu bilgisayar (Yerel İzinler)"));
+    let pl1 = Label::new(Some(t(
+        "Bu bilgisayar (Yerel İzinler)",
+        "This computer (Local Permissions)",
+    )));
     pl1.add_css_class("blazeai-msg-speaker");
     pl1.set_halign(gtk4::Align::Start);
-    let pl2 = Label::new(Some("Yerel dosya, komut ve Chrome CDP erişim düzeyini belirler."));
+    let pl2 = Label::new(Some(t(
+        "Yerel dosya, komut ve Chrome CDP erişim düzeyini belirler.",
+        "Controls local file, shell command, and Chrome CDP access level.",
+    )));
     pl2.add_css_class("companion-opt-lbl");
     pl2.set_halign(gtk4::Align::Start);
     p_col.append(&pl1);
     p_col.append(&pl2);
-    let perm_titles: Vec<&str> = AgentPermissionMode::ALL.iter().map(|m| m.title_tr()).collect();
+    let perm_titles: Vec<&str> = AgentPermissionMode::ALL
+        .iter()
+        .map(|m| permission_mode_title(*m))
+        .collect();
     let perm_dd = DropDown::new(Some(StringList::new(&perm_titles)), None::<gtk4::Expression>);
     let cur_pidx = AgentPermissionMode::ALL
         .iter()
@@ -2075,10 +2698,13 @@ pub fn open_studio_settings_modal(
     let send_row = GtkBox::new(Orientation::Horizontal, 12);
     let s_col = GtkBox::new(Orientation::Vertical, 2);
     s_col.set_hexpand(true);
-    let sl1 = Label::new(Some("Giriş kutusu gönderimi"));
+    let sl1 = Label::new(Some(t("Giriş kutusu gönderimi", "Composer send shortcut")));
     sl1.add_css_class("blazeai-msg-speaker");
     sl1.set_halign(gtk4::Align::Start);
-    let sl2 = Label::new(Some("Mesajı hangi tuş bileşiminin göndereceğini seçin."));
+    let sl2 = Label::new(Some(t(
+        "Mesajı hangi tuş bileşiminin göndereceğini seçin.",
+        "Choose which key combination sends your message.",
+    )));
     sl2.add_css_class("companion-opt-lbl");
     sl2.set_halign(gtk4::Align::Start);
     s_col.append(&sl1);
@@ -2104,15 +2730,15 @@ pub fn open_studio_settings_modal(
         let r = GtkBox::new(Orientation::Horizontal, 12);
         let c = GtkBox::new(Orientation::Vertical, 2);
         c.set_hexpand(true);
-        let t = Label::new(Some(title));
-        t.add_css_class("blazeai-msg-speaker");
-        t.set_halign(gtk4::Align::Start);
+        let lbl_t = Label::new(Some(title));
+        lbl_t.add_css_class("blazeai-msg-speaker");
+        lbl_t.set_halign(gtk4::Align::Start);
         let d = Label::new(Some(desc));
         d.add_css_class("companion-opt-lbl");
         d.set_halign(gtk4::Align::Start);
         d.set_wrap(true);
         d.set_xalign(0.0);
-        c.append(&t);
+        c.append(&lbl_t);
         c.append(&d);
         let sw = Switch::new();
         sw.set_active(initial);
@@ -2127,8 +2753,11 @@ pub fn open_studio_settings_modal(
         let oc = on_state_changed.clone();
         add_switch_row(
             &beh_card,
-            "Oturum geçmişini koru",
-            "Kapatıp açıldığında sohbetleri yerel 0600 disk arşivinde saklar.",
+            t("Oturum geçmişini koru", "Persist session history"),
+            t(
+                "Kapatıp açıldığında sohbetleri yerel 0600 disk arşivinde saklar.",
+                "Saves chats in a local 0600 disk archive across restarts.",
+            ),
             cfg0.omnibar.ai_persist_chat,
             Box::new(move |v| {
                 let _ = SolarConfig::update(|c| c.omnibar.ai_persist_chat = v);
@@ -2141,8 +2770,14 @@ pub fn open_studio_settings_modal(
         let oc = on_state_changed.clone();
         add_switch_row(
             &beh_card,
-            "Uzun vadeli hafıza ve sohbetler arası erişim",
-            "Tanımlı yerel hafıza kurallarını ve önceki sohbet bağlamını aktarır.",
+            t(
+                "Uzun vadeli hafıza ve sohbetler arası erişim",
+                "Long-term memory & cross-chat recall",
+            ),
+            t(
+                "Tanımlı yerel hafıza kurallarını ve önceki sohbet bağlamını aktarır.",
+                "Carries over saved memory rules and context from previous chats.",
+            ),
             cfg0.omnibar.ai_local_memory_enabled,
             Box::new(move |v| {
                 let _ = SolarConfig::update(|c| c.omnibar.ai_local_memory_enabled = v);
@@ -2155,8 +2790,14 @@ pub fn open_studio_settings_modal(
         let oc = on_state_changed.clone();
         add_switch_row(
             &beh_card,
-            "Otomatik web & GitHub araştırması",
-            "Verilen URL'leri, GitHub organizasyonlarını ve güncel aramaları otomatik okur.",
+            t(
+                "Otomatik web & GitHub araştırması",
+                "Automatic web & GitHub research",
+            ),
+            t(
+                "Verilen URL'leri, GitHub organizasyonlarını ve güncel aramaları otomatik okur.",
+                "Automatically reads given URLs, GitHub repositories, and live search results.",
+            ),
             cfg0.omnibar.ai_web_research_enabled,
             Box::new(move |v| {
                 let _ = SolarConfig::update(|c| c.omnibar.ai_web_research_enabled = v);
@@ -2169,8 +2810,14 @@ pub fn open_studio_settings_modal(
         let oc = on_state_changed.clone();
         add_switch_row(
             &beh_card,
-            "Yerel çalışma alanı, dosya ve komut araçları",
-            "Kod inceleme, plan kartları, komut onayı ve Chrome CDP ajanını etkinleştirir.",
+            t(
+                "Yerel çalışma alanı, dosya ve komut araçları",
+                "Local workspace, file & command tools",
+            ),
+            t(
+                "Kod inceleme, plan kartları, komut onayı ve Chrome CDP ajanını etkinleştirir.",
+                "Enables code review, plan cards, command approval, and the Chrome CDP agent.",
+            ),
             cfg0.omnibar.ai_agent_tools_enabled,
             Box::new(move |v| {
                 let _ = SolarConfig::update(|c| c.omnibar.ai_agent_tools_enabled = v);
@@ -2183,8 +2830,11 @@ pub fn open_studio_settings_modal(
         let oc = on_state_changed.clone();
         add_switch_row(
             &beh_card,
-            "Argo serbest (samimi halk dili)",
-            "Açıldığında tüm 6 karakter yakın arkadaş samimiyetiyle doğal Türkçe argo kullanabilir (varsayılan: kapalı).",
+            t("Argo serbest (samimi halk dili)", "Casual slang mode"),
+            t(
+                "Açıldığında tüm 6 karakter yakın arkadaş samimiyetiyle doğal Türkçe argo kullanabilir (varsayılan: kapalı).",
+                "When enabled, all 6 characters can speak in relaxed, friendly casual slang (default: off).",
+            ),
             cfg0.omnibar.ai_slang_enabled,
             Box::new(move |v| {
                 let _ = SolarConfig::update(|c| c.omnibar.ai_slang_enabled = v);
@@ -2196,7 +2846,7 @@ pub fn open_studio_settings_modal(
     gen_scroll.set_child(Some(&gen_box));
     stack.add_named(&gen_scroll, Some("general"));
 
-    // --- TAB 2: SES & BEYIN ---
+    // --- TAB 2: SES & BEYIN / VOICE & BRAIN ---
     let voice_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -2209,9 +2859,10 @@ pub fn open_studio_settings_modal(
     voice_box.set_margin_end(22);
     voice_box.set_margin_bottom(22);
 
-    let v_sub = Label::new(Some(
+    let v_sub = Label::new(Some(t(
         "Türkçe ses galerisini, Piper çevrimdışı TTS motorunu ve sesli etkileşim tercihlerini yönetin.",
-    ));
+        "Manage the voice gallery, offline Piper TTS engine, and voice interaction preferences.",
+    )));
     v_sub.add_css_class("studio-view-sub");
     v_sub.set_halign(gtk4::Align::Start);
     voice_box.append(&v_sub);
@@ -2220,8 +2871,11 @@ pub fn open_studio_settings_modal(
     v_sw_card.add_css_class("studio-card");
     add_switch_row(
         &v_sw_card,
-        "Yanıtları otomatik Türkçe seslendir",
-        "Asistan yanıtı geldiğinde aktif ses profiliyle otomatik okur.",
+        t("Yanıtları otomatik Türkçe seslendir", "Auto-speak replies aloud"),
+        t(
+            "Asistan yanıtı geldiğinde aktif ses profiliyle otomatik okur.",
+            "Automatically reads assistant replies aloud with the active voice profile.",
+        ),
         cfg0.omnibar.ai_voice_tts_auto,
         Box::new(|v| {
             let _ = SolarConfig::update(|c| c.omnibar.ai_voice_tts_auto = v);
@@ -2230,8 +2884,14 @@ pub fn open_studio_settings_modal(
     v_sw_card.append(&Separator::new(Orientation::Horizontal));
     add_switch_row(
         &v_sw_card,
-        "Karaktere göre otomatik ses seç",
-        "Her karakter (Persephone, Köz, Stolas, Solar, Kıvılcım, Sis) kendi ses profilini kullanır.",
+        t(
+            "Karaktere göre otomatik ses seç",
+            "Auto-match voice to character",
+        ),
+        t(
+            "Her karakter (Persephone, Köz, Stolas, Solar, Kıvılcım, Sis) kendi ses profilini kullanır.",
+            "Each character (Persephone, Köz, Stolas, Solar, Kıvılcım, Sis) uses its own voice profile.",
+        ),
         cfg0.omnibar.ai_voice_tts_voice.trim().is_empty(),
         Box::new(|v| {
             if v {
@@ -2241,7 +2901,10 @@ pub fn open_studio_settings_modal(
     );
     voice_box.append(&v_sw_card);
 
-    let vg_lbl = Label::new(Some("Ses Profili Seç veya Önizle (6 Türkçe Profil)"));
+    let vg_lbl = Label::new(Some(t(
+        "Ses Profili Seç veya Önizle (6 Türkçe Profil)",
+        "Select or Preview Voice Profile (6 Profiles)",
+    )));
     vg_lbl.add_css_class("studio-sidebar-heading");
     vg_lbl.set_halign(gtk4::Align::Start);
     voice_box.append(&vg_lbl);
@@ -2264,7 +2927,7 @@ pub fn open_studio_settings_modal(
         let vn = Label::new(Some(prof.display_name));
         vn.add_css_class("blazeai-msg-speaker");
         vn.set_halign(gtk4::Align::Start);
-        let vt = Label::new(Some(prof.tone_tr));
+        let vt = Label::new(Some(voice_profile_tone(prof)));
         vt.add_css_class("companion-opt-lbl");
         vt.set_halign(gtk4::Align::Start);
         tc.append(&vn);
@@ -2273,7 +2936,11 @@ pub fn open_studio_settings_modal(
 
         let play_b = Button::new();
         play_b.add_css_class("studio-secondary-btn");
-        play_b.set_tooltip_text(Some(&format!("{} sesini dinle", prof.display_name)));
+        play_b.set_tooltip_text(Some(&if ui_lang().is_tr() {
+            format!("{} sesini dinle", prof.display_name)
+        } else {
+            format!("Preview {} voice", prof.display_name)
+        }));
         play_b.set_child(Some(&studio_symbolic_icon(
             &["audio-speakers-symbolic"],
             "omnibar-header-icon",
@@ -2318,7 +2985,11 @@ pub fn open_studio_settings_modal(
                     b_i.remove_css_class("studio-card-active");
                 }
             }
-            cl_v.pulse(&format!("Ses profili seçildi: {}", pid_s), FluidCloudTone::Success, false);
+            cl_v.pulse(
+                &format!("{}: {}", t("Ses profili seçildi", "Voice profile selected"), pid_s),
+                FluidCloudTone::Success,
+                false,
+            );
         });
     }
     voice_box.append(&vg_grid);
@@ -2334,11 +3005,14 @@ pub fn open_studio_settings_modal(
     pack_card.append(&v_st_lbl);
 
     let v_btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let dl_piper_btn = Button::with_label("Türkçe Ses Galerisini İndir (Piper)");
+    let dl_piper_btn = Button::with_label(t(
+        "Türkçe Ses Galerisini İndir (Piper)",
+        "Download Voice Gallery (Piper)",
+    ));
     dl_piper_btn.add_css_class("studio-accent-btn");
-    let dl_whisp_btn = Button::with_label("Whisper STT İndir");
+    let dl_whisp_btn = Button::with_label(t("Whisper STT İndir", "Download Whisper STT"));
     dl_whisp_btn.add_css_class("studio-secondary-btn");
-    let install_wcpp_btn = Button::with_label("whisper.cpp Kur");
+    let install_wcpp_btn = Button::with_label(t("whisper.cpp Kur", "Install whisper.cpp"));
     install_wcpp_btn.add_css_class("studio-secondary-btn");
     v_btn_row.append(&dl_piper_btn);
     v_btn_row.append(&dl_whisp_btn);
@@ -2352,7 +3026,10 @@ pub fn open_studio_settings_modal(
         dl_piper_btn.connect_clicked(move |b| {
             b.set_sensitive(false);
             canc.store(false, Ordering::Relaxed);
-            st_l.set_text("Piper Türkçe ses paketleri indiriliyor...");
+            st_l.set_text(t(
+                "Piper Türkçe ses paketleri indiriliyor...",
+                "Downloading Piper voice packs...",
+            ));
             let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
             let c_bg = canc.clone();
             std::thread::spawn(move || {
@@ -2367,10 +3044,14 @@ pub fn open_studio_settings_modal(
                     match res {
                         Ok(()) => {
                             sl2.set_text(&format_voice_pack_summary());
-                            cl2.pulse("Türkçe ses galerisi indirildi", FluidCloudTone::Success, false);
+                            cl2.pulse(
+                                t("Türkçe ses galerisi indirildi", "Voice gallery downloaded"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                         }
                         Err(e) => {
-                            sl2.set_text(&format!("İndirme hatası: {}", e));
+                            sl2.set_text(&format!("{}: {}", t("İndirme hatası", "Download error"), e));
                             cl2.pulse(&e, FluidCloudTone::Warning, false);
                         }
                     }
@@ -2385,7 +3066,10 @@ pub fn open_studio_settings_modal(
         dl_whisp_btn.connect_clicked(move |b| {
             b.set_sensitive(false);
             canc.store(false, Ordering::Relaxed);
-            st_l.set_text("Whisper ggml-base modeli indiriliyor...");
+            st_l.set_text(t(
+                "Whisper ggml-base modeli indiriliyor...",
+                "Downloading Whisper ggml-base model...",
+            ));
             let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
             let c_bg = canc.clone();
             std::thread::spawn(move || {
@@ -2400,10 +3084,14 @@ pub fn open_studio_settings_modal(
                     match res {
                         Ok(_) => {
                             sl2.set_text(&format_voice_pack_summary());
-                            cl2.pulse("Whisper modeli indirildi", FluidCloudTone::Success, false);
+                            cl2.pulse(
+                                t("Whisper modeli indirildi", "Whisper model downloaded"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
                         }
                         Err(e) => {
-                            sl2.set_text(&format!("Whisper hatası: {}", e));
+                            sl2.set_text(&format!("{}: {}", t("Whisper hatası", "Whisper error"), e));
                             cl2.pulse(&e, FluidCloudTone::Warning, false);
                         }
                     }
@@ -2421,7 +3109,10 @@ pub fn open_studio_settings_modal(
     }
     voice_box.append(&pack_card);
 
-    let brain_btn = Button::with_label("Yerel Beyin Klasörünü Aç (brain/)");
+    let brain_btn = Button::with_label(t(
+        "Yerel Beyin Klasörünü Aç (brain/)",
+        "Open Local Brain Folder (brain/)",
+    ));
     brain_btn.add_css_class("studio-secondary-btn");
     brain_btn.connect_clicked(|_| {
         let dir = BrainStore::open_default().root_dir;
@@ -2431,7 +3122,7 @@ pub fn open_studio_settings_modal(
     voice_scroll.set_child(Some(&voice_box));
     stack.add_named(&voice_scroll, Some("voice"));
 
-    // --- TAB 3: HAFIZA & KURALLAR ---
+    // --- TAB 3: HAFIZA & KURALLAR / MEMORY & RULES ---
     let mem_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -2444,18 +3135,22 @@ pub fn open_studio_settings_modal(
     mem_box.set_margin_end(22);
     mem_box.set_margin_bottom(22);
 
-    let mem_sub = Label::new(Some(
+    let mem_sub = Label::new(Some(t(
         "Tüm sohbetler arasında taşınan kalıcı hafıza gerçekleri ve /learn kuralları.",
-    ));
+        "Persistent memory facts and /learn rules shared across all sessions.",
+    )));
     mem_sub.add_css_class("studio-view-sub");
     mem_sub.set_halign(gtk4::Align::Start);
     mem_box.append(&mem_sub);
 
     let mem_add_row = GtkBox::new(Orientation::Horizontal, 8);
     let mem_entry = Entry::new();
-    mem_entry.set_placeholder_text(Some("Yeni kalıcı kural veya hafıza notu ekle..."));
+    mem_entry.set_placeholder_text(Some(t(
+        "Yeni kalıcı kural veya hafıza notu ekle...",
+        "Add a persistent rule or memory note...",
+    )));
     mem_entry.set_hexpand(true);
-    let mem_add_btn = Button::with_label("Ekle");
+    let mem_add_btn = Button::with_label(t("Ekle", "Add"));
     mem_add_btn.add_css_class("studio-accent-btn");
     mem_add_row.append(&mem_entry);
     mem_add_row.append(&mem_add_btn);
@@ -2464,7 +3159,10 @@ pub fn open_studio_settings_modal(
     let mem_list = GtkBox::new(Orientation::Vertical, 6);
     mem_box.append(&mem_list);
 
-    let clear_mem_btn = Button::with_label("Tüm Sohbet Geçmişini ve Hafızayı Temizle");
+    let clear_mem_btn = Button::with_label(t(
+        "Tüm Sohbet Geçmişini ve Hafızayı Temizle",
+        "Clear All Chat History & Memory",
+    ));
     clear_mem_btn.add_css_class("danger-btn");
     mem_box.append(&clear_mem_btn);
 
@@ -2480,7 +3178,10 @@ pub fn open_studio_settings_modal(
             }
             let facts = st_m.borrow().memory_facts.clone();
             if facts.is_empty() {
-                let emp = Label::new(Some("Henüz kayıtlı hafıza notu yok."));
+                let emp = Label::new(Some(t(
+                    "Henüz kayıtlı hafıza notu yok.",
+                    "No saved memory notes yet.",
+                )));
                 emp.add_css_class("studio-view-sub");
                 emp.set_halign(gtk4::Align::Start);
                 ml.append(&emp);
@@ -2544,46 +3245,85 @@ pub fn open_studio_settings_modal(
             let _ = st_cl.borrow_mut().clear_all_memory();
             reb();
             oc();
-            cl_m.pulse("Hafıza ve sohbetler temizlendi", FluidCloudTone::Info, false);
+            cl_m.pulse(
+                t("Hafıza ve sohbetler temizlendi", "Memory and sessions cleared"),
+                FluidCloudTone::Info,
+                false,
+            );
         });
     }
     mem_scroll.set_child(Some(&mem_box));
     stack.add_named(&mem_scroll, Some("memory"));
 
-    // --- TAB 4: TARAYICI (Chrome CDP) ---
+    // --- TAB 4: TARAYICI / BROWSER (Chrome CDP) ---
     let br_box = GtkBox::new(Orientation::Vertical, 14);
     br_box.set_margin_start(22);
     br_box.set_margin_end(22);
     br_box.set_margin_bottom(22);
     let br_card = GtkBox::new(Orientation::Vertical, 10);
     br_card.add_css_class("studio-card");
-    let chrome_found = find_chrome_binary().unwrap_or("Bulunamadı");
-    let cdp_tabs = list_cdp_tabs(CDP_DEFAULT_PORT).map(|t| t.len()).unwrap_or(0);
-    let br_info = Label::new(Some(&format!(
-        "Tarayıcı ikilisi: {}\nCDP Portu: 127.0.0.1:{} ({})\nİzole BlazeAI profili: {}",
-        chrome_found,
-        CDP_DEFAULT_PORT,
-        if cdp_tabs > 0 {
+    let chrome_found = find_chrome_binary().unwrap_or_else(|| t("Bulunamadı", "Not found"));
+    let cdp_tabs = list_cdp_tabs(CDP_DEFAULT_PORT).map(|tabs| tabs.len()).unwrap_or(0);
+    let cdp_status_txt = if cdp_tabs > 0 {
+        if ui_lang().is_tr() {
             format!("Bağlı · {} açık sekme", cdp_tabs)
         } else {
-            "Henüz açık değil (ilk /browser isteğinde otomatik açılır)".to_string()
-        },
-        blazeai_chrome_profile_dir().display()
-    )));
+            format!(
+                "Connected · {} open {}",
+                cdp_tabs,
+                if cdp_tabs == 1 { "tab" } else { "tabs" }
+            )
+        }
+    } else {
+        t(
+            "Henüz açık değil (ilk /browser isteğinde otomatik açılır)",
+            "Not running yet (launches automatically on first /browser request)",
+        )
+        .to_string()
+    };
+    let br_info_txt = if ui_lang().is_tr() {
+        format!(
+            "Tarayıcı ikilisi: {}\nCDP Portu: 127.0.0.1:{} ({})\nİzole BlazeAI profili: {}",
+            chrome_found,
+            CDP_DEFAULT_PORT,
+            cdp_status_txt,
+            blazeai_chrome_profile_dir().display()
+        )
+    } else {
+        format!(
+            "Browser binary: {}\nCDP Port: 127.0.0.1:{} ({})\nIsolated BlazeAI profile: {}",
+            chrome_found,
+            CDP_DEFAULT_PORT,
+            cdp_status_txt,
+            blazeai_chrome_profile_dir().display()
+        )
+    };
+    let br_info = Label::new(Some(&br_info_txt));
     br_info.add_css_class("studio-view-sub");
     br_info.set_halign(gtk4::Align::Start);
     br_info.set_wrap(true);
     br_info.set_xalign(0.0);
     br_card.append(&br_info);
 
-    let launch_cdp_btn = Button::with_label("Hata Ayıklamalı BlazeAI Chrome Penceresi Aç");
+    let launch_cdp_btn = Button::with_label(t(
+        "Hata Ayıklamalı BlazeAI Chrome Penceresi Aç",
+        "Launch Debug-Enabled BlazeAI Chrome Window",
+    ));
     launch_cdp_btn.add_css_class("studio-accent-btn");
     {
         let cl_b = fluid_cloud.clone();
         launch_cdp_btn.connect_clicked(move |_| {
             match ensure_cdp_chrome_ready(CDP_DEFAULT_PORT) {
                 Ok(tabs) => cl_b.pulse(
-                    &format!("Chrome CDP hazır ({} sekme)", tabs.len()),
+                    &if ui_lang().is_tr() {
+                        format!("Chrome CDP hazır ({} sekme)", tabs.len())
+                    } else {
+                        format!(
+                            "Chrome CDP ready ({} {})",
+                            tabs.len(),
+                            if tabs.len() == 1 { "tab" } else { "tabs" }
+                        )
+                    },
                     FluidCloudTone::Success,
                     false,
                 ),
@@ -2592,9 +3332,10 @@ pub fn open_studio_settings_modal(
         });
     }
     br_card.append(&launch_cdp_btn);
-    let br_guard = Label::new(Some(
+    let br_guard = Label::new(Some(t(
         "Güvenlik kalkanı: Chrome CDP yalnızca yerel 127.0.0.1 üzerinden çalışır; giriş, ödeme ve CAPTCHA sayfalarında otomatik duraklayıp kontrolü kullanıcıya bırakır.",
-    ));
+        "Safety shield: Chrome CDP binds strictly to local 127.0.0.1 and automatically pauses on login, payment, and CAPTCHA pages to hand control back to you.",
+    )));
     br_guard.add_css_class("companion-opt-lbl");
     br_guard.set_wrap(true);
     br_guard.set_xalign(0.0);
@@ -2602,7 +3343,7 @@ pub fn open_studio_settings_modal(
     br_box.append(&br_card);
     stack.add_named(&br_box, Some("browser"));
 
-    // --- TAB 5: KISAYOLLAR ---
+    // --- TAB 5: KISAYOLLAR / SHORTCUTS ---
     let sc_box = GtkBox::new(Orientation::Vertical, 8);
     sc_box.set_margin_start(22);
     sc_box.set_margin_end(22);
@@ -2610,15 +3351,54 @@ pub fn open_studio_settings_modal(
     let sc_card = GtkBox::new(Orientation::Vertical, 8);
     sc_card.add_css_class("studio-card");
     for (k, d) in [
-        ("Super + Boşluk", "Solar Omnibar aç / kapat"),
-        ("Ctrl + Shift + E", "Klasik Omnibar <-> Blaze AI Motion Stüdyo geçişi"),
-        ("Ctrl + K", "Stüdyo Komut Paletini aç"),
-        ("Ctrl + ,", "Ayarlar penceresini aç"),
-        ("Ctrl + B", "Kenar çubuğunu göster / gizle"),
-        ("Ctrl + 1..5", "Görünümler arası hızlı geçiş (Çalışma Alanı -> Tema)"),
-        ("Ctrl + V", "Panodaki ekran görüntüsünü sohbete yapıştır (en fazla 4 görsel)"),
-        ("/plan · /learn · /browser · /incele", "Yerleşik ajan slash komutları"),
-        ("@dosya", "Aktif proje içindeki dosyayı doğrudan bağlama ekle"),
+        (
+            t("Super + Boşluk", "Super + Space"),
+            t("Solar Omnibar aç / kapat", "Toggle Solar Omnibar"),
+        ),
+        (
+            "Ctrl + Shift + E",
+            t(
+                "Klasik Omnibar <-> Blaze AI Motion Stüdyo geçişi",
+                "Switch Classic Omnibar <-> Blaze AI Motion Studio",
+            ),
+        ),
+        (
+            "Ctrl + K",
+            t("Stüdyo Komut Paletini aç", "Open Studio Command Palette"),
+        ),
+        (
+            "Ctrl + ,",
+            t("Ayarlar penceresini aç", "Open Settings window"),
+        ),
+        (
+            "Ctrl + B",
+            t("Kenar çubuğunu göster / gizle", "Show / hide sidebar"),
+        ),
+        (
+            "Ctrl + 1..5",
+            t(
+                "Görünümler arası hızlı geçiş (Çalışma Alanı -> Tema)",
+                "Quick switch between views (Workspace -> Theme)",
+            ),
+        ),
+        (
+            "Ctrl + V",
+            t(
+                "Panodaki ekran görüntüsünü sohbete yapıştır (en fazla 4 görsel)",
+                "Paste clipboard screenshot into chat (up to 4 images)",
+            ),
+        ),
+        (
+            "/plan · /learn · /browser · /incele",
+            t("Yerleşik ajan slash komutları", "Built-in agent slash commands"),
+        ),
+        (
+            t("@dosya", "@file"),
+            t(
+                "Aktif proje içindeki dosyayı doğrudan bağlama ekle",
+                "Attach a file from the active project directly into context",
+            ),
+        ),
     ] {
         let r = GtkBox::new(Orientation::Horizontal, 12);
         let dl = Label::new(Some(d));
@@ -2635,12 +3415,12 @@ pub fn open_studio_settings_modal(
     stack.add_named(&sc_box, Some("shortcuts"));
 
     // Wire left rail buttons
-    let tab_defs: &[(&str, &str, &[&str])] = &[
-        ("general", "Genel", &["emblem-system-symbolic"]),
-        ("voice", "Ses & Beyin", &["audio-speakers-symbolic"]),
-        ("memory", "Hafıza & Kurallar", &["document-edit-symbolic"]),
-        ("browser", "Tarayıcı", &["web-browser-symbolic"]),
-        ("shortcuts", "Kısayollar", &["input-keyboard-symbolic"]),
+    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 5] = [
+        ("general", t("Genel", "General"), &["emblem-system-symbolic"]),
+        ("voice", t("Ses & Beyin", "Voice & Brain"), &["audio-speakers-symbolic"]),
+        ("memory", t("Hafıza & Kurallar", "Memory & Rules"), &["document-edit-symbolic"]),
+        ("browser", t("Tarayıcı", "Browser"), &["web-browser-symbolic"]),
+        ("shortcuts", t("Kısayollar", "Shortcuts"), &["input-keyboard-symbolic"]),
     ];
     let rail_btns: Rc<RefCell<Vec<(&'static str, &'static str, Button)>>> =
         Rc::new(RefCell::new(Vec::new()));
@@ -2699,7 +3479,7 @@ pub struct CommandPaletteCallbacks {
 
 pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallbacks) {
     let modal = Window::builder()
-        .title("Komut Paleti")
+        .title(t("Komut Paleti", "Command Palette"))
         .transient_for(parent_win)
         .modal(true)
         .decorated(false)
@@ -2737,7 +3517,10 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
         "omnibar-header-icon",
     ));
     let query_entry = Entry::new();
-    query_entry.set_placeholder_text(Some("Görünüm, karakter, ayar veya karanlık tema ara..."));
+    query_entry.set_placeholder_text(Some(t(
+        "Görünüm, karakter, ayar veya karanlık tema ara...",
+        "Search views, characters, settings, or dark themes...",
+    )));
     query_entry.set_hexpand(true);
     let esc_lbl = Label::new(Some("ESC"));
     esc_lbl.add_css_class("studio-kbd-hint");
@@ -2769,54 +3552,78 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
     for view in StudioViewId::ALL {
         let cb = cbs.on_navigate.clone();
         items.push(PaletteEntry {
-            label: format!("Görünüm: {}", view.title_tr()),
-            category: "Görünümler",
+            label: format!("{}: {}", t("Görünüm", "View"), view.title()),
+            category: t("Görünümler", "Views"),
             action: Rc::new(move || cb(view)),
         });
     }
     for ch in CompanionCharacter::ALL {
         let cb = cbs.on_select_character.clone();
         items.push(PaletteEntry {
-            label: format!("Karakter: {} — {}", ch.display_name(), ch.role_title_tr()),
-            category: "Karakterler",
+            label: format!(
+                "{}: {} — {}",
+                t("Karakter", "Character"),
+                ch.display_name(),
+                character_role_title(ch)
+            ),
+            category: t("Karakterler", "Characters"),
             action: Rc::new(move || cb(ch)),
         });
     }
     for preset in StudioThemePreset::ALL {
         let cb = cbs.on_select_theme.clone();
         items.push(PaletteEntry {
-            label: format!("Tema: {}", preset.name()),
-            category: "Hızlı Tema",
+            label: format!("{}: {}", t("Tema", "Theme"), preset.name()),
+            category: t("Hızlı Tema", "Quick Theme"),
             action: Rc::new(move || cb(preset)),
         });
     }
     for (tab, title) in [
-        ("general", "Genel Ayarlar ve İzinler"),
-        ("voice", "Ses Galerisi ve Piper TTS"),
-        ("memory", "Hafıza ve Kalıcı Kurallar"),
-        ("browser", "Google Chrome CDP Tarayıcı"),
-        ("shortcuts", "Klavye Kısayolları"),
+        (
+            "general",
+            t(
+                "Genel Ayarlar, Dil ve İzinler",
+                "General Settings, Language & Permissions",
+            ),
+        ),
+        (
+            "voice",
+            t("Ses Galerisi ve Piper TTS", "Voice Gallery & Piper TTS"),
+        ),
+        (
+            "memory",
+            t("Hafıza ve Kalıcı Kurallar", "Memory & Persistent Rules"),
+        ),
+        (
+            "browser",
+            t("Google Chrome CDP Tarayıcı", "Google Chrome CDP Browser"),
+        ),
+        ("shortcuts", t("Klavye Kısayolları", "Keyboard Shortcuts")),
     ] {
         let cb = cbs.on_open_settings.clone();
         items.push(PaletteEntry {
             label: title.to_string(),
-            category: "Ayarlar",
+            category: t("Ayarlar", "Settings"),
             action: Rc::new(move || cb(tab)),
         });
     }
     {
         let cb = cbs.on_new_session.clone();
         items.push(PaletteEntry {
-            label: "Yeni Sohbet Oturumu Başlat".to_string(),
-            category: "Oturum",
+            label: t("Yeni Sohbet Oturumu Başlat", "Start New Chat Session").to_string(),
+            category: t("Oturum", "Session"),
             action: cb,
         });
     }
     {
         let cb = cbs.on_return_classic.clone();
         items.push(PaletteEntry {
-            label: "Klasik Omnibar (AI + Uygulama Arama) Görünümüne Dön".to_string(),
-            category: "Pencere",
+            label: t(
+                "Klasik Omnibar (AI + Uygulama Arama) Görünümüne Dön",
+                "Return to Classic Omnibar (AI + App Launcher)",
+            )
+            .to_string(),
+            category: t("Pencere", "Window"),
             action: cb,
         });
     }
@@ -2863,7 +3670,10 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
                 lb.append(&btn);
             }
             if matched == 0 {
-                let emp = Label::new(Some("Eşleşen komut bulunamadı."));
+                let emp = Label::new(Some(t(
+                    "Eşleşen komut bulunamadı.",
+                    "No matching commands found.",
+                )));
                 emp.add_css_class("studio-view-sub");
                 emp.set_margin_top(20);
                 lb.append(&emp);

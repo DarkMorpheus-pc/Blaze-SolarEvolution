@@ -58,28 +58,129 @@ if ! command -v yad >/dev/null 2>&1; then
 fi
 
 # ---- Dil algıla + kullanıcıya sor ------------------------------------------
-SYS_LANG="${LANG%_*}"
-case "$SYS_LANG" in
-    tr) LANGUAGE=tr ;;
-    ru) LANGUAGE=ru ;;
-    de) LANGUAGE=de ;;
-    *)  LANGUAGE=en ;;
-esac
+_normalize_lang_code() {
+    local raw
+    raw=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    raw="${raw#\"}"
+    raw="${raw%\"}"
+    raw="${raw#\'}"
+    raw="${raw%\'}"
+    case "$raw" in
+        ""|c|c.utf-8|c.utf8|posix|auto) echo "" ;;
+        tr|tr_*|tr-*|turkish|türkçe|turkce) echo "tr" ;;
+        de|de_*|de-*|german|deutsch) echo "de" ;;
+        ru|ru_*|ru-*|russian|русский) echo "ru" ;;
+        en|en_*|en-*|english|ingilizce) echo "en" ;;
+        *) echo "en" ;;
+    esac
+}
+
+detect_lang() {
+    local candidate="" cfg_file="" cfg_val="" var_name="" var_val="" lc_line="" any_env=0
+
+    # 1. Explicit SOLARUI_LANG override
+    if [ -n "${SOLARUI_LANG:-}" ]; then
+        candidate=$(_normalize_lang_code "${SOLARUI_LANG}")
+        if [ -n "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    fi
+
+    # 2. ~/.config/solarui/config.toml (ui_language = "tr"|"en")
+    cfg_file="${HOME:-}/.config/solarui/config.toml"
+    if [ -r "$cfg_file" ]; then
+        cfg_val=$(awk -F= '
+            /^[[:space:]]*ui_language[[:space:]]*=/ {
+                v = $2
+                sub(/#.*/, "", v)
+                gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", v)
+                gsub(/^\x27|\x27$/, "", v)
+                print v
+                exit
+            }
+        ' "$cfg_file" 2>/dev/null || true)
+        candidate=$(_normalize_lang_code "$cfg_val")
+        if [ -n "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    fi
+
+    # 3. Locale environment variables (LC_ALL / LC_MESSAGES / LANG)
+    for var_name in LC_ALL LC_MESSAGES LANG; do
+        var_val="${!var_name:-}"
+        if [ -n "$var_val" ]; then
+            any_env=1
+            candidate=$(_normalize_lang_code "$var_val")
+            if [ -n "$candidate" ]; then
+                echo "$candidate"
+                return 0
+            fi
+        fi
+    done
+
+    # 4. System locale fallback (/etc/locale.conf) when locale env vars are unset
+    if [ "$any_env" -eq 0 ] && [ -r /etc/locale.conf ]; then
+        lc_line=$(awk -F= '
+            /^[[:space:]]*(LC_ALL|LC_MESSAGES|LANG)[[:space:]]*=/ {
+                v = $2
+                sub(/#.*/, "", v)
+                gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", v)
+                gsub(/^\x27|\x27$/, "", v)
+                print v
+                exit
+            }
+        ' /etc/locale.conf 2>/dev/null || true)
+        candidate=$(_normalize_lang_code "$lc_line")
+        if [ -n "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    fi
+
+    # 5. Default to Turkish
+    echo "tr"
+}
+
+tr_en() {
+    if [ "${LANGUAGE:-tr}" = "tr" ]; then
+        printf '%s\n' "$1"
+    else
+        printf '%s\n' "$2"
+    fi
+}
+
+toggle_lang() {
+    if [ "${LANGUAGE:-tr}" = "tr" ]; then
+        LANGUAGE="en"
+    else
+        LANGUAGE="tr"
+    fi
+}
+
+LANGUAGE="$(detect_lang)"
 
 # Dil seçim ekranı — kullanıcı sistem dilini geçersiz kılabilir
+case "$LANGUAGE" in
+    en) LANG_CHOICES=("English" "Türkçe" "Deutsch" "Русский") ;;
+    de) LANG_CHOICES=("Deutsch" "English" "Türkçe" "Русский") ;;
+    ru) LANG_CHOICES=("Русский" "English" "Türkçe" "Deutsch") ;;
+    *)  LANG_CHOICES=("Türkçe" "English" "Deutsch" "Русский") ;;
+esac
+
 LANG_PICK=$(yad \
-    --width=360 --height=220 --center --borders=20 \
+    --width=380 --height=250 --center --borders=20 \
     --title="BlazeOS" \
-    --text="<b>Dil seçin / Select language / Выберите язык</b>" \
+    --text="<b>Dil seçin / Select language / Sprache wählen / Выберите язык</b>" \
     --list --separator="" --no-headers \
-    --column="Language" \
-    "Türkçe" \
-    "English" \
-    "Русский" \
-    --button="OK!gtk-ok:0" 2>/dev/null) && true
+    --column="$(tr_en 'Dil' 'Language')" \
+    "${LANG_CHOICES[@]}" \
+    --button="$(tr_en 'Tamam' 'OK')!gtk-ok:0" 2>/dev/null) && true
 case "$LANG_PICK" in
     *Türkçe*)  LANGUAGE=tr ;;
     *English*) LANGUAGE=en ;;
+    *Deutsch*) LANGUAGE=de ;;
     *Русский*) LANGUAGE=ru ;;
 esac
 
@@ -272,7 +373,40 @@ yad_confirm() {
 }
 
 yad_info() {
-    yad "${YAD_BASE[@]}" --text="<b>$1</b>\n\n$2" --button="OK:0"
+    yad "${YAD_BASE[@]}" --text="<b>$1</b>\n\n$2" --button="$(t btn_ok)!gtk-ok:0"
+}
+
+yad_confirm_key() {
+    local title_key="$1" body_key="$2" rc=0
+    while true; do
+        yad "${YAD_BASE[@]}" \
+            --text="<b>$(t "$title_key")</b>\n\n$(t "$body_key")" \
+            --button="TR / EN:2" \
+            --button="$(t btn_skip)!gtk-cancel:1" \
+            --button="$(t btn_continue)!gtk-ok:0"
+        rc=$?
+        if [ "$rc" -eq 2 ]; then
+            toggle_lang
+            continue
+        fi
+        return "$rc"
+    done
+}
+
+yad_info_key() {
+    local title_key="$1" body_key="$2" rc=0
+    while true; do
+        yad "${YAD_BASE[@]}" \
+            --text="<b>$(t "$title_key")</b>\n\n$(t "$body_key")" \
+            --button="TR / EN:2" \
+            --button="$(t btn_ok)!gtk-ok:0"
+        rc=$?
+        if [ "$rc" -eq 2 ]; then
+            toggle_lang
+            continue
+        fi
+        return "$rc"
+    done
 }
 
 # ---- Progress bar teması (Blaze ember) --------------------------------------
@@ -347,11 +481,11 @@ run_privileged() {
         --width=620 --height=520 \
         --css="$PROGRESS_CSS_FILE" \
         --progress --pulsate --auto-close --no-buttons \
-        --text="<b>$title</b>"
+        --text="<b>$title</b>\n$(t msg_running)"
 }
 
 # ---- Step 0: welcome --------------------------------------------------------
-yad_info "$(t welcome_title)" "$(t welcome_text)" || exit 0
+yad_info_key welcome_title welcome_text || exit 0
 
 # ---- Step 1: Sistem Güncellemesi (dikey liste — 1366x768 uyumlu) -----------
 # Context Check: güncelleme adımı — yatay buton sırası 1366x768'de taşıyordu.
@@ -368,10 +502,15 @@ while true; do
         "$(t upd_drivers)"  "$(t upd_drivers_info)" \
         "$(t upd_packages)" "$(t upd_packages_info)" \
         "$(t upd_security)" "$(t upd_security_info)" \
+        --button="TR / EN:2" \
         --button="$(t btn_skip)!gtk-cancel:1" \
         --button="$(t btn_continue)!gtk-ok:0" \
         2>/dev/null)
     UPD_RC=$?
+    if [ "$UPD_RC" -eq 2 ]; then
+        toggle_lang
+        continue
+    fi
     [ "$UPD_RC" -ne 0 ] && break
     UPD_NAME="${UPD_SEL%%|*}"
     case "$UPD_NAME" in
@@ -387,27 +526,37 @@ done
 
 
 # ---- Step 2: Masaüstü ortamı (donanım-farkında, TEK seçim) ------------------
-if [ "$LOW_RAM" -eq 1 ]; then
-    RAM_BANNER="$(t ram_low)"
-else
-    RAM_BANNER="$(t ram_ok)"
-fi
-
 # Düz liste (checklist DEĞİL): kullanıcı satıra tıklar, Devam et'e basar.
 # --separator="" çıktısı yalnızca seçilen satırın metnini verir (örn "XFCE").
-DE_SEL=$(yad "${YAD_BASE[@]}" \
-    --text="<b>$(t step_de)</b>\n\n$(t step_de_intro)\n\n$RAM_BANNER\n\n$(t de_hint)" \
-    --list --separator="" --no-headers \
-    --column="$(t col_de)" \
-    "XFCE" \
-    "Cinnamon" \
-    "MATE" \
-    "KDE Plasma" \
-    "COSMIC" \
-    "Hyprland" \
-    "Niri" \
-    --button="$(t btn_skip)!gtk-cancel:1" \
-    --button="$(t btn_continue)!gtk-ok:0")
+DE_SEL=""
+while true; do
+    if [ "$LOW_RAM" -eq 1 ]; then
+        RAM_BANNER="$(t ram_low)"
+    else
+        RAM_BANNER="$(t ram_ok)"
+    fi
+    DE_SEL=$(yad "${YAD_BASE[@]}" \
+        --text="<b>$(t step_de)</b>\n\n$(t step_de_intro)\n\n$RAM_BANNER\n\n$(t de_hint)" \
+        --list --separator="" --no-headers \
+        --column="$(t col_de)" \
+        "XFCE" \
+        "Cinnamon" \
+        "MATE" \
+        "KDE Plasma" \
+        "COSMIC" \
+        "Hyprland" \
+        "Niri" \
+        --button="TR / EN:2" \
+        --button="$(t btn_skip)!gtk-cancel:1" \
+        --button="$(t btn_continue)!gtk-ok:0")
+    DE_RC=$?
+    if [ "$DE_RC" -eq 2 ]; then
+        toggle_lang
+        continue
+    fi
+    [ "$DE_RC" -ne 0 ] && DE_SEL=""
+    break
+done
 
 if [ -n "$DE_SEL" ]; then
     PKGS=()
@@ -427,12 +576,11 @@ if [ -n "$DE_SEL" ]; then
     if [ "${#PKGS[@]}" -gt 0 ]; then
         run_privileged "$(t step_de)" install-de "${PKGS[@]}"
         # GNOME kaldırma teklifi (giriş yöneticisi güvenli şekilde değiştirilir)
-        if yad_confirm "$(t de_rmgnome_t)" "$(t de_rmgnome)"; then
+        if yad_confirm_key de_rmgnome_t de_rmgnome; then
             run_privileged "$(t de_rmgnome_t)" remove-gnome "$DE_SEL"
         fi
         # Yeni masaüstüne nasıl geçilir
-        yad "${YAD_BASE[@]}" --info --button="$(t btn_ok)!gtk-ok:0" \
-            --text="<b>$(t de_done_t)</b>\n\n$(t de_switch)"
+        yad_info_key de_done_t de_switch || true
     fi
 fi
 
@@ -444,18 +592,18 @@ fi
 # (Dash to Panel BİLEREK sunulmuyor — Fedora'nın paketlediği sürüm GNOME 50
 # ile kod düzeyinde uyumsuz, bkz. helper'daki set-dock yorumu.)
 if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
-    if yad_confirm "$(t step_dock)" "$(t step_dock_intro)"; then
+    if yad_confirm_key step_dock step_dock_intro; then
         run_privileged "$(t step_dock)" set-dock dash-to-dock
     fi
 fi
 
 # ---- Step 4: Waydroid (opt-in) ---------------------------------------------
-if yad_confirm "$(t step_waydroid)" "$(t step_waydroid_text)"; then
+if yad_confirm_key step_waydroid step_waydroid_text; then
     run_privileged "$(t step_waydroid)" waydroid
 fi
 
 # ---- Step 5: Done -----------------------------------------------------------
-yad_info "$(t step_done)" "$(t step_done_text)"
+yad_info_key step_done step_done_text || true
 
 # ---- Mark complete ----------------------------------------------------------
 {

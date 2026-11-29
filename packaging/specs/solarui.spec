@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        12%{?dist}
+Release:        13%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-13
+- Fix top glyph clipping of DM Sans 14px in Blaze AI Motion under GTK4 VulkanRenderer by pinning font-variation-settings "opsz" 14 across Studio CSS and popovers, add shared solar-common UiLang/UiLanguagePref (Auto/Tr/En) bilingual core, and localize SolarUI Settings, Blaze AI Motion, Classic Omnibar, BlazeAI personas/agent/voice/local AI hub, Solar Welcome, Solar Snap, Solar Installer, and Living Flow with instant in-place TR/EN switching
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-12
 - Add SDDM Customization tab in SolarUI Settings (custom SDDM wallpaper, user avatar, 24-hour clock, auto-color, and cursor theme/size via Polkit helper), fix Caelestia shell switching on Fedora 45 Qt 6.11.2 by launching quickshell-fedora natively with a Fedora 45 Qt 6.11.2 build of M3Shapes (Apache-2.0, soramanew/m3shapes) and clean /usr/lib64 library precedence, and enforce Moga-Cursor (32px) across all 4 shells (Noctalia, Caelestia, end4-pC, We10X) including We10X Niri/GTK/GSettings enter and leave roundtrips
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-11

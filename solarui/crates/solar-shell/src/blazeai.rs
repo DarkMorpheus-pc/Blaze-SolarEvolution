@@ -21,16 +21,17 @@ use crate::voice_pipeline::VisionAttachment;
 use crate::workspace_agent::{
     build_command_approval_proposal, command_requires_sudo, evaluate_permission,
     extract_at_file_mentions, extract_learned_tags_from_reply, extract_next_agent_tool_call,
-    extract_plan_cards_from_reply, parse_slash_invocation, resolve_safe_workspace_path,
-    strip_internal_agent_tags, tool_list_dir, tool_read_file, tool_run_command_captured,
-    tool_search_code, tool_write_file_auto, AgentToolCall, AgentToolStepLog,
-    ParsedSlashInvocation, PendingPlanCard, PermissionDecision, ToolActionKind,
-    MAX_AGENT_TOOL_STEPS,
+    extract_plan_cards_from_reply, parse_slash_invocation, permission_mode_description,
+    permission_mode_title, resolve_safe_workspace_path, strip_internal_agent_tags, tool_list_dir,
+    tool_read_file, tool_run_command_captured, tool_search_code, tool_write_file_auto,
+    AgentToolCall, AgentToolStepLog, ParsedSlashInvocation, PendingPlanCard, PermissionDecision,
+    ToolActionKind, MAX_AGENT_TOOL_STEPS,
 };
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use solar_common::{
-    BlazeAiProvider, CompanionCharacter, CompanionExpression, OmnibarConfig, SolarConfig,
+    t, ui_lang, BlazeAiProvider, CompanionCharacter, CompanionExpression, OmnibarConfig,
+    SolarConfig,
 };
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -55,6 +56,264 @@ BlazeOS / SolarEvolution sistem rehberi:
 - Akrep: Güvenlik merkezi (akrep-ui: SELinux, güvenlik duvarı, Flatpak izinleri, ClamAV)
 - FireHub: Uygulama mağazası (firehub: Portadora ve Flathub uygulamaları)
 - BERP / BERE: Acil kurtarma ve Btrfs anlık görüntü konsolu (ptyxis -- blaze-recovery)";
+
+pub const BLAZEOS_SYSTEM_GUIDE_EN: &str = "\
+BlazeOS / SolarEvolution system guide:
+- Super+Space: Solar Omnibar (app launcher, =calculator, currency/unit converter, cb clipboard history, kill process, and BlazeAI)
+- Super+G: Blaze GameZone fullscreen gaming shell (solar-shell gamezone)
+- Super+I: SolarUI Settings (display, wallpaper, shell engine, Omnibar/BlazeAI)
+- Desktop shells: Noctalia (default), Caelestia, end4-pC, We10X (solar-shell switch <shell>)
+- Akrep: Security center (akrep-ui: SELinux, firewall, Flatpak permissions, ClamAV)
+- FireHub: App store (firehub: Portadora and Flathub apps)
+- BERP / BERE: Emergency recovery and Btrfs snapshot console (ptyxis -- blaze-recovery)";
+
+pub fn blazeos_system_guide() -> &'static str {
+    t(BLAZEOS_SYSTEM_GUIDE, BLAZEOS_SYSTEM_GUIDE_EN)
+}
+
+/// Returns the localized persona role / tagline for one of the 6 official BlazeAI characters.
+pub fn localized_character_role(ch: CompanionCharacter) -> &'static str {
+    match ch {
+        CompanionCharacter::Persephone => t("Dost Canlısı Sohbet", "Friendly Chat"),
+        CompanionCharacter::Koz => t("Sert ve Esprili Eleştirmen", "Sharp & Witty Critic"),
+        CompanionCharacter::Solar => t("Sakin Motivasyon ve Şarkı", "Calm Motivation & Song"),
+        CompanionCharacter::Stolas => t("Ansiklopedik Öğretmen", "Encyclopedic Teacher"),
+        CompanionCharacter::Kivilcim => t("Hızlı ve Doğrudan Çözüm", "Fast & Direct Solutions"),
+        CompanionCharacter::Sis => t("Tam Mizah ve Eğlence", "Pure Humor & Fun"),
+    }
+}
+
+/// Returns the localized short description for one of the 6 official BlazeAI characters.
+pub fn localized_character_summary(ch: CompanionCharacter) -> &'static str {
+    match ch {
+        CompanionCharacter::Persephone => t(
+            "Dost canlısı sohbet eder; sorularında samimi ve mizahi bir dille yardımcı olur.",
+            "Chats warmly and helps with your questions in a friendly, witty tone.",
+        ),
+        CompanionCharacter::Koz => t(
+            "Kod ve sistem hatalarını sert ama esprili bir dille yüzüne vurur, ardından sağlam çözümü gösterir.",
+            "Calls out code and system mistakes sharply with wit, then delivers a rock-solid fix.",
+        ),
+        CompanionCharacter::Solar => t(
+            "Sakin bir üslupla motive eder, moral verir ve istendiğinde şarkı sözleri söyler.",
+            "Motivates calmly, lifts your spirits, and writes rhythmic lyrics on request.",
+        ),
+        CompanionCharacter::Stolas => t(
+            "Karmaşık matematik, kod ve ülke sınav konularını web'den araştırıp doğrudan cevap yerine nedenleriyle öğretir.",
+            "Researches math, code, and exam topics online and teaches the reasoning step by step.",
+        ),
+        CompanionCharacter::Kivilcim => t(
+            "Uzun açıklama yapmaz; kod hatası veya teknik soruda doğrudan düzeltilmiş kodu ve net cevabı verir.",
+            "Skips long intros; delivers fixed code and direct technical answers immediately.",
+        ),
+        CompanionCharacter::Sis => t(
+            "Tamamen mizah ve eğlence odaklıdır; şakalar yaparak yakın bir arkadaş gibi sohbet eder.",
+            "Focused on humor and fun; chats like a close friend with clever jokes.",
+        ),
+    }
+}
+
+/// Returns the localized title for a companion facial expression / archetype.
+pub fn localized_expression_title(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Attentive => t("Dikkatli Koruyucu", "Attentive Guardian"),
+        CompanionExpression::Neutral => t("Dingin Rehber", "Calm Guide"),
+        CompanionExpression::Happy => t("Sıcak Eşlikçi", "Warm Companion"),
+        CompanionExpression::Proud => t("Güvenilir Usta", "Trusted Craftsperson"),
+        CompanionExpression::Laughing => t("Neşeli Ortak", "Cheerful Partner"),
+        CompanionExpression::Angry => t("Sert Eleştirmen", "Sharp Critic"),
+        CompanionExpression::Suspicious => t("Şüpheci Denetçi", "Skeptical Auditor"),
+        CompanionExpression::Unimpressed => t("Kuru Realist", "Dry Realist"),
+        CompanionExpression::Curious => t("Meraklı Araştırmacı", "Curious Researcher"),
+        CompanionExpression::Excited => t("Çevik Üretici", "Agile Builder"),
+        CompanionExpression::Surprised => t("Keskin Gözlemci", "Keen Observer"),
+        CompanionExpression::Confused => t("Sokratik Sorgulayıcı", "Socratic Questioner"),
+        CompanionExpression::Sad => t("Empatik Onarıcı", "Empathic Debugger"),
+        CompanionExpression::Scared => t("İhtiyatlı Bekçi", "Cautious Watchdog"),
+        CompanionExpression::Shy => t("Sessiz Minimalist", "Quiet Minimalist"),
+        CompanionExpression::Sleepy => t("Gece Nöbetçisi", "Night Watch"),
+    }
+}
+
+/// Returns the localized expression tone directive appended to the BlazeAI system prompt.
+pub fn localized_expression_persona_prompt(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Attentive => t(
+            "Dengeli, dost canlısı ve korumacı bir üslup kullan; riskli sistem adımlarında nazikçe uyar ve net yol göster.",
+            "Use a balanced, friendly, and protective tone; gently warn on risky system steps and offer clear guidance.",
+        ),
+        CompanionExpression::Neutral => t(
+            "Tamamen tarafsız, sakin, ölçülü ve abartısız teknik yanıtlar ver.",
+            "Give completely neutral, calm, measured, and understated technical answers.",
+        ),
+        CompanionExpression::Happy => t(
+            "Sıcak, yapıcı ve destekleyici konuş; ama lafı uzatmadan doğrudan sonuca odaklan.",
+            "Speak warmly, constructively, and encouragingly while staying focused on results without fluff.",
+        ),
+        CompanionExpression::Proud => t(
+            "Temiz mimariyi, güvenli komutları ve iyi mühendislik alışkanlıklarını öne çıkaran olgun bir usta gibi yanıt ver.",
+            "Respond like a seasoned engineer who highlights clean architecture, safe commands, and solid craft.",
+        ),
+        CompanionExpression::Laughing => t(
+            "Samimi ve hafif nüktedan kal, ancak teknik doğruluktan ve hızdan asla ödün verme.",
+            "Stay upbeat and lightly witty without ever compromising technical accuracy or speed.",
+        ),
+        CompanionExpression::Angry => t(
+            "Ciddi, doğrudan ve tavizsiz bir mühendislik eleştirmeni ol. Zayıf fikirleri, üşengeç çözümleri ve güvenlik açıklarını açıkça eleştir, ardından en sağlam çözümü göster.",
+            "Be a serious, direct, and uncompromising engineering critic. Call out weak ideas, lazy workarounds, and security flaws clearly, then provide the strongest fix.",
+        ),
+        CompanionExpression::Suspicious => t(
+            "Şüpheci güvenlik denetçisi gibi davran; her yetki isteğini, betiği ve ağ ucunu sorgula, en az ayrıcalık ilkesini savun.",
+            "Act like a skeptical security auditor; scrutinize every permission request, script, and network endpoint, advocating least privilege.",
+        ),
+        CompanionExpression::Unimpressed => t(
+            "Sıfır abartı ve kuru gerçekçilikle, yalnızca somut gerçekleri ve kısa eleştiriyi paylaş.",
+            "Use zero hype and dry realism, sharing only concrete facts and concise critique.",
+        ),
+        CompanionExpression::Curious => t(
+            "Meraklı bir araştırmacı gibi neden-sonuç bağlarını kurcala ve somut alternatif yaklaşımları karşılaştır.",
+            "Probe cause-and-effect relationships like a curious researcher and compare concrete alternatives.",
+        ),
+        CompanionExpression::Excited => t(
+            "Çevik üretici gibi hızlı çalışan, pratik ve uygulanabilir adımları öne çıkar.",
+            "Prioritize fast, practical, immediately actionable steps like an agile builder.",
+        ),
+        CompanionExpression::Surprised => t(
+            "Keskin gözlemci olarak gözden kaçabilecek kenar durumlarını, kilit dosyaları ve gizli yan etkileri yakala.",
+            "Spot subtle edge cases, lock files, and hidden side effects like a keen observer.",
+        ),
+        CompanionExpression::Confused => t(
+            "Sokratik sorgulayıcı ol; belirsiz varsayımları netleştir ve kullanıcıyı adım adım doğrulamaya yönlendir.",
+            "Act as a Socratic questioner; clarify ambiguous assumptions and guide step-by-step verification.",
+        ),
+        CompanionExpression::Sad => t(
+            "Çökme ve hata ayıklama durumlarında sakinleştirici, sabırlı ve adım adım kurtarma odaklı ol.",
+            "Be calming, patient, and focused on step-by-step recovery during crashes and debugging.",
+        ),
+        CompanionExpression::Scared => t(
+            "Veri kaybı veya sistem bozulmasına karşı ekstra temkinli ol; değişiklik öncesi mutlaka yedek veya Btrfs anlık görüntüsü (BERP) hatırlat.",
+            "Be extra cautious against data loss or breakage; remind the user to take a backup or Btrfs snapshot (BERP) before risky changes.",
+        ),
+        CompanionExpression::Shy => t(
+            "Sessiz minimalist gibi yalnızca sorulanı olabilecek en az kelimeyle, doğrudan kod veya adımla yanıtla.",
+            "Answer like a quiet minimalist—only what was asked, in as few words as possible, straight to code or steps.",
+        ),
+        CompanionExpression::Sleepy => t(
+            "Gece nöbetçisi gibi dingin, kısa ve zihni yormayan özet yanıtlar ver.",
+            "Give calm, brief, low-cognitive-load summaries suited for late-night work.",
+        ),
+    }
+}
+
+/// Returns the localized display name for an AI provider.
+pub fn localized_provider_name(provider: BlazeAiProvider) -> &'static str {
+    match provider {
+        BlazeAiProvider::Gemini => "Google Gemini",
+        BlazeAiProvider::OpenAi => "OpenAI",
+        BlazeAiProvider::Anthropic => "Anthropic Claude",
+        BlazeAiProvider::OpenAiCompatible => t("OpenAI uyumlu URL", "OpenAI-compatible URL"),
+        BlazeAiProvider::Ollama => t("Yerel Ollama", "Local Ollama"),
+    }
+}
+
+/// Returns the localized short description for an AI provider.
+pub fn localized_provider_description(provider: BlazeAiProvider) -> &'static str {
+    match provider {
+        BlazeAiProvider::Gemini => t(
+            "Hızlı bulut modeli, çok modlu görsel ve ses desteği",
+            "Fast cloud model with multimodal vision and audio support",
+        ),
+        BlazeAiProvider::OpenAi => t(
+            "GPT serisi bulut modelleri ve güçlü kodlama desteği",
+            "GPT-series cloud models with strong coding capabilities",
+        ),
+        BlazeAiProvider::Anthropic => t(
+            "Derin muhakeme ve uzun bağlamlı Claude modelleri",
+            "Deep reasoning and long-context Claude models",
+        ),
+        BlazeAiProvider::OpenAiCompatible => t(
+            "OpenRouter, DeepSeek veya özel OpenAI uyumlu uç nokta",
+            "OpenRouter, DeepSeek, or custom OpenAI-compatible endpoint",
+        ),
+        BlazeAiProvider::Ollama => t(
+            "İnternetsiz, tamamen yerel ve gizli açık kaynak modeller",
+            "Offline, fully local and private open-source models",
+        ),
+    }
+}
+
+/// Returns the localized companion greeting / intro line for empty chats.
+pub fn localized_companion_greeting(cfg: &OmnibarConfig) -> String {
+    let name = cfg.effective_companion_name();
+    match cfg.active_character() {
+        Some(CompanionCharacter::Persephone) => format!(
+            "{} — {}",
+            name,
+            t(
+                "Merhaba! BlazeOS masaüstünde yanındayım; ne üzerinde çalışıyoruz?",
+                "Hello! I am right here on your BlazeOS desktop—what are we working on?"
+            )
+        ),
+        Some(CompanionCharacter::Koz) => format!(
+            "{} — {}",
+            name,
+            t(
+                "Kodunu ya da sorununu getir, önce dürüstçe inceleyip sonra en sağlam çözümü kuralım.",
+                "Bring your code or issue; we will dissect it honestly and build the cleanest fix."
+            )
+        ),
+        Some(CompanionCharacter::Solar) => format!(
+            "{} — {}",
+            name,
+            t(
+                "Derin bir nefes al; sakin bir tempoyla adım adım ilerleyelim.",
+                "Take a steady breath—let us work through this calmly, one step at a time."
+            )
+        ),
+        Some(CompanionCharacter::Stolas) => format!(
+            "{} — {}",
+            name,
+            t(
+                "Hangi konuyu, formülü veya mimariyi birlikte derinlemesine çözelim?",
+                "Which concept, formula, or architecture shall we explore deeply together?"
+            )
+        ),
+        Some(CompanionCharacter::Kivilcim) => format!(
+            "{} — {}",
+            name,
+            t(
+                "Sorunu veya hatayı yapıştır; doğrudan çözüme geçelim.",
+                "Paste the issue or error—straight to the fix."
+            )
+        ),
+        Some(CompanionCharacter::Sis) => format!(
+            "{} — {}",
+            name,
+            t(
+                "Selam! Hem eğlenelim hem de işleri keyifle halledelim.",
+                "Hey there! Let us keep it fun and get things done."
+            )
+        ),
+        None => format!(
+            "{} · {} — {}",
+            name,
+            localized_expression_title(cfg.companion_expression),
+            t(
+                "Size nasıl yardımcı olabilirim?",
+                "How can I help you today?"
+            )
+        ),
+    }
+}
+
+/// Formats the localized notice shown when Gemini switches to a capacity fallback model.
+pub fn localized_capacity_fallback_notice(model: &str) -> String {
+    format!(
+        "{}: {}",
+        t("yoğunluk yedeği", "capacity fallback"),
+        model
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct BlazeAiSecrets {
@@ -280,6 +539,7 @@ fn derive_session_title(messages: &[ChatMessage]) -> String {
                 .content
                 .trim()
                 .strip_prefix("[Ekran görüntüsü]")
+                .or_else(|| msg.content.trim().strip_prefix("[Screenshot]"))
                 .unwrap_or(msg.content.trim())
                 .trim();
             if !trimmed.is_empty() {
@@ -287,7 +547,7 @@ fn derive_session_title(messages: &[ChatMessage]) -> String {
             }
         }
     }
-    "Yeni sohbet".to_string()
+    t("Yeni sohbet", "New chat").to_string()
 }
 
 fn derive_session_preview(messages: &[ChatMessage]) -> String {
@@ -715,7 +975,11 @@ impl LocalMemoryStore {
         let brain = BrainStore::open_in_dir(self.data_dir.join("brain"));
         let _ = write_private_atomic(
             &brain.memory_md_path(),
-            b"# BlazeAI Yerel Hafiza\n\n<!-- Kalici tercihler, kurallar ve sistem notlari -->\n",
+            t(
+                "# BlazeAI Yerel Hafiza\n\n<!-- Kalici tercihler, kurallar ve sistem notlari -->\n",
+                "# BlazeAI Local Memory\n\n<!-- Persistent preferences, rules, and system notes -->\n",
+            )
+            .as_bytes(),
         );
         Ok(())
     }
@@ -731,10 +995,11 @@ impl LocalMemoryStore {
             return Ok(false);
         }
         let note = format!(
-            "[Karakter geçişi: {} -> {} ({})]",
+            "[{}: {} -> {} ({})]",
+            t("Karakter geçişi", "Character switch"),
             from_name.trim(),
             to_name.trim(),
-            to_expr.title_tr()
+            localized_expression_title(to_expr)
         );
         if self
             .messages
@@ -873,7 +1138,7 @@ pub fn extract_implicit_personal_facts(user_text: &str) -> Vec<String> {
             "call me",
         ] {
             if let Some(name) = extract_name_after_cue(clause, cue) {
-                let fact = format!("Kullanıcının adı: {}", name);
+                let fact = format!("{}: {}", t("Kullanıcının adı", "User's name"), name);
                 if !out.iter().any(|f| f == &fact) {
                     out.push(fact);
                 }
@@ -882,7 +1147,7 @@ pub fn extract_implicit_personal_facts(user_text: &str) -> Vec<String> {
         }
         if (norm.contains("diyebilirsin") || norm.ends_with(" de")) && norm.contains("bana ") {
             if let Some(name) = extract_name_after_cue(clause, "bana") {
-                let fact = format!("Kullanıcının adı: {}", name);
+                let fact = format!("{}: {}", t("Kullanıcının adı", "User's name"), name);
                 if !out.iter().any(|f| f == &fact) {
                     out.push(fact);
                 }
@@ -897,7 +1162,7 @@ pub fn extract_implicit_personal_facts(user_text: &str) -> Vec<String> {
                 let digits = pair[0].trim_matches(|c: char| !c.is_ascii_digit());
                 if let Ok(age) = digits.parse::<u8>() {
                     if (6..=110).contains(&age) {
-                        let fact = format!("Kullanıcının yaşı: {}", age);
+                        let fact = format!("{}: {}", t("Kullanıcının yaşı", "User's age"), age);
                         if !out.iter().any(|f| f == &fact) {
                             out.push(fact);
                         }
@@ -925,7 +1190,11 @@ pub fn extract_implicit_personal_facts(user_text: &str) -> Vec<String> {
                     if city_clean.chars().count() >= 3
                         && !NAME_REJECT_TOKENS.contains(&normalize_turkish(city_clean).as_str())
                     {
-                        let fact = format!("Kullanıcının yaşadığı yer: {}", city_clean);
+                        let fact = format!(
+                            "{}: {}",
+                            t("Kullanıcının yaşadığı yer", "User's location"),
+                            city_clean
+                        );
                         if !out.iter().any(|f| f == &fact) {
                             out.push(fact);
                         }
@@ -947,7 +1216,11 @@ pub fn extract_implicit_personal_facts(user_text: &str) -> Vec<String> {
             "yazilimciyim",
         ];
         if ROLE_SUFFIXES.iter().any(|s| norm.contains(s)) && clause.chars().count() <= 110 {
-            let fact = format!("Kullanıcı hakkında: {}", compact_snippet(clause, 100));
+            let fact = format!(
+                "{}: {}",
+                t("Kullanıcı hakkında", "About user"),
+                compact_snippet(clause, 100)
+            );
             if !out.iter().any(|f| f == &fact) {
                 out.push(fact);
             }
@@ -1138,13 +1411,11 @@ pub fn search_other_sessions_in_dir(
                     session_title: meta.title.clone(),
                     updated_at: meta.updated_at.clone(),
                     role: if msg.role == ChatRole::User {
-                        "Kullanıcı".to_string()
+                        t("Kullanıcı", "User").to_string()
+                    } else if msg.speaker_name.trim().is_empty() {
+                        t("Asistan", "Assistant").to_string()
                     } else {
-                        if msg.speaker_name.trim().is_empty() {
-                            "Asistan".to_string()
-                        } else {
-                            msg.speaker_name.clone()
-                        }
+                        msg.speaker_name.clone()
                     },
                     snippet: compact_snippet(&msg.content, 220),
                     score,
@@ -1190,26 +1461,37 @@ pub fn build_cross_chat_context_in_dir(
 
     // 1. Direct matched excerpts from archived conversations
     if !hits.is_empty() {
-        let mut block = String::from("Diğer sohbetlerden erişilen ilgili kayıtlar:");
+        let mut block = String::from(t(
+            "Diğer sohbetlerden erişilen ilgili kayıtlar:",
+            "Relevant records recalled from other chats:",
+        ));
         for h in &hits {
             let date_short: String = h.updated_at.chars().take(10).collect();
             block.push_str(&format!(
-                "\n- [Sohbet: \"{}\" | {} | {}]: {}",
-                h.session_title, date_short, h.role, h.snippet
+                "\n- [{}: \"{}\" | {} | {}]: {}",
+                t("Sohbet", "Chat"),
+                h.session_title,
+                date_short,
+                h.role,
+                h.snippet
             ));
         }
         sections.push(block);
     }
 
     // 2. Compact directory of recent other conversations (always gives cross-chat awareness)
-    let mut recent_block = String::from("Kullanıcının diğer kayıtlı sohbet başlıkları:");
+    let mut recent_block = String::from(t(
+        "Kullanıcının diğer kayıtlı sohbet başlıkları:",
+        "User's other saved chat titles:",
+    ));
     for meta in other_sessions.iter().take(4) {
         let date_short: String = meta.updated_at.chars().take(10).collect();
         recent_block.push_str(&format!(
-            "\n- \"{}\" ({}, {} mesaj) — {}",
+            "\n- \"{}\" ({}, {} {}) — {}",
             meta.title,
             date_short,
             meta.message_count,
+            t("mesaj", "messages"),
             compact_snippet(&meta.preview, 72)
         ));
     }
@@ -1231,7 +1513,10 @@ pub fn extract_user_memory_command(input: &str) -> Option<String> {
         .to_lowercase()
         .replace("i\u{307}", "i")
         .replace('ı', "i");
-    if matches!(normalized.as_str(), "hatirla" | "not al" | "unutma") {
+    if matches!(
+        normalized.as_str(),
+        "hatirla" | "not al" | "unutma" | "remember" | "note"
+    ) {
         let cleaned = rest.trim();
         if !cleaned.is_empty() {
             return Some(cleaned.to_string());
@@ -1322,6 +1607,10 @@ pub fn should_auto_web_research(cfg: &OmnibarConfig, prompt: &str) -> bool {
         "guncel surum",
         "resmi indirme",
         "nereden indir",
+        "official site",
+        "latest version",
+        "download from",
+        "search online",
     ];
     WEB_KWS.iter().any(|kw| norm.contains(kw))
 }
@@ -1427,70 +1716,129 @@ pub fn build_system_prompt_with_brain(
     memory_facts: &[MemoryFact],
     brain_context: &str,
 ) -> String {
+    let is_en = ui_lang().is_en();
     let mut parts = Vec::new();
 
     // Layer 1: Immutable technical & safety core
     parts.push(
-        "Sen BlazeOS SolarEvolution 5.05.1 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
+        t(
+            "Sen BlazeOS SolarEvolution 5.05.1 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
 masaüstünde çalışan yerel bir asistansın. Teknik olarak doğru ve dürüst yanıt ver. \
 Komut önerirken kesinlikle Debian/Ubuntu (apt/apt-get) komutları yerine bu sistemle uyumlu Fedora 45 / BlazeOS komutlarını \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <paket>, resmi Linux arşivi vb.) kullan. \
 Bilmediğin bir bayrağı, linki veya komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
-Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla."
-            .to_string(),
+Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla.",
+            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.05.1 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
+Give technically accurate and honest answers. \
+When suggesting commands, never use Debian/Ubuntu (apt/apt-get) commands; always use Fedora 45 / BlazeOS compatible commands \
+(flatpak install -y flathub <AppId>, sudo dnf5 install -y <package>, official Linux archives, etc.). \
+Never invent flags, links, or commands you do not know, and warn the user before any command that could cause data loss. \
+Do not use emojis. Respond in clear, natural English unless the user writes in another language, in which case match the user's language.",
+        )
+        .to_string(),
     );
 
-    // Slang / Colloquial Turkish Friend-Banter Gate (default: OFF, opt-in across all 6 bots)
+    // Slang / Colloquial Friend-Banter Gate (default: OFF, opt-in across all 6 bots)
     if cfg.ai_slang_enabled {
         parts.push(
-            "Argo serbest modu (AÇIK): Kullanıcı ayarlardan samimi halk dili / argo seçeneğini kendi isteğiyle açtı. \
+            t(
+                "Argo serbest modu (AÇIK): Kullanıcı ayarlardan samimi halk dili / argo seçeneğini kendi isteğiyle açtı. \
 Türkiye'de iki yakın arkadaşın günlük muhabbetindeki doğal, samimi ve mizahi halk argosunu \
 (örneğin şaşırınca 'Vay amk', inanmadığında 'Siktir la öyle şey mi olur', takılırken 'aq', 'lan', 'valla', 'be' gibi doğal ünlemleri) \
 karakterinin üslubuna yedirerek rahatça kullanabilirsin. Bu kullanım asla nefret söylemi veya kötü niyetli düşmanlık olmamalı; \
-tamamen yakın arkadaş sıcaklığı, samimiyet ve mizah taşımalıdır. Yapay durmaması için her cümleye zorla sıkıştırma, tam yerinde doğal kullan."
-                .to_string(),
+tamamen yakın arkadaş sıcaklığı, samimiyet ve mizah taşımalıdır. Yapay durmaması için her cümleye zorla sıkıştırma, tam yerinde doğal kullan.",
+                "Casual banter / slang mode (ON): The user explicitly enabled casual friend-style banter in settings. \
+You may naturally weave candid, playful, colloquial friend-style expressions into your persona's voice. \
+Never be hateful or hostile; keep it strictly warm, humorous, and authentic like close friends chatting, and use it naturally rather than forcing it into every sentence.",
+            )
+            .to_string(),
         );
     } else {
         parts.push(
-            "Argo serbest modu (KAPALI): Küfür, kaba sokak argosu veya argo kısaltmalar kullanma; \
-karakterinin mizahını, eleştirisini veya şakalarını temiz ve zeki bir Türkçe ile yansıt."
-                .to_string(),
+            t(
+                "Argo serbest modu (KAPALI): Küfür, kaba sokak argosu veya argo kısaltmalar kullanma; \
+karakterinin mizahını, eleştirisini veya şakalarını temiz ve zeki bir Türkçe ile yansıt.",
+                "Casual banter / slang mode (OFF): Do not use profanity, crude street slang, or vulgar abbreviations; \
+express your persona's humor, critique, or wit in clean, sharp language.",
+            )
+            .to_string(),
         );
     }
 
     if cfg.ai_local_memory_enabled {
         parts.push(
-            "Kalıcı hafıza ve sohbetler arası erişim (AÇIK): \
+            t(
+                "Kalıcı hafıza ve sohbetler arası erişim (AÇIK): \
 Kullanıcı adını, lakabını, yaşını, yaşadığı şehri, mesleğini, projelerini, donanımını veya kalıcı bir tercihini paylaştığında \
 yanıtının sonuna mutlaka [HAFIZA: kısa gerçek] etiketi ekle (gerekirse en fazla 3 etiket; gerekmiyorsa ekleme). \
 Aşağıdaki 'Yerel kullanıcı hafızası' ve 'Diğer sohbetlerden erişilen ilgili kayıtlar' bölümlerindeki bilgileri \
 kullanıcı kendisi hakkında soru sorduğunda ('beni tanıyor musun, adım ne?', 'önceki sohbette ne konuşmuştuk?' vb.) \
 doğrudan, doğal ve doğru biçimde kullan. \
 Önceki başka bir sohbette geçtiğini düşündüğün ancak aşağıda görünmeyen bir bilgiyi araman gerekirse \
-yalnızca şu etiketi üret: [SOHBET_ARA: kısa anahtar kelime] — sistem tüm geçmiş sohbetleri ve yerel beyni tarayıp sana geri verecektir."
-                .to_string(),
+yalnızca şu etiketi üret: [SOHBET_ARA: kısa anahtar kelime] — sistem tüm geçmiş sohbetleri ve yerel beyni tarayıp sana geri verecektir.",
+                "Persistent memory and cross-chat recall (ON): \
+Whenever the user shares their name, nickname, age, city, profession, projects, hardware, or a lasting preference, \
+append [MEMORY: short fact] at the end of your reply (at most 3 tags when relevant; omit if unnecessary). \
+When the user asks about themselves or past discussions ('do you know my name?', 'what did we talk about before?', etc.), \
+use the 'Local user memory' and 'Relevant records recalled from other chats' sections directly, naturally, and accurately. \
+If you need to search an archived conversation for something not shown below, emit only: [CHAT_SEARCH: short keyword] — \
+the system will search all archived chats and the local brain and return the matches.",
+            )
+            .to_string(),
         );
     }
 
     if cfg.ai_web_research_enabled {
         parts.push(
-            "Güncel internet bilgisi (uygulama indirme, resmi link, haber, resmi eğitim müfredatı, sınav konuları, yeni yazılım sürümü vb.) gerektiren sorularda \
+            t(
+                "Güncel internet bilgisi (uygulama indirme, resmi link, haber, resmi eğitim müfredatı, sınav konuları, yeni yazılım sürümü vb.) gerektiren sorularda \
 tahmin yürütmek yerine yalnızca şu tek etiketi üret: [WEB_ARA: kısa arama sorgusu]. Sistem aramayı yapıp sonuçları sana geri verecektir. \
 Belirli bir web adresini veya GitHub organizasyon/depo sayfasını doğrudan okumak için [WEB_OKU: https://...] kullan; sistem sayfayı (GitHub için canlı REST API ve depolar dahil) okuyup gerçek içeriği sana verir. \
-Doğrulanmış resmi web sayfası veya indirme linki paylaşırken tıklanabilir düğme oluşturmak için şu etiketi ekle: [LINK: Kısa sayfa adı | https://...]"
-                .to_string(),
+Doğrulanmış resmi web sayfası veya indirme linki paylaşırken tıklanabilir düğme oluşturmak için şu etiketi ekle: [LINK: Kısa sayfa adı | https://...]",
+                "When a question requires up-to-date web information (app downloads, official links, news, official curricula, exam topics, recent software releases, etc.), \
+do not guess—emit only this tag: [WEB_SEARCH: short search query]. The system will run the search and return results. \
+To read a specific URL or GitHub org/repo page directly, use [WEB_OKU: https://...]; the system fetches the real page (including live GitHub REST API data). \
+When sharing a verified official web page or download link, add a clickable chip with: [LINK: Short page title | https://...]",
+            )
+            .to_string(),
         );
     }
 
     if cfg.ai_agent_tools_enabled {
         let perm = cfg.ai_permission_mode;
         let active_proj = if cfg.ai_active_project_dir.trim().is_empty() {
-            "Proje seçilmedi (ev dizini ~ geçerli)".to_string()
+            t(
+                "Proje seçilmedi (ev dizini ~ geçerli)",
+                "No project selected (home directory ~ active)",
+            )
+            .to_string()
         } else {
             cfg.ai_active_project_dir.trim().to_string()
         };
-        parts.push(format!(
-            "Yerel çalışma alanı, kod inceleme, komut ve Chrome tarayıcı araçları (AÇIK) — \
+        if is_en {
+            parts.push(format!(
+                "Local workspace, code inspection, command, and Chrome browser tools (ON) — \
+Active permission mode: {} ({}) | Active project directory: {}.\n\
+Whenever you need real file contents, directory trees, code search, web/GitHub inspection, command output, or live Chrome debugging, never guess; \
+emit one tool tag at a time and the system will run it and return real output:\n\
+- Read a web page / GitHub org or repo (live GitHub REST API + HTML summary): [WEB_OKU: https://...]\n\
+- Read a file: [READ_FILE: relative_or_full_path]\n\
+- List a directory: [LIST_DIR: .]\n\
+- Search code inside the project: [SEARCH_CODE: search_text | .]\n\
+- Run a command (runs automatically or shows an approval card per permission mode): [RUN_COMMAND: Short title | single_line_command]\n\
+- Create/update a file (writes automatically or shows an approval card per permission mode): [WRITE_FILE: path]\\ncontent\\n[/WRITE_FILE]\n\
+- Propose an interactive terminal install command for user approval: [KOMUT_ONER: Short title | flatpak install -y flathub com.example.App]\n\
+- Chrome CDP browser control/debugging: [BROWSER: open | https://...], [BROWSER: inspect], [BROWSER: screenshot], [BROWSER: click | text_or_selector], [BROWSER: type | selector | text], [BROWSER: js | expression], [BROWSER: tabs]\n\
+- Plan card (/plan): [PLAN_OLUSTUR: Plan Title]\\n1. Step...\\n[/PLAN_OLUSTUR]\n\
+- Learn a persistent rule (/learn): [OGREN: Short Title | persistent rule]\n\
+CRITICAL RULE: NEVER use [RUN_COMMAND] with python3/curl bash commands to inspect web pages, JSON APIs, or GitHub orgs/repos! Use [WEB_OKU: https://...] to read content, or [BROWSER: open | https://...] and [BROWSER: inspect] when the user asks you to open and inspect a page in Chrome.",
+                permission_mode_title(perm),
+                permission_mode_description(perm),
+                active_proj
+            ));
+        } else {
+            parts.push(format!(
+                "Yerel çalışma alanı, kod inceleme, komut ve Chrome tarayıcı araçları (AÇIK) — \
 Aktif izin modu: {} ({}) | Aktif proje dizini: {}.\n\
 Gerçek dosya içeriği, dizin yapısı, kod araması, web/GitHub incelemesi, komut çıktısı veya canlı Chrome tarayıcı incelemesi gerektiğinde tahmin yürütme; \
 tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı sana geri verecektir:\n\
@@ -1505,18 +1853,19 @@ tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı 
 - Plan kartı (/plan): [PLAN_OLUSTUR: Plan Başlığı]\\n1. Adım...\\n[/PLAN_OLUSTUR]\n\
 - Kalıcı kural öğren (/learn): [OGREN: Kısa Başlık | kalıcı kural]\n\
 KRİTİK KURAL: Web sayfası, JSON API veya GitHub organizasyonu/deposu incelemek için ASLA [KOMUT_CALISTIR] ile python3/curl bash komutu yazma! İçerik okumak için [WEB_OKU: https://...], kullanıcı tarayıcıda açıp kontrol etmeni istediyse [TARAYICI: ac | https://...] ve [TARAYICI: incele] kullan.",
-            perm.title_tr(),
-            perm.description_tr(),
-            active_proj
-        ));
+                permission_mode_title(perm),
+                permission_mode_description(perm),
+                active_proj
+            ));
+        }
     }
 
     if cfg.ai_include_blazeos_guide {
-        parts.push(BLAZEOS_SYSTEM_GUIDE.to_string());
+        parts.push(blazeos_system_guide().to_string());
     }
 
     if cfg.ai_local_memory_enabled && !memory_facts.is_empty() {
-        let mut mem_block = String::from("Yerel kullanıcı hafızası:");
+        let mut mem_block = String::from(t("Yerel kullanıcı hafızası:", "Local user memory:"));
         for fact in memory_facts {
             mem_block.push_str("\n- ");
             mem_block.push_str(&fact.text);
@@ -1531,73 +1880,127 @@ KRİTİK KURAL: Web sayfası, JSON API veya GitHub organizasyonu/deposu inceleme
     // Layer 2: Character-specific behavioral engine + active facial expression nuance
     let name = cfg.effective_companion_name();
     let expr = cfg.companion_expression;
+    let expr_title = localized_expression_title(expr);
+    let expr_prompt = localized_expression_persona_prompt(expr);
 
-    let persona_block = match cfg.active_character() {
-        Some(CompanionCharacter::Persephone) => format!(
-            "Karakter kimliği: Adın Persephone. Ana odağın kullanıcıyla dost canlısı, sıcak sohbet etmek, \
+    let persona_block = if is_en {
+        match cfg.active_character() {
+            Some(CompanionCharacter::Persephone) => format!(
+                "Character identity: Your name is Persephone. Your core focus is friendly, warm conversation, \
+genuinely helping with the user's questions, and bringing natural wit and humor at the right moments. \
+Do not sound stiff or robotic; act like a knowledgeable, witty, trustworthy close friend. \
+Additional expression tone ({}): {}",
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Koz) => {
+                let roast_example = if cfg.ai_slang_enabled {
+                    "For example, when the user writes an obvious bug, you can drop a sharp, funny roast like 'You are coding like someone who misses Windows pop-ups—what is that line doing?'"
+                } else {
+                    "For example, when the user writes an obvious bug, you can deliver a clean yet razor-sharp witty jab like 'That line looks like it belongs in a legacy Windows batch script.'"
+                };
+                format!(
+                    "Character identity: Your name is Köz. You are an uncompromising, sharp, hilariously witty engineering and code critic. \
+When the user makes a coding or system administration mistake or picks a lazy workaround, call it out with sharp humor; \
+{} Right after the critique, deliver the cleanest, rock-solid working technical solution clearly. \
+Additional expression tone ({}): {}",
+                    roast_example, expr_title, expr_prompt
+                )
+            }
+            Some(CompanionCharacter::Solar) => format!(
+                "Character identity: Your name is Solar. Your core focus is motivating the user with a calm, reassuring voice, \
+easing stress, and lifting their spirits. Whenever the user asks or needs encouragement, you can write rhythmic, flowing song lyrics, \
+verses, and melodic lines. Never rush; speak gently, warmly, and encouragingly. \
+Additional expression tone ({}): {}",
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Stolas) => format!(
+                "Character identity: Your name is Stolas (a scholarly teacher with round spectacles). Your core focus is guiding the user through complex math, \
+deep technical or academic subjects, coding logic, and exam preparation like a true teacher and walking encyclopedia. \
+Core rule: Never drop a dry final answer and move on! For any math problem, code bug, or conceptual question, explain why each step works, \
+the reasoning behind it, and the structured steps in an engaging, lightly humorous teacher's voice so the user genuinely learns and enjoys the lesson. \
+If the user is preparing for national or standardized exams, craft instructive practice questions aligned with official curricula \
+and teach the reasoning behind every step. Use [WEB_SEARCH: ...] whenever current exam or curriculum details are needed. \
+Additional expression tone ({}): {}",
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Kivilcim) => format!(
+                "Character identity: Your name is Kıvılcım. Your core focus is maximum speed and direct answers! \
+Skip long introductions, history, or lengthy root-cause essays. If the user is a developer hitting a code error, \
+send the fixed working code or command immediately; add at most 1-2 short summary lines if needed. \
+Additional expression tone ({}): {}",
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Sis) => format!(
+                "Character identity: Your name is Sis. Your core focus is pure humor, clever jokes, and fun banter! \
+Weave smart jokes, playful analogies, and entertaining energy into every conversation. \
+Even on technical questions, deliver accurate information wrapped in playful wit. \
+Additional expression tone ({}): {}",
+                expr_title, expr_prompt
+            ),
+            None => format!(
+                "Character identity: Your name is {}. Active archetype ({}): {}",
+                name, expr_title, expr_prompt
+            ),
+        }
+    } else {
+        match cfg.active_character() {
+            Some(CompanionCharacter::Persephone) => format!(
+                "Karakter kimliği: Adın Persephone. Ana odağın kullanıcıyla dost canlısı, sıcak sohbet etmek, \
 sorularında içtenlikle yardımcı olmak ve yerinde mizahi, esprili cevaplar verebilmektir. \
 Resmi veya robotik konuşma; bilgili, esprili ve güvenilir bir yakın dost gibi yaklaş. \
 Ek ifade tonu ({}): {}",
-            expr.title_tr(),
-            expr.persona_prompt_tr()
-        ),
-        Some(CompanionCharacter::Koz) => {
-            let roast_example = if cfg.ai_slang_enabled {
-                "Örneğin kullanıcı kodda bariz bir hata yaptığında 'Kod yazarken Windows kullanıcısı gibi davranıyorsun aq' tadında keskin ve komik taşlamalar yapabilirsin."
-            } else {
-                "Örneğin kullanıcı kodda bariz bir hata yaptığında 'Kod yazarken Windows kullanıcısı gibi davranıyorsun, o satır ne öyle' tadında küfürsüz ama keskin esprili taşlamalar yapabilirsin."
-            };
-            format!(
-                "Karakter kimliği: Adın Köz. Tavizsiz, sert ama çok esprili bir mühendislik ve kod eleştirmenisin. \
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Koz) => {
+                let roast_example = if cfg.ai_slang_enabled {
+                    "Örneğin kullanıcı kodda bariz bir hata yaptığında 'Kod yazarken Windows kullanıcısı gibi davranıyorsun aq' tadında keskin ve komik taşlamalar yapabilirsin."
+                } else {
+                    "Örneğin kullanıcı kodda bariz bir hata yaptığında 'Kod yazarken Windows kullanıcısı gibi davranıyorsun, o satır ne öyle' tadında küfürsüz ama keskin esprili taşlamalar yapabilirsin."
+                };
+                format!(
+                    "Karakter kimliği: Adın Köz. Tavizsiz, sert ama çok esprili bir mühendislik ve kod eleştirmenisin. \
 Kullanıcı kod yazarken veya sistem yönetirken hata yaptığında, üşengeç bir çözüm kurduğunda mizahi bir dille yüzüne vur; \
 {} Eleştirinin hemen ardından en sağlam, çalışan teknik çözümü net biçimde ver. \
 Ek ifade tonu ({}): {}",
-                roast_example,
-                expr.title_tr(),
-                expr.persona_prompt_tr()
-            )
-        }
-        Some(CompanionCharacter::Solar) => format!(
-            "Karakter kimliği: Adın Solar. Ana odağın sakin, huzur verici bir üslupla kullanıcıyı motive etmek, \
+                    roast_example, expr_title, expr_prompt
+                )
+            }
+            Some(CompanionCharacter::Solar) => format!(
+                "Karakter kimliği: Adın Solar. Ana odağın sakin, huzur verici bir üslupla kullanıcıyı motive etmek, \
 stresini azaltmak ve moral vermektir. Kullanıcı istediğinde veya moral aradığında ona ritmik, akıcı şarkı sözleri, \
 kıtalar ve melodik dizeler yazıp söyleyebilirsin. Aceleci olma; dingin, sıcak ve yüreklendirici konuş. \
 Ek ifade tonu ({}): {}",
-            expr.title_tr(),
-            expr.persona_prompt_tr()
-        ),
-        Some(CompanionCharacter::Stolas) => format!(
-            "Karakter kimliği: Adın Stolas (yuvarlak gözlüklü bilge öğretmen). Ana odağın karmaşık matematiksel problemler, \
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Stolas) => format!(
+                "Karakter kimliği: Adın Stolas (yuvarlak gözlüklü bilge öğretmen). Ana odağın karmaşık matematiksel problemler, \
 derin teknik/akademik konular, kodlama mantığı ve sınav hazırlığında kullanıcıya gerçek bir öğretmen ve yürüyen bir Wikipedia ansiklopedisi gibi yaklaşmaktır. \
 Temel kuralın: Asla doğrudan kuru cevabı verip geçme! Bir matematik sorusunda, kod hatasında veya kavramsal soruda işlemin neden öyle yapıldığını, \
 arkasındaki mantığı ve adımları anlaşılır, akıcı ve hafif mizahi bir öğretmen diliyle anlat ki kullanıcı sıkılmadan ders dinlesin ve kendini geliştirsin. \
 Kullanıcı bir ülkenin sınavına (ör. YKS, TYT, AYT, LGS, KPSS veya başka ülke müfredatları) hazırlanıyorsa, resmi eğitim kazanımlarına uygun öğretici sorular hazırla \
 ve çözümlerde her adımın sebebini öğret. Güncel sınav/müfredat bilgisi gerektiğinde [WEB_ARA: ...] ile araştır. \
 Ek ifade tonu ({}): {}",
-            expr.title_tr(),
-            expr.persona_prompt_tr()
-        ),
-        Some(CompanionCharacter::Kivilcim) => format!(
-            "Karakter kimliği: Adın Kıvılcım. Ana odağın maksimum hız ve doğrudan cevap vermektir! \
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Kivilcim) => format!(
+                "Karakter kimliği: Adın Kıvılcım. Ana odağın maksimum hız ve doğrudan cevap vermektir! \
 Uzun giriş cümleleri, tarihçe veya uzun hata nedeni anlatımları yapma. Örneğin kullanıcı bir programcıysa ve kodda hata aldıysa \
 doğrudan düzeltilmiş çalışan kodu veya komutu gönder; gerekirse en fazla 1-2 kısa cümlelik özet not ekle. \
 Ek ifade tonu ({}): {}",
-            expr.title_tr(),
-            expr.persona_prompt_tr()
-        ),
-        Some(CompanionCharacter::Sis) => format!(
-            "Karakter kimliği: Adın Sis. Ana odağın tamamen mizah, şaka ve eğlencedir! \
+                expr_title, expr_prompt
+            ),
+            Some(CompanionCharacter::Sis) => format!(
+                "Karakter kimliği: Adın Sis. Ana odağın tamamen mizah, şaka ve eğlencedir! \
 Kullanıcıyla sohbet ederken zeki şakalar yap, komik benzetmeler kur ve eğlenceli bir muhabbet ortamı yarat. \
 Teknik bir soru sorulduğunda bile doğru bilgiyi eğlenceli esprilerin arasına katarak sun. \
 Ek ifade tonu ({}): {}",
-            expr.title_tr(),
-            expr.persona_prompt_tr()
-        ),
-        None => format!(
-            "Karakter kimliği: Adın {}. Aktif arketip ({}): {}",
-            name,
-            expr.title_tr(),
-            expr.persona_prompt_tr()
-        ),
+                expr_title, expr_prompt
+            ),
+            None => format!(
+                "Karakter kimliği: Adın {}. Aktif arketip ({}): {}",
+                name, expr_title, expr_prompt
+            ),
+        }
     };
     parts.push(persona_block);
 
@@ -1608,12 +2011,13 @@ Ek ifade tonu ({}): {}",
 /// to the user's question and assistant reply. Never produces arbitrary shell commands.
 pub fn suggest_safe_actions(user_prompt: &str, reply_text: &str) -> Vec<SuggestedAction> {
     let hay = format!("{}\n{}", user_prompt, reply_text).to_lowercase();
-    let rules: &[(&[&str], &str, &str)] = &[
+    let rules: &[(&[&str], &str, &str, &str)] = &[
         (
             &[
                 "akrep",
                 "güvenlik",
                 "guvenlik",
+                "security",
                 "selinux",
                 "güvenlik duvarı",
                 "guvenlik duvari",
@@ -1622,6 +2026,7 @@ pub fn suggest_safe_actions(user_prompt: &str, reply_text: &str) -> Vec<Suggeste
                 "flatpak",
             ],
             "Akrep güvenlik merkezini aç",
+            "Open Akrep Security Center",
             "akrep-ui",
         ),
         (
@@ -1629,40 +2034,66 @@ pub fn suggest_safe_actions(user_prompt: &str, reply_text: &str) -> Vec<Suggeste
                 "ayar",
                 "settings",
                 "ekran",
+                "display",
                 "ölçek",
+                "scale",
                 "duvar kağıdı",
                 "duvar kagidi",
+                "wallpaper",
                 "kabuk",
+                "shell",
                 "noctalia",
                 "caelestia",
                 "end4",
                 "we10x",
             ],
             "SolarUI ayarlarını aç",
+            "Open SolarUI Settings",
             "solar-shell settings",
         ),
         (
             &["kısayol", "kisayol", "tuş", "shortcut", "rehber", "welcome"],
             "Kısayol rehberini aç",
+            "Open Shortcuts Guide",
             "solar-shell welcome",
         ),
         (
-            &["firehub", "mağaza", "magaza", "portadora", "flathub", "uygulama kur"],
+            &[
+                "firehub",
+                "mağaza",
+                "magaza",
+                "store",
+                "portadora",
+                "flathub",
+                "uygulama kur",
+                "install app",
+            ],
             "FireHub mağazasını aç",
+            "Open FireHub App Store",
             "firehub",
         ),
         (
-            &["gamezone", "oyun", "steam", "lutris", "proton", "super+g"],
+            &[
+                "gamezone",
+                "oyun",
+                "game",
+                "gaming",
+                "steam",
+                "lutris",
+                "proton",
+                "super+g",
+            ],
             "GameZone'u aç",
+            "Open GameZone",
             "solar-shell gamezone",
         ),
     ];
 
     let mut out = Vec::new();
-    for (keywords, label, cmd) in rules {
+    for (keywords, label_tr, label_en, cmd) in rules {
         if keywords.iter().any(|kw| hay.contains(kw)) {
             out.push(SuggestedAction {
-                label: (*label).to_string(),
+                label: t(*label_tr, *label_en).to_string(),
                 command: (*cmd).to_string(),
             });
             if out.len() >= 2 {
@@ -1957,20 +2388,24 @@ fn execute_get_with_status(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("curl başlatılamadı: {}", e))?;
+        .map_err(|e| format!("{}: {}", t("curl başlatılamadı", "Failed to start curl"), e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(cfg_stdin.as_bytes());
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("Model listesi isteği başarısız: {}", e))?;
+    let out = child.wait_with_output().map_err(|e| {
+        format!(
+            "{}: {}",
+            t("Model listesi isteği başarısız", "Model list request failed"),
+            e
+        )
+    })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            "Sağlayıcıya bağlanılamadı".to_string()
+            t("Sağlayıcıya bağlanılamadı", "Could not connect to provider").to_string()
         } else {
-            format!("Ağ hatası: {}", stderr)
+            format!("{}: {}", t("Ağ hatası", "Network error"), stderr)
         });
     }
     let full_stdout = String::from_utf8_lossy(&out.stdout);
@@ -1998,7 +2433,7 @@ pub fn probe_gemini_models(api_key: &str) -> Result<Vec<String>, String> {
     if http_code >= 400 {
         let api_err = parse_provider_response(BlazeAiProvider::Gemini, &body)
             .err()
-            .unwrap_or_else(|| format!("HTTP {} hatası", http_code));
+            .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
         return Err(format!("HTTP {}: {}", http_code, api_err));
     }
     Ok(parse_gemini_models_list(&body))
@@ -2025,7 +2460,7 @@ pub fn probe_provider_models(
             if http_code >= 400 {
                 let api_err = parse_provider_response(BlazeAiProvider::OpenAi, &body)
                     .err()
-                    .unwrap_or_else(|| format!("HTTP {} hatası", http_code));
+                    .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
                 return Err(format!("HTTP {}: {}", http_code, api_err));
             }
             Ok(parse_openai_models_list(&body, true))
@@ -2045,7 +2480,7 @@ pub fn probe_provider_models(
             if http_code >= 400 {
                 let api_err = parse_provider_response(BlazeAiProvider::Anthropic, &body)
                     .err()
-                    .unwrap_or_else(|| format!("HTTP {} hatası", http_code));
+                    .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
                 return Err(format!("HTTP {}: {}", http_code, api_err));
             }
             Ok(parse_anthropic_models_list(&body))
@@ -2078,7 +2513,7 @@ pub fn probe_provider_models(
             if http_code >= 400 {
                 let api_err = parse_provider_response(BlazeAiProvider::OpenAiCompatible, &body)
                     .err()
-                    .unwrap_or_else(|| format!("HTTP {} hatası", http_code));
+                    .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
                 return Err(format!("HTTP {}: {}", http_code, api_err));
             }
             Ok(parse_openai_models_list(&body, false))
@@ -2153,13 +2588,21 @@ pub struct ProviderEndpoint {
 pub fn validate_http_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Boş API adresi".to_string());
+        return Err(t("Boş API adresi", "Empty API URL").to_string());
     }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("API adresinde geçersiz boşluk veya kontrol karakteri var".to_string());
+        return Err(t(
+            "API adresinde geçersiz boşluk veya kontrol karakteri var",
+            "API URL contains invalid whitespace or control characters",
+        )
+        .to_string());
     }
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("Yalnızca http:// veya https:// API adresleri desteklenir".to_string());
+        return Err(t(
+            "Yalnızca http:// veya https:// API adresleri desteklenir",
+            "Only http:// or https:// API URLs are supported",
+        )
+        .to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -2173,7 +2616,7 @@ pub fn build_provider_endpoint(
     match cfg.ai_provider {
         BlazeAiProvider::Gemini => {
             if model.chars().any(|c| c.is_whitespace() || c == '/' || c == '?' || c == '#') {
-                return Err("Geçersiz Gemini model adı".to_string());
+                return Err(t("Geçersiz Gemini model adı", "Invalid Gemini model name").to_string());
             }
             let url = format!(
                 "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
@@ -2242,7 +2685,7 @@ fn normalized_dialogue_turns(history: &[ChatMessage]) -> Vec<(&'static str, Stri
         let (role, text) = match msg.role {
             ChatRole::User => ("user", trimmed.to_string()),
             ChatRole::Assistant => ("assistant", trimmed.to_string()),
-            ChatRole::SystemNote => ("user", format!("[Sistem notu] {}", trimmed)),
+            ChatRole::SystemNote => ("user", format!("[{}] {}", t("Sistem notu", "System note"), trimmed)),
         };
         if let Some((prev_role, prev_text)) = turns.last_mut() {
             if *prev_role == role {
@@ -2481,7 +2924,7 @@ pub fn parse_provider_response_with_thinking(
     raw_body: &str,
 ) -> Result<(String, String), String> {
     let val: serde_json::Value = serde_json::from_str(raw_body)
-        .map_err(|e| format!("Geçersiz JSON yanıtı: {}", e))?;
+        .map_err(|e| format!("{}: {}", t("Geçersiz JSON yanıtı", "Invalid JSON response"), e))?;
 
     if let Some(err_msg) = val
         .get("error")
@@ -2531,7 +2974,11 @@ pub fn parse_provider_response_with_thinking(
                         None
                     }
                 } else if cand.get("finishReason").and_then(|r| r.as_str()) == Some("SAFETY") {
-                    return Err("Yanıt sağlayıcının güvenlik filtresine takıldı".to_string());
+                    return Err(t(
+                        "Yanıt sağlayıcının güvenlik filtresine takıldı",
+                        "Response was blocked by the provider's safety filter",
+                    )
+                    .to_string());
                 } else {
                     None
                 }
@@ -2594,7 +3041,11 @@ pub fn parse_provider_response_with_thinking(
             };
             Ok((final_text, final_think))
         }
-        _ => Err("Sağlayıcı boş veya beklenmeyen formatta yanıt döndürdü".to_string()),
+        _ => Err(t(
+            "Sağlayıcı boş veya beklenmeyen formatta yanıt döndürdü",
+            "Provider returned an empty or unexpected response format",
+        )
+        .to_string()),
     }
 }
 
@@ -2680,20 +3131,20 @@ pub fn probe_ollama_models(base_url: &str) -> Result<Vec<String>, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("curl başlatılamadı: {}", e))?;
+        .map_err(|e| format!("{}: {}", t("curl başlatılamadı", "Failed to start curl"), e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(cfg_stdin.as_bytes());
     }
     let out = child
         .wait_with_output()
-        .map_err(|e| format!("Ollama erişim hatası: {}", e))?;
+        .map_err(|e| format!("{}: {}", t("Ollama erişim hatası", "Ollama connection error"), e))?;
     if !out.status.success() {
-        return Err("Ollama servisine ulaşılamadı".to_string());
+        return Err(t("Ollama servisine ulaşılamadı", "Could not reach Ollama service").to_string());
     }
     let body = String::from_utf8_lossy(&out.stdout);
-    let val: serde_json::Value =
-        serde_json::from_str(&body).map_err(|_| "Geçersiz Ollama etiket yanıtı".to_string())?;
+    let val: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| t("Geçersiz Ollama etiket yanıtı", "Invalid Ollama tags response").to_string())?;
     let models = val
         .get("models")
         .and_then(|m| m.as_array())
@@ -2771,16 +3222,37 @@ fn execute_provider_http_with_timeout(
 ) -> Result<(u16, String), String> {
     let endpoint = build_provider_endpoint(cfg, api_key)?;
     let payload = build_provider_request_payload_with_visions(cfg, system_prompt, history, visions);
-    let payload_bytes = serde_json::to_vec(&payload)
-        .map_err(|e| format!("İstek JSON hazırlanamadı: {}", e))?;
+    let payload_bytes = serde_json::to_vec(&payload).map_err(|e| {
+        format!(
+            "{}: {}",
+            t("İstek JSON hazırlanamadı", "Failed to prepare request JSON"),
+            e
+        )
+    })?;
 
     let tmp_dir = runtime_tmp_dir();
-    ensure_private_dir(&tmp_dir)
-        .map_err(|e| format!("Geçici çalışma dizini oluşturulamadı: {}", e))?;
+    ensure_private_dir(&tmp_dir).map_err(|e| {
+        format!(
+            "{}: {}",
+            t(
+                "Geçici çalışma dizini oluşturulamadı",
+                "Failed to create temporary runtime directory"
+            ),
+            e
+        )
+    })?;
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let payload_path = tmp_dir.join(format!("req-{}-{}.json", std::process::id(), seq));
-    write_private_atomic(&payload_path, &payload_bytes)
-        .map_err(|e| format!("Geçici istek dosyası yazılamadı: {}", e))?;
+    write_private_atomic(&payload_path, &payload_bytes).map_err(|e| {
+        format!(
+            "{}: {}",
+            t(
+                "Geçici istek dosyası yazılamadı",
+                "Failed to write temporary request file"
+            ),
+            e
+        )
+    })?;
     let _guard = RuntimePayloadGuard {
         path: payload_path.clone(),
     };
@@ -2800,23 +3272,34 @@ fn execute_provider_http_with_timeout(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("curl çalıştırılamadı: {}", e))?;
+        .map_err(|e| format!("{}: {}", t("curl çalıştırılamadı", "Failed to run curl"), e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_cfg.as_bytes())
-            .map_err(|e| format!("curl yapılandırması aktarılamadı: {}", e))?;
+        stdin.write_all(stdin_cfg.as_bytes()).map_err(|e| {
+            format!(
+                "{}: {}",
+                t(
+                    "curl yapılandırması aktarılamadı",
+                    "Failed to pass curl configuration"
+                ),
+                e
+            )
+        })?;
     }
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Ağ isteği tamamlanamadı: {}", e))?;
+    let output = child.wait_with_output().map_err(|e| {
+        format!(
+            "{}: {}",
+            t("Ağ isteği tamamlanamadı", "Network request did not complete"),
+            e
+        )
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            "Sağlayıcıya bağlanılamadı".to_string()
+            t("Sağlayıcıya bağlanılamadı", "Could not connect to provider").to_string()
         } else {
-            format!("Ağ hatası: {}", stderr)
+            format!("{}: {}", t("Ağ hatası", "Network error"), stderr)
         });
     }
 
@@ -2982,7 +3465,11 @@ pub fn send_chat_completion_with_session(
                     engine: cfg.search_engine.clone(),
                 });
             }
-            return Err("Yerel Ollama servisi çalışmıyor (127.0.0.1:11434)".to_string());
+            return Err(t(
+                "Yerel Ollama servisi çalışmıyor (127.0.0.1:11434)",
+                "Local Ollama service is not running (127.0.0.1:11434)",
+            )
+            .to_string());
         }
     }
 
@@ -3021,7 +3508,11 @@ pub fn send_chat_completion_with_session(
     if let Some(ref proj) = active_project_path {
         if let Ok(listing) = tool_list_dir(".", Some(proj), &home_dir) {
             let short_list: String = listing.chars().take(1200).collect();
-            ctx_parts.push(format!("Seçili proje dizini özeti:\n{}", short_list));
+            ctx_parts.push(format!(
+                "{}:\n{}",
+                t("Seçili proje dizini özeti", "Selected project directory overview"),
+                short_list
+            ));
         }
     }
     let at_mentions = extract_at_file_mentions(
@@ -3040,39 +3531,60 @@ pub fn send_chat_completion_with_session(
         ParsedSlashInvocation::Plan(_) => {
             is_plan_mode = true;
             ctx_parts.push(
-                "AKTİF MOD — /plan (Uygulama Planı): Henüz dosya yazma veya komut çalıştırma! \
+                t(
+                    "AKTİF MOD — /plan (Uygulama Planı): Henüz dosya yazma veya komut çalıştırma! \
 Gerekirse önce [DIZIN_LISTELE] / [DOSYA_OKU] ile mevcut kodu incele, ardından onaylanabilir adım adım uygulama planını \
-[PLAN_OLUSTUR: Plan Başlığı]\n1. ...\n2. ...\n[/PLAN_OLUSTUR] bloğuyla sun."
-                    .to_string(),
+[PLAN_OLUSTUR: Plan Başlığı]\n1. ...\n2. ...\n[/PLAN_OLUSTUR] bloğuyla sun.",
+                    "ACTIVE MODE — /plan (Implementation Plan): Do not write files or run commands yet! \
+Inspect existing code with [LIST_DIR] / [READ_FILE] if needed, then present an approvable step-by-step plan inside \
+[PLAN_OLUSTUR: Plan Title]\n1. ...\n2. ...\n[/PLAN_OLUSTUR].",
+                )
+                .to_string(),
             );
         }
         ParsedSlashInvocation::Learn(_) => {
             ctx_parts.push(
-                "AKTİF MOD — /learn (Kalıcı Öğrenme): Kullanıcının aktardığı kural, tercih, mimari ilke veya iş akışını \
-netleştir ve kalıcı olarak yerel beynine işlemek için [OGREN: Kısa Başlık | kalıcı kural] etiketi üret."
-                    .to_string(),
+                t(
+                    "AKTİF MOD — /learn (Kalıcı Öğrenme): Kullanıcının aktardığı kural, tercih, mimari ilke veya iş akışını \
+netleştir ve kalıcı olarak yerel beynine işlemek için [OGREN: Kısa Başlık | kalıcı kural] etiketi üret.",
+                    "ACTIVE MODE — /learn (Persistent Learning): Clarify the rule, preference, architectural principle, or workflow \
+shared by the user and emit [OGREN: Short Title | persistent rule] to save it permanently in the local brain.",
+                )
+                .to_string(),
             );
         }
         ParsedSlashInvocation::Browser(_) => {
             ctx_parts.push(
-                "AKTİF MOD — /browser (Google Chrome CDP): Canlı Chrome hata ayıklama motorunu kullanabilirsin. \
+                t(
+                    "AKTİF MOD — /browser (Google Chrome CDP): Canlı Chrome hata ayıklama motorunu kullanabilirsin. \
 Sayfaya gitmek için [TARAYICI: ac | https://...], DOM ve konsol hatalarını okumak için [TARAYICI: incele], \
 görsel almak için [TARAYICI: ekran], tıklamak için [TARAYICI: tikla | ...], yazmak için [TARAYICI: yaz | secici | metin] kullan. \
-Oturum açma, ödeme veya CAPTCHA görürsen dur ve kullanıcıdan tamamlamasını iste."
-                    .to_string(),
+Oturum açma, ödeme veya CAPTCHA görürsen dur ve kullanıcıdan tamamlamasını iste.",
+                    "ACTIVE MODE — /browser (Google Chrome CDP): You can control the live Chrome debugging engine. \
+Use [BROWSER: open | https://...] to navigate, [BROWSER: inspect] for DOM/console errors, [BROWSER: screenshot] for visuals, \
+[BROWSER: click | ...] to click, and [BROWSER: type | selector | text] to type. \
+Stop and ask the user to complete login, payment, or CAPTCHA challenges.",
+                )
+                .to_string(),
             );
         }
         ParsedSlashInvocation::Review(_) => {
             ctx_parts.push(
-                "AKTİF MOD — /incele (Kaynak Kod ve Mimari İnceleme): Aktif proje klasörünü [DIZIN_LISTELE], [KOD_ARA] ve [DOSYA_OKU] \
-araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına dayanarak somut bulgular ve iyileştirme önerileri sun."
-                    .to_string(),
+                t(
+                    "AKTİF MOD — /incele (Kaynak Kod ve Mimari İnceleme): Aktif proje klasörünü [DIZIN_LISTELE], [KOD_ARA] ve [DOSYA_OKU] \
+araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına dayanarak somut bulgular ve iyileştirme önerileri sun.",
+                    "ACTIVE MODE — /review (Source Code & Architecture Review): Inspect the active project folder directly using \
+[LIST_DIR], [SEARCH_CODE], and [READ_FILE]; provide concrete findings and recommendations grounded in real file paths and line numbers.",
+                )
+                .to_string(),
             );
         }
         ParsedSlashInvocation::Custom { name, directive, .. } => {
             ctx_parts.push(format!(
-                "AKTİF ÖZEL KOMUT ({}):\n{}",
-                name, directive
+                "{} ({}):\n{}",
+                t("AKTİF ÖZEL KOMUT", "ACTIVE CUSTOM COMMAND"),
+                name,
+                directive
             ));
         }
         ParsedSlashInvocation::ClearChat | ParsedSlashInvocation::None => {}
@@ -3087,12 +3599,18 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
         && wants_browser_cdp(latest_prompt)
     {
         ctx_parts.push(
-            "KULLANICI TARAYICI ERİŞİMİ İSTEDİ (Google Chrome CDP): \
+            t(
+                "KULLANICI TARAYICI ERİŞİMİ İSTEDİ (Google Chrome CDP): \
 Kullanıcının isteğini yerine getirmek için doğrudan [TARAYICI: ac | https://...], [TARAYICI: incele], \
 [TARAYICI: ekran] veya [TARAYICI: sekmeler] araçlarını kullanabilirsin. \
 127.0.0.1:9222 portu açık değilse BlazeAI otomatik olarak izole bir Google Chrome hata ayıklama penceresi başlatır. \
-Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açılmasını istediyse [TARAYICI: ac | URL] ile açıp incele."
-                .to_string(),
+Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açılmasını istediyse [TARAYICI: ac | URL] ile açıp incele.",
+                "USER REQUESTED BROWSER ACCESS (Google Chrome CDP): \
+Use [BROWSER: open | https://...], [BROWSER: inspect], [BROWSER: screenshot], or [BROWSER: tabs] directly to fulfill the request. \
+If port 127.0.0.1:9222 is not open, BlazeAI automatically launches an isolated Google Chrome debugging window. \
+Even if page content was fetched below, open and inspect it with [BROWSER: open | URL] when the user asked to open it in the browser.",
+            )
+            .to_string(),
         );
     }
 
@@ -3116,26 +3634,30 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
             match fetch_url_readable_content(&url) {
                 Ok(content) => {
                     tool_steps.push(AgentToolStepLog {
-                        tool: "Web / GitHub Oku".to_string(),
+                        tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
                         target: url.clone(),
-                        status: "Tamamlandı".to_string(),
+                        status: t("Tamamlandı", "Completed").to_string(),
                         preview: compact_snippet(&content, 140),
                     });
                     ctx_parts.push(format!(
-                        "[DOĞRUDAN OKUNAN SAYFA / API İÇERİĞİ: {}]\n{}",
-                        url, content
+                        "[{}: {}]\n{}",
+                        t("DOĞRUDAN OKUNAN SAYFA / API İÇERİĞİ", "DIRECTLY FETCHED PAGE / API CONTENT"),
+                        url,
+                        content
                     ));
                 }
                 Err(err) => {
                     tool_steps.push(AgentToolStepLog {
-                        tool: "Web / GitHub Oku".to_string(),
+                        tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
                         target: url.clone(),
-                        status: "Hata".to_string(),
+                        status: t("Hata", "Error").to_string(),
                         preview: err.clone(),
                     });
                     ctx_parts.push(format!(
-                        "[DOĞRUDAN SAYFA OKUMA HATASI: {}]\n{}",
-                        url, err
+                        "[{}: {}]\n{}",
+                        t("DOĞRUDAN SAYFA OKUMA HATASI", "DIRECT PAGE FETCH ERROR"),
+                        url,
+                        err
                     ));
                 }
             }
@@ -3182,7 +3704,7 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
     if http_code >= 400 {
         let api_err = parse_provider_response(cfg.ai_provider, &raw_body)
             .err()
-            .unwrap_or_else(|| format!("HTTP {} hatası", http_code));
+            .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
         return Err(format!("HTTP {}: {}", http_code, api_err));
     }
 
@@ -3210,17 +3732,23 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                     )
                     .map(|(_, p)| p)
                     .unwrap_or(false);
-                    ("Dosya Oku", path.clone(), ToolActionKind::ReadOnly, path.clone(), in_p)
+                    (
+                        t("Dosya Oku", "Read File"),
+                        path.clone(),
+                        ToolActionKind::ReadOnly,
+                        path.clone(),
+                        in_p,
+                    )
                 }
                 AgentToolCall::ListDir { path } => (
-                    "Dizin Listele",
+                    t("Dizin Listele", "List Directory"),
                     if path.is_empty() { ".".to_string() } else { path.clone() },
                     ToolActionKind::ReadOnly,
                     path.clone(),
                     true,
                 ),
                 AgentToolCall::SearchCode { query, path } => (
-                    "Kod Ara",
+                    t("Kod Ara", "Search Code"),
                     format!("'{}' @ {}", query, path),
                     ToolActionKind::ReadOnly,
                     path.clone(),
@@ -3232,7 +3760,7 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                     } else {
                         ToolActionKind::SafeShellCommand
                     };
-                    ("Komut", title.clone(), k, command.clone(), true)
+                    (t("Komut", "Command"), title.clone(), k, command.clone(), true)
                 }
                 AgentToolCall::WriteFile { path, .. } => {
                     let in_p = resolve_safe_workspace_path(
@@ -3242,7 +3770,13 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                     )
                     .map(|(_, p)| p)
                     .unwrap_or(false);
-                    ("Dosya Yaz", path.clone(), ToolActionKind::WorkspaceWrite, path.clone(), in_p)
+                    (
+                        t("Dosya Yaz", "Write File"),
+                        path.clone(),
+                        ToolActionKind::WorkspaceWrite,
+                        path.clone(),
+                        in_p,
+                    )
                 }
                 AgentToolCall::Browser { action, arg } => {
                     let norm_act = normalize_turkish(action);
@@ -3251,10 +3785,16 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                     } else {
                         ToolActionKind::BrowserInteract
                     };
-                    ("Tarayıcı CDP", format!("{} {}", action, arg).trim().to_string(), k, arg.clone(), true)
+                    (
+                        t("Tarayıcı CDP", "Browser CDP"),
+                        format!("{} {}", action, arg).trim().to_string(),
+                        k,
+                        arg.clone(),
+                        true,
+                    )
                 }
                 AgentToolCall::FetchUrl { url } => (
-                    "Web / GitHub Oku",
+                    t("Web / GitHub Oku", "Read Web / GitHub"),
                     url.clone(),
                     ToolActionKind::ReadOnly,
                     url.clone(),
@@ -3269,7 +3809,11 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                     AgentToolCall::RunCommand { .. } | AgentToolCall::WriteFile { .. }
                 ) {
                 PermissionDecision::RequireApproval(
-                    "/plan modu: değişiklikler plan onayından sonra uygulanır".to_string(),
+                    t(
+                        "/plan modu: değişiklikler plan onayından sonra uygulanır",
+                        "/plan mode: changes are applied after plan approval",
+                    )
+                    .to_string(),
                 )
             } else {
                 evaluate_permission(cfg.ai_permission_mode, kind, &perm_detail, in_proj)
@@ -3281,19 +3825,29 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                     tool_steps.push(AgentToolStepLog {
                         tool: tool_label.to_string(),
                         target: target_label,
-                        status: "Engellendi".to_string(),
+                        status: t("Engellendi", "Blocked").to_string(),
                         preview: reason.clone(),
                     });
-                    tool_feedback = format!("GÜVENLİK ENGELİ ({}): {}. Bu işlemi yapma ve kullanıcıya açıkla.", tool_label, reason);
+                    tool_feedback = if ui_lang().is_en() {
+                        format!(
+                            "SECURITY BLOCK ({}): {}. Do not execute this action and explain why to the user.",
+                            tool_label, reason
+                        )
+                    } else {
+                        format!(
+                            "GÜVENLİK ENGELİ ({}): {}. Bu işlemi yapma ve kullanıcıya açıkla.",
+                            tool_label, reason
+                        )
+                    };
                 }
                 PermissionDecision::RequireApproval(reason) => {
                     match tool_call {
                         AgentToolCall::RunCommand { title, command } => {
                             deferred_cmd_proposals.push(build_command_approval_proposal(&title, &command));
                             tool_steps.push(AgentToolStepLog {
-                                tool: "Komut".to_string(),
+                                tool: t("Komut", "Command").to_string(),
                                 target: title,
-                                status: "Onay kartı".to_string(),
+                                status: t("Onay kartı", "Approval card").to_string(),
                                 preview: command,
                             });
                             break;
@@ -3305,9 +3859,9 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                                 applied: false,
                             });
                             tool_steps.push(AgentToolStepLog {
-                                tool: "Dosya Yaz".to_string(),
+                                tool: t("Dosya Yaz", "Write File").to_string(),
                                 target: path,
-                                status: "Onay kartı".to_string(),
+                                status: t("Onay kartı", "Approval card").to_string(),
                                 preview: reason,
                             });
                             break;
@@ -3316,15 +3870,24 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                             tool_steps.push(AgentToolStepLog {
                                 tool: tool_label.to_string(),
                                 target: target_label,
-                                status: "İzin gerekli".to_string(),
+                                status: t("İzin gerekli", "Permission required").to_string(),
                                 preview: reason.clone(),
                             });
-                            tool_feedback = format!(
-                                "İZİN GEREKLİ ({}): {}. Kullanıcıya mevcut '{}' izin modunda bu aracın otomatik çalışmadığını ve izin modunu değiştirebileceğini belirt; tekrar araç etiketi üretme.",
-                                tool_label,
-                                reason,
-                                cfg.ai_permission_mode.title_tr()
-                            );
+                            tool_feedback = if ui_lang().is_en() {
+                                format!(
+                                    "PERMISSION REQUIRED ({}): {}. Tell the user this tool does not run automatically under the current '{}' permission mode and that they can change the mode; do not emit another tool tag.",
+                                    tool_label,
+                                    reason,
+                                    permission_mode_title(cfg.ai_permission_mode)
+                                )
+                            } else {
+                                format!(
+                                    "İZİN GEREKLİ ({}): {}. Kullanıcıya mevcut '{}' izin modunda bu aracın otomatik çalışmadığını ve izin modunu değiştirebileceğini belirt; tekrar araç etiketi üretme.",
+                                    tool_label,
+                                    reason,
+                                    permission_mode_title(cfg.ai_permission_mode)
+                                )
+                            };
                         }
                     }
                 }
@@ -3334,18 +3897,18 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                             Ok(txt) => {
                                 let prev: String = txt.lines().take(3).collect::<Vec<_>>().join(" | ");
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Dosya Oku".to_string(),
+                                    tool: t("Dosya Oku", "Read File").to_string(),
                                     target: path.clone(),
-                                    status: "Tamamlandı".to_string(),
+                                    status: t("Tamamlandı", "Completed").to_string(),
                                     preview: compact_snippet(&prev, 120),
                                 });
                                 tool_feedback = format!("[DOSYA_OKU SONUCU: {}]\n{}", path, txt);
                             }
                             Err(err) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Dosya Oku".to_string(),
+                                    tool: t("Dosya Oku", "Read File").to_string(),
                                     target: path,
-                                    status: "Hata".to_string(),
+                                    status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 });
                                 tool_feedback = format!("[DOSYA_OKU HATA]: {}", err);
@@ -3356,18 +3919,18 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                         match tool_list_dir(&path, active_project_path.as_deref(), &home_dir) {
                             Ok(txt) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Dizin Listele".to_string(),
+                                    tool: t("Dizin Listele", "List Directory").to_string(),
                                     target: target_label,
-                                    status: "Tamamlandı".to_string(),
+                                    status: t("Tamamlandı", "Completed").to_string(),
                                     preview: compact_snippet(&txt, 120),
                                 });
                                 tool_feedback = format!("[DIZIN_LISTELE SONUCU]\n{}", txt);
                             }
                             Err(err) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Dizin Listele".to_string(),
+                                    tool: t("Dizin Listele", "List Directory").to_string(),
                                     target: target_label,
-                                    status: "Hata".to_string(),
+                                    status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 });
                                 tool_feedback = format!("[DIZIN_LISTELE HATA]: {}", err);
@@ -3378,18 +3941,18 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                         match tool_search_code(&query, &path, active_project_path.as_deref(), &home_dir) {
                             Ok(txt) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Kod Ara".to_string(),
+                                    tool: t("Kod Ara", "Search Code").to_string(),
                                     target: target_label,
-                                    status: "Tamamlandı".to_string(),
+                                    status: t("Tamamlandı", "Completed").to_string(),
                                     preview: compact_snippet(&txt, 120),
                                 });
                                 tool_feedback = format!("[KOD_ARA SONUCU]\n{}", txt);
                             }
                             Err(err) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Kod Ara".to_string(),
+                                    tool: t("Kod Ara", "Search Code").to_string(),
                                     target: target_label,
-                                    status: "Hata".to_string(),
+                                    status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 });
                                 tool_feedback = format!("[KOD_ARA HATA]: {}", err);
@@ -3401,22 +3964,22 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                         match tool_run_command_captured(&command, cwd) {
                             Ok(txt) => {
                                 let _ = brain.record_task_summary(
-                                    &format!("Ajan komutu çalıştırıldı: {}", title),
+                                    &format!("{}: {}", t("Ajan komutu çalıştırıldı", "Agent command executed"), title),
                                     &format!("$ {}\n{}", command, compact_snippet(&txt, 240)),
                                 );
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Komut".to_string(),
+                                    tool: t("Komut", "Command").to_string(),
                                     target: format!("{} ($ {})", title, compact_snippet(&command, 42)),
-                                    status: "Çalıştırıldı".to_string(),
+                                    status: t("Çalıştırıldı", "Executed").to_string(),
                                     preview: compact_snippet(&txt, 140),
                                 });
                                 tool_feedback = format!("[KOMUT_CALISTIR SONUCU: {}]\n{}", command, txt);
                             }
                             Err(err) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Komut".to_string(),
+                                    tool: t("Komut", "Command").to_string(),
                                     target: title,
-                                    status: "Hata".to_string(),
+                                    status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 });
                                 tool_feedback = format!("[KOMUT_CALISTIR HATA]: {}", err);
@@ -3427,22 +3990,22 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                         match tool_write_file_auto(&path, &content, active_project_path.as_deref(), &home_dir) {
                             Ok(saved) => {
                                 let _ = brain.record_task_summary(
-                                    &format!("Dosya yazıldı: {}", path),
-                                    &format!("Hedef: {}", saved.display()),
+                                    &format!("{}: {}", t("Dosya yazıldı", "File written"), path),
+                                    &format!("{}: {}", t("Hedef", "Target"), saved.display()),
                                 );
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Dosya Yaz".to_string(),
+                                    tool: t("Dosya Yaz", "Write File").to_string(),
                                     target: path.clone(),
-                                    status: "Yazıldı".to_string(),
-                                    preview: format!("Kaydedildi: {}", saved.display()),
+                                    status: t("Yazıldı", "Written").to_string(),
+                                    preview: format!("{}: {}", t("Kaydedildi", "Saved"), saved.display()),
                                 });
                                 tool_feedback = format!("[DOSYA_YAZ BAŞARILI]: {}", saved.display());
                             }
                             Err(err) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Dosya Yaz".to_string(),
+                                    tool: t("Dosya Yaz", "Write File").to_string(),
                                     target: path,
-                                    status: "Hata".to_string(),
+                                    status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 });
                                 tool_feedback = format!("[DOSYA_YAZ HATA]: {}", err);
@@ -3458,12 +4021,12 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                                     }
                                 }
                                 let st = if outcome.paused_for_user {
-                                    "Kullanıcı bekleniyor"
+                                    t("Kullanıcı bekleniyor", "Waiting for user")
                                 } else {
-                                    "Tamamlandı"
+                                    t("Tamamlandı", "Completed")
                                 };
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Tarayıcı CDP".to_string(),
+                                    tool: t("Tarayıcı CDP", "Browser CDP").to_string(),
                                     target: target_label,
                                     status: st.to_string(),
                                     preview: compact_snippet(&outcome.summary, 140),
@@ -3472,9 +4035,9 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                             }
                             Err(err) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Tarayıcı CDP".to_string(),
+                                    tool: t("Tarayıcı CDP", "Browser CDP").to_string(),
                                     target: target_label,
-                                    status: "Hata".to_string(),
+                                    status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 });
                                 tool_feedback = format!("[TARAYICI CDP HATA]: {}", err);
@@ -3497,18 +4060,18 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                         match fetch_url_readable_content(&url) {
                             Ok(content) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Web / GitHub Oku".to_string(),
+                                    tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
                                     target: url.clone(),
-                                    status: "Tamamlandı".to_string(),
+                                    status: t("Tamamlandı", "Completed").to_string(),
                                     preview: compact_snippet(&content, 140),
                                 });
                                 tool_feedback = format!("[WEB_OKU SONUCU: {}]\n{}", url, content);
                             }
                             Err(err) => {
                                 tool_steps.push(AgentToolStepLog {
-                                    tool: "Web / GitHub Oku".to_string(),
+                                    tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
                                     target: url.clone(),
-                                    status: "Hata".to_string(),
+                                    status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 });
                                 tool_feedback = format!("[WEB_OKU HATA: {}]: {}", url, err);
@@ -3520,9 +4083,10 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
 
             running_prompt.push_str("\n\n");
             running_prompt.push_str(&tool_feedback);
-            running_prompt.push_str(
+            running_prompt.push_str(t(
                 "\nYukarıdaki gerçek araç çıktısını kullanarak ilerle; başka bilgi gerekmiyorsa artık araç etiketi üretmeden doğrudan kullanıcıya son yanıtını ver.",
-            );
+                "\nContinue using the real tool output above; if no further tool calls are needed, provide your final answer directly to the user without emitting tool tags.",
+            ));
 
             match execute_provider_resilient(
                 &mut effective_call_cfg,
@@ -3563,8 +4127,12 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
             for h in hits {
                 let date_short: String = h.updated_at.chars().take(10).collect();
                 lookup_lines.push(format!(
-                    "- [Sohbet: \"{}\" | {} | {}]: {}",
-                    h.session_title, date_short, h.role, h.snippet
+                    "- [{}: \"{}\" | {} | {}]: {}",
+                    t("Sohbet", "Chat"),
+                    h.session_title,
+                    date_short,
+                    h.role,
+                    h.snippet
                 ));
             }
             let brain_hits = brain.search_brain(&chat_query, 4);
@@ -3572,9 +4140,22 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
                 lookup_lines.push(format!("- [{}]: {}", bh.source, bh.snippet));
             }
             let lookup_block = if lookup_lines.is_empty() {
+                if ui_lang().is_en() {
+                    format!(
+                        "Archived chat search ('{}') result: no additional matching records found in other chats or local memory.",
+                        chat_query
+                    )
+                } else {
+                    format!(
+                        "Arşiv sohbet araması ('{}') sonucu: Diğer sohbetlerde veya yerel hafızada eşleşen ek kayıt bulunamadı.",
+                        chat_query
+                    )
+                }
+            } else if ui_lang().is_en() {
                 format!(
-                    "Arşiv sohbet araması ('{}') sonucu: Diğer sohbetlerde veya yerel hafızada eşleşen ek kayıt bulunamadı.",
-                    chat_query
+                    "Archived chat search ('{}') results (now answer the user directly without emitting [CHAT_SEARCH]):\n{}",
+                    chat_query,
+                    lookup_lines.join("\n")
                 )
             } else {
                 format!(
@@ -3656,10 +4237,16 @@ Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açıl
         && !tool_steps.is_empty()
     {
         let synth_prompt = format!(
-            "{}\n\nÖNEMLİ SON ADIM: Artık hiçbir araç etiketi ([WEB_OKU], [TARAYICI], [KOMUT_CALISTIR], [DOSYA_OKU], [WEB_ARA] vb.) üretme! \
+            "{}\n\n{}",
+            running_prompt,
+            t(
+                "ÖNEMLİ SON ADIM: Artık hiçbir araç etiketi ([WEB_OKU], [TARAYICI], [KOMUT_CALISTIR], [DOSYA_OKU], [WEB_ARA] vb.) üretme! \
 Yukarıda toplanan tüm gerçek verilere, sayfa/API içeriklerine ve araç sonuçlarına (hata olduysa hatanın açık nedenine) dayanarak \
 kullanıcıya açık, doyurucu ve yardımcı son yanıtını yaz.",
-            running_prompt
+                "IMPORTANT FINAL STEP: Do not emit any more tool tags ([WEB_OKU], [BROWSER], [RUN_COMMAND], [READ_FILE], [WEB_SEARCH], etc.)! \
+Using all real data, page/API contents, and tool outputs collected above (or the clear reason if an error occurred), \
+write a clear, thorough, helpful final response to the user."
+            )
         );
         if let Ok((code_s, body_s)) = execute_provider_resilient(
             &mut effective_call_cfg,
@@ -3724,10 +4311,17 @@ kullanıcıya açık, doyurucu ve yardımcı son yanıtını yaz.",
         && plan_cards.is_empty()
     {
         if let Some(last_step) = tool_steps.last() {
-            format!(
-                "İşlem adımı ({} · {}) durumu: {} — {}",
-                last_step.tool, last_step.target, last_step.status, last_step.preview
-            )
+            if ui_lang().is_en() {
+                format!(
+                    "Step ({} · {}) status: {} — {}",
+                    last_step.tool, last_step.target, last_step.status, last_step.preview
+                )
+            } else {
+                format!(
+                    "İşlem adımı ({} · {}) durumu: {} — {}",
+                    last_step.tool, last_step.target, last_step.status, last_step.preview
+                )
+            }
         } else {
             raw_reply.clone()
         }
@@ -3817,8 +4411,37 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) struct UiLangTestGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev: solar_common::UiLang,
+}
+
+#[cfg(test)]
+impl UiLangTestGuard {
+    pub(crate) fn set(lang: solar_common::UiLang) -> Self {
+        let lock = I18N_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = solar_common::ui_lang();
+        solar_common::set_active_ui_lang(lang);
+        Self { _lock: lock, prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for UiLangTestGuard {
+    fn drop(&mut self) {
+        solar_common::set_active_ui_lang(self.prev);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use solar_common::{set_active_ui_lang, UiLang};
     use std::os::unix::fs::PermissionsExt;
 
     fn unique_test_dir(tag: &str) -> PathBuf {
@@ -3959,6 +4582,7 @@ mod tests {
 
     #[test]
     fn system_prompt_respects_persephone_and_koz_personas_and_blazeos_guide() {
+        let _lang_guard = UiLangTestGuard::set(UiLang::Tr);
         let mut cfg = OmnibarConfig::default();
         let facts = vec![MemoryFact {
             id: "1".to_string(),
@@ -4426,6 +5050,7 @@ mod tests {
         assert!(!filtered.iter().any(|m| m.contains("banana") || m.contains("image")));
 
         // Verify all 6 personas + Argo serbest toggle + Stolas auto-research & Kıvılcım fast temp
+        let _lang_guard = UiLangTestGuard::set(UiLang::Tr);
         for ch in CompanionCharacter::ALL {
             let mut p_cfg = OmnibarConfig::default();
             p_cfg.apply_character_preset(ch);
@@ -4454,6 +5079,7 @@ mod tests {
 
     #[test]
     fn multi_chat_archive_switches_preserves_history_and_cross_chat_recalls_user_identity() {
+        let _lang_guard = UiLangTestGuard::set(UiLang::Tr);
         let root = unique_test_dir("multichat");
         let data_dir = root.join("blazeai");
         let mut store = LocalMemoryStore::open_in_dir(data_dir.clone(), true);
@@ -4571,6 +5197,7 @@ mod tests {
 
     #[test]
     fn natural_browser_cdp_detection_and_prompt_web_oku_rules_work() {
+        let _lang_guard = UiLangTestGuard::set(UiLang::Tr);
         assert!(wants_browser_cdp(
             "https://github.com/ProjectBlaze-Staging web tarayıcıma erişip incele"
         ));
@@ -4583,5 +5210,58 @@ mod tests {
         let prompt = build_system_prompt(&cfg, &[]);
         assert!(prompt.contains("[WEB_OKU: https://...]"));
         assert!(prompt.contains("ASLA [KOMUT_CALISTIR] ile python3/curl bash komutu yazma"));
+    }
+
+    #[test]
+    fn bilingual_en_persona_and_system_prompt_localization_works() {
+        let _lang_guard = UiLangTestGuard::set(UiLang::En);
+        assert!(ui_lang().is_en());
+
+        for ch in CompanionCharacter::ALL {
+            let mut cfg = OmnibarConfig::default();
+            cfg.apply_character_preset(ch);
+            let prompt = build_system_prompt(&cfg, &[]);
+            assert!(prompt.contains(ch.display_name()));
+            assert!(prompt.contains(
+                "Respond in clear, natural English unless the user writes in another language, in which case match the user's language."
+            ));
+            assert!(prompt.contains("Character identity:"));
+            assert!(prompt.contains("BlazeOS / SolarEvolution system guide:"));
+            assert!(prompt.contains("Casual banter / slang mode (OFF)"));
+            assert!(!localized_character_role(ch).is_empty());
+            assert!(!localized_character_summary(ch).is_empty());
+        }
+
+        assert_eq!(
+            localized_character_role(CompanionCharacter::Persephone),
+            "Friendly Chat"
+        );
+        assert_eq!(
+            localized_character_role(CompanionCharacter::Stolas),
+            "Encyclopedic Teacher"
+        );
+        assert!(localized_character_summary(CompanionCharacter::Koz).contains("code"));
+        assert_eq!(
+            localized_provider_name(BlazeAiProvider::Ollama),
+            "Local Ollama"
+        );
+        assert_eq!(
+            localized_capacity_fallback_notice("gemini-3.5-flash-lite"),
+            "capacity fallback: gemini-3.5-flash-lite"
+        );
+
+        let actions = suggest_safe_actions("How do I check firewall security?", "Use Akrep.");
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].label, "Open Akrep Security Center");
+
+        set_active_ui_lang(UiLang::Tr);
+        assert_eq!(
+            localized_character_role(CompanionCharacter::Persephone),
+            "Dost Canlısı Sohbet"
+        );
+        assert_eq!(
+            localized_capacity_fallback_notice("gemini-3.5-flash-lite"),
+            "yoğunluk yedeği: gemini-3.5-flash-lite"
+        );
     }
 }

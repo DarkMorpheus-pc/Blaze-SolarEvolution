@@ -13,7 +13,8 @@ use gtk4::gdk;
 use gtk4::prelude::*;
 use gtk4::{CssProvider, DrawingArea};
 use solar_common::{
-    BlazeAiProvider, OmnibarConfig, StudioDensityMode, StudioThemeConfig, StudioThemePreset,
+    t, ui_lang, BlazeAiProvider, OmnibarConfig, StudioDensityMode, StudioRadiusScale,
+    StudioThemeConfig, StudioThemePreset,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -35,41 +36,94 @@ pub struct StudioPalette {
 pub struct StudioAccentSwatch {
     pub id: &'static str,
     pub name_tr: &'static str,
+    pub name_en: &'static str,
     pub hex: &'static str,
+}
+
+impl StudioAccentSwatch {
+    pub fn display_name(&self) -> &'static str {
+        t(self.name_tr, self.name_en)
+    }
 }
 
 pub const STUDIO_ACCENT_SWATCHES: &[StudioAccentSwatch] = &[
     StudioAccentSwatch {
         id: "ice-blue",
         name_tr: "Buz Mavi",
+        name_en: "Ice Blue",
         hex: "#38bdf8",
     },
     StudioAccentSwatch {
         id: "silver-frost",
         name_tr: "Gümüş Beyaz",
+        name_en: "Silver Frost",
         hex: "#e4e4e7",
     },
     StudioAccentSwatch {
         id: "amber-forge",
         name_tr: "Kehribar",
+        name_en: "Amber Forge",
         hex: "#f59e0b",
     },
     StudioAccentSwatch {
         id: "emerald-pulse",
         name_tr: "Zümrüt",
+        name_en: "Emerald Pulse",
         hex: "#10b981",
     },
     StudioAccentSwatch {
         id: "rust-ember",
         name_tr: "Rust Mercan",
+        name_en: "Rust Ember",
         hex: "#f97316",
     },
     StudioAccentSwatch {
         id: "cobalt-iris",
         name_tr: "Kobalt",
+        name_en: "Cobalt Iris",
         hex: "#6366f1",
     },
 ];
+
+pub fn studio_preset_description(preset: StudioThemePreset) -> &'static str {
+    match preset {
+        StudioThemePreset::AntigravityObsidian => t(
+            "Saf koyu tuval ve nötr grafit kenar çubuğu dengesi",
+            "Pure dark canvas balanced with a neutral graphite sidebar",
+        ),
+        StudioThemePreset::GlassCodeGraphite => t(
+            "İnce yarı saydam katmanlar ve yumuşak grafit kontrast",
+            "Subtle translucent layers with soft graphite contrast",
+        ),
+        StudioThemePreset::MidnightSlate => t(
+            "Soğuk arduvaz alt tonlu yüksek okunabilirlikli gece teması",
+            "High-readability night palette with cool slate undertones",
+        ),
+        StudioThemePreset::PureOled => t(
+            "AMOLED ekranlar için sıfır ışık sızıntılı derin siyah yüzey",
+            "Zero-glow true black surfaces crafted for OLED displays",
+        ),
+        StudioThemePreset::WarmCarbon => t(
+            "Göz yorgunluğunu azaltan sıcak antrasit ve kömür dokusu",
+            "Warm anthracite and charcoal surfaces to reduce eye strain",
+        ),
+    }
+}
+
+pub fn studio_radius_label(scale: StudioRadiusScale) -> &'static str {
+    match scale {
+        StudioRadiusScale::Sharp => t("Keskin", "Sharp"),
+        StudioRadiusScale::Balanced => t("Dengeli", "Balanced"),
+        StudioRadiusScale::Soft => t("Yumuşak", "Soft"),
+    }
+}
+
+pub fn studio_density_label(mode: StudioDensityMode) -> &'static str {
+    match mode {
+        StudioDensityMode::Comfortable => t("Rahat", "Comfortable"),
+        StudioDensityMode::Compact => t("Kompakt", "Compact"),
+    }
+}
 
 pub fn palette_for_preset(preset: StudioThemePreset) -> StudioPalette {
     match preset {
@@ -205,8 +259,17 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     border-radius: {r_win}px;
     padding: 0px;
     font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-variation-settings: "opsz" 14;
     font-size: {base_font};
     letter-spacing: 0.08px;
+}}
+
+.studio-shell-window popover,
+.studio-shell-window dropdown,
+.studio-modal-window popover,
+.studio-modal-window dropdown {{
+    font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-variation-settings: "opsz" 14;
 }}
 
 .studio-topbar {{
@@ -437,6 +500,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 
 .studio-shell-window .blazeai-msg-text {{
     font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-variation-settings: "opsz" 14;
     font-size: 14px;
     color: {tp};
 }}
@@ -547,6 +611,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     min-height: 30px;
     color: {tp};
     font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-variation-settings: "opsz" 14;
     font-size: 14px;
 }}
 
@@ -744,6 +809,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     background-color: {canvas};
     color: {tp};
     font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-variation-settings: "opsz" 14;
     border: 1px solid {border_strong};
     border-radius: {r_win}px;
 }}
@@ -817,8 +883,12 @@ pub fn generate_rust_theme_struct(cfg: &StudioThemeConfig) -> String {
     let p = palette_for_preset(cfg.preset);
     let accent = normalize_hex_color(&cfg.accent_hex);
     let (r_win, r_card, r_ctrl) = cfg.radius_scale.radii_px();
+    let header_comment = t(
+        "Blaze AI Motion — Rust Tema Tokenları (GTK4)",
+        "Blaze AI Motion — Rust Theme Tokens (GTK4)",
+    );
     format!(
-        r#"// Blaze AI Motion — Rust Tema Tokenları (GTK4)
+        r#"// {header_comment}
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {{
     pub preset_name: &'static str,
@@ -849,6 +919,7 @@ pub const ACTIVE_THEME: ThemeTokens = ThemeTokens {{
     radius_control: {r_ctrl},
     border_contrast: {bc},
 }};"#,
+        header_comment = header_comment,
         preset = cfg.preset.name(),
         shell = p.shell,
         canvas = p.canvas,
@@ -1135,26 +1206,38 @@ pub fn build_usage_heatmap_canvas(
         let pitch_y = avail_h / 7.0;
         let cell_sz = (pitch_x.min(pitch_y) - 2.4).clamp(5.0, 12.0);
 
-        // Day axis labels (Pzt / Per / Paz)
+        // Day axis labels (Pzt / Per / Paz or Mon / Thu / Sun)
         cr.set_source_rgba(0.55, 0.56, 0.62, 0.9);
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
         cr.set_font_size(9.5);
-        for (row, label) in [(0, "Pzt"), (3, "Per"), (6, "Paz")] {
+        for (row, label) in [
+            (0, t("Pzt", "Mon")),
+            (3, t("Per", "Thu")),
+            (6, t("Paz", "Sun")),
+        ] {
             cr.move_to(2.0, top_margin + (row as f64) * pitch_y + cell_sz * 0.85);
             let _ = cr.show_text(label);
         }
 
         // Month headers across the 52 weeks
-        let month_tr = [
-            "", "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
-        ];
+        let months = if ui_lang().is_tr() {
+            [
+                "", "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas",
+                "Ara",
+            ]
+        } else {
+            [
+                "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                "Dec",
+            ]
+        };
         let mut last_month = 0u32;
         for w_idx in 0..52 {
             if let Some(first_day) = cells_draw.get(w_idx * 7) {
                 let m = first_day.date.month();
                 if m != last_month {
                     last_month = m;
-                    if let Some(&m_lbl) = month_tr.get(m as usize) {
+                    if let Some(&m_lbl) = months.get(m as usize) {
                         cr.move_to(left_margin + (w_idx as f64) * pitch_x, 11.0);
                         let _ = cr.show_text(m_lbl);
                     }
@@ -1206,11 +1289,27 @@ pub fn build_usage_heatmap_canvas(
         let dy = ((y - top_margin) / pitch_y) as usize;
         if wk < 52 && dy < 7 {
             if let Some(cell) = cells_hover.get(wk * 7 + dy) {
+                let msg_unit = if ui_lang().is_tr() {
+                    "mesaj"
+                } else if cell.messages == 1 {
+                    "message"
+                } else {
+                    "messages"
+                };
+                let tok_unit = if ui_lang().is_tr() {
+                    "token"
+                } else if cell.est_tokens == 1 {
+                    "token"
+                } else {
+                    "tokens"
+                };
                 lbl_hover.set_text(&format!(
-                    "{} · {} mesaj · ~{} token",
-                    cell.date.format("%d.%m.%Y"),
+                    "{} · {} {} · ~{} {}",
+                    cell.date.format(t("%d.%m.%Y", "%Y-%m-%d")),
                     cell.messages,
-                    format_compact_tokens(cell.est_tokens)
+                    msg_unit,
+                    format_compact_tokens(cell.est_tokens),
+                    tok_unit
                 ));
             }
         }
@@ -1222,7 +1321,6 @@ pub fn build_usage_heatmap_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solar_common::StudioRadiusScale;
 
     #[test]
     fn studio_theme_css_and_rust_export_generate_valid_tokens() {
@@ -1233,6 +1331,7 @@ mod tests {
         assert!(css.contains("#38bdf8"));
         assert!(css.contains(".studio-composer-tray"));
         assert!(css.contains(".studio-composer-inner"));
+        assert!(css.contains("font-variation-settings: \"opsz\" 14;"));
 
         cfg.preset = StudioThemePreset::PureOled;
         cfg.accent_hex = "#f97316".to_string();
@@ -1241,6 +1340,7 @@ mod tests {
         assert!(css2.contains("#000000"));
         assert!(css2.contains("#f97316"));
         assert!(css2.contains("22px"));
+        assert!(css2.contains("font-variation-settings: \"opsz\" 14;"));
 
         let rust_code = generate_rust_theme_struct(&cfg);
         assert!(rust_code.contains("Pure OLED Pitch"));
@@ -1249,6 +1349,10 @@ mod tests {
         assert_eq!(contrasting_fg_for_hex("#6366f1"), "#fafafa");
         assert_eq!(normalize_hex_color("f97"), "#ff9977");
         assert_eq!(normalize_hex_color("invalid"), "#38bdf8");
+        assert!(!studio_preset_description(StudioThemePreset::AntigravityObsidian).is_empty());
+        assert!(!studio_radius_label(StudioRadiusScale::Balanced).is_empty());
+        assert!(!studio_density_label(StudioDensityMode::Comfortable).is_empty());
+        assert!(!STUDIO_ACCENT_SWATCHES[0].display_name().is_empty());
     }
 
     #[test]

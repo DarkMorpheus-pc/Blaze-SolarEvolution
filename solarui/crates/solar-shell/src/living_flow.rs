@@ -10,6 +10,7 @@ use gtk4::prelude::*;
 use gtk4::{
     Box as GtkBox, Button, CssProvider, IconTheme, Image, Label, Orientation, Window, WindowHandle,
 };
+use solar_common::t;
 use std::cell::RefCell;
 use std::process::Command;
 use std::rc::Rc;
@@ -926,7 +927,7 @@ pub fn build_living_flow_topbar(
         Button::with_label("—")
     };
     min_btn.add_css_class("lf-win-btn");
-    min_btn.set_tooltip_text(Some("Küçült"));
+    min_btn.set_tooltip_text(Some(t("Küçült", "Minimize")));
     let win_min = window.downgrade();
     min_btn.connect_clicked(move |_| {
         if let Some(w) = win_min.upgrade() {
@@ -942,7 +943,7 @@ pub fn build_living_flow_topbar(
         Button::with_label("□")
     };
     max_btn.add_css_class("lf-win-btn");
-    max_btn.set_tooltip_text(Some("Ekranı kapla"));
+    max_btn.set_tooltip_text(Some(t("Ekranı kapla", "Maximize")));
     let win_max = window.downgrade();
     max_btn.connect_clicked(move |_| {
         if let Some(w) = win_max.upgrade() {
@@ -962,7 +963,7 @@ pub fn build_living_flow_topbar(
     };
     close_btn.add_css_class("lf-win-btn");
     close_btn.add_css_class("lf-win-close");
-    close_btn.set_tooltip_text(Some("Kapat"));
+    close_btn.set_tooltip_text(Some(t("Kapat", "Close")));
     let win_close = window.downgrade();
     let on_close_rc = on_close.map(Rc::new);
     close_btn.connect_clicked(move |_| {

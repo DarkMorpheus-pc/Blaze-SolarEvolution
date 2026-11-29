@@ -3,13 +3,20 @@
  * Author: xCaptaiN09
  */
 import QtQuick
+import QtQuick.Controls
 
 Row {
     id: powerBarRoot
     spacing: 20
     height: 30
 
+    readonly property bool isTurkish: Qt.locale().name.toLowerCase().indexOf("tr") === 0
     property color textColor: "white"
+    property string fontFamily: ""
+
+    function trEn(trText, enText) {
+        return isTurkish ? trText : enText;
+    }
 
     FontLoader { id: iconFont; source: "../assets/fonts/MaterialDesignIcons.ttf" }
 
@@ -58,9 +65,15 @@ Row {
         font.capitalization: Font.AllUppercase
         visible: typeof keyboard !== "undefined" && keyboard.layouts.length > 1
         anchors.verticalCenter: parent.verticalCenter
+        Accessible.name: powerBarRoot.trEn("Klavye düzeni", "Keyboard layout")
+        ToolTip.visible: kbdMouseArea.containsMouse
+        ToolTip.delay: 250
+        ToolTip.text: powerBarRoot.trEn("Klavye düzeni", "Keyboard layout")
 
         MouseArea {
+            id: kbdMouseArea
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: {
                 keyboard.currentLayout = (keyboard.currentLayout + 1) % keyboard.layouts.length
@@ -75,8 +88,15 @@ Row {
         font.pixelSize: 20
         font.family: iconFont.name
         anchors.verticalCenter: parent.verticalCenter
+        Accessible.name: powerBarRoot.trEn("Uyku", "Sleep")
+        ToolTip.visible: suspendMouseArea.containsMouse
+        ToolTip.delay: 250
+        ToolTip.text: powerBarRoot.trEn("Uyku", "Sleep")
+
         MouseArea {
+            id: suspendMouseArea
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: sddm.suspend()
         }
@@ -89,8 +109,15 @@ Row {
         font.pixelSize: 20
         font.family: iconFont.name
         anchors.verticalCenter: parent.verticalCenter
+        Accessible.name: powerBarRoot.trEn("Yeniden Başlat", "Restart")
+        ToolTip.visible: restartMouseArea.containsMouse
+        ToolTip.delay: 250
+        ToolTip.text: powerBarRoot.trEn("Yeniden Başlat", "Restart")
+
         MouseArea {
+            id: restartMouseArea
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: sddm.reboot()
         }
@@ -103,8 +130,15 @@ Row {
         font.pixelSize: 20
         font.family: iconFont.name
         anchors.verticalCenter: parent.verticalCenter
+        Accessible.name: powerBarRoot.trEn("Kapat", "Shut Down")
+        ToolTip.visible: shutdownMouseArea.containsMouse
+        ToolTip.delay: 250
+        ToolTip.text: powerBarRoot.trEn("Kapat", "Shut Down")
+
         MouseArea {
+            id: shutdownMouseArea
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: sddm.powerOff()
         }

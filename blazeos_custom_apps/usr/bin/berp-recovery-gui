@@ -33,6 +33,103 @@ if not os.path.isdir(STATIC_DIR):
     if os.path.isdir(local_dir):
         STATIC_DIR = local_dir
 
+_LANG_LOCK = threading.Lock()
+_ACTIVE_LANG_OVERRIDE = None
+
+
+def _normalize_lang_value(raw):
+    val = str(raw or "").strip().strip('"').strip("'").lower()
+    if not val or val in ("c", "c.utf-8", "c.utf8", "posix", "auto"):
+        return None
+    if val.startswith("tr") or val in ("turkish", "türkçe", "turkce"):
+        return "tr"
+    return "en"
+
+
+def _read_locale_conf_lang(path):
+    try:
+        if not os.path.isfile(path):
+            return None
+        found = {}
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k = k.strip()
+                v = v.split("#", 1)[0].strip().strip('"').strip("'")
+                if k in ("LC_ALL", "LC_MESSAGES", "LANG") and v:
+                    found[k] = v
+        for key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+            if key in found:
+                norm = _normalize_lang_value(found[key])
+                if norm:
+                    return norm
+    except Exception:
+        pass
+    return None
+
+
+def detect_lang():
+    """Detect UI language from SOLARUI_LANG, ~/.config/solarui/config.toml, LC_ALL/LC_MESSAGES/LANG, or /etc/locale.conf."""
+    explicit = os.environ.get("SOLARUI_LANG", "").strip()
+    if explicit:
+        norm = _normalize_lang_value(explicit)
+        if norm:
+            return norm
+
+    try:
+        cfg_path = os.path.join(os.path.expanduser("~"), ".config", "solarui", "config.toml")
+        if os.path.isfile(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    m = re.match(r'^\s*ui_language\s*=\s*["\']?([^"\'#\s]+)', line)
+                    if m:
+                        norm = _normalize_lang_value(m.group(1))
+                        if norm:
+                            return norm
+                        break
+    except Exception:
+        pass
+
+    any_locale_env = False
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            any_locale_env = True
+            norm = _normalize_lang_value(val)
+            if norm:
+                return norm
+
+    if not any_locale_env:
+        for lc_path in ("/etc/locale.conf", "/mnt/bere_target/etc/locale.conf"):
+            lc_lang = _read_locale_conf_lang(lc_path)
+            if lc_lang:
+                return lc_lang
+
+    return "tr"
+
+
+def get_active_lang():
+    with _LANG_LOCK:
+        if _ACTIVE_LANG_OVERRIDE in ("tr", "en"):
+            return _ACTIVE_LANG_OVERRIDE
+    return detect_lang()
+
+
+def set_active_lang(lang):
+    global _ACTIVE_LANG_OVERRIDE
+    norm = _normalize_lang_value(lang)
+    with _LANG_LOCK:
+        _ACTIVE_LANG_OVERRIDE = norm if norm in ("tr", "en") else None
+    return get_active_lang()
+
+
+def tr_en(tr_text, en_text, lang=None):
+    active = _normalize_lang_value(lang) if lang else get_active_lang()
+    return en_text if active == "en" else tr_text
+
 
 def get_runtime_tmpdir():
     """Create and return a mode-0700 temporary directory for this session."""
@@ -368,7 +465,13 @@ def inspect_blaze_rec_vault(verify_hashes=False):
         vault_mp = "/run/bere_vault_ro"
         os.makedirs(vault_mp, exist_ok=True)
         if subprocess.run(["mount", "-o", "ro", vault_dev, vault_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-            return {"present": True, "device": vault_dev, "uuid": vault_uuid, "full_os_embedded": False, "error": "BLAZE_REC bağlanamadı."}
+            return {
+                "present": True,
+                "device": vault_dev,
+                "uuid": vault_uuid,
+                "full_os_embedded": False,
+                "error": tr_en("BLAZE_REC bağlanamadı.", "Failed to mount BLAZE_REC."),
+            }
         did_mount = True
 
     try:
@@ -392,7 +495,10 @@ def inspect_blaze_rec_vault(verify_hashes=False):
         tamper_error = None
         if verify_hashes:
             if not (os.path.isfile(sq_path) and os.path.isfile(vm_path) and os.path.isfile(in_path)):
-                tamper_error = "BLAZE_REC içinde gerekli önyükleme veya SquashFS dosyaları eksik."
+                tamper_error = tr_en(
+                    "BLAZE_REC içinde gerekli önyükleme veya SquashFS dosyaları eksik.",
+                    "Required boot or SquashFS files are missing in BLAZE_REC.",
+                )
             else:
                 expected = manifest.get("sha256") or {}
                 checks = [("squashfs", sq_path), ("vmlinuz", vm_path), ("initrd", in_path)]
@@ -401,18 +507,30 @@ def inspect_blaze_rec_vault(verify_hashes=False):
                     if exp_hex:
                         actual_hex = _sha256_file(fpath).lower()
                         if actual_hex != exp_hex:
-                            tamper_error = f"Güvenlik ihlali: BLAZE_REC '{key}' SHA-256 özeti uyuşmuyor"
+                            tamper_error = tr_en(
+                                f"Güvenlik ihlali: BLAZE_REC '{key}' SHA-256 özeti uyuşmuyor",
+                                f"Security violation: BLAZE_REC '{key}' SHA-256 digest mismatch",
+                            )
                             break
                 if tamper_error is None:
                     exp_ov = (expected.get("bere_overlay") or "").strip().lower()
                     has_ov_file = os.path.isfile(ov_path)
                     if has_ov_file and not exp_ov:
-                        tamper_error = "Güvenlik ihlali: BLAZE_REC 'bere_overlay' SHA-256 özeti eksik"
+                        tamper_error = tr_en(
+                            "Güvenlik ihlali: BLAZE_REC 'bere_overlay' SHA-256 özeti eksik",
+                            "Security violation: BLAZE_REC 'bere_overlay' SHA-256 digest is missing",
+                        )
                     elif exp_ov and not has_ov_file:
-                        tamper_error = "Güvenlik ihlali: BLAZE_REC 'bere_overlay' katmanı eksik"
+                        tamper_error = tr_en(
+                            "Güvenlik ihlali: BLAZE_REC 'bere_overlay' katmanı eksik",
+                            "Security violation: BLAZE_REC 'bere_overlay' layer is missing",
+                        )
                     elif has_ov_file and exp_ov:
                         if _sha256_file(ov_path).lower() != exp_ov:
-                            tamper_error = "Güvenlik ihlali: BLAZE_REC 'bere_overlay' SHA-256 özeti uyuşmuyor"
+                            tamper_error = tr_en(
+                                "Güvenlik ihlali: BLAZE_REC 'bere_overlay' SHA-256 özeti uyuşmuyor",
+                                "Security violation: BLAZE_REC 'bere_overlay' SHA-256 digest mismatch",
+                            )
                 if tamper_error is None:
                     hash_verified = bool(expected)
 
@@ -438,18 +556,36 @@ def inspect_blaze_rec_vault(verify_hashes=False):
 
 def _boot_blaze_rec_vault_kexec(target_root, is_live_ram_only, profile="install", copy_to_ram=False):
     if not shutil.which("kexec"):
-        return {"status": "error", "message": "kexec aracı bu kurtarma ortamında bulunamadı."}
+        return {
+            "status": "error",
+            "message": tr_en(
+                "kexec aracı bu kurtarma ortamında bulunamadı.",
+                "kexec is not available in this recovery environment.",
+            ),
+        }
 
     info = inspect_blaze_rec_vault(verify_hashes=True)
     vault_mp = info.get("mountpoint")
     did_mount = bool(info.get("did_mount"))
     try:
         if not info.get("present"):
-            return {"status": "error", "message": "Dahili BLAZE_REC kurtarma kasası bulunamadı."}
+            return {
+                "status": "error",
+                "message": tr_en(
+                    "Dahili BLAZE_REC kurtarma kasası bulunamadı.",
+                    "Internal BLAZE_REC recovery vault was not found.",
+                ),
+            }
         if info.get("tamper_error"):
             return {"status": "error", "message": info["tamper_error"]}
         if not info.get("kernel_ready"):
-            return {"status": "error", "message": "BLAZE_REC içinde çekirdek veya initrd bulunamadı."}
+            return {
+                "status": "error",
+                "message": tr_en(
+                    "BLAZE_REC içinde çekirdek veya initrd bulunamadı.",
+                    "Kernel or initrd was not found inside BLAZE_REC.",
+                ),
+            }
 
         vm_path = os.path.join(vault_mp, "boot/vmlinuz-bere")
         in_path = os.path.join(vault_mp, "boot/initrd-bere.img")
@@ -474,7 +610,14 @@ def _boot_blaze_rec_vault_kexec(target_root, is_live_ram_only, profile="install"
             timeout=25,
         )
         if kp.returncode != 0:
-            return {"status": "error", "message": f"kexec yüklemesi başarısız oldu: {kp.stdout.strip() or 'çekirdek kilitli'}"}
+            err_detail = kp.stdout.strip() or tr_en("çekirdek kilitli", "kernel locked down")
+            return {
+                "status": "error",
+                "message": tr_en(
+                    f"kexec yüklemesi başarısız oldu: {err_detail}",
+                    f"kexec load failed: {err_detail}",
+                ),
+            }
     finally:
         if did_mount and vault_mp:
             subprocess.run(["umount", vault_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -499,7 +642,10 @@ def _boot_blaze_rec_vault_kexec(target_root, is_live_ram_only, profile="install"
         "hash_verified": info.get("hash_verified", False),
         "copy_to_ram": copy_to_ram,
         "profile": profile,
-        "message": "BLAZE_REC SHA-256 doğrulandı; kexec ile USB gerektirmeden BlazeOS başlatılıyor...",
+        "message": tr_en(
+            "BLAZE_REC SHA-256 doğrulandı; kexec ile USB gerektirmeden BlazeOS başlatılıyor...",
+            "BLAZE_REC SHA-256 verified; booting BlazeOS via kexec without USB...",
+        ),
     }
 
 
@@ -782,7 +928,10 @@ def perform_btrfs_root_rollback(root_dev, active_fsroot, snap_path, restore_home
         text=True,
     )
     if mount_p.returncode != 0:
-        return False, f"Btrfs top-level bağlanamadı: {mount_p.stdout}"
+        return False, tr_en(
+            f"Btrfs top-level bağlanamadı: {mount_p.stdout}",
+            f"Failed to mount Btrfs top-level: {mount_p.stdout}",
+        )
 
     ts = int(time.time())
     try:
@@ -823,7 +972,10 @@ def perform_btrfs_root_rollback(root_dev, active_fsroot, snap_path, restore_home
                     os.rename(old_subvol_path, target_subvol)
                 except Exception:
                     pass
-            return False, f"Btrfs subvolume geri yükleme başarısız: {res.stdout}"
+            return False, tr_en(
+                f"Btrfs subvolume geri yükleme başarısız: {res.stdout}",
+                f"Btrfs subvolume rollback failed: {res.stdout}",
+            )
 
         # Ensure restored root subvolume is writable (ro=false)
         subprocess.run(
@@ -1323,7 +1475,12 @@ def _repair_bls_stage(tx, target_root, is_btrfs, root_dev, active_fsroot):
             ["blkid", "-s", "UUID", "-o", "value", root_dev], text=True, stderr=subprocess.DEVNULL
         ).strip()
     if not root_uuid:
-        raise RuntimeError(f"Root UUID çözümlenemedi ({root_dev}); BLS girişleri oluşturulamıyor.")
+        raise RuntimeError(
+            tr_en(
+                f"Root UUID çözümlenemedi ({root_dev}); BLS girişleri oluşturulamıyor.",
+                f"Could not resolve root UUID ({root_dev}); unable to create BLS entries.",
+            )
+        )
 
     boot_separate = os.path.ismount(boot_dir)
     if boot_separate:
@@ -1355,7 +1512,12 @@ def _repair_bls_stage(tx, target_root, is_btrfs, root_dev, active_fsroot):
         and os.path.isfile(os.path.join(boot_dir, f"initramfs-{os.path.basename(k)[len('vmlinuz-'):]}.img"))
     )
     if not valid_kvers:
-        raise RuntimeError("/boot altında geçerli vmlinuz + initramfs çifti bulunamadı.")
+        raise RuntimeError(
+            tr_en(
+                "/boot altında geçerli vmlinuz + initramfs çifti bulunamadı.",
+                "No valid vmlinuz + initramfs pair found under /boot.",
+            )
+        )
 
     for kv in valid_kvers:
         bls_file = os.path.join(bls_dir, f"{machine_id}-{kv}.conf")
@@ -1377,7 +1539,10 @@ def _repair_bls_stage(tx, target_root, is_btrfs, root_dev, active_fsroot):
         if not os.path.exists(genv_p):
             subprocess.run(["grub2-editenv", genv_p, "create"], check=True, stderr=subprocess.DEVNULL)
         subprocess.run(["grub2-editenv", genv_p, "set", "saved_entry=0"], check=True, stderr=subprocess.DEVNULL)
-    return f"[BLS] {len(valid_kvers)} çekirdek girişi atomik olarak yenilendi."
+    return tr_en(
+        f"[BLS] {len(valid_kvers)} çekirdek girişi atomik olarak yenilendi.",
+        f"[BLS] Atomically refreshed {len(valid_kvers)} kernel entries.",
+    )
 
 
 def _repair_grub_cfg_stage(tx, target_root, esp_mp):
@@ -1397,10 +1562,20 @@ def _repair_grub_cfg_stage(tx, target_root, esp_mp):
     if mk_res.stdout:
         logs.append(mk_res.stdout.strip())
     if mk_res.returncode != 0 or not os.path.isfile(staged_host) or os.path.getsize(staged_host) < 200:
-        raise RuntimeError(f"grub2-mkconfig başarısız (kod={mk_res.returncode}): {mk_res.stdout}")
+        raise RuntimeError(
+            tr_en(
+                f"grub2-mkconfig başarısız (kod={mk_res.returncode}): {mk_res.stdout}",
+                f"grub2-mkconfig failed (code={mk_res.returncode}): {mk_res.stdout}",
+            )
+        )
     cfg_preview = open(staged_host, encoding="utf-8", errors="replace").read()
     if "menuentry" not in cfg_preview and "blscfg" not in cfg_preview:
-        raise RuntimeError("Üretilen GRUB yapılandırması geçerli menuentry/blscfg içermiyor.")
+        raise RuntimeError(
+            tr_en(
+                "Üretilen GRUB yapılandırması geçerli menuentry/blscfg içermiyor.",
+                "Generated GRUB configuration does not contain a valid menuentry/blscfg.",
+            )
+        )
     tx.commit_stage_path(staged_host, grub_cfg_host, mode=0o600)
 
     efi_fedora = target_join(target_root, "/boot/efi/EFI/fedora")
@@ -1410,7 +1585,12 @@ def _repair_grub_cfg_stage(tx, target_root, esp_mp):
         if os.path.isfile(target_join(target_root, "/usr/bin/gen_grub_cfgstub")):
             stub_p = run_in_target(target_root, ["gen_grub_cfgstub", "/boot/grub2", "/boot/efi/EFI/fedora"])
             if stub_p.returncode != 0:
-                raise RuntimeError(f"gen_grub_cfgstub başarısız (kod={stub_p.returncode}): {stub_p.stdout}")
+                raise RuntimeError(
+                    tr_en(
+                        f"gen_grub_cfgstub başarısız (kod={stub_p.returncode}): {stub_p.stdout}",
+                        f"gen_grub_cfgstub failed (code={stub_p.returncode}): {stub_p.stdout}",
+                    )
+                )
             if stub_p.stdout:
                 logs.append(stub_p.stdout.strip())
         elif shutil.which("gen_grub_cfgstub"):
@@ -1419,7 +1599,12 @@ def _repair_grub_cfg_stage(tx, target_root, esp_mp):
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
             if stub_p.returncode != 0:
-                raise RuntimeError(f"gen_grub_cfgstub başarısız (kod={stub_p.returncode}): {stub_p.stdout}")
+                raise RuntimeError(
+                    tr_en(
+                        f"gen_grub_cfgstub başarısız (kod={stub_p.returncode}): {stub_p.stdout}",
+                        f"gen_grub_cfgstub failed (code={stub_p.returncode}): {stub_p.stdout}",
+                    )
+                )
             if stub_p.stdout:
                 logs.append(stub_p.stdout.strip())
 
@@ -1444,9 +1629,19 @@ def _repair_grub_cfg_stage(tx, target_root, esp_mp):
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 )
                 if ep.returncode == 0:
-                    logs.append("[UEFI] BlazeOS GRUB2 NVRAM BootOrder başına taşındı.")
+                    logs.append(
+                        tr_en(
+                            "[UEFI] BlazeOS GRUB2 NVRAM BootOrder başına taşındı.",
+                            "[UEFI] Moved BlazeOS GRUB2 to the top of NVRAM BootOrder.",
+                        )
+                    )
         except Exception as efi_warn:
-            logs.append(f"[UEFI UYARI] NVRAM güncellemesi atlandı: {efi_warn}")
+            logs.append(
+                tr_en(
+                    f"[UEFI UYARI] NVRAM güncellemesi atlandı: {efi_warn}",
+                    f"[UEFI WARNING] Skipped NVRAM update: {efi_warn}",
+                )
+            )
     return "\n".join(x for x in logs if x)
 
 
@@ -1476,7 +1671,12 @@ def repair_grub_transactional(target_root, is_btrfs, root_dev, active_fsroot):
                     gi_p = run_in_target(target_root, ["grub2-install", "--target=i386-pc", f"/dev/{pk}"])
                     stage_logs.append(gi_p.stdout.strip())
                     if gi_p.returncode != 0:
-                        raise RuntimeError(f"grub2-install başarısız (kod={gi_p.returncode}): {gi_p.stdout}")
+                        raise RuntimeError(
+                            tr_en(
+                                f"grub2-install başarısız (kod={gi_p.returncode}): {gi_p.stdout}",
+                                f"grub2-install failed (code={gi_p.returncode}): {gi_p.stdout}",
+                            )
+                        )
 
         # Stage 2: BootLoaderSpec entries & grubenv
         stage_logs.append(_repair_bls_stage(tx, target_root, is_btrfs, root_dev, active_fsroot))
@@ -1488,7 +1688,17 @@ def repair_grub_transactional(target_root, is_btrfs, root_dev, active_fsroot):
         return "\n".join(x for x in stage_logs if x)
     except Exception as exc:
         rb_errs = tx.rollback()
-        rb_note = f" (rollback uyarıları: {'; '.join(rb_errs)})" if rb_errs else " (tüm dosyalar önceki durumuna geri alındı)"
+        rb_note = (
+            tr_en(
+                f" (rollback uyarıları: {'; '.join(rb_errs)})",
+                f" (rollback warnings: {'; '.join(rb_errs)})",
+            )
+            if rb_errs
+            else tr_en(
+                " (tüm dosyalar önceki durumuna geri alındı)",
+                " (all files were restored to their previous state)",
+            )
+        )
         raise RuntimeError(f"{exc}{rb_note}") from exc
 
 
@@ -1549,7 +1759,7 @@ def _inspect_mounted_tree(mount_dir, cd_label="", base_name="", size_mb=0):
     info = {
         "supported": False,
         "distro_family": "unknown",
-        "distro_label": "Bilinmeyen kalıp",
+        "distro_label": tr_en("Bilinmeyen kalıp", "Unknown image"),
         "kernel_path": "",
         "initrd_path": "",
         "cd_label": cd_label,
@@ -1568,7 +1778,11 @@ def _inspect_mounted_tree(mount_dir, cd_label="", base_name="", size_mb=0):
             info["supported"] = True
             info["distro_family"] = "fedora"
             is_blaze = "blaze" in cd_label.lower() or "blaze" in base_name.lower()
-            info["distro_label"] = "BlazeOS Live / Kurulum" if is_blaze else "Fedora Live / Kurulum"
+            info["distro_label"] = (
+                tr_en("BlazeOS Live / Kurulum", "BlazeOS Live / Installer")
+                if is_blaze
+                else tr_en("Fedora Live / Kurulum", "Fedora Live / Installer")
+            )
             info["kernel_path"] = k_cand
             info["initrd_path"] = i_cand
             return info
@@ -1632,7 +1846,7 @@ def inspect_iso_image(iso_path):
     info = {
         "supported": False,
         "distro_family": "unknown",
-        "distro_label": "Bilinmeyen kalıp",
+        "distro_label": tr_en("Bilinmeyen kalıp", "Unknown image"),
         "kernel_path": "",
         "initrd_path": "",
         "cd_label": "",
@@ -1705,7 +1919,7 @@ def inspect_iso_image(iso_path):
 def ensure_usb_mounted_readonly(dev):
     """Mount external/USB partition `dev` strictly read-only if not already mounted, returning mountpoint."""
     if not dev or not os.path.exists(dev) or is_protected_recovery_device(dev):
-        return "", "Geçersiz veya korumalı aygıt."
+        return "", tr_en("Geçersiz veya korumalı aygıt.", "Invalid or protected device.")
     try:
         mps = [
             m.strip()
@@ -1730,7 +1944,7 @@ def ensure_usb_mounted_readonly(dev):
             if res.returncode == 0:
                 return mp, ""
             last_err = res.stdout.strip()
-        return "", last_err or "Aygıt salt-okunur bağlanamadı."
+        return "", last_err or tr_en("Aygıt salt-okunur bağlanamadı.", "Failed to mount device read-only.")
     except Exception as e:
         return "", str(e)
 
@@ -1854,13 +2068,19 @@ def _require_action_password(data):
     if not isinstance(pw, str) or not pw:
         return False, {
             "status": "error",
-            "message": "Bu işlem için yönetici (wheel) veya root parolası gerekir.",
+            "message": tr_en(
+                "Bu işlem için yönetici (wheel) veya root parolası gerekir.",
+                "Administrator (wheel) or root password is required for this action.",
+            ),
         }
     if not verify_target_admin_password(pw, entries):
         time.sleep(0.35)
         return False, {
             "status": "error",
-            "message": "Yönetici veya root parolası hatalı.",
+            "message": tr_en(
+                "Yönetici veya root parolası hatalı.",
+                "Incorrect administrator or root password.",
+            ),
         }
     return True, None
 
@@ -2026,6 +2246,287 @@ class ReusableHTTPServer(HTTPServer):
     allow_reuse_address = True
 
 
+_BERE_I18N_BRIDGE_JS = r"""
+(function() {
+    var EXACT_TR_EN = {
+        "BERE güvenlik kilidi": "BERE Security Lock",
+        "Kurtarma araçlarına, disk bölümlemeye ve sistem sıfırlamaya erişmek için yönetici (wheel) veya root parolanızı girin": "Enter your administrator (wheel) or root password to access recovery tools, disk partitioning, and system reset",
+        "Yetkili yönetici hesabı doğrulanıyor...": "Verifying authorized administrator account...",
+        "Kilidi aç": "Unlock",
+        "Yönetici veya root parolası boş bırakılamaz": "Administrator or root password cannot be empty",
+        "Parola doğrulanamadı": "Password verification failed",
+        "Yönetici veya root parolası gerekir": "Administrator or root password is required",
+        "Yönetici veya root parolası hatalı": "Incorrect administrator or root password",
+        "Hatalı parola": "Incorrect password",
+        "Dahili kurtarma kasası (BLAZE_REC)": "Internal Recovery Vault (BLAZE_REC)",
+        "SHA-256 doğrulamalı": "SHA-256 verified",
+        "Tam imaj · SHA-256": "Full image · SHA-256",
+        "USB olmadan kur (Anaconda)": "Install without USB (Anaconda)",
+        "Canlı masaüstünü başlat": "Boot live desktop",
+        "USB ve harici medya": "USB and external media",
+        "USB tara": "Scan USB",
+        "Takılı USB ve harici bölümler taranıyor...": "Scanning connected USB and external partitions...",
+        "Üst klasör": "Parent folder",
+        "Hedef dahili bölüm": "Target internal partition",
+        "Bilgisayara çek": "Copy to PC",
+        "USB üzerinden seç": "Select from USB",
+        "İptal": "Cancel",
+        "Kasaya kopyala": "Copy to vault",
+        "Başlatma profili": "Boot profile",
+        "Canlı masaüstü (standart)": "Live desktop (standard)",
+        "Doğrudan kurulum (Anaconda)": "Direct install (Anaconda)",
+        "Güvenli grafik modu (nomodeset)": "Safe graphics mode (nomodeset)",
+        "Medya bütünlük kontrolü (rd.live.check)": "Media integrity check (rd.live.check)",
+        "Önyükleme motoru": "Boot engine",
+        "Otomatik (kexec, yedek GRUB)": "Automatic (kexec, fallback GRUB)",
+        "Doğrudan kexec (Limine ve silinmiş disk uyumlu)": "Direct kexec (Limine and wiped disk compatible)",
+        "GRUB2 loopback ile yeniden başlat": "Reboot with GRUB2 loopback",
+        "RAM'e yükleyerek başlat (rd.live.ram / toram): kurulumda tüm diski biçimlendirmek ve USB'yi çıkarmak için": "Boot from RAM (rd.live.ram / toram): format entire disk during install and unplug USB",
+        "Dahili kasa": "Internal vault",
+        "Kasa": "Vault",
+        "Desteklenmeyen yapı": "Unsupported layout",
+        "Başlatılıyor...": "Starting...",
+        "Bölümleme ve biçimlendirme": "Partitioning and formatting",
+        "Hedef disk": "Target disk",
+        "Bölüm tablosu": "Partition table",
+        "Tabloyu sıfırla": "Reset table",
+        "Yeni bölüm boyutu (MB, boş = %100)": "New partition size (MB, empty = 100%)",
+        "Dosya sistemi": "Filesystem",
+        "Bölüm etiketi (isteğe bağlı)": "Partition label (optional)",
+        "Bölüm oluştur": "Create partition",
+        "İşlem günlüğü": "Operation log",
+        "Disk işlemleri ve fsck/scrub çıktıları burada görünür": "Disk operations and fsck/scrub output will appear here",
+        "Korumalı kasa": "Protected vault",
+        "Sistem": "System",
+        "Tamam": "Done",
+        "Limine kur veya onar": "Install or repair Limine",
+        "Limine önyükleyicisini, çekirdek eşitlemesini ve BERE kurtarma girişlerini yapılandırır": "Configures the Limine bootloader, kernel sync, and BERE recovery entries",
+        "Limine kur": "Install Limine",
+        "Durumu sorgula": "Check status",
+        "Yönetici doğrulaması": "Administrator authentication",
+        "Bu işlem için yönetici (wheel) veya root parolanızı girin": "Enter your administrator (wheel) or root password for this action",
+        "Yönetici (wheel) veya root parolası": "Administrator (wheel) or root password",
+        "Doğrula ve devam et": "Verify and continue",
+        "Dahili kasa doğrulaması": "Internal vault authentication",
+        "BLAZE_REC kasasından USB olmadan Anaconda kurulumu (kexec) başlatılsın mı?": "Launch Anaconda installer from the BLAZE_REC vault via kexec without USB?",
+        "BLAZE_REC kasasından canlı Blaze SolarEvolution masaüstü (kexec) başlatılsın mı?": "Launch the live Blaze SolarEvolution desktop from the BLAZE_REC vault via kexec?",
+        "ISO kalıbını sil": "Delete ISO image",
+        "Anlık görüntü silme onayı": "Confirm snapshot deletion",
+        "Sistem geri yükleme onayı": "Confirm system restore",
+        "Temizleme ve sıfırlama onayı": "Confirm wipe and reset",
+        "Seçili sistem alanlarını silmek veya sıfırlamak için yönetici (wheel) veya root parolanızı girin": "Enter your administrator (wheel) or root password to wipe or reset the selected areas",
+        "Bölüm tablosu sıfırlama": "Reset partition table",
+        "Yeni disk bölümü oluşturma": "Create new disk partition",
+        "Bölüm ayırma onayı": "Confirm partition unmount",
+        "Bölüm bağlama onayı": "Confirm partition mount",
+        "Dosya sistemi denetimi": "Filesystem check",
+        "Bölüm biçimlendirme onayı": "Confirm partition format",
+        "Bölüm silme onayı": "Confirm partition deletion",
+        "Önyükleme onarım onayı": "Confirm boot repair",
+        "Önyükleyici veya initramfs yapılandırmasını değiştirmek için yönetici veya root parolanızı girin": "Enter your administrator or root password to modify bootloader or initramfs configuration",
+        "Bölüm oluşturuldu": "Partition created"
+    };
+
+    var PLACEHOLDER_TR_EN = {
+        "Yönetici veya root parolası": "Administrator or root password",
+        "2048 veya boş bırakın": "2048 or leave empty",
+        "VERI_DISKI": "DATA_DISK",
+        "Parola": "Password",
+        "SIFIRLA": "YES"
+    };
+
+    var REVERSE_EN_TR = {};
+    Object.keys(EXACT_TR_EN).forEach(function(k) { REVERSE_EN_TR[EXACT_TR_EN[k]] = k; });
+    var REVERSE_PH_TR = {};
+    Object.keys(PLACEHOLDER_TR_EN).forEach(function(k) { REVERSE_PH_TR[PLACEHOLDER_TR_EN[k]] = k; });
+
+    function translateDynamicText(text, lang) {
+        if (!text) return text;
+        var s = String(text);
+        var trimmed = s.trim();
+        if (lang === "en") {
+            if (EXACT_TR_EN[trimmed]) return s.replace(trimmed, EXACT_TR_EN[trimmed]);
+            var out = s;
+            out = out.replace(/^Yetkili hesaplar:\s*/, "Authorized accounts: ");
+            out = out.replace(/^Hata:\s*/, "Error: ");
+            out = out.replace(/^Geri yükleme hatası:\s*/, "Restore error: ");
+            out = out.replace(/BLAZE_REC başlatılamadı/g, "Failed to boot BLAZE_REC");
+            out = out.replace(/Aktarım başlatılamadı/g, "Failed to start transfer");
+            out = out.replace(/Silinemedi/g, "Delete failed");
+            out = out.replace(/Okunamadı/g, "Read failed");
+            out = out.replace(/MB\/sn\)/g, "MB/s)");
+            out = out.replace(/Aygıt:\s*/g, "Device: ");
+            out = out.replace(/Blaze SolarEvolution kurulum imajı gömülü; USB olmadan kexec ile kurulum veya canlı masaüstü başlatılabilir/g, "Blaze SolarEvolution installer image embedded; install or boot live desktop via kexec without USB");
+            out = out.replace(/Minimal BERE kurtarma ortamı etkin; tam kurulum imajı gömülü değil/g, "Minimal BERE recovery environment active; full installer image is not embedded");
+            out = out.replace(/kalıbını \.blaze-isos kasasından kalıcı olarak silmek için parolanızı girin/g, "Enter your password to permanently delete this image from the .blaze-isos vault");
+            out = out.replace(/yedeğini kalıcı olarak silmek için parolanızı girin/g, "Enter your password to permanently delete this snapshot");
+            out = out.replace(/yedeğine geri dönmek için yönetici \(wheel\) veya root parolanızı girin/g, "Enter your administrator (wheel) or root password to roll back to this snapshot");
+            out = out.replace(/üzerinde ([A-Z0-9]+) bölüm tablosu oluşturmak için yönetici veya root parolanızı girin/g, "Enter your administrator or root password to create a $1 partition table on this disk");
+            out = out.replace(/üzerinde ([A-Z0-9]+) bölüm tablosu oluşturuluyor\.\.\./g, "Creating $1 partition table...");
+            out = out.replace(/diskinde yeni ([A-Z0-9]+) bölümü oluşturmak için yönetici veya root parolanızı girin/g, "Enter your administrator or root password to create a new $1 partition on this disk");
+            out = out.replace(/üzerinde yeni bölüm \(([^,]+), boyut=([^)]+)\) oluşturuluyor\.\.\./g, "Creating new partition ($1, size=$2)...");
+            out = out.replace(/bölümünü ayırmak için yönetici veya root parolanızı girin/g, "Enter your administrator or root password to unmount this partition");
+            out = out.replace(/bölümünü bağlamak için yönetici veya root parolanızı girin/g, "Enter your administrator or root password to mount this partition");
+            out = out.replace(/bölümünde dosya sistemi denetimi için yönetici veya root parolanızı girin/g, "Enter your administrator or root password to check this filesystem");
+            out = out.replace(/dosya sistemi denetleniyor\.\.\./g, "Checking filesystem...");
+            out = out.replace(/bölümünü ([A-Z0-9]+) olarak biçimlendirmek için yönetici veya root parolanızı girin/g, "Enter your administrator or root password to format this partition as $1");
+            out = out.replace(/olarak biçimlendiriliyor\.\.\./g, "formatting...");
+            out = out.replace(/bölümünü kalıcı olarak silmek için yönetici veya root parolanızı girin/g, "Enter your administrator or root password to permanently delete this partition");
+            out = out.replace(/bölümü siliniyor\.\.\./g, "deleting partition...");
+            out = out.replace(/, bağlı\)/g, ", mounted)");
+            return out;
+        } else {
+            if (REVERSE_EN_TR[trimmed]) return s.replace(trimmed, REVERSE_EN_TR[trimmed]);
+            var trOut = s;
+            trOut = trOut.replace(/^Authorized accounts:\s*/, "Yetkili hesaplar: ");
+            trOut = trOut.replace(/^Error:\s*/, "Hata: ");
+            trOut = trOut.replace(/^Restore error:\s*/, "Geri yükleme hatası: ");
+            trOut = trOut.replace(/MB\/s\)/g, "MB/sn)");
+            trOut = trOut.replace(/Device:\s*/g, "Aygıt: ");
+            trOut = trOut.replace(/Blaze SolarEvolution installer image embedded; install or boot live desktop via kexec without USB/g, "Blaze SolarEvolution kurulum imajı gömülü; USB olmadan kexec ile kurulum veya canlı masaüstü başlatılabilir");
+            trOut = trOut.replace(/Minimal BERE recovery environment active; full installer image is not embedded/g, "Minimal BERE kurtarma ortamı etkin; tam kurulum imajı gömülü değil");
+            trOut = trOut.replace(/, mounted\)/g, ", bağlı)");
+            return trOut;
+        }
+    }
+
+    var isApplying = false;
+
+    function applyExtraTranslations(lang) {
+        if (isApplying) return;
+        isApplying = true;
+        try {
+            var lockBtn = document.getElementById("btn-lock-lang-toggle");
+            if (lockBtn) {
+                lockBtn.textContent = lang === "tr" ? "TR / EN" : "EN / TR";
+                lockBtn.title = lang === "tr" ? "Dil değiştir (TR / EN)" : "Switch language (TR / EN)";
+            }
+            var topBtn = document.getElementById("btn-lang-toggle");
+            if (topBtn) {
+                topBtn.title = lang === "tr" ? "Dil değiştir (TR / EN)" : "Switch language (TR / EN)";
+            }
+            var selectors = "h2, h3, p, label, button, option, span, div.empty-hint, div.lock-meta, div.modal-error, div.op-status, pre.fox-console";
+            document.querySelectorAll(selectors).forEach(function(el) {
+                if (el.hasAttribute("data-i18n")) return;
+                if (el.id === "btn-lang-toggle" || el.id === "lang-current" || el.id === "btn-lock-lang-toggle") return;
+                if (el.children.length > 0) return;
+                var cur = el.textContent;
+                var next = translateDynamicText(cur, lang);
+                if (next !== cur) el.textContent = next;
+            });
+            document.querySelectorAll("button[aria-label]").forEach(function(btn) {
+                var al = btn.getAttribute("aria-label") || "";
+                if (lang === "en" && al === "Kapat") btn.setAttribute("aria-label", "Close");
+                else if (lang === "tr" && al === "Close") btn.setAttribute("aria-label", "Kapat");
+            });
+            document.querySelectorAll("input[placeholder]").forEach(function(inp) {
+                if (inp.hasAttribute("data-i18n-placeholder")) return;
+                var ph = inp.placeholder || "";
+                if (lang === "en" && PLACEHOLDER_TR_EN[ph]) inp.placeholder = PLACEHOLDER_TR_EN[ph];
+                else if (lang === "tr" && REVERSE_PH_TR[ph]) inp.placeholder = REVERSE_PH_TR[ph];
+            });
+        } finally {
+            isApplying = false;
+        }
+    }
+
+    async function syncBackendLang(lang, refreshLists) {
+        try {
+            if (typeof apiCall === "function") {
+                await apiCall("lang", { lang: lang });
+            }
+        } catch (e) {}
+        if (refreshLists && typeof isSessionUnlocked !== "undefined" && isSessionUnlocked) {
+            try { if (typeof loadIsos === "function") loadIsos(); } catch (e) {}
+            try { if (typeof loadUsbDevices === "function") loadUsbDevices(); } catch (e) {}
+            try { if (typeof loadIsoTargets === "function") loadIsoTargets(); } catch (e) {}
+            try { if (typeof loadSnapshots === "function") loadSnapshots(); } catch (e) {}
+            try { if (typeof loadPartitions === "function") loadPartitions(); } catch (e) {}
+        }
+    }
+
+    function ensurePreLoginToggle() {
+        var row = document.querySelector("#bere-lock-overlay .lock-brand-row");
+        if (!row || document.getElementById("btn-lock-lang-toggle")) return;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.id = "btn-lock-lang-toggle";
+        btn.className = "lang-switch-btn";
+        btn.style.marginLeft = "auto";
+        btn.textContent = (typeof currentLang !== "undefined" && currentLang === "en") ? "EN / TR" : "TR / EN";
+        btn.addEventListener("click", function() {
+            var cur = (typeof currentLang !== "undefined" ? currentLang : "tr");
+            var next = cur === "tr" ? "en" : "tr";
+            try { sessionStorage.setItem("bere_lang_user_picked", "1"); } catch (e) {}
+            if (typeof setLanguage === "function") setLanguage(next);
+            void syncBackendLang(next, false);
+        });
+        row.appendChild(btn);
+    }
+
+    var origAlert = window.alert;
+    window.alert = function(msg) {
+        var lang = (typeof currentLang !== "undefined" ? currentLang : "tr");
+        return origAlert.call(window, translateDynamicText(msg, lang));
+    };
+
+    if (typeof window.setLanguage === "function") {
+        var origSetLanguage = window.setLanguage;
+        window.setLanguage = function(lang) {
+            origSetLanguage(lang);
+            applyExtraTranslations(typeof currentLang !== "undefined" ? currentLang : lang);
+        };
+    }
+
+    document.addEventListener("DOMContentLoaded", function() {
+        ensurePreLoginToggle();
+        var topBtn = document.getElementById("btn-lang-toggle");
+        if (topBtn) {
+            topBtn.addEventListener("click", function() {
+                try { sessionStorage.setItem("bere_lang_user_picked", "1"); } catch (e) {}
+                setTimeout(function() {
+                    var lang = (typeof currentLang !== "undefined" ? currentLang : "tr");
+                    applyExtraTranslations(lang);
+                    void syncBackendLang(lang, true);
+                }, 0);
+            });
+        }
+        var activeLang = (typeof currentLang !== "undefined" ? currentLang : "tr");
+        applyExtraTranslations(activeLang);
+        void syncBackendLang(activeLang, false);
+
+        var obs = new MutationObserver(function() {
+            if (isApplying) return;
+            var lang = (typeof currentLang !== "undefined" ? currentLang : "tr");
+            applyExtraTranslations(lang);
+        });
+        obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+})();
+"""
+
+
+def _render_localized_index_html(html_text, initial_lang):
+    lang = "en" if str(initial_lang or "").lower().startswith("en") else "tr"
+    out = re.sub(r'<html\s+lang="[^"]*"', f'<html lang="{lang}"', html_text, count=1)
+    seed_script = (
+        '<script id="bere-i18n-seed">'
+        f'(function(){{var l={json.dumps(lang)};'
+        'try{if(!sessionStorage.getItem("bere_lang_user_picked")){localStorage.setItem("berp_lang",l);}}catch(e){}'
+        '})();</script>\n'
+    )
+    bridge_script = f'<script id="bere-i18n-bridge">{_BERE_I18N_BRIDGE_JS}</script>\n'
+    if '<script src="app.js"></script>' in out:
+        out = out.replace(
+            '<script src="app.js"></script>',
+            seed_script + '<script src="app.js"></script>\n' + bridge_script,
+            1,
+        )
+    elif "</body>" in out:
+        out = out.replace("</body>", seed_script + bridge_script + "</body>", 1)
+    return out
+
+
 class RecoveryAPIHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
@@ -2069,7 +2570,7 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/bootstrap"):
             # Localhost-only bootstrap token endpoint so API_TOKEN is never leaked on /proc/<pid>/cmdline
             if self.client_address[0] in ("127.0.0.1", "::1"):
-                self._send_json({"status": "ok", "token": API_TOKEN})
+                self._send_json({"status": "ok", "token": API_TOKEN, "lang": get_active_lang()})
             else:
                 self.send_error(403, "Forbidden")
             return
@@ -2083,6 +2584,23 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             code = res.pop("_http_status", 200) if isinstance(res, dict) else 200
             self._send_json(res, status_code=code)
         else:
+            clean_path = self.path.split("?", 1)[0]
+            if clean_path in ("/", "/index.html"):
+                idx_path = os.path.join(STATIC_DIR, "index.html")
+                if os.path.isfile(idx_path):
+                    try:
+                        with open(idx_path, "r", encoding="utf-8") as fh:
+                            rendered = _render_localized_index_html(fh.read(), get_active_lang())
+                        payload = rendered.encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    except Exception:
+                        pass
             super().do_GET()
 
     def handle_api(self, endpoint, data):
@@ -2140,6 +2658,14 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
         return res
 
     def _dispatch_api(self, endpoint, data):
+        if endpoint == "lang":
+            req_lang = data.get("lang") if isinstance(data, dict) else None
+            if req_lang:
+                active = set_active_lang(req_lang)
+            else:
+                active = get_active_lang()
+            return {"status": "ok", "lang": active}
+
         if endpoint == "auth_status":
             _, required, admin_users = get_target_admin_hashes(auto_mount=True)
             with _AUTH_LOCK:
@@ -2151,6 +2677,7 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 "unlocked": unlocked,
                 "unlocked_user": unlocked_user,
                 "admin_users": admin_users,
+                "lang": get_active_lang(),
             }
 
         if endpoint == "auth_unlock":
@@ -2174,7 +2701,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                     "status": "error",
                     "auth_required": True,
                     "unlocked": False,
-                    "message": "Yönetici (wheel) veya root parolası hatalı.",
+                    "message": tr_en(
+                        "Yönetici (wheel) veya root parolası hatalı.",
+                        "Incorrect administrator (wheel) or root password.",
+                    ),
                     "_http_status": 403,
                 }
             with _AUTH_LOCK:
@@ -2197,7 +2727,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 "status": "locked",
                 "auth_required": True,
                 "unlocked": False,
-                "message": "BERE kilitli. Devam etmek için yönetici (wheel) veya root parolasını girin.",
+                "message": tr_en(
+                    "BERE kilitli. Devam etmek için yönetici (wheel) veya root parolasını girin.",
+                    "BERE is locked. Enter your administrator (wheel) or root password to continue.",
+                ),
                 "_http_status": 401,
             }
 
@@ -2354,7 +2887,11 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             m_info = inspect_iso_image(f"media://{npath}")
                             if m_info["supported"]:
                                 is_opt = (ntype == "rom")
-                                kind_lbl = "Kurulum Medyası (DVD/ISO)" if is_opt else "Canlı USB medyası"
+                                kind_lbl = (
+                                    tr_en("Kurulum Medyası (DVD/ISO)", "Install Media (DVD/ISO)")
+                                    if is_opt
+                                    else tr_en("Canlı USB medyası", "Live USB media")
+                                )
                                 isos.append({
                                     "name": f"{nlbl or os.path.basename(npath)}.iso",
                                     "display_name": f"{m_info['distro_label']}: {nlbl or os.path.basename(npath)} ({kind_lbl})",
@@ -2377,7 +2914,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             if vault_info.get("present") and vault_info.get("full_os_embedded"):
                 isos.append({
                     "name": "BLAZE_REC-Armored-Vault.img",
-                    "display_name": "Blaze SolarEvolution: dahili kasa (BLAZE_REC, USB gerekmez)",
+                    "display_name": tr_en(
+                        "Blaze SolarEvolution: dahili kasa (BLAZE_REC, USB gerekmez)",
+                        "Blaze SolarEvolution: internal vault (BLAZE_REC, no USB required)",
+                    ),
                     "path": "vault://BLAZE_REC",
                     "dev_path": vault_info.get("device") or "",
                     "size_mb": vault_info.get("squashfs_mb") or 3100,
@@ -2459,15 +2999,15 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             sz_gb = round(sz_bytes / (1024 ** 3), 2) if sz_bytes else 0
                             is_live_media = nfs in ("iso9660", "udf")
                             if ntype == "rom":
-                                badge = "Kurulum Medyası (DVD/ISO)"
+                                badge = tr_en("Kurulum Medyası (DVD/ISO)", "Install Media (DVD/ISO)")
                             elif tran == "usb" and is_live_media:
-                                badge = "Canlı USB medyası (ISO)"
+                                badge = tr_en("Canlı USB medyası (ISO)", "Live USB media (ISO)")
                             elif tran == "usb" or rm or hot:
-                                badge = "USB bellek"
+                                badge = tr_en("USB bellek", "USB flash drive")
                             elif is_removable_or_secondary:
-                                badge = "Harici veya ikincil disk"
+                                badge = tr_en("Harici veya ikincil disk", "External or secondary disk")
                             else:
-                                badge = "Dahili veri bölümü"
+                                badge = tr_en("Dahili veri bölümü", "Internal data partition")
                             devices.append({
                                 "device": npath,
                                 "label": nlabel or os.path.basename(npath),
@@ -2494,14 +3034,20 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             dev = (data.get("device") or "").strip()
             subpath = (data.get("subpath") or "").strip().lstrip("/")
             if not dev or not re.fullmatch(r"/dev/[A-Za-z0-9._-]+", dev):
-                return {"status": "error", "message": "Geçerli bir USB / disk bölümü seçilmedi."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "Geçerli bir USB / disk bölümü seçilmedi.",
+                        "No valid USB or disk partition selected.",
+                    ),
+                }
             mp, err = ensure_usb_mounted_readonly(dev)
             if not mp:
                 return {"status": "error", "message": err}
             mp_real = os.path.realpath(mp)
             target_dir = os.path.realpath(os.path.join(mp_real, subpath)) if subpath else mp_real
             if os.path.commonpath([mp_real, target_dir]) != mp_real or not os.path.isdir(target_dir):
-                return {"status": "error", "message": "Geçersiz dizin yolu."}
+                return {"status": "error", "message": tr_en("Geçersiz dizin yolu.", "Invalid directory path.")}
 
             rel_cur = "" if target_dir == mp_real else os.path.relpath(target_dir, mp_real)
             entries = []
@@ -2533,7 +3079,7 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             pass
                 entries.sort(key=lambda x: (0 if x["type"] == "dir" else 1, x["name"].lower()))
             except Exception as e:
-                return {"status": "error", "message": f"Dizin okunamadı: {e}"}
+                return {"status": "error", "message": tr_en(f"Dizin okunamadı: {e}", f"Failed to read directory: {e}")}
 
             parent_sub = ""
             if rel_cur:
@@ -2575,9 +3121,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                     seen_devs.add(key)
                     st = os.statvfs(parent_probe)
                     free_mb = int((st.f_bavail * st.f_frsize) / (1024 * 1024))
+                    free_word = tr_en("boş", "free")
                     targets.append({
                         "dest_dir": dir_path,
-                        "label": f"{title} ({fstype}, boş: {round(free_mb / 1024, 1)} GB)",
+                        "label": f"{title} ({fstype}, {free_word}: {round(free_mb / 1024, 1)} GB)",
                         "free_mb": free_mb,
                         "device": src,
                         "fstype": fstype,
@@ -2588,8 +3135,17 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             if not is_live_ram_only:
                 home_base = target_join(target_root, "/home")
                 if os.path.isdir(home_base):
-                    add_target(os.path.join(home_base, ".blaze-isos"), "Kullanıcı veri bölümü (/home/.blaze-isos, önerilen)")
-                add_target(target_join(target_root, "/.blaze-isos"), "Sistem kök bölümü (/.blaze-isos)")
+                    add_target(
+                        os.path.join(home_base, ".blaze-isos"),
+                        tr_en(
+                            "Kullanıcı veri bölümü (/home/.blaze-isos, önerilen)",
+                            "User data partition (/home/.blaze-isos, recommended)",
+                        ),
+                    )
+                add_target(
+                    target_join(target_root, "/.blaze-isos"),
+                    tr_en("Sistem kök bölümü (/.blaze-isos)", "System root partition (/.blaze-isos)"),
+                )
 
             # Also discover any other internal ext4/btrfs/xfs partition (useful if OS root was wiped or unpartitioned)
             for b in _parse_blkid_export():
@@ -2610,7 +3166,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             mps = [auto_mp]
                     if mps and mps[0] not in ("/boot", f"{target_root}/boot", "/run/initramfs/live"):
                         cand_dir = os.path.join(mps[0], "home/.blaze-isos") if os.path.isdir(os.path.join(mps[0], "home")) else os.path.join(mps[0], ".blaze-isos")
-                        add_target(cand_dir, f"Disk bölümü {bdev} ({blbl or bfs})")
+                        add_target(
+                            cand_dir,
+                            tr_en(f"Disk bölümü {bdev} ({blbl or bfs})", f"Disk partition {bdev} ({blbl or bfs})"),
+                        )
                 except Exception:
                     pass
 
@@ -2623,15 +3182,33 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             media_dev = src_path[len("media://"):].strip() if is_media_src else ""
             if is_media_src:
                 if not re.fullmatch(r"/dev/[A-Za-z0-9._-]+", media_dev) or not os.path.exists(media_dev) or is_protected_recovery_device(media_dev):
-                    return {"status": "error", "message": "Geçerli bir kaynak kurulum medyası seçilmedi."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "Geçerli bir kaynak kurulum medyası seçilmedi.",
+                            "No valid source installation media selected.",
+                        ),
+                    }
             elif not src_path or not os.path.isfile(src_path) or not src_path.lower().endswith(".iso"):
-                return {"status": "error", "message": "Geçerli bir kaynak ISO dosyası seçilmedi."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "Geçerli bir kaynak ISO dosyası seçilmedi.",
+                        "No valid source ISO file selected.",
+                    ),
+                }
             if not dest_dir or any(ch in dest_dir for ch in ('"', "'", "$", "`", "\n", "\r", ";", "|", "&")) or ".." in dest_dir:
-                return {"status": "error", "message": "Geçersiz hedef dizin."}
+                return {"status": "error", "message": tr_en("Geçersiz hedef dizin.", "Invalid destination directory.")}
 
             with ISO_PULL_LOCK:
                 if ISO_PULL_STATE["active"]:
-                    return {"status": "error", "message": "Devam eden bir ISO aktarımı zaten var."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "Devam eden bir ISO aktarımı zaten var.",
+                            "An ISO transfer is already in progress.",
+                        ),
+                    }
 
             remount_filesystems_rw()
             try:
@@ -2639,7 +3216,13 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                     src_real = media_dev
                     total_sz = _get_block_size_bytes(media_dev)
                     if total_sz <= 0:
-                        return {"status": "error", "message": f"{media_dev} boyutu okunamadı."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                f"{media_dev} boyutu okunamadı.",
+                                f"Failed to read size of {media_dev}.",
+                            ),
+                        }
                     cd_lbl = ""
                     try:
                         cd_lbl = subprocess.check_output(["blkid", "-p", "-s", "LABEL", "-o", "value", media_dev], text=True, stderr=subprocess.DEVNULL).strip()
@@ -2661,14 +3244,25 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 dest_fs = pairs.get("FSTYPE", "")
                 dest_dev = strip_btrfs_source(pairs.get("SOURCE", ""))
                 if dest_fs in ("overlay", "tmpfs", "rootfs", "iso9660") or is_protected_recovery_device(dest_dev):
-                    return {"status": "error", "message": "Seçilen hedef kalıcı ve yazılabilir bir dahili bölüm değil."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "Seçilen hedef kalıcı ve yazılabilir bir dahili bölüm değil.",
+                            "Selected destination is not a persistent writable internal partition.",
+                        ),
+                    }
 
                 st_vfs = os.statvfs(dest_dir)
                 free_bytes = st_vfs.f_bavail * st_vfs.f_frsize
                 if free_bytes < total_sz + (64 * 1024 * 1024):
+                    req_mb = int(total_sz / (1024 * 1024)) + 64
+                    avail_mb = int(free_bytes / (1024 * 1024))
                     return {
                         "status": "error",
-                        "message": f"Hedef bölümde yeterli boş alan yok (Gereken: {int(total_sz/(1024*1024)) + 64} MB, Boş: {int(free_bytes/(1024*1024))} MB).",
+                        "message": tr_en(
+                            f"Hedef bölümde yeterli boş alan yok (Gereken: {req_mb} MB, Boş: {avail_mb} MB).",
+                            f"Not enough free space on destination partition (Required: {req_mb} MB, Free: {avail_mb} MB).",
+                        ),
                     }
 
                 safe_fn = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
@@ -2678,7 +3272,13 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 part_dest = os.path.join(dest_dir, f".{safe_fn}.part")
 
                 if not is_media_src and os.path.realpath(src_real) == os.path.realpath(final_dest):
-                    return {"status": "error", "message": "Kaynak ve hedef ISO zaten aynı dosya."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "Kaynak ve hedef ISO zaten aynı dosya.",
+                            "Source and destination ISO are already the same file.",
+                        ),
+                    }
 
                 with ISO_PULL_LOCK:
                     ISO_PULL_STATE.update({
@@ -2692,7 +3292,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                         "bytes_total": total_sz,
                         "percent": 0,
                         "speed_mbps": 0.0,
-                        "message": f"{safe_fn} bilgisayara çekiliyor...",
+                        "message": tr_en(
+                            f"{safe_fn} bilgisayara çekiliyor...",
+                            f"Copying {safe_fn} to local storage...",
+                        ),
                     })
 
                 def copy_worker():
@@ -2703,7 +3306,9 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             while copied < total_sz:
                                 with ISO_PULL_LOCK:
                                     if ISO_PULL_STATE["cancel"]:
-                                        raise InterruptedError("Kullanıcı tarafından iptal edildi.")
+                                        raise InterruptedError(
+                                            tr_en("Kullanıcı tarafından iptal edildi.", "Cancelled by user.")
+                                        )
                                 to_read = min(4 * 1024 * 1024, total_sz - copied) if is_media_src else (4 * 1024 * 1024)
                                 buf = rf.read(to_read)
                                 if not buf:
@@ -2722,17 +3327,30 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
 
                         with ISO_PULL_LOCK:
                             ISO_PULL_STATE["status"] = "verifying"
-                            ISO_PULL_STATE["message"] = "Kopyalanan ISO bütünlüğü ve önyükleme yapısı doğrulanıyor..."
+                            ISO_PULL_STATE["message"] = tr_en(
+                                "Kopyalanan ISO bütünlüğü ve önyükleme yapısı doğrulanıyor...",
+                                "Verifying copied ISO integrity and boot structure...",
+                            )
 
                         if os.path.getsize(part_dest) != total_sz and not is_media_src:
-                            raise RuntimeError("Kopyalanan dosya boyutu kaynak ISO ile eşleşmiyor")
+                            raise RuntimeError(
+                                tr_en(
+                                    "Kopyalanan dosya boyutu kaynak ISO ile eşleşmiyor",
+                                    "Copied file size does not match source ISO",
+                                )
+                            )
                         probe_info = inspect_iso_image(part_dest)
                         if not probe_info["supported"] and not probe_info["cd_label"]:
                             # Still check ISO9660 magic 'CD001' at 0x8001 for generic ISOs
                             with open(part_dest, "rb") as vf:
                                 vf.seek(0x8001)
                                 if vf.read(5) != b"CD001":
-                                    raise RuntimeError("Kopyalanan dosya geçerli bir ISO9660 kalıbı değil")
+                                    raise RuntimeError(
+                                        tr_en(
+                                            "Kopyalanan dosya geçerli bir ISO9660 kalıbı değil",
+                                            "Copied file is not a valid ISO9660 image",
+                                        )
+                                    )
 
                         os.replace(part_dest, final_dest)
                         os.chmod(final_dest, 0o644)
@@ -2743,7 +3361,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                                 "status": "done",
                                 "bytes_done": total_sz,
                                 "percent": 100,
-                                "message": f"{safe_fn} bilgisayara çekildi ve doğrulandı ({probe_info['distro_label']}).",
+                                "message": tr_en(
+                                    f"{safe_fn} bilgisayara çekildi ve doğrulandı ({probe_info['distro_label']}).",
+                                    f"{safe_fn} copied and verified ({probe_info['distro_label']}).",
+                                ),
                             })
                     except InterruptedError as ie:
                         try:
@@ -2767,7 +3388,7 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             ISO_PULL_STATE.update({
                                 "active": False,
                                 "status": "error",
-                                "message": f"Aktarım hatası: {ex}",
+                                "message": tr_en(f"Aktarım hatası: {ex}", f"Transfer error: {ex}"),
                             })
 
                 threading.Thread(target=copy_worker, daemon=True).start()
@@ -2785,8 +3406,11 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             with ISO_PULL_LOCK:
                 if ISO_PULL_STATE["active"]:
                     ISO_PULL_STATE["cancel"] = True
-                    return {"status": "ok", "message": "İptal isteği gönderildi."}
-            return {"status": "ok", "message": "Aktif aktarım yok."}
+                    return {
+                        "status": "ok",
+                        "message": tr_en("İptal isteği gönderildi.", "Cancellation requested."),
+                    }
+            return {"status": "ok", "message": tr_en("Aktif aktarım yok.", "No active transfer.")}
 
         elif endpoint == "iso_delete":
             ok_pw, err_pw = _require_action_password(data)
@@ -2794,14 +3418,24 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 return err_pw
             iso_p = (data.get("path") or "").strip()
             if not iso_p or not os.path.isfile(iso_p):
-                return {"status": "error", "message": "Silinecek ISO dosyası bulunamadı."}
+                return {
+                    "status": "error",
+                    "message": tr_en("Silinecek ISO dosyası bulunamadı.", "ISO file to delete was not found."),
+                }
             rp = os.path.realpath(iso_p)
             if "/.blaze-isos/" not in rp or not rp.lower().endswith(".iso"):
-                return {"status": "error", "message": "Güvenlik nedeniyle yalnızca .blaze-isos kasasındaki kalıplar buradan silinebilir."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "Güvenlik nedeniyle yalnızca .blaze-isos kasasındaki kalıplar buradan silinebilir.",
+                        "For safety, only images inside the .blaze-isos vault can be deleted here.",
+                    ),
+                }
             remount_filesystems_rw()
             try:
                 os.unlink(rp)
-                return {"status": "ok", "message": f"{os.path.basename(rp)} silindi."}
+                bn = os.path.basename(rp)
+                return {"status": "ok", "message": tr_en(f"{bn} silindi.", f"Deleted {bn}.")}
             except Exception as e:
                 return {"status": "error", "message": str(e)}
 
@@ -2822,14 +3456,20 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
         elif endpoint == "iso_inspect":
             iso_p = (data.get("path") or "").strip()
             if not iso_p:
-                return {"status": "error", "message": "Geçerli bir ISO dosyası bulunamadı."}
+                return {
+                    "status": "error",
+                    "message": tr_en("Geçerli bir ISO dosyası bulunamadı.", "No valid ISO file found."),
+                }
             if iso_p == "vault://BLAZE_REC":
                 vi = inspect_blaze_rec_vault(verify_hashes=False)
                 return {
                     "status": "ok",
                     "info": {
                         "supported": bool(vi.get("present") and vi.get("full_os_embedded")),
-                        "distro_label": "Blaze SolarEvolution (BLAZE_REC kasası)",
+                        "distro_label": tr_en(
+                            "Blaze SolarEvolution (BLAZE_REC kasası)",
+                            "Blaze SolarEvolution (BLAZE_REC vault)",
+                        ),
                         "size_mb": vi.get("squashfs_mb") or 0,
                         "cd_label": "BLAZE_REC",
                     },
@@ -2837,21 +3477,39 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             if iso_p.startswith("media://"):
                 info = inspect_iso_image(iso_p)
                 if not info["supported"]:
-                    return {"status": "error", "message": "Seçilen canlı medya incelenemedi."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "Seçilen canlı medya incelenemedi.",
+                            "Failed to inspect the selected live medium.",
+                        ),
+                    }
                 return {"status": "ok", "info": info}
             if not os.path.isfile(iso_p):
-                return {"status": "error", "message": "Geçerli bir ISO dosyası bulunamadı."}
+                return {
+                    "status": "error",
+                    "message": tr_en("Geçerli bir ISO dosyası bulunamadı.", "No valid ISO file found."),
+                }
             info = inspect_iso_image(os.path.realpath(iso_p))
             return {"status": "ok", "info": info}
 
         elif endpoint in ("iso_boot", "boot_iso"):
             iso_path = data.get("path") or data.get("iso_path") or ""
             if not iso_path or not isinstance(iso_path, str):
-                return {"status": "error", "message": "Geçerli bir ISO dosyası bulunamadı."}
+                return {
+                    "status": "error",
+                    "message": tr_en("Geçerli bir ISO dosyası bulunamadı.", "No valid ISO file found."),
+                }
 
             # Reject unsafe shell / GRUB metacharacters
             if any(ch in iso_path for ch in ('"', "'", "$", "`", "\n", "\r", "}", "{", ";", "|", "&")):
-                return {"status": "error", "message": "ISO dosya yolunda güvenlik açısından geçersiz karakterler var."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "ISO dosya yolunda güvenlik açısından geçersiz karakterler var.",
+                        "ISO file path contains unsafe characters.",
+                    ),
+                }
 
             profile = str(data.get("profile") or "live").strip().lower()
             if profile not in ("live", "install", "safe_graphics", "check"):
@@ -2868,7 +3526,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 if req_engine == "grub":
                     return {
                         "status": "error",
-                        "message": "Dahili kasa imajı kexec ile başlatılmalıdır.",
+                        "message": tr_en(
+                            "Dahili kasa imajı kexec ile başlatılmalıdır.",
+                            "The internal vault image must be booted via kexec.",
+                        ),
                     }
                 return _boot_blaze_rec_vault_kexec(
                     target_root,
@@ -2881,23 +3542,41 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             media_dev = iso_path[len("media://"):].strip() if is_media_boot else ""
             if is_media_boot:
                 if not re.fullmatch(r"/dev/[A-Za-z0-9._-]+", media_dev) or not os.path.exists(media_dev):
-                    return {"status": "error", "message": "Geçerli bir kurulum medyası bulunamadı."}
+                    return {
+                        "status": "error",
+                        "message": tr_en("Geçerli bir kurulum medyası bulunamadı.", "No valid installation media found."),
+                    }
             elif not os.path.isfile(iso_path):
-                return {"status": "error", "message": "Geçerli bir ISO dosyası bulunamadı."}
+                return {
+                    "status": "error",
+                    "message": tr_en("Geçerli bir ISO dosyası bulunamadı.", "No valid ISO file found."),
+                }
 
             try:
                 if is_media_boot:
                     if req_engine == "grub":
                         return {
                             "status": "error",
-                            "message": "Doğrudan DVD veya canlı medya kexec ile başlatılmalıdır (veya önce 'Bilgisayara çek' ile diske kaydedin).",
+                            "message": tr_en(
+                                "Doğrudan DVD veya canlı medya kexec ile başlatılmalıdır (veya önce 'Bilgisayara çek' ile diske kaydedin).",
+                                "Direct DVD or live media must be booted via kexec (or use 'Copy to PC' first).",
+                            ),
                         }
                     media_mp, err_m = ensure_usb_mounted_readonly(media_dev)
                     if not media_mp:
-                        return {"status": "error", "message": err_m or "Kurulum medyası bağlanamadı."}
+                        return {
+                            "status": "error",
+                            "message": err_m or tr_en("Kurulum medyası bağlanamadı.", "Failed to mount installation media."),
+                        }
                     iso_info = inspect_iso_image(iso_path)
                     if not iso_info["supported"]:
-                        return {"status": "error", "message": "Bu medya desteklenen bir Linux Live / Kurulum ortamı değil."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                "Bu medya desteklenen bir Linux Live / Kurulum ortamı değil.",
+                                "This medium is not a supported Linux Live / Installer environment.",
+                            ),
+                        }
                     kernel_path = iso_info["kernel_path"]
                     initrd_path = iso_info["initrd_path"]
                     distro_family = iso_info["distro_family"]
@@ -2915,7 +3594,13 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
 
                     if distro_family == "fedora":
                         if not iso_label:
-                            return {"status": "error", "message": "BlazeOS/Fedora canlı medya etiketi (CDLABEL) okunamadı."}
+                            return {
+                                "status": "error",
+                                "message": tr_en(
+                                    "BlazeOS/Fedora canlı medya etiketi (CDLABEL) okunamadı.",
+                                    "Could not read BlazeOS/Fedora live media label (CDLABEL).",
+                                ),
+                            }
                         ram_arg = " rd.live.ram=1" if copy_to_ram else ""
                         kexec_kargs = f'root=live:CDLABEL={iso_label} rd.live.image{ram_arg} {" ".join(extra_flags)}'
                     elif distro_family == "ubuntu":
@@ -2931,7 +3616,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                         kexec_kargs = f'boot=live{ram_arg} {" ".join(extra_flags)}'
 
                     if not shutil.which("kexec"):
-                        return {"status": "error", "message": "kexec aracı bu ortamda yüklü değil."}
+                        return {
+                            "status": "error",
+                            "message": tr_en("kexec aracı bu ortamda yüklü değil.", "kexec is not installed in this environment."),
+                        }
                     kp = subprocess.run(
                         [
                             "kexec",
@@ -2946,7 +3634,11 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                         timeout=25,
                     )
                     if kp.returncode != 0:
-                        return {"status": "error", "message": f"kexec yüklemesi başarısız oldu: {kp.stdout.strip() or 'çekirdek kilitli'}"}
+                        k_err = kp.stdout.strip() or tr_en("çekirdek kilitli", "kernel locked down")
+                        return {
+                            "status": "error",
+                            "message": tr_en(f"kexec yüklemesi başarısız oldu: {k_err}", f"kexec load failed: {k_err}"),
+                        }
                     if not is_live_ram_only:
                         clear_boot_triggers(target_root)
                     os.sync()
@@ -2971,16 +3663,31 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                         "auto_transition": True,
                         "distro": iso_info["distro_label"],
                         "copy_to_ram": copy_to_ram,
-                        "message": f"kexec ile {iso_info['distro_label']} doğrudan medyadan başlatılıyor...",
+                        "message": tr_en(
+                            f"kexec ile {iso_info['distro_label']} doğrudan medyadan başlatılıyor...",
+                            f"Booting {iso_info['distro_label']} directly from media via kexec...",
+                        ),
                     }
 
                 iso_path = os.path.realpath(iso_path)
                 if any(ch in iso_path for ch in ('"', "'", "$", "`", "\n", "\r", "}", "{", ";", "|", "&")):
-                    return {"status": "error", "message": "ISO gerçek yolunda güvenlik açısından geçersiz karakterler var."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "ISO gerçek yolunda güvenlik açısından geçersiz karakterler var.",
+                            "Resolved ISO path contains unsafe characters.",
+                        ),
+                    }
 
                 iso_info = inspect_iso_image(iso_path)
                 if not iso_info["supported"]:
-                    return {"status": "error", "message": "Bu kalıp desteklenen bir Linux Live / Kurulum ISO dosyası değil."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "Bu kalıp desteklenen bir Linux Live / Kurulum ISO dosyası değil.",
+                            "This image is not a supported Linux Live / Installer ISO file.",
+                        ),
+                    }
 
                 kernel_path = iso_info["kernel_path"]
                 initrd_path = iso_info["initrd_path"]
@@ -3001,7 +3708,10 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 if not mount_point or fstype in ("overlay", "tmpfs", "rootfs"):
                     return {
                         "status": "error",
-                        "message": "ISO kalıbı kalıcı bir disk veya USB bölümünde değil (Canlı RAM alanında). Lütfen kalıcı bir diske kopyalayın.",
+                        "message": tr_en(
+                            "ISO kalıbı kalıcı bir disk veya USB bölümünde değil (Canlı RAM alanında). Lütfen kalıcı bir diske kopyalayın.",
+                            "ISO image is not on a persistent disk or USB partition (located in live RAM). Please copy it to a persistent disk.",
+                        ),
                     }
                 if not uuid_out and source_dev:
                     uuid_out = subprocess.check_output(
@@ -3010,7 +3720,13 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
 
                 rel_path = "/" + os.path.relpath(iso_path, mount_point).lstrip("/")
                 if rel_path.startswith("/../") or not uuid_out:
-                    return {"status": "error", "message": "ISO için güvenli bölüm yolu üretilemedi."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "ISO için güvenli bölüm yolu üretilemedi.",
+                            "Could not derive a safe partition path for the ISO.",
+                        ),
+                    }
 
                 # On Btrfs, GRUB and dracut iso-scan access from top-level subvolid=5, so prepend FSROOT (e.g. /home or /root)
                 if fstype == "btrfs" and fsroot and fsroot != "/":
@@ -3038,7 +3754,13 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
 
                 if distro_family == "fedora":
                     if not iso_label:
-                        return {"status": "error", "message": "Fedora/BlazeOS ISO birim etiketi (CDLABEL) okunamadı."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                "Fedora/BlazeOS ISO birim etiketi (CDLABEL) okunamadı.",
+                                "Could not read Fedora/BlazeOS ISO volume label (CDLABEL).",
+                            ),
+                        }
                     ram_arg = " rd.live.ram=1" if copy_to_ram else ""
                     grub_kargs = f'iso-scan/filename=$isofile root=live:CDLABEL={safe_label} rd.live.image{ram_arg} {" ".join(extra_flags)}'
                     kexec_kargs = f'iso-scan/filename={rel_path} root=live:CDLABEL={iso_label} rd.live.image{ram_arg} {" ".join(extra_flags)}'
@@ -3204,15 +3926,29 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                             "auto_transition": True,
                             "distro": iso_info["distro_label"],
                             "copy_to_ram": copy_to_ram,
-                            "message": f"kexec ile {iso_info['distro_label']} belleğe yüklendi; geçiş yapılıyor...",
+                            "message": tr_en(
+                                f"kexec ile {iso_info['distro_label']} belleğe yüklendi; geçiş yapılıyor...",
+                                f"Loaded {iso_info['distro_label']} into memory via kexec; transitioning...",
+                            ),
                         }
                     elif req_engine == "kexec":
-                        return {"status": "error", "message": f"kexec yüklemesi başarısız oldu: {kexec_err or 'çekirdek kilitli'}"}
+                        k_err = kexec_err or tr_en("çekirdek kilitli", "kernel locked down")
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                f"kexec yüklemesi başarısız oldu: {k_err}",
+                                f"kexec load failed: {k_err}",
+                            ),
+                        }
 
                 if not grub_configured:
                     return {
                         "status": "error",
-                        "message": grub_err or "Kurulu bir önyükleme bölümü (/boot/grub2) bulunamadı; bu ortamda 'Doğrudan kexec' seçeneğini kullanın.",
+                        "message": grub_err
+                        or tr_en(
+                            "Kurulu bir önyükleme bölümü (/boot/grub2) bulunamadı; bu ortamda 'Doğrudan kexec' seçeneğini kullanın.",
+                            "No installed boot partition (/boot/grub2) was found; use 'Direct kexec' in this environment.",
+                        ),
                     }
 
                 clear_boot_triggers(target_root)
@@ -3223,7 +3959,10 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     "auto_transition": False,
                     "distro": iso_info["distro_label"],
                     "copy_to_ram": copy_to_ram,
-                    "message": "ISO başlatma yapılandırıldı (next_entry=blaze_iso_boot).",
+                    "message": tr_en(
+                        "ISO başlatma yapılandırıldı (next_entry=blaze_iso_boot).",
+                        "ISO boot configured (next_entry=blaze_iso_boot).",
+                    ),
                 }
             except Exception as e:
                 return {"status": "error", "message": str(e)}
@@ -3292,7 +4031,10 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name):
                 return {
                     "status": "error",
-                    "message": "Geçersiz yedek adı. Yalnızca harf, rakam, nokta, tire ve alt çizgi (1-64 karakter) kullanılabilir.",
+                    "message": tr_en(
+                        "Geçersiz yedek adı. Yalnızca harf, rakam, nokta, tire ve alt çizgi (1-64 karakter) kullanılabilir.",
+                        "Invalid snapshot name. Only letters, numbers, dots, hyphens, and underscores (1-64 chars) are allowed.",
+                    ),
                 }
             snap_root = data.get("root", True)
             snap_home = data.get("home", True)
@@ -3301,7 +4043,10 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             if is_live_ram_only or not is_btrfs:
                 return {
                     "status": "error",
-                    "message": "Kurulu bir Btrfs kök dosya sistemi bulunamadı (Canlı ISO RAM ortamında Btrfs anlık görüntüsü alınamaz).",
+                    "message": tr_en(
+                        "Kurulu bir Btrfs kök dosya sistemi bulunamadı (Canlı ISO RAM ortamında Btrfs anlık görüntüsü alınamaz).",
+                        "No installed Btrfs root filesystem found (Btrfs snapshots cannot be taken in live ISO RAM mode).",
+                    ),
                 }
 
             remount_filesystems_rw()
@@ -3317,9 +4062,16 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     os.makedirs(hdir, exist_ok=True)
                     target_h = os.path.join(hdir, f"{name}_home")
                     subprocess.run(["btrfs", "subvolume", "snapshot", "-r", home_dir, target_h], check=True)
-                return {"status": "ok", "message": "Anlık görüntü oluşturuldu.", "name": name}
+                return {
+                    "status": "ok",
+                    "message": tr_en("Anlık görüntü oluşturuldu.", "Snapshot created."),
+                    "name": name,
+                }
             except Exception as e:
-                return {"status": "error", "message": f"Anlık görüntü alınamadı: {e}"}
+                return {
+                    "status": "error",
+                    "message": tr_en(f"Anlık görüntü alınamadı: {e}", f"Failed to create snapshot: {e}"),
+                }
 
         elif endpoint == "restore_snapshot":
             ok_pw, err_pw = _require_action_password(data)
@@ -3329,12 +4081,15 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             target_root, is_btrfs, root_dev, active_fsroot, _, _ = resolve_target_context(auto_mount=True)
             disk_snap = target_join(target_root, snap_path) if snap_path else ""
             if not snap_path or (not os.path.exists(disk_snap) and not is_btrfs):
-                return {"status": "error", "message": "Yedek yolu bulunamadı."}
+                return {"status": "error", "message": tr_en("Yedek yolu bulunamadı.", "Snapshot path not found.")}
 
             if "/home/.snapshots" in snap_path or snap_path.endswith("_home"):
                 return {
                     "status": "error",
-                    "message": "Kullanıcı (/home) anlık görüntüsü kök dosya sistemine (/) geri yüklenemez.",
+                    "message": tr_en(
+                        "Kullanıcı (/home) anlık görüntüsü kök dosya sistemine (/) geri yüklenemez.",
+                        "A user (/home) snapshot cannot be restored onto the root filesystem (/).",
+                    ),
                 }
 
             remount_filesystems_rw()
@@ -3372,15 +4127,25 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     ]
                     res = subprocess.run(rsync_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     if res.returncode != 0:
-                        return {"status": "error", "message": f"Rsync geri yükleme başarısız: {res.stdout}"}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                f"Rsync geri yükleme başarısız: {res.stdout}",
+                                f"Rsync restore failed: {res.stdout}",
+                            ),
+                        }
 
                 clear_boot_triggers(target_root)
+                snap_bn = os.path.basename(snap_path)
                 return {
                     "status": "ok",
-                    "message": f"{os.path.basename(snap_path)} geri yüklendi. Sistem yeniden başlatılıyor...",
+                    "message": tr_en(
+                        f"{snap_bn} geri yüklendi. Sistem yeniden başlatılıyor...",
+                        f"Restored {snap_bn}. Rebooting system...",
+                    ),
                 }
             except Exception as e:
-                return {"status": "error", "message": f"Geri yükleme hatası: {e}"}
+                return {"status": "error", "message": tr_en(f"Geri yükleme hatası: {e}", f"Restore error: {e}")}
 
         elif endpoint == "delete_snapshot":
             ok_pw, err_pw = _require_action_password(data)
@@ -3388,14 +4153,20 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 return err_pw
             snap_path = (data.get("snapshot") or "").strip()
             if not snap_path or not (snap_path.startswith("/.snapshots/") or snap_path.startswith("/.blaze-snapshots/")):
-                return {"status": "error", "message": "Silinecek geçerli bir yedek yolu belirtilmedi."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "Silinecek geçerli bir yedek yolu belirtilmedi.",
+                        "No valid snapshot path specified for deletion.",
+                    ),
+                }
             if ".." in snap_path:
-                return {"status": "error", "message": "Geçersiz yedek yolu."}
+                return {"status": "error", "message": tr_en("Geçersiz yedek yolu.", "Invalid snapshot path.")}
 
             target_root, is_btrfs, _, _, _, _ = resolve_target_context(auto_mount=True)
             disk_snap = target_join(target_root, snap_path)
             if not os.path.exists(disk_snap):
-                return {"status": "error", "message": "Yedek bulunamadı."}
+                return {"status": "error", "message": tr_en("Yedek bulunamadı.", "Snapshot not found.")}
 
             remount_filesystems_rw()
             try:
@@ -3410,9 +4181,10 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                             subprocess.run(["btrfs", "subvolume", "delete", comp_home], stderr=subprocess.DEVNULL)
                 else:
                     shutil.rmtree(disk_snap)
-                return {"status": "ok", "message": f"{os.path.basename(snap_path)} silindi."}
+                snap_bn = os.path.basename(snap_path)
+                return {"status": "ok", "message": tr_en(f"{snap_bn} silindi.", f"Deleted {snap_bn}.")}
             except Exception as e:
-                return {"status": "error", "message": f"Yedek silinemedi: {e}"}
+                return {"status": "error", "message": tr_en(f"Yedek silinemedi: {e}", f"Failed to delete snapshot: {e}")}
 
         elif endpoint == "partitions":
             parts = []
@@ -3472,7 +4244,11 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                             "fstype": d.get("fstype") or "",
                             "label": d.get("label") or "",
                             "size": d.get("size") or "",
-                            "mountpoint": "[BLAZE_REC kurtarma kasası, salt okunur]" if is_vault else mp_str,
+                            "mountpoint": (
+                                tr_en("[BLAZE_REC kurtarma kasası, salt okunur]", "[BLAZE_REC recovery vault, read-only]")
+                                if is_vault
+                                else mp_str
+                            ),
                             "protected": protected,
                             "vault_protected": is_vault,
                         })
@@ -3505,14 +4281,27 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                             ln.strip() for ln in sm.splitlines()
                             if any(k in ln for k in ("Model", "Device", "Serial", "User Capacity", "SMART overall-health", "SMART Health Status", "SMART support"))
                         ]
+                        tbl_lbl = tr_en("Tablo", "Table")
                         if kept:
-                            smart_lines.append(f"[{dk['name']} | {dk['size']} | Tablo: {dk['pttype'].upper()}]\n  " + "\n  ".join(kept))
+                            smart_lines.append(f"[{dk['name']} | {dk['size']} | {tbl_lbl}: {dk['pttype'].upper()}]\n  " + "\n  ".join(kept))
                         else:
-                            smart_lines.append(f"[{dk['name']} | {dk['model']} ({dk['size']}) | Tablo: {dk['pttype'].upper()}] Sanal/KVM blok aygıtı (fiziksel SMART passthrough yok, G/Ç erişilebilir).")
+                            smart_lines.append(
+                                tr_en(
+                                    f"[{dk['name']} | {dk['model']} ({dk['size']}) | Tablo: {dk['pttype'].upper()}] Sanal/KVM blok aygıtı (fiziksel SMART passthrough yok, G/Ç erişilebilir).",
+                                    f"[{dk['name']} | {dk['model']} ({dk['size']}) | Table: {dk['pttype'].upper()}] Virtual/KVM block device (no physical SMART passthrough, I/O accessible).",
+                                )
+                            )
                     except Exception:
                         pass
 
-            smart_info = "\n\n".join(smart_lines) if smart_lines else "SMART bilgisi okunamadı; fiziksel disk bulunamadı."
+            smart_info = (
+                "\n\n".join(smart_lines)
+                if smart_lines
+                else tr_en(
+                    "SMART bilgisi okunamadı; fiziksel disk bulunamadı.",
+                    "Unable to read SMART data; no physical disk found.",
+                )
+            )
             return {"status": "ok", "disks": disks, "partitions": parts, "smart_info": smart_info}
 
         elif endpoint == "mount_toggle":
@@ -3522,22 +4311,28 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             dev = (data.get("device") or "").strip()
             action = data.get("action")
             if not dev or not re.fullmatch(r"/dev/[A-Za-z0-9._-]+", dev):
-                return {"status": "error", "message": "Geçerli bir aygıt seçilmedi."}
+                return {"status": "error", "message": tr_en("Geçerli bir aygıt seçilmedi.", "No valid device selected.")}
             if is_protected_recovery_device(dev):
-                return {"status": "error", "message": "Güvenlik kilidi: BLAZE_REC kurtarma kasası yazılamaz veya ayrılamaz."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "Güvenlik kilidi: BLAZE_REC kurtarma kasası yazılamaz veya ayrılamaz.",
+                        "Safety lock: BLAZE_REC recovery vault cannot be modified or unmounted.",
+                    ),
+                }
             try:
                 if action == "mount":
                     mp = f"/mnt/{os.path.basename(dev)}"
                     os.makedirs(mp, exist_ok=True)
                     p = subprocess.run(["mount", dev, mp], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     if p.returncode != 0:
-                        return {"status": "error", "message": p.stdout.strip() or "Bağlama başarısız."}
-                    return {"status": "ok", "mountpoint": mp, "output": f"{dev} -> {mp} bağlandı."}
+                        return {"status": "error", "message": p.stdout.strip() or tr_en("Bağlama başarısız.", "Mount failed.")}
+                    return {"status": "ok", "mountpoint": mp, "output": tr_en(f"{dev} -> {mp} bağlandı.", f"Mounted {dev} -> {mp}.")}
                 else:
                     p = subprocess.run(["umount", dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     if p.returncode != 0:
-                        return {"status": "error", "message": p.stdout.strip() or "Ayırma başarısız."}
-                    return {"status": "ok", "output": f"{dev} ayrıldı."}
+                        return {"status": "error", "message": p.stdout.strip() or tr_en("Ayırma başarısız.", "Unmount failed.")}
+                    return {"status": "ok", "output": tr_en(f"{dev} ayrıldı.", f"Unmounted {dev}.")}
             except Exception as e:
                 return {"status": "error", "message": str(e)}
 
@@ -3548,22 +4343,49 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             disk = (data.get("disk") or "").strip()
             label_type = (data.get("label_type") or "gpt").strip().lower()
             if not re.fullmatch(r"/dev/(sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)", disk) or not os.path.exists(disk):
-                return {"status": "error", "message": f"Geçersiz hedef disk: {disk}"}
+                return {"status": "error", "message": tr_en(f"Geçersiz hedef disk: {disk}", f"Invalid target disk: {disk}")}
             if is_protected_recovery_device(disk):
-                return {"status": "error", "message": f"Güvenlik kilidi: {disk} diskinde BLAZE_REC kurtarma bölümü var; bölüm tablosu sıfırlanamaz."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        f"Güvenlik kilidi: {disk} diskinde BLAZE_REC kurtarma bölümü var; bölüm tablosu sıfırlanamaz.",
+                        f"Safety lock: {disk} contains the BLAZE_REC recovery partition; partition table cannot be wiped.",
+                    ),
+                }
             if label_type not in ("gpt", "msdos"):
-                return {"status": "error", "message": "Bölüm tablosu türü yalnızca 'gpt' veya 'msdos' olabilir."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "Bölüm tablosu türü yalnızca 'gpt' veya 'msdos' olabilir.",
+                        "Partition table type must be 'gpt' or 'msdos'.",
+                    ),
+                }
             mps = subprocess.check_output(["lsblk", "-n", "-o", "MOUNTPOINTS", disk], text=True, stderr=subprocess.DEVNULL).strip()
             if mps:
-                return {"status": "error", "message": f"{disk} üzerinde bağlı bölüm(ler) var ({mps}). Önce ayırın."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        f"{disk} üzerinde bağlı bölüm(ler) var ({mps}). Önce ayırın.",
+                        f"{disk} has mounted partition(s) ({mps}). Unmount them first.",
+                    ),
+                }
             try:
                 subprocess.run(["wipefs", "-a", disk], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 p = subprocess.run(["parted", "-s", disk, "mklabel", label_type], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 if p.returncode != 0:
-                    return {"status": "error", "message": p.stdout.strip() or "Bölüm tablosu oluşturulamadı."}
+                    return {
+                        "status": "error",
+                        "message": p.stdout.strip() or tr_en("Bölüm tablosu oluşturulamadı.", "Failed to create partition table."),
+                    }
                 subprocess.run(["partprobe", disk], stderr=subprocess.DEVNULL)
                 subprocess.run(["udevadm", "settle"], stderr=subprocess.DEVNULL)
-                return {"status": "ok", "output": f"{disk} üzerinde yeni {label_type.upper()} bölüm tablosu oluşturuldu."}
+                return {
+                    "status": "ok",
+                    "output": tr_en(
+                        f"{disk} üzerinde yeni {label_type.upper()} bölüm tablosu oluşturuldu.",
+                        f"Created new {label_type.upper()} partition table on {disk}.",
+                    ),
+                }
             except Exception as e:
                 return {"status": "error", "message": str(e)}
 
@@ -3576,15 +4398,27 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             raw_size = str(data.get("size_mb") or "").strip()
             label = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("label") or "").strip())[:16]
             if label.upper() == "BLAZE_REC":
-                return {"status": "error", "message": "BLAZE_REC etiketi sistem kurtarma kasasına ayrılmıştır."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "BLAZE_REC etiketi sistem kurtarma kasasına ayrılmıştır.",
+                        "The BLAZE_REC label is reserved for the system recovery vault.",
+                    ),
+                }
             if not re.fullmatch(r"/dev/(sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)", disk) or not os.path.exists(disk):
-                return {"status": "error", "message": f"Geçersiz hedef disk: {disk}"}
+                return {"status": "error", "message": tr_en(f"Geçersiz hedef disk: {disk}", f"Invalid target disk: {disk}")}
             if fstype not in ("btrfs", "ext4", "xfs", "vfat", "swap", "raw"):
-                return {"status": "error", "message": f"Desteklenmeyen dosya sistemi: {fstype}"}
+                return {"status": "error", "message": tr_en(f"Desteklenmeyen dosya sistemi: {fstype}", f"Unsupported filesystem: {fstype}")}
             size_mb = 0
             if raw_size and raw_size not in ("0", "100%", "all", "full"):
                 if not raw_size.isdigit() or int(raw_size) < 16:
-                    return {"status": "error", "message": "Bölüm boyutu en az 16 MB olmalı veya tüm boş alan için boş bırakılmalıdır."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            "Bölüm boyutu en az 16 MB olmalı veya tüm boş alan için boş bırakılmalıdır.",
+                            "Partition size must be at least 16 MB, or leave empty to use all free space.",
+                        ),
+                    }
                 size_mb = int(raw_size)
 
             try:
@@ -3619,7 +4453,13 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     text=True,
                 )
                 if sf.returncode != 0:
-                    return {"status": "error", "message": f"Bölüm oluşturulamadı: {sf.stdout.strip()}"}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            f"Bölüm oluşturulamadı: {sf.stdout.strip()}",
+                            f"Failed to create partition: {sf.stdout.strip()}",
+                        ),
+                    }
 
                 subprocess.run(["partprobe", disk], stderr=subprocess.DEVNULL)
                 subprocess.run(["udevadm", "settle"], stderr=subprocess.DEVNULL)
@@ -3631,7 +4471,10 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 )
                 diff = sorted(after_parts - before_parts)
                 if not diff:
-                    return {"status": "error", "message": "Yeni bölüm düğümü algılanamadı."}
+                    return {
+                        "status": "error",
+                        "message": tr_en("Yeni bölüm düğümü algılanamadı.", "New partition device node was not detected."),
+                    }
                 new_dev = diff[-1].split()[0]
 
                 fmt_log = ""
@@ -3649,14 +4492,23 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                         cmd = ["mkswap"] + (["-L", label] if label else []) + [new_dev]
                     fp = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     if fp.returncode != 0:
-                        return {"status": "error", "message": f"{new_dev} oluşturuldu ancak biçimlendirilemedi: {fp.stdout}"}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                f"{new_dev} oluşturuldu ancak biçimlendirilemedi: {fp.stdout}",
+                                f"Created {new_dev}, but formatting failed: {fp.stdout}",
+                            ),
+                        }
                     fmt_log = fp.stdout.strip()
                     subprocess.run(["udevadm", "settle"], stderr=subprocess.DEVNULL)
 
                 return {
                     "status": "ok",
                     "device": new_dev,
-                    "output": f"Yeni bölüm oluşturuldu: {new_dev} ({fstype})\n{fmt_log}".strip(),
+                    "output": tr_en(
+                        f"Yeni bölüm oluşturuldu: {new_dev} ({fstype})\n{fmt_log}",
+                        f"Created new partition: {new_dev} ({fstype})\n{fmt_log}",
+                    ).strip(),
                 }
             except Exception as e:
                 return {"status": "error", "message": str(e)}
@@ -3669,16 +4521,34 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             fstype = (data.get("fstype") or "ext4").strip().lower()
             label = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("label") or "").strip())[:16]
             if label.upper() == "BLAZE_REC":
-                return {"status": "error", "message": "BLAZE_REC etiketi sistem kurtarma kasasına ayrılmıştır."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "BLAZE_REC etiketi sistem kurtarma kasasına ayrılmıştır.",
+                        "The BLAZE_REC label is reserved for the system recovery vault.",
+                    ),
+                }
             if not re.fullmatch(r"/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)", dev) or not os.path.exists(dev):
-                return {"status": "error", "message": f"Geçersiz bölüm aygıtı: {dev}"}
+                return {"status": "error", "message": tr_en(f"Geçersiz bölüm aygıtı: {dev}", f"Invalid partition device: {dev}")}
             if is_protected_recovery_device(dev):
-                return {"status": "error", "message": f"Güvenlik kilidi: {dev} BLAZE_REC kurtarma bölümüdür; biçimlendirilemez."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        f"Güvenlik kilidi: {dev} BLAZE_REC kurtarma bölümüdür; biçimlendirilemez.",
+                        f"Safety lock: {dev} is the BLAZE_REC recovery partition and cannot be formatted.",
+                    ),
+                }
             if fstype not in ("btrfs", "ext4", "xfs", "vfat", "swap"):
-                return {"status": "error", "message": f"Desteklenmeyen dosya sistemi: {fstype}"}
+                return {"status": "error", "message": tr_en(f"Desteklenmeyen dosya sistemi: {fstype}", f"Unsupported filesystem: {fstype}")}
             mps = subprocess.check_output(["lsblk", "-n", "-o", "MOUNTPOINTS", dev], text=True, stderr=subprocess.DEVNULL).strip()
             if mps:
-                return {"status": "error", "message": f"{dev} şu anda bağlı ({mps}). Biçimlendirmeden önce ayırın."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        f"{dev} şu anda bağlı ({mps}). Biçimlendirmeden önce ayırın.",
+                        f"{dev} is currently mounted ({mps}). Unmount it before formatting.",
+                    ),
+                }
             try:
                 subprocess.run(["wipefs", "-a", dev], stderr=subprocess.DEVNULL)
                 if fstype == "btrfs":
@@ -3693,9 +4563,15 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     cmd = ["mkswap"] + (["-L", label] if label else []) + [dev]
                 fp = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 if fp.returncode != 0:
-                    return {"status": "error", "message": fp.stdout.strip() or "Biçimlendirme başarısız."}
+                    return {"status": "error", "message": fp.stdout.strip() or tr_en("Biçimlendirme başarısız.", "Formatting failed.")}
                 subprocess.run(["udevadm", "settle"], stderr=subprocess.DEVNULL)
-                return {"status": "ok", "output": f"{dev} {fstype} olarak biçimlendirildi.\n{fp.stdout.strip()}"}
+                return {
+                    "status": "ok",
+                    "output": tr_en(
+                        f"{dev} {fstype} olarak biçimlendirildi.\n{fp.stdout.strip()}",
+                        f"Formatted {dev} as {fstype}.\n{fp.stdout.strip()}",
+                    ),
+                }
             except Exception as e:
                 return {"status": "error", "message": str(e)}
 
@@ -3705,17 +4581,35 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 return err_pw
             dev = (data.get("device") or "").strip()
             if not re.fullmatch(r"/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)", dev) or not os.path.exists(dev):
-                return {"status": "error", "message": f"Geçersiz bölüm aygıtı: {dev}"}
+                return {"status": "error", "message": tr_en(f"Geçersiz bölüm aygıtı: {dev}", f"Invalid partition device: {dev}")}
             if is_protected_recovery_device(dev):
-                return {"status": "error", "message": f"Güvenlik kilidi: {dev} BLAZE_REC kurtarma bölümüdür; silinemez."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        f"Güvenlik kilidi: {dev} BLAZE_REC kurtarma bölümüdür; silinemez.",
+                        f"Safety lock: {dev} is the BLAZE_REC recovery partition and cannot be deleted.",
+                    ),
+                }
             mps = subprocess.check_output(["lsblk", "-n", "-o", "MOUNTPOINTS", dev], text=True, stderr=subprocess.DEVNULL).strip()
             if mps:
-                return {"status": "error", "message": f"{dev} şu anda bağlı ({mps}). Silmeden önce ayırın."}
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        f"{dev} şu anda bağlı ({mps}). Silmeden önce ayırın.",
+                        f"{dev} is currently mounted ({mps}). Unmount it before deleting.",
+                    ),
+                }
             try:
                 pkname = subprocess.check_output(["lsblk", "-no", "PKNAME", dev], text=True).splitlines()[0].strip()
                 partn = subprocess.check_output(["lsblk", "-no", "PARTN", dev], text=True).splitlines()[0].strip()
                 if not pkname or not partn.isdigit():
-                    return {"status": "error", "message": f"{dev} için üst disk veya bölüm numarası çözümlenemedi."}
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            f"{dev} için üst disk veya bölüm numarası çözümlenemedi.",
+                            f"Could not resolve parent disk or partition number for {dev}.",
+                        ),
+                    }
                 parent_disk = f"/dev/{pkname}"
                 subprocess.run(["wipefs", "-a", dev], stderr=subprocess.DEVNULL)
                 dp = subprocess.run(
@@ -3725,10 +4619,16 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     text=True,
                 )
                 if dp.returncode != 0:
-                    return {"status": "error", "message": dp.stdout.strip() or "Bölüm silinemedi."}
+                    return {"status": "error", "message": dp.stdout.strip() or tr_en("Bölüm silinemedi.", "Failed to delete partition.")}
                 subprocess.run(["partprobe", parent_disk], stderr=subprocess.DEVNULL)
                 subprocess.run(["udevadm", "settle"], stderr=subprocess.DEVNULL)
-                return {"status": "ok", "output": f"{dev} ({parent_disk} bölüm #{partn}) silindi."}
+                return {
+                    "status": "ok",
+                    "output": tr_en(
+                        f"{dev} ({parent_disk} bölüm #{partn}) silindi.",
+                        f"Deleted {dev} ({parent_disk} partition #{partn}).",
+                    ),
+                }
             except Exception as e:
                 return {"status": "error", "message": str(e)}
 
@@ -3738,7 +4638,7 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 return err_pw
             dev = (data.get("device") or "").strip()
             if not re.fullmatch(r"/dev/[A-Za-z0-9._-]+", dev) or not os.path.exists(dev):
-                return {"status": "error", "message": f"Geçersiz aygıt: {dev}"}
+                return {"status": "error", "message": tr_en(f"Geçersiz aygıt: {dev}", f"Invalid device: {dev}")}
             try:
                 fstype = subprocess.check_output(["lsblk", "-no", "FSTYPE", dev], text=True).splitlines()[0].strip().lower()
                 mps = [m.strip() for m in subprocess.check_output(["lsblk", "-no", "MOUNTPOINTS", dev], text=True).splitlines() if m.strip()]
@@ -3756,14 +4656,20 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     if mps:
                         p1 = subprocess.run(["e2fsck", "-fn", dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
                         ok = p1.returncode in (0, 1)
-                        out = "[Bağlı bölüm, salt okunur denetim (-fn)]\n" + p1.stdout.strip()
+                        out = tr_en("[Bağlı bölüm, salt okunur denetim (-fn)]\n", "[Mounted partition, read-only check (-fn)]\n") + p1.stdout.strip()
                     else:
                         p1 = subprocess.run(["e2fsck", "-fy", dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
                         ok = p1.returncode in (0, 1, 2)
                         out = p1.stdout.strip()
                 elif fstype in ("vfat", "fat", "msdos"):
                     if mps:
-                        return {"status": "error", "message": f"{dev} bağlı ({mps[0]}); FAT32 onarımı için önce ayırın."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                f"{dev} bağlı ({mps[0]}); FAT32 onarımı için önce ayırın.",
+                                f"{dev} is mounted ({mps[0]}); unmount it first for FAT32 repair.",
+                            ),
+                        }
                     p1 = subprocess.run(["fsck.vfat", "-a", dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
                     ok = p1.returncode in (0, 1)
                     out = p1.stdout.strip()
@@ -3771,17 +4677,37 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     if mps:
                         p1 = subprocess.run(["xfs_repair", "-n", dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
                         ok = p1.returncode == 0
-                        out = "[Bağlı XFS, salt okunur denetim (-n)]\n" + p1.stdout.strip()
+                        out = tr_en("[Bağlı XFS, salt okunur denetim (-n)]\n", "[Mounted XFS, read-only check (-n)]\n") + p1.stdout.strip()
                     else:
                         p1 = subprocess.run(["xfs_repair", dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
                         ok = p1.returncode == 0
                         out = p1.stdout.strip()
                 else:
-                    return {"status": "error", "message": f"{dev} üzerinde desteklenen bir dosya sistemi algılanamadı ({fstype or 'boş'})."}
+                    fs_disp = fstype or tr_en("boş", "empty")
+                    return {
+                        "status": "error",
+                        "message": tr_en(
+                            f"{dev} üzerinde desteklenen bir dosya sistemi algılanamadı ({fs_disp}).",
+                            f"No supported filesystem detected on {dev} ({fs_disp}).",
+                        ),
+                    }
 
                 if not ok:
-                    return {"status": "error", "output": out, "message": f"{dev} dosya sistemi denetimi hata bildirdi."}
-                return {"status": "ok", "output": f"[{dev} ({fstype}) denetim ve onarım tamamlandı]\n{out}"}
+                    return {
+                        "status": "error",
+                        "output": out,
+                        "message": tr_en(
+                            f"{dev} dosya sistemi denetimi hata bildirdi.",
+                            f"Filesystem check reported errors on {dev}.",
+                        ),
+                    }
+                return {
+                    "status": "ok",
+                    "output": tr_en(
+                        f"[{dev} ({fstype}) denetim ve onarım tamamlandı]\n{out}",
+                        f"[{dev} ({fstype}) check and repair complete]\n{out}",
+                    ),
+                }
             except Exception as e:
                 return {"status": "error", "message": str(e)}
 
@@ -3790,7 +4716,7 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             if not ok_pw:
                 return err_pw
             cleared = []
-            lang = data.get("lang", "tr")
+            lang = _normalize_lang_value(data.get("lang")) or get_active_lang()
             target_root, is_btrfs, root_dev, active_fsroot, _, is_live_ram_only = resolve_target_context(auto_mount=True)
             remount_filesystems_rw()
             try:
@@ -3851,7 +4777,11 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     if confirm_code not in ("YES", "SIFIRLA", "RESET"):
                         return {
                             "status": "error",
-                            "message": "Onaylamak için 'SIFIRLA' veya 'YES' yazılmalıdır.",
+                            "message": tr_en(
+                                "Onaylamak için 'SIFIRLA' veya 'YES' yazılmalıdır.",
+                                "Type 'YES' or 'SIFIRLA' to confirm.",
+                                lang=lang,
+                            ),
                         }
 
                     if not is_live_ram_only:
@@ -3960,7 +4890,10 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             if is_live_ram_only:
                 return {
                     "status": "error",
-                    "message": "Kurulu bir BlazeOS diski bulunamadı; canlı RAM oturumunda önyükleyici onarımı yapılamaz.",
+                    "message": tr_en(
+                        "Kurulu bir BlazeOS diski bulunamadı; canlı RAM oturumunda önyükleyici onarımı yapılamaz.",
+                        "No installed BlazeOS disk found; bootloader repair cannot run in a live RAM session.",
+                    ),
                 }
             remount_filesystems_rw()
             ansi_re = re.compile(r"\x1b\[[0-9;]*m")
@@ -3974,7 +4907,13 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     boot_dir = target_join(target_root, "/boot")
                     kernels = sorted(os.path.basename(k) for k in glob.glob(os.path.join(boot_dir, "vmlinuz-*")))
                     initrds = sorted(os.path.basename(i) for i in glob.glob(os.path.join(boot_dir, "initramfs-*.img")))
-                    extra = f"\n=== [/boot Çekirdek ve Initramfs Kalıpları] ===\n  Çekirdekler : {', '.join(kernels) or 'Yok'}\n  Initramfs   : {', '.join(initrds) or 'Yok'}"
+                    none_lbl = tr_en("Yok", "None")
+                    k_list = ", ".join(kernels) or none_lbl
+                    i_list = ", ".join(initrds) or none_lbl
+                    extra = tr_en(
+                        f"\n=== [/boot Çekirdek ve Initramfs Kalıpları] ===\n  Çekirdekler : {k_list}\n  Initramfs   : {i_list}",
+                        f"\n=== [/boot Kernel and Initramfs Images] ===\n  Kernels   : {k_list}\n  Initramfs : {i_list}",
+                    )
                     return {"status": "ok", "output": ansi_re.sub("", st_p.stdout).strip() + extra}
 
                 elif target == "grub":
@@ -3984,7 +4923,13 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 elif target == "limine":
                     bl_tool = "/usr/bin/blaze-bootloader"
                     if not os.path.isfile(bl_tool):
-                        return {"status": "error", "message": "blaze-bootloader aracı bulunamadı."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                "blaze-bootloader aracı bulunamadı.",
+                                "blaze-bootloader utility was not found.",
+                            ),
+                        }
                     sysroot_arg = [] if target_root == "/" else [f"--sysroot={target_root}"]
                     p = subprocess.run([bl_tool, "switch-to-limine"] + sysroot_arg, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     out_msg = ansi_re.sub("", p.stdout)
@@ -4000,10 +4945,19 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     if not os.path.exists("/sys/firmware/efi"):
                         return {
                             "status": "ok",
-                            "output": "Sistem Legacy BIOS modunda çalışıyor (/sys/firmware/efi mevcut değil); UEFI NVRAM kaydı gerekmiyor.",
+                            "output": tr_en(
+                                "Sistem Legacy BIOS modunda çalışıyor (/sys/firmware/efi mevcut değil); UEFI NVRAM kaydı gerekmiyor.",
+                                "System is running in Legacy BIOS mode (/sys/firmware/efi not present); UEFI NVRAM entry is not required.",
+                            ),
                         }
                     if not shutil.which("efibootmgr"):
-                        return {"status": "error", "message": "efibootmgr aracı sistemde bulunamadı."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                "efibootmgr aracı sistemde bulunamadı.",
+                                "efibootmgr utility was not found on this system.",
+                            ),
+                        }
                     esp_mp = target_join(target_root, "/boot/efi")
                     esp_src = ""
                     try:
@@ -4017,7 +4971,13 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     except Exception:
                         pass
                     if not esp_src:
-                        return {"status": "error", "message": f"{esp_mp} bağlı değil veya EFI bölümü bulunamadı."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                f"{esp_mp} bağlı değil veya EFI bölümü bulunamadı.",
+                                f"{esp_mp} is not mounted or EFI partition was not found.",
+                            ),
+                        }
 
                     pkname = subprocess.check_output(
                         ["lsblk", "-no", "PKNAME", esp_src], text=True, stderr=subprocess.DEVNULL
@@ -4026,7 +4986,13 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                         ["lsblk", "-no", "PARTN", esp_src], text=True, stderr=subprocess.DEVNULL
                     ).splitlines()[0].strip()
                     if not pkname or not partn:
-                        return {"status": "error", "message": f"EFI diski/bölüm numarası çözümlenemedi ({esp_src})."}
+                        return {
+                            "status": "error",
+                            "message": tr_en(
+                                f"EFI diski/bölüm numarası çözümlenemedi ({esp_src}).",
+                                f"Could not resolve EFI disk or partition number ({esp_src}).",
+                            ),
+                        }
 
                     # Remove duplicate stale 'BlazeOS' NVRAM entries before creating fresh one
                     try:
@@ -4103,13 +5069,23 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 else:
                     return {
                         "status": "error",
-                        "message": f"Bilinmeyen önyükleme onarım hedefi: {target}",
+                        "message": tr_en(
+                            f"Bilinmeyen önyükleme onarım hedefi: {target}",
+                            f"Unknown boot repair target: {target}",
+                        ),
                         "_http_status": 400,
                     }
 
                 if p is None or p.returncode != 0:
                     code = p.returncode if p is not None else -1
-                    return {"status": "error", "output": out_msg, "message": f"Komut başarısız (kod: {code})"}
+                    return {
+                        "status": "error",
+                        "output": out_msg,
+                        "message": tr_en(
+                            f"Komut başarısız (kod: {code})",
+                            f"Command failed (code: {code})",
+                        ),
+                    }
 
                 clear_boot_triggers(target_root)
                 return {"status": "ok", "output": out_msg}
@@ -4122,7 +5098,10 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 p = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
                 return {"status": "ok", "output": p.stdout, "error": p.stderr}
             except subprocess.TimeoutExpired:
-                return {"status": "error", "error": "Komut zaman aşımına uğradı (30 sn)"}
+                return {
+                    "status": "error",
+                    "error": tr_en("Komut zaman aşımına uğradı (30 sn)", "Command timed out (30s)"),
+                }
             except Exception as e:
                 return {"status": "error", "error": str(e)}
 
@@ -4210,12 +5189,13 @@ def launch_gui(url):
         gi.require_version("WebKit", "6.0")
         from gi.repository import Gtk, WebKit, GLib
         GLib.set_prgname("berp-recovery-gui")
-        GLib.set_application_name("BlazeOS Recovery")
+        app_title = tr_en("BlazeOS Kurtarma", "BlazeOS Recovery")
+        GLib.set_application_name(app_title)
 
         app = Gtk.Application(application_id="org.blazeos.berp.recovery")
 
         def on_activate(application):
-            win = Gtk.ApplicationWindow(application=application, title="BlazeOS Recovery")
+            win = Gtk.ApplicationWindow(application=application, title=app_title)
             win.set_default_size(1280, 800)
             win.fullscreen()
 
@@ -4245,9 +5225,10 @@ def launch_gui(url):
         gi.require_version("WebKit2", "4.1")
         from gi.repository import Gtk, WebKit2, GLib
         GLib.set_prgname("berp-recovery-gui")
-        GLib.set_application_name("BlazeOS Recovery")
+        app_title = tr_en("BlazeOS Kurtarma", "BlazeOS Recovery")
+        GLib.set_application_name(app_title)
         Gtk.init()
-        win = Gtk.Window(title="BlazeOS Recovery")
+        win = Gtk.Window(title=app_title)
         win.set_default_size(1280, 800)
         win.fullscreen()
 

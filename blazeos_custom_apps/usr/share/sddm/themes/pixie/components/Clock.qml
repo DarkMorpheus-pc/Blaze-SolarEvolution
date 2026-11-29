@@ -7,6 +7,7 @@ import QtQuick
 Item {
     id: clock
 
+    readonly property bool isTurkish: Qt.locale().name.toLowerCase().indexOf("tr") === 0
     property string backgroundSource: ""
     property color defaultHoursColor: "#AED68A"
     property color defaultMinutesColor: "#D4E4BC"
@@ -15,6 +16,7 @@ Item {
     property color smartHoursColor: defaultHoursColor
     property color smartMinutesColor: defaultMinutesColor
     property string timeStr: ""
+    property string dateStr: ""
 
     function updateTime() {
         var date = new Date();
@@ -31,6 +33,14 @@ Item {
         var mStr = minutes < 10 ? "0" + minutes : "" + minutes;
 
         clock.timeStr = hStr + mStr;
+
+        var loc = Qt.locale();
+        var fmt = clock.isTurkish ? "dddd, d MMMM" : "dddd, MMMM d";
+        var formattedDate = date.toLocaleDateString(loc, fmt);
+        if (formattedDate && formattedDate.length > 0) {
+            formattedDate = formattedDate.charAt(0).toLocaleUpperCase(clock.isTurkish ? "tr-TR" : "en-US") + formattedDate.slice(1);
+        }
+        clock.dateStr = formattedDate;
     }
 
     function updateColors() {

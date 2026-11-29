@@ -64,7 +64,9 @@ async fn do_minimize(target_id: Option<u64>) -> Result<()> {
                 w.is_focused && {
                     let app = w.app_id.as_deref().unwrap_or("");
                     let title = w.title.as_deref().unwrap_or("");
-                    let is_settings = title.contains("Ayarları") || app == "solar-settings";
+                    let is_settings = title.contains("Ayarları")
+                        || title.contains("Settings")
+                        || app == "solar-settings";
 
                     if is_settings {
                         true
@@ -96,6 +98,9 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| "solar_shell=info".into()),
         )
         .init();
+
+    // Initialize shared TR/EN UI language from SolarConfig + locale env
+    solar_common::refresh_ui_lang();
 
     // Ensure WAYLAND_DISPLAY is resolved from XDG_RUNTIME_DIR if missing
     if std::env::var("WAYLAND_DISPLAY").is_err() {

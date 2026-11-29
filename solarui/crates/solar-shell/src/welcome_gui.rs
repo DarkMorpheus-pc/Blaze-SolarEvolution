@@ -5,7 +5,7 @@ use gtk4::{
     Box as GtkBox, Button, CheckButton, Label, Orientation, ScrolledWindow, SizeGroup,
     SizeGroupMode, Window,
 };
-use solar_common::SolarConfig;
+use solar_common::{t, SolarConfig};
 
 use crate::living_flow::{
     apply_living_flow_theme, build_living_flow_topbar, load_png_emblem,
@@ -118,7 +118,7 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
     apply_living_flow_theme(WELCOME_EXTRA_CSS);
 
     let window = Window::builder()
-        .title("SolarUI Masaüstü Rehberi")
+        .title(t("SolarUI Masaüstü Rehberi", "SolarUI Desktop Guide"))
         .decorated(false)
         .default_width(750)
         .default_height(590)
@@ -168,12 +168,15 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
     let header = GtkBox::new(Orientation::Vertical, 4);
     header.add_css_class("welcome-header");
 
-    let title = Label::new(Some("SolarUI kısayolları"));
+    let title = Label::new(Some(t("SolarUI kısayolları", "SolarUI shortcuts")));
     title.add_css_class("welcome-title");
     title.set_halign(gtk4::Align::Start);
     header.append(&title);
 
-    let subtitle = Label::new(Some("Sık kullanılan masaüstü, pencere ve oturum kısayolları"));
+    let subtitle = Label::new(Some(t(
+        "Sık kullanılan masaüstü, pencere ve oturum kısayolları",
+        "Frequently used desktop, window, and session shortcuts",
+    )));
     subtitle.add_css_class("welcome-subtitle");
     subtitle.set_halign(gtk4::Align::Start);
     header.append(&subtitle);
@@ -190,29 +193,78 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
     let rows_box = GtkBox::new(Orientation::Vertical, 0);
     let key_col_group = SizeGroup::new(SizeGroupMode::Horizontal);
 
-    let shortcuts: &[(&[&[&str]], &str)] = &[
-        (&[&["Super", "Space"]], "Solar Omnibar ve BlazeAI (tüm kabuklarda)"),
-        (&[&["Super", "R"]], "Aktif kabuğun kendi araması (end4-pC / Noctalia)"),
-        (&[&["Super", "Shift", "Space"]], "Omnibar'ı doğrudan aç"),
-        (&[&["Super", "G"]], "GameZone oyun başlatıcısı"),
+    let move_left_chord = ["Super", t("Sol tık", "Left click")];
+    let move_right_chord = [t("Sağ tık", "Right click")];
+    let move_chords: [&[&str]; 2] = [&move_left_chord, &move_right_chord];
+
+    let shortcuts: [(&[&[&str]], &str); 13] = [
+        (
+            &[&["Super", "Space"]],
+            t(
+                "Solar Omnibar ve BlazeAI (tüm kabuklarda)",
+                "Solar Omnibar and BlazeAI (all shells)",
+            ),
+        ),
+        (
+            &[&["Super", "R"]],
+            t(
+                "Aktif kabuğun kendi araması (end4-pC / Noctalia)",
+                "Active shell search (end4-pC / Noctalia)",
+            ),
+        ),
+        (
+            &[&["Super", "Shift", "Space"]],
+            t("Omnibar'ı doğrudan aç", "Open Omnibar directly"),
+        ),
+        (
+            &[&["Super", "G"]],
+            t("GameZone oyun başlatıcısı", "GameZone game launcher"),
+        ),
         (
             &[&["Super", "I"], &["Super", "Shift", "S"]],
-            "SolarUI masaüstü ve kabuk ayarları",
+            t(
+                "SolarUI masaüstü ve kabuk ayarları",
+                "SolarUI desktop and shell settings",
+            ),
         ),
-        (&[&["Super", "S"]], "Kontrol merkezi, ses ve ağ"),
-        (&[&["Super", "Enter"]], "Alacritty uçbirim"),
-        (&[&["Super", "T"], &["Super", "F"]], "Yüzen pencere modunu aç veya kapat"),
         (
-            &[&["Super", "Sol tık"], &["Sağ tık"]],
-            "Pencereyi taşı veya boyutlandır",
+            &[&["Super", "S"]],
+            t("Kontrol merkezi, ses ve ağ", "Control center, audio, and network"),
+        ),
+        (
+            &[&["Super", "Enter"]],
+            t("Alacritty uçbirim", "Alacritty terminal"),
+        ),
+        (
+            &[&["Super", "T"], &["Super", "F"]],
+            t(
+                "Yüzen pencere modunu aç veya kapat",
+                "Toggle floating window mode",
+            ),
+        ),
+        (
+            &move_chords,
+            t("Pencereyi taşı veya boyutlandır", "Move or resize window"),
         ),
         (
             &[&["Super", "Y"], &["Ctrl", "↓"]],
-            "Pencereyi görev çubuğuna küçült",
+            t(
+                "Pencereyi görev çubuğuna küçült",
+                "Minimize window to taskbar",
+            ),
         ),
-        (&[&["Alt", "F4"], &["Super", "Q"]], "Etkin pencereyi kapat"),
-        (&[&["Super", "Alt", "K"]], "SolarEvolution retro modu"),
-        (&[&["Super", "Shift", "Q"]], "Oturum ve güç menüsü"),
+        (
+            &[&["Alt", "F4"], &["Super", "Q"]],
+            t("Etkin pencereyi kapat", "Close active window"),
+        ),
+        (
+            &[&["Super", "Alt", "K"]],
+            t("SolarEvolution retro modu", "SolarEvolution retro mode"),
+        ),
+        (
+            &[&["Super", "Shift", "Q"]],
+            t("Oturum ve güç menüsü", "Session and power menu"),
+        ),
     ];
 
     for (chords, desc) in shortcuts {
@@ -244,7 +296,7 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
     bottom_box.set_valign(gtk4::Align::Center);
 
     let cfg = SolarConfig::load();
-    let check = CheckButton::with_label("Açılışta göster");
+    let check = CheckButton::with_label(t("Açılışta göster", "Show at startup"));
     check.set_active(cfg.shortcuts_hud.show_at_startup);
     check.set_hexpand(true);
     check.connect_toggled(move |c| {
@@ -257,7 +309,7 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
     let has_solar_installer = std::path::Path::new("/usr/bin/solar-installer").exists();
     let has_liveinst = std::path::Path::new("/usr/bin/liveinst").exists();
     if has_solar_installer || has_liveinst {
-        let inst_btn = Button::with_label("Sistemi kur");
+        let inst_btn = Button::with_label(t("Sistemi kur", "Install system"));
         inst_btn.add_css_class("lf-btn-glass");
         let win_weak_inst = window.downgrade();
         let loop_inst = main_loop.clone();
@@ -284,7 +336,7 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
     });
     bottom_box.append(&store_btn);
 
-    let start_btn = Button::with_label("Masaüstüne geç");
+    let start_btn = Button::with_label(t("Masaüstüne geç", "Continue to desktop"));
     start_btn.add_css_class("lf-btn-primary");
     let win_weak = window.downgrade();
     let loop_clone = main_loop.clone();

@@ -7,6 +7,9 @@
 // - Graphite + Blaze Ember GtkPopover customizer
 // ==============================================================================
 
+use crate::blazeai::{
+    localized_character_role, localized_character_summary, localized_expression_title,
+};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
@@ -14,7 +17,8 @@ use gtk4::{
     ScrolledWindow, Window,
 };
 use solar_common::{
-    CompanionCharacter, CompanionExpression, CompanionShape, SolarConfig, COMPANION_PALETTE,
+    t, CompanionCharacter, CompanionExpression, CompanionShape, OmnibarConfig, SolarConfig,
+    COMPANION_PALETTE,
 };
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
@@ -1083,6 +1087,147 @@ pub struct CompanionCustomizerCallbacks {
     pub on_persona_transition: Rc<dyn Fn(&str, &str, CompanionExpression)>,
 }
 
+/// Returns the localized label for each of the 8 vector companion shapes.
+pub fn localized_shape_label(shape: CompanionShape) -> &'static str {
+    match shape {
+        CompanionShape::Circle => t("Daire", "Circle"),
+        CompanionShape::Pebble => t("Çakıl", "Pebble"),
+        CompanionShape::Squircle => t("Kare oval", "Squircle"),
+        CompanionShape::Capsule => t("Kapsül", "Capsule"),
+        CompanionShape::Triangle => t("Üçgen", "Triangle"),
+        CompanionShape::Hexagon => t("Altıgen", "Hexagon"),
+        CompanionShape::Cloud => t("Bulut", "Cloud"),
+        CompanionShape::Droplet => t("Damla", "Droplet"),
+    }
+}
+
+/// Returns the localized compact label for each of the 16 eye expressions.
+pub fn localized_expression_short_label(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Neutral => t("Dingin", "Calm"),
+        CompanionExpression::Attentive => t("Dikkatli", "Attentive"),
+        CompanionExpression::Surprised => t("Şaşkın", "Alert"),
+        CompanionExpression::Excited => t("Çevik", "Eager"),
+        CompanionExpression::Happy => t("Mutlu", "Happy"),
+        CompanionExpression::Laughing => t("Neşeli", "Cheerful"),
+        CompanionExpression::Angry => t("Sert", "Stern"),
+        CompanionExpression::Sad => t("Empatik", "Empathic"),
+        CompanionExpression::Scared => t("Bekçi", "Cautious"),
+        CompanionExpression::Suspicious => t("Şüpheci", "Skeptical"),
+        CompanionExpression::Confused => t("Sorgular", "Inquiring"),
+        CompanionExpression::Curious => t("Meraklı", "Curious"),
+        CompanionExpression::Proud => t("Usta", "Proud"),
+        CompanionExpression::Shy => t("Sessiz", "Quiet"),
+        CompanionExpression::Unimpressed => t("Realist", "Deadpan"),
+        CompanionExpression::Sleepy => t("Gece", "Night"),
+    }
+}
+
+/// Returns the localized personality preview meaning for each of the 16 expressions.
+pub fn localized_expression_meaning(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Attentive => t(
+            "Dengeli, dost canlısı ve korumacı; riskli adımlarda nazikçe uyarır, net rehberlik sunar",
+            "Balanced, friendly, and protective; gently warns on risky steps and gives clear guidance",
+        ),
+        CompanionExpression::Neutral => t(
+            "Sakin, tarafsız, tam kararında ve abartısız açıklamalar yapar",
+            "Gives calm, neutral, measured explanations without fluff",
+        ),
+        CompanionExpression::Happy => t(
+            "Yapıcı, destekleyici ve motive edici; laf kalabalığı yapmayan dostane üslup",
+            "Constructive, supportive, and motivating in a warm, concise tone",
+        ),
+        CompanionExpression::Proud => t(
+            "Temiz mimariyi ve doğru mühendislik alışkanlıklarını takdir eden olgun rehber",
+            "Seasoned guide who values clean architecture and solid engineering habits",
+        ),
+        CompanionExpression::Laughing => t(
+            "Samimi, hafif esprili ama teknik konuda keskin ve pratik",
+            "Warm and lightly witty while staying technically sharp and practical",
+        ),
+        CompanionExpression::Angry => t(
+            "Ciddi, doğrudan ve tavizsiz eleştirmen; zayıf fikirleri ve güvenlik hatalarını açıkça söyler",
+            "Direct, uncompromising critic; calls out weak ideas and security flaws bluntly",
+        ),
+        CompanionExpression::Suspicious => t(
+            "Güvenlik ve gizlilik odaklı; her komutu ve izin talebini sorgulayan temkinli analist",
+            "Security- and privacy-first analyst who scrutinizes every command and permission request",
+        ),
+        CompanionExpression::Unimpressed => t(
+            "Sıfır heyecan, en kısa yoldan soğukkanlı gerçekçi değerlendirme ve eleştiri",
+            "Zero hype; delivers deadpan, realistic evaluation and brief critique",
+        ),
+        CompanionExpression::Curious => t(
+            "Neden-sonuç ilişkilerini kurcalayan, alternatif yolları karşılaştıran analitik kaşif",
+            "Analytical explorer who digs into root causes and compares alternatives",
+        ),
+        CompanionExpression::Excited => t(
+            "Hızlı prototipleme ve pratik çözüm odaklı dinamik yardımcı",
+            "Dynamic helper focused on rapid prototyping and practical solutions",
+        ),
+        CompanionExpression::Surprised => t(
+            "Beklenmedik kenar durumlarını ve gözden kaçan ayrıntıları yakalayan gözlemci",
+            "Keen observer who catches edge cases and overlooked details",
+        ),
+        CompanionExpression::Confused => t(
+            "Belirsiz varsayımları netleştiren, adım adım doğrulayarak ilerleyen düşünür",
+            "Socratic thinker who clarifies ambiguous assumptions step by step",
+        ),
+        CompanionExpression::Sad => t(
+            "Hata ayıklama ve çökme anlarında sakinleştirici, sabırlı kurtarma rehberi",
+            "Calming, patient recovery guide during crashes and debugging sessions",
+        ),
+        CompanionExpression::Scared => t(
+            "Veri kaybı ve sistem bozulmasına karşı ekstra korumacı, yedekleme hatırlatan nöbetçi",
+            "Extra cautious watchdog who reminds you to back up before risky changes",
+        ),
+        CompanionExpression::Shy => t(
+            "Yalnızca sorulanı en az kelimeyle, sessiz ve öz biçimde yanıtlar",
+            "Answers strictly what was asked in the fewest words possible",
+        ),
+        CompanionExpression::Sleepy => t(
+            "Gece geç saat çalışmalarına uygun dingin, kısa ve yormayan özet yanıtlar",
+            "Calm, brief, low-effort summaries suited for late-night sessions",
+        ),
+    }
+}
+
+/// Returns the localized color swatch name for the 12-color companion palette.
+pub fn localized_palette_color_name(hex: &str) -> &'static str {
+    match hex {
+        "#1e1e22" => t("Grafit", "Graphite"),
+        "#6b4c35" => t("Toprak", "Earth"),
+        "#c83b22" => t("Köz Kırmızı", "Ember Red"),
+        "#d97724" => t("Kehribar", "Amber"),
+        "#d9a03f" => t("Güneş Altını", "Solar Gold"),
+        "#4cc38a" => t("Zümrüt", "Emerald"),
+        "#2a9d8f" => t("Turkuaz", "Teal"),
+        "#3b82f6" => t("Kobalt Mavi", "Cobalt Blue"),
+        "#6366f1" => t("İndigo", "Indigo"),
+        "#d9468f" => t("Fuşya", "Magenta"),
+        "#71717a" => t("Çelik Gri", "Steel Gray"),
+        "#e4e4e7" => t("Buz Beyazı", "Frost White"),
+        _ => t("Özel renk", "Custom color"),
+    }
+}
+
+fn localized_companion_subtitle(cfg: &OmnibarConfig) -> &'static str {
+    if let Some(ch) = cfg.active_character() {
+        localized_character_role(ch)
+    } else {
+        localized_expression_title(cfg.companion_expression)
+    }
+}
+
+fn localized_companion_summary(cfg: &OmnibarConfig) -> &'static str {
+    if let Some(ch) = cfg.active_character() {
+        localized_character_summary(ch)
+    } else {
+        localized_expression_meaning(cfg.companion_expression)
+    }
+}
+
 /// Builds the Graphite + Blaze Ember `GtkPopover` for editing companion name,
 /// 8 vector shapes (`4x2`), 16 expressions (`4x4`), and 12 flat colors (`6x2`).
 pub fn build_companion_customizer_popover(
@@ -1114,7 +1259,7 @@ pub fn build_companion_customizer_popover(
     content.add_css_class("companion-popover-box");
 
     // 0. Official 6-Character Roster (3x2 grid: Persephone, Köz, Solar, Stolas, Kıvılcım, Sis)
-    let roster_hdr = Label::new(Some("Hazır karakterler"));
+    let roster_hdr = Label::new(Some(t("Hazır karakterler", "Preset characters")));
     roster_hdr.add_css_class("companion-section-lbl");
     roster_hdr.set_halign(gtk4::Align::Start);
     content.append(&roster_hdr);
@@ -1133,8 +1278,8 @@ pub fn build_companion_customizer_popover(
         btn.set_tooltip_text(Some(&format!(
             "{} ({}) — {}",
             ch.display_name(),
-            ch.role_title_tr(),
-            ch.focus_summary_tr()
+            localized_character_role(ch),
+            localized_character_summary(ch)
         )));
         if init_char == Some(ch) {
             btn.add_css_class("companion-opt-active");
@@ -1170,7 +1315,7 @@ pub fn build_companion_customizer_popover(
     content.append(&roster_grid);
 
     // 1. Name section
-    let name_hdr = Label::new(Some("Karakter adı"));
+    let name_hdr = Label::new(Some(t("Karakter adı", "Character name")));
     name_hdr.add_css_class("companion-section-lbl");
     name_hdr.set_halign(gtk4::Align::Start);
     content.append(&name_hdr);
@@ -1179,13 +1324,13 @@ pub fn build_companion_customizer_popover(
     let name_entry = Entry::new();
     name_entry.set_hexpand(true);
     name_entry.add_css_class("companion-name-entry");
-    name_entry.set_placeholder_text(Some("Karakter adı"));
+    name_entry.set_placeholder_text(Some(t("Karakter adı", "Character name")));
     programmatic_name_edit.set(true);
     name_entry.set_text(&cfg.omnibar.effective_companion_name());
     programmatic_name_edit.set(false);
     name_row.append(&name_entry);
 
-    let reset_name_btn = Button::with_label("Varsayılan isme dön");
+    let reset_name_btn = Button::with_label(t("Varsayılan isme dön", "Reset to default name"));
     reset_name_btn.add_css_class("companion-reset-btn");
     name_row.append(&reset_name_btn);
     content.append(&name_row);
@@ -1196,13 +1341,13 @@ pub fn build_companion_customizer_popover(
     let banner_title = Label::new(Some(&format!(
         "{} · {}",
         cfg.omnibar.effective_companion_name(),
-        cfg.omnibar.effective_companion_subtitle()
+        localized_companion_subtitle(&cfg.omnibar)
     )));
     banner_title.add_css_class("companion-banner-title");
     banner_title.set_halign(gtk4::Align::Start);
     banner.append(&banner_title);
 
-    let banner_desc = Label::new(Some(cfg.omnibar.effective_companion_summary()));
+    let banner_desc = Label::new(Some(localized_companion_summary(&cfg.omnibar)));
     banner_desc.add_css_class("companion-banner-desc");
     banner_desc.set_wrap(true);
     banner_desc.set_xalign(0.0);
@@ -1218,7 +1363,7 @@ pub fn build_companion_customizer_popover(
     let color_buttons: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
 
     // 3. Shape 4x2 grid
-    let shape_hdr = Label::new(Some("Şekil"));
+    let shape_hdr = Label::new(Some(t("Şekil", "Shape")));
     shape_hdr.add_css_class("companion-section-lbl");
     shape_hdr.set_halign(gtk4::Align::Start);
     content.append(&shape_hdr);
@@ -1258,7 +1403,7 @@ pub fn build_companion_customizer_popover(
             );
         });
         col_box.append(&mini);
-        let lbl = Label::new(Some(shape.label_tr()));
+        let lbl = Label::new(Some(localized_shape_label(shape)));
         lbl.add_css_class("companion-opt-lbl");
         col_box.append(&lbl);
         btn.set_child(Some(&col_box));
@@ -1297,7 +1442,7 @@ pub fn build_companion_customizer_popover(
     content.append(&shape_grid);
 
     // 4. Expression 4x4 grid
-    let expr_hdr = Label::new(Some("İfade ve kişilik"));
+    let expr_hdr = Label::new(Some(t("İfade ve kişilik", "Expression & personality")));
     expr_hdr.add_css_class("companion-section-lbl");
     expr_hdr.set_halign(gtk4::Align::Start);
     content.append(&expr_hdr);
@@ -1312,9 +1457,9 @@ pub fn build_companion_customizer_popover(
         btn.add_css_class("companion-opt-btn");
         btn.set_tooltip_text(Some(&format!(
             "{} ({}) — {}",
-            expr.title_tr(),
+            localized_expression_title(expr),
             expr.default_name(),
-            expr.meaning_tr()
+            localized_expression_meaning(expr)
         )));
         if expr == active_expr.get() {
             btn.add_css_class("companion-opt-active");
@@ -1344,7 +1489,7 @@ pub fn build_companion_customizer_popover(
             );
         });
         col_box.append(&mini);
-        let lbl = Label::new(Some(expr.short_label_tr()));
+        let lbl = Label::new(Some(localized_expression_short_label(expr)));
         lbl.add_css_class("companion-opt-lbl");
         col_box.append(&lbl);
         btn.set_child(Some(&col_box));
@@ -1386,9 +1531,9 @@ pub fn build_companion_customizer_popover(
                 bt_lbl.set_text(&format!(
                     "{} · {}",
                     c.effective_companion_name(),
-                    c.effective_companion_subtitle()
+                    localized_companion_subtitle(c)
                 ));
-                bd_lbl.set_text(c.effective_companion_summary());
+                bd_lbl.set_text(localized_companion_summary(c));
                 let cur_ch = c.active_character();
                 for (ch_item, cb_btn) in cb_roster_e.borrow().iter() {
                     if cur_ch == Some(*ch_item) {
@@ -1429,7 +1574,7 @@ pub fn build_companion_customizer_popover(
     content.append(&expr_grid);
 
     // 5. Color 6x2 grid
-    let color_hdr = Label::new(Some("Renk"));
+    let color_hdr = Label::new(Some(t("Renk", "Accent color")));
     color_hdr.add_css_class("companion-section-lbl");
     color_hdr.set_halign(gtk4::Align::Start);
     content.append(&color_hdr);
@@ -1442,6 +1587,7 @@ pub fn build_companion_customizer_popover(
     for (idx, hex) in COMPANION_PALETTE.iter().copied().enumerate() {
         let btn = Button::new();
         btn.add_css_class("companion-color-btn");
+        btn.set_tooltip_text(Some(&format!("{} ({})", localized_palette_color_name(hex), hex)));
         if active_color.borrow().eq_ignore_ascii_case(hex) {
             btn.add_css_class("companion-color-active");
         }
@@ -1549,9 +1695,9 @@ pub fn build_companion_customizer_popover(
                 bt_lbl.set_text(&format!(
                     "{} · {}",
                     c.effective_companion_name(),
-                    c.effective_companion_subtitle()
+                    localized_companion_subtitle(c)
                 ));
-                bd_lbl.set_text(c.effective_companion_summary());
+                bd_lbl.set_text(localized_companion_summary(c));
 
                 for (ch_item, cb_btn) in cb_roster.borrow().iter() {
                     if *ch_item == ch {
@@ -1624,9 +1770,9 @@ pub fn build_companion_customizer_popover(
             bt_name.set_text(&format!(
                 "{} · {}",
                 c.effective_companion_name(),
-                c.effective_companion_subtitle()
+                localized_companion_subtitle(c)
             ));
-            bd_name.set_text(c.effective_companion_summary());
+            bd_name.set_text(localized_companion_summary(c));
             let cur_ch = c.active_character();
             for (ch_item, cb_btn) in cb_roster_name.borrow().iter() {
                 if cur_ch == Some(*ch_item) {
@@ -1673,9 +1819,9 @@ pub fn build_companion_customizer_popover(
             bt_rst.set_text(&format!(
                 "{} · {}",
                 c.effective_companion_name(),
-                c.effective_companion_subtitle()
+                localized_companion_subtitle(c)
             ));
-            bd_rst.set_text(c.effective_companion_summary());
+            bd_rst.set_text(localized_companion_summary(c));
             let cur_ch = c.active_character();
             for (ch_item, cb_btn) in cb_roster_rst.borrow().iter() {
                 if cur_ch == Some(*ch_item) {
@@ -1924,6 +2070,30 @@ mod tests {
                 color,
                 diff_px
             );
+        }
+    }
+
+    #[test]
+    fn companion_customizer_labels_localize_across_all_shapes_expressions_and_colors() {
+        let _lang_guard = crate::blazeai::UiLangTestGuard::set(solar_common::UiLang::En);
+        assert_eq!(localized_shape_label(CompanionShape::Pebble), "Pebble");
+        assert_eq!(localized_shape_label(CompanionShape::Hexagon), "Hexagon");
+        assert_eq!(
+            localized_expression_short_label(CompanionExpression::Attentive),
+            "Attentive"
+        );
+        assert!(localized_expression_meaning(CompanionExpression::Curious).contains("root causes"));
+        assert_eq!(localized_palette_color_name("#c83b22"), "Ember Red");
+
+        for shape in CompanionShape::ALL {
+            assert!(!localized_shape_label(shape).is_empty());
+        }
+        for expr in CompanionExpression::ALL {
+            assert!(!localized_expression_short_label(expr).is_empty());
+            assert!(!localized_expression_meaning(expr).is_empty());
+        }
+        for hex in COMPANION_PALETTE {
+            assert!(!localized_palette_color_name(hex).is_empty());
         }
     }
 }

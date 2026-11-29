@@ -4,6 +4,7 @@ use gtk4::prelude::*;
 use gtk4::{
     Box as GtkBox, Button, CssProvider, Grid, IconTheme, Label, Orientation, Window,
 };
+use solar_common::t;
 use std::process::Command;
 
 pub fn launch_snap_window() {
@@ -244,7 +245,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
     );
 
     let window = Window::builder()
-        .title("Pencere yerleşimi")
+        .title(t("Pencere yerleşimi", "Window layout"))
         .default_width(452)
         .default_height(268)
         .resizable(false)
@@ -274,7 +275,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
     // Header with title and symbolic close button
     let header_box = GtkBox::new(Orientation::Horizontal, 8);
-    let title_label = Label::new(Some("Pencere yerleşimi"));
+    let title_label = Label::new(Some(t("Pencere yerleşimi", "Window layout")));
     title_label.add_css_class("snap-header-label");
     title_label.set_hexpand(true);
     title_label.set_halign(gtk4::Align::Start);
@@ -288,7 +289,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
         Button::with_label("✕")
     };
     close_btn.add_css_class("snap-close-btn");
-    close_btn.set_tooltip_text(Some("Kapat"));
+    close_btn.set_tooltip_text(Some(t("Kapat", "Close")));
     let loop_quit_btn = main_loop.clone();
     close_btn.connect_clicked(move |_| {
         loop_quit_btn.quit();
@@ -305,7 +306,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
     // Helper closure to create zone buttons
     let create_zone = |action_id: &'static str,
-                       tooltip: &'static str,
+                       tooltip: &str,
                        target_id: Option<u64>,
                        loop_handle: glib::MainLoop|
      -> Button {
@@ -325,12 +326,22 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
         frame.add_css_class("snap-template-frame");
         frame.set_size_request(128, 84);
 
-        let z1 = create_zone("half-left", "Sol yarı (%50)", target_win_id, main_loop.clone());
+        let z1 = create_zone(
+            "half-left",
+            t("Sol yarı (%50)", "Left half (50%)"),
+            target_win_id,
+            main_loop.clone(),
+        );
         z1.set_hexpand(true);
         z1.set_vexpand(true);
         frame.append(&z1);
 
-        let z2 = create_zone("half-right", "Sağ yarı (%50)", target_win_id, main_loop.clone());
+        let z2 = create_zone(
+            "half-right",
+            t("Sağ yarı (%50)", "Right half (50%)"),
+            target_win_id,
+            main_loop.clone(),
+        );
         z2.set_hexpand(true);
         z2.set_vexpand(true);
         frame.append(&z2);
@@ -346,7 +357,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z1 = create_zone(
             "two-thirds-left",
-            "Sol geniş (%67)",
+            t("Sol geniş (%67)", "Left wide (67%)"),
             target_win_id,
             main_loop.clone(),
         );
@@ -357,7 +368,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z2 = create_zone(
             "one-third-right",
-            "Sağ dar (%33)",
+            t("Sağ dar (%33)", "Right narrow (33%)"),
             target_win_id,
             main_loop.clone(),
         );
@@ -375,14 +386,19 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
         frame.add_css_class("snap-template-frame");
         frame.set_size_request(128, 84);
 
-        let z1 = create_zone("third-left", "Sol sütun (%33)", target_win_id, main_loop.clone());
+        let z1 = create_zone(
+            "third-left",
+            t("Sol sütun (%33)", "Left column (33%)"),
+            target_win_id,
+            main_loop.clone(),
+        );
         z1.set_hexpand(true);
         z1.set_vexpand(true);
         frame.append(&z1);
 
         let z2 = create_zone(
             "third-center",
-            "Orta sütun (%33)",
+            t("Orta sütun (%33)", "Center column (33%)"),
             target_win_id,
             main_loop.clone(),
         );
@@ -392,7 +408,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z3 = create_zone(
             "third-right",
-            "Sağ sütun (%33)",
+            t("Sağ sütun (%33)", "Right column (33%)"),
             target_win_id,
             main_loop.clone(),
         );
@@ -411,7 +427,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z_left = create_zone(
             "split-left-full",
-            "Sol tam (%50)",
+            t("Sol tam (%50)", "Left full (50%)"),
             target_win_id,
             main_loop.clone(),
         );
@@ -423,14 +439,19 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
         right_box.set_hexpand(true);
         right_box.set_vexpand(true);
 
-        let z_top = create_zone("split-right-top", "Sağ üst", target_win_id, main_loop.clone());
+        let z_top = create_zone(
+            "split-right-top",
+            t("Sağ üst", "Top right"),
+            target_win_id,
+            main_loop.clone(),
+        );
         z_top.set_hexpand(true);
         z_top.set_vexpand(true);
         right_box.append(&z_top);
 
         let z_bottom = create_zone(
             "split-right-bottom",
-            "Sağ alt",
+            t("Sağ alt", "Bottom right"),
             target_win_id,
             main_loop.clone(),
         );
@@ -451,19 +472,29 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
         frame.set_row_spacing(4);
         frame.set_size_request(128, 84);
 
-        let z_tl = create_zone("quad-top-left", "Sol üst çeyrek", target_win_id, main_loop.clone());
+        let z_tl = create_zone(
+            "quad-top-left",
+            t("Sol üst çeyrek", "Top-left quadrant"),
+            target_win_id,
+            main_loop.clone(),
+        );
         z_tl.set_hexpand(true);
         z_tl.set_vexpand(true);
         frame.attach(&z_tl, 0, 0, 1, 1);
 
-        let z_tr = create_zone("quad-top-right", "Sağ üst çeyrek", target_win_id, main_loop.clone());
+        let z_tr = create_zone(
+            "quad-top-right",
+            t("Sağ üst çeyrek", "Top-right quadrant"),
+            target_win_id,
+            main_loop.clone(),
+        );
         z_tr.set_hexpand(true);
         z_tr.set_vexpand(true);
         frame.attach(&z_tr, 1, 0, 1, 1);
 
         let z_bl = create_zone(
             "quad-bottom-left",
-            "Sol alt çeyrek",
+            t("Sol alt çeyrek", "Bottom-left quadrant"),
             target_win_id,
             main_loop.clone(),
         );
@@ -473,7 +504,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z_br = create_zone(
             "quad-bottom-right",
-            "Sağ alt çeyrek",
+            t("Sağ alt çeyrek", "Bottom-right quadrant"),
             target_win_id,
             main_loop.clone(),
         );
@@ -492,7 +523,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z1 = create_zone(
             "focus-left-sidebar",
-            "Sol yan sütun (%25)",
+            t("Sol yan sütun (%25)", "Left sidebar (25%)"),
             target_win_id,
             main_loop.clone(),
         );
@@ -503,7 +534,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z2 = create_zone(
             "focus-center-main",
-            "Orta ana alan (%50)",
+            t("Orta ana alan (%50)", "Center main (50%)"),
             target_win_id,
             main_loop.clone(),
         );
@@ -514,7 +545,7 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
 
         let z3 = create_zone(
             "focus-right-sidebar",
-            "Sağ yan sütun (%25)",
+            t("Sağ yan sütun (%25)", "Right sidebar (25%)"),
             target_win_id,
             main_loop.clone(),
         );

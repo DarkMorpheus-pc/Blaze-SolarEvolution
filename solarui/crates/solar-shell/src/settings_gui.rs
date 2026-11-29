@@ -6,10 +6,11 @@ use gtk4::{
     PasswordEntry, ScrolledWindow, Separator, Stack, StackTransitionType, StringList, Window,
 };
 use solar_common::{
-    BlazeAiProvider, CompanionExpression, CompanionShape, HardwareDetector, HardwareTuningProfile,
-    PerformanceTier, ShellEngine, SolarConfig, SurfaceProvider,
+    save_ui_language_pref, set_active_ui_lang, t, ui_lang, BlazeAiProvider, CompanionCharacter,
+    CompanionExpression, CompanionShape, HardwareDetector, HardwareTuningProfile, OmnibarConfig,
+    PerformanceTier, ShellEngine, SolarConfig, SurfaceProvider, UiLang, UiLanguagePref,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use crate::living_flow::{
     apply_living_flow_theme, build_living_flow_topbar, load_png_emblem, FluidCloud, FluidCloudTone,
 };
@@ -17,6 +18,173 @@ use crate::pixel_clock::{PixelClockConfig, PixelClockStyle};
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
+
+fn localized_tier_name(tier: PerformanceTier) -> &'static str {
+    match tier {
+        PerformanceTier::Legacy => t(tier.name_tr(), "Lightweight / Legacy Hardware (Legacy)"),
+        PerformanceTier::Balanced => t(tier.name_tr(), "Balanced"),
+        PerformanceTier::Ultra => t(tier.name_tr(), "High Performance & Glass Blur (Ultra)"),
+    }
+}
+
+fn localized_character_role(ch: CompanionCharacter) -> &'static str {
+    match ch {
+        CompanionCharacter::Persephone => t(ch.role_title_tr(), "Friendly Conversation"),
+        CompanionCharacter::Koz => t(ch.role_title_tr(), "Sharp & Witty Critic"),
+        CompanionCharacter::Solar => t(ch.role_title_tr(), "Calm Motivation & Lyrics"),
+        CompanionCharacter::Stolas => t(ch.role_title_tr(), "Encyclopedic Teacher"),
+        CompanionCharacter::Kivilcim => t(ch.role_title_tr(), "Fast & Direct Solutions"),
+        CompanionCharacter::Sis => t(ch.role_title_tr(), "Pure Humor & Fun"),
+    }
+}
+
+fn localized_character_summary(ch: CompanionCharacter) -> &'static str {
+    match ch {
+        CompanionCharacter::Persephone => t(
+            ch.focus_summary_tr(),
+            "Chats warmly and helps answer your questions in a friendly, witty tone.",
+        ),
+        CompanionCharacter::Koz => t(
+            ch.focus_summary_tr(),
+            "Calls out code and system mistakes bluntly with humor, then shows the solid fix.",
+        ),
+        CompanionCharacter::Solar => t(
+            ch.focus_summary_tr(),
+            "Offers calm encouragement and motivation, and shares song lyrics on request.",
+        ),
+        CompanionCharacter::Stolas => t(
+            ch.focus_summary_tr(),
+            "Researches complex math, coding, and exam topics online and teaches the reasoning behind answers.",
+        ),
+        CompanionCharacter::Kivilcim => t(
+            ch.focus_summary_tr(),
+            "Skips long explanations; gives the fixed code and direct answer right away.",
+        ),
+        CompanionCharacter::Sis => t(
+            ch.focus_summary_tr(),
+            "Focused on humor and fun; cracks jokes and chats like a close friend.",
+        ),
+    }
+}
+
+fn localized_shape_label(shape: CompanionShape) -> &'static str {
+    match shape {
+        CompanionShape::Circle => t(shape.label_tr(), "Circle"),
+        CompanionShape::Pebble => t(shape.label_tr(), "Pebble"),
+        CompanionShape::Squircle => t(shape.label_tr(), "Squircle"),
+        CompanionShape::Capsule => t(shape.label_tr(), "Capsule"),
+        CompanionShape::Triangle => t(shape.label_tr(), "Triangle"),
+        CompanionShape::Hexagon => t(shape.label_tr(), "Hexagon"),
+        CompanionShape::Cloud => t(shape.label_tr(), "Cloud"),
+        CompanionShape::Droplet => t(shape.label_tr(), "Droplet"),
+    }
+}
+
+fn localized_expression_title(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Attentive => t(expr.title_tr(), "Attentive Guardian"),
+        CompanionExpression::Neutral => t(expr.title_tr(), "Calm Guide"),
+        CompanionExpression::Happy => t(expr.title_tr(), "Warm Companion"),
+        CompanionExpression::Proud => t(expr.title_tr(), "Trusted Craftsman"),
+        CompanionExpression::Laughing => t(expr.title_tr(), "Cheerful Partner"),
+        CompanionExpression::Angry => t(expr.title_tr(), "Blunt Critic"),
+        CompanionExpression::Suspicious => t(expr.title_tr(), "Skeptical Auditor"),
+        CompanionExpression::Unimpressed => t(expr.title_tr(), "Dry Realist"),
+        CompanionExpression::Curious => t(expr.title_tr(), "Curious Researcher"),
+        CompanionExpression::Excited => t(expr.title_tr(), "Agile Builder"),
+        CompanionExpression::Surprised => t(expr.title_tr(), "Keen Observer"),
+        CompanionExpression::Confused => t(expr.title_tr(), "Socratic Questioner"),
+        CompanionExpression::Sad => t(expr.title_tr(), "Empathetic Fixer"),
+        CompanionExpression::Scared => t(expr.title_tr(), "Cautious Watchman"),
+        CompanionExpression::Shy => t(expr.title_tr(), "Quiet Minimalist"),
+        CompanionExpression::Sleepy => t(expr.title_tr(), "Night Watch"),
+    }
+}
+
+fn localized_expression_meaning(expr: CompanionExpression) -> &'static str {
+    match expr {
+        CompanionExpression::Attentive => t(
+            expr.meaning_tr(),
+            "Balanced, friendly, and protective; gently warns on risky steps and offers clear guidance",
+        ),
+        CompanionExpression::Neutral => t(
+            expr.meaning_tr(),
+            "Gives calm, neutral, well-measured, no-nonsense explanations",
+        ),
+        CompanionExpression::Happy => t(
+            expr.meaning_tr(),
+            "Constructive, supportive, and motivating; friendly without unnecessary chatter",
+        ),
+        CompanionExpression::Proud => t(
+            expr.meaning_tr(),
+            "Mature guide who values clean architecture and sound engineering habits",
+        ),
+        CompanionExpression::Laughing => t(
+            expr.meaning_tr(),
+            "Friendly and lightly humorous while staying sharp and practical on technical topics",
+        ),
+        CompanionExpression::Angry => t(
+            expr.meaning_tr(),
+            "Serious, direct, uncompromising critic; calls out weak ideas and security flaws plainly",
+        ),
+        CompanionExpression::Suspicious => t(
+            expr.meaning_tr(),
+            "Security- and privacy-focused; cautious analyst who questions every command and permission",
+        ),
+        CompanionExpression::Unimpressed => t(
+            expr.meaning_tr(),
+            "Zero hype; cool-headed, realistic evaluation and concise critique",
+        ),
+        CompanionExpression::Curious => t(
+            expr.meaning_tr(),
+            "Analytical explorer who probes cause-and-effect and compares alternative approaches",
+        ),
+        CompanionExpression::Excited => t(
+            expr.meaning_tr(),
+            "Dynamic helper focused on rapid prototyping and practical solutions",
+        ),
+        CompanionExpression::Surprised => t(
+            expr.meaning_tr(),
+            "Observer who catches unexpected edge cases and overlooked details",
+        ),
+        CompanionExpression::Confused => t(
+            expr.meaning_tr(),
+            "Thinker who clarifies vague assumptions and verifies step by step",
+        ),
+        CompanionExpression::Sad => t(
+            expr.meaning_tr(),
+            "Calming, patient recovery guide during debugging and crash troubleshooting",
+        ),
+        CompanionExpression::Scared => t(
+            expr.meaning_tr(),
+            "Extra cautious against data loss and breakage; reminds you to take backups",
+        ),
+        CompanionExpression::Shy => t(
+            expr.meaning_tr(),
+            "Answers only what is asked using the fewest possible words",
+        ),
+        CompanionExpression::Sleepy => t(
+            expr.meaning_tr(),
+            "Calm, brief, low-fatigue summaries suited for late-night sessions",
+        ),
+    }
+}
+
+fn localized_effective_companion_summary(cfg: &OmnibarConfig) -> &'static str {
+    if let Some(ch) = cfg.active_character() {
+        localized_character_summary(ch)
+    } else {
+        localized_expression_meaning(cfg.companion_expression)
+    }
+}
+
+fn localized_provider_name(provider: BlazeAiProvider) -> &'static str {
+    match provider {
+        BlazeAiProvider::OpenAiCompatible => t(provider.display_name(), "OpenAI-compatible URL"),
+        BlazeAiProvider::Ollama => t(provider.display_name(), "Local Ollama"),
+        _ => provider.display_name(),
+    }
+}
 
 const LOGO_PNG: &[u8] = include_bytes!("../../../data/icons/solar-logo-256.png");
 
@@ -110,7 +278,7 @@ pub fn launch_settings_window() {
 
 pub fn launch_settings_window_with_tab(initial_tab: Option<&str>) {
     glib::set_prgname(Some("solar-settings"));
-    glib::set_application_name("SolarUI ayarları");
+    glib::set_application_name(t("SolarUI Ayarları", "SolarUI Settings"));
 
     if let Err(err) = gtk4::init() {
         eprintln!("Failed to initialize GTK4: {}", err);
@@ -208,6 +376,9 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
 
         .kv-key {
             color: #85858b;
+            font-size: 13px;
+            font-weight: 400;
+            letter-spacing: 0px;
         }
 
         .sddm-bg-preview-frame {
@@ -227,9 +398,46 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
             font-size: 30px;
             font-weight: 700;
         }
-            font-size: 13px;
-            font-weight: 400;
+
+        .lf-sidebar-footer {
+            border-top: 1px solid rgba(237, 237, 237, 0.08);
+            padding: 10px 8px 4px 8px;
+            margin-top: 8px;
+        }
+
+        .lang-seg-box {
+            background-color: #19191b;
+            border: 1px solid rgba(237, 237, 237, 0.08);
+            border-radius: 8px;
+            padding: 2px;
+        }
+
+        .lang-pill-btn {
+            background-color: transparent;
+            background-image: none;
+            color: #85858b;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            padding: 3px 10px;
+            min-height: 24px;
+            font-size: 12px;
+            font-weight: 500;
             letter-spacing: 0px;
+            box-shadow: none;
+            transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                        color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                        border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        .lang-pill-btn:hover {
+            color: #ededed;
+            background-color: #232325;
+        }
+
+        .lang-pill-btn.active {
+            background-color: #232325;
+            color: #ededed;
+            border-color: rgba(224, 87, 60, 0.55);
         }
 
         .kv-val {
@@ -410,7 +618,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     apply_living_flow_theme(extra_css);
 
     let window = Window::builder()
-        .title("SolarUI ayarları")
+        .title(t("SolarUI Ayarları", "SolarUI Settings"))
         .decorated(false)
         .default_width(1040)
         .default_height(660)
@@ -436,16 +644,89 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     });
     window.add_controller(key_ctrl);
 
+    let default_page = resolve_settings_tab_id(initial_tab);
+    populate_settings_window(&window, &main_loop, default_page, None);
+    window.present();
+}
+
+fn resolve_settings_tab_id(initial_tab: Option<&str>) -> &'static str {
+    match initial_tab.map(|t| t.trim().to_ascii_lowercase()) {
+        Some(ref t) if t == "display" || t == "resolution" || t == "ekran" => "display",
+        Some(ref t) if t == "personalize" || t == "wallpaper" || t == "theme" || t == "we10x" => "personalize",
+        Some(ref t) if t == "sddm" || t == "login" || t == "giris" => "sddm",
+        Some(ref t) if t == "shell" => "shell",
+        Some(ref t) if t == "caelestia" => "caelestia",
+        Some(ref t) if t == "noctalia" => "noctalia",
+        Some(ref t) if t == "taskbar" => "taskbar",
+        Some(ref t) if t == "clock" => "clock",
+        Some(ref t) if t == "perf" => "perf",
+        Some(ref t) if t == "health" => "health",
+        Some(ref t) if t == "omnibar" => "omnibar",
+        Some(ref t) if t == "hud" => "hud",
+        Some(ref t) if t == "about" => "about",
+        _ => "personalize",
+    }
+}
+
+fn apply_ui_language_change(
+    pref: UiLanguagePref,
+    window: &Window,
+    main_loop: &glib::MainLoop,
+    active_tab: String,
+) {
+    let mut resolved = save_ui_language_pref(pref).unwrap_or_else(|_| ui_lang());
+    match pref {
+        UiLanguagePref::Tr => {
+            set_active_ui_lang(UiLang::Tr);
+            resolved = UiLang::Tr;
+        }
+        UiLanguagePref::En => {
+            set_active_ui_lang(UiLang::En);
+            resolved = UiLang::En;
+        }
+        UiLanguagePref::Auto => {}
+    }
+
+    let win_clone = window.clone();
+    let loop_clone = main_loop.clone();
+    glib::idle_add_local_once(move || {
+        let title = t("SolarUI Ayarları", "SolarUI Settings");
+        glib::set_application_name(title);
+        win_clone.set_title(Some(title));
+        let toast = match pref {
+            UiLanguagePref::Auto => {
+                if resolved.is_en() {
+                    "Interface language: Auto (English)"
+                } else {
+                    "Arayüz dili: Otomatik (Türkçe)"
+                }
+            }
+            UiLanguagePref::Tr => "Arayüz dili Türkçe olarak ayarlandı",
+            UiLanguagePref::En => "Interface language set to English",
+        };
+        let tab_id = resolve_settings_tab_id(Some(&active_tab));
+        populate_settings_window(&win_clone, &loop_clone, tab_id, Some(toast));
+    });
+}
+
+fn populate_settings_window(
+    window: &Window,
+    main_loop: &glib::MainLoop,
+    default_page: &str,
+    initial_toast: Option<&str>,
+) {
     let shell_box = GtkBox::new(Orientation::Vertical, 0);
     shell_box.add_css_class("lf-window-shell");
 
-    let fluid_cloud = FluidCloud::new("Ayarlar güncel");
+    let fluid_cloud = FluidCloud::new(
+        initial_toast.unwrap_or_else(|| t("Ayarlar güncel", "Settings up to date")),
+    );
     let emblem = create_symbolic_icon("preferences-system-symbolic", "lf-topbar-icon");
     let loop_top = main_loop.clone();
     let topbar = build_living_flow_topbar(
-        &window,
+        window,
         Some(emblem),
-        "SolarUI ayarları",
+        t("SolarUI Ayarları", "SolarUI Settings"),
         "Blaze SolarEvolution",
         Some(&fluid_cloud),
         Some(Box::new(move || loop_top.quit())),
@@ -457,13 +738,16 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     split_box.set_vexpand(true);
     split_box.set_hexpand(true);
 
+    let sidebar_pane = GtkBox::new(Orientation::Vertical, 0);
+    sidebar_pane.add_css_class("lf-sidebar");
+    sidebar_pane.set_vexpand(true);
+
     let sidebar_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
-        .min_content_width(256)
+        .min_content_width(240)
         .vexpand(true)
         .build();
-    sidebar_scroll.add_css_class("lf-sidebar");
 
     let nav_list = GtkBox::new(Orientation::Vertical, 0);
 
@@ -481,8 +765,19 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     stack.set_transition_duration(0);
     stack.add_css_class("settings-stage");
 
+    let active_page: Rc<RefCell<String>> = Rc::new(RefCell::new(default_page.to_string()));
+    let on_lang_change: Rc<dyn Fn(UiLanguagePref)> = {
+        let win_lang = window.clone();
+        let loop_lang = main_loop.clone();
+        let active_page_lang = active_page.clone();
+        Rc::new(move |pref: UiLanguagePref| {
+            let current_tab = active_page_lang.borrow().clone();
+            apply_ui_language_change(pref, &win_lang, &loop_lang, current_tab);
+        })
+    };
+
     // ── BUILD ALL PAGES ───────────────────────────────────────────────────────
-    let personalize_tab = build_personalize_tab();
+    let personalize_tab = build_personalize_tab(on_lang_change.clone());
     let clock_tab = build_pixel_clock_tab();
     let taskbar_tab = build_taskbar_tab();
     let display_tab = build_display_tab();
@@ -496,20 +791,24 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     let noctalia_tab = GtkBox::new(Orientation::Vertical, 8);
     noctalia_tab.append(&build_page_header(
         "Noctalia Bar",
-        "Üst çubuk ayarlarını ve hızlı kontrol panellerini doğrudan açın",
+        t(
+            "Üst çubuk ayarlarını ve hızlı kontrol panellerini doğrudan açın",
+            "Open top bar settings and quick control panels directly",
+        ),
     ));
 
     let n_sec = GtkBox::new(Orientation::Vertical, 12);
     n_sec.add_css_class("section-box");
 
-    let n_title = Label::new(Some("Hızlı erişim"));
+    let n_title = Label::new(Some(t("Hızlı erişim", "Quick access")));
     n_title.add_css_class("section-title");
     n_title.set_halign(gtk4::Align::Start);
     n_sec.append(&n_title);
 
-    let n_desc = Label::new(Some(
+    let n_desc = Label::new(Some(t(
         "Noctalia Bar panelleri etkin oturum üzerinde anında açılır",
-    ));
+        "Noctalia Bar panels open immediately in your active session",
+    )));
     n_desc.add_css_class("setting-subtext");
     n_desc.set_wrap(true);
     n_desc.set_xalign(0.0);
@@ -518,15 +817,19 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
 
     let btn_grid = GtkBox::new(Orientation::Horizontal, 8);
     let cloud_noc = fluid_cloud.clone();
-    let btn_settings = Button::with_label("Ayarları aç");
+    let btn_settings = Button::with_label(t("Ayarları aç", "Open settings"));
     btn_settings.add_css_class("action-btn");
     btn_settings.connect_clicked(move |_| {
-        cloud_noc.pulse("Noctalia ayar paneli açıldı", FluidCloudTone::Info, false);
+        cloud_noc.pulse(
+            t("Noctalia ayar paneli açıldı", "Noctalia settings panel opened"),
+            FluidCloudTone::Info,
+            false,
+        );
         let _ = Command::new("noctalia").args(["msg", "settings-toggle"]).spawn();
     });
     btn_grid.append(&btn_settings);
 
-    let btn_cc = Button::with_label("Kontrol merkezi");
+    let btn_cc = Button::with_label(t("Kontrol merkezi", "Control center"));
     btn_cc.add_css_class("secondary-btn");
     btn_cc.connect_clicked(|_| {
         let _ = Command::new("noctalia")
@@ -535,7 +838,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     });
     btn_grid.append(&btn_cc);
 
-    let btn_wp = Button::with_label("Duvar kağıdı");
+    let btn_wp = Button::with_label(t("Duvar kağıdı", "Wallpaper"));
     btn_wp.add_css_class("secondary-btn");
     btn_wp.connect_clicked(|_| {
         let _ = Command::new("noctalia")
@@ -544,7 +847,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     });
     btn_grid.append(&btn_wp);
 
-    let btn_audio = Button::with_label("Ses mikseri");
+    let btn_audio = Button::with_label(t("Ses mikseri", "Audio mixer"));
     btn_audio.add_css_class("secondary-btn");
     btn_audio.connect_clicked(|_| {
         let _ = Command::new("noctalia")
@@ -561,28 +864,35 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     // Shortcuts & Welcome HUD Page
     let hud_tab = GtkBox::new(Orientation::Vertical, 8);
     hud_tab.append(&build_page_header(
-        "Kısayollar",
-        "Başlangıç karşılama penceresi ve sistem klavye kısayolları",
+        t("Kısayollar", "Shortcuts"),
+        t(
+            "Başlangıç karşılama penceresi ve sistem klavye kısayolları",
+            "Startup welcome window and system keyboard shortcuts",
+        ),
     ));
 
     let h_sec = GtkBox::new(Orientation::Vertical, 12);
     h_sec.add_css_class("section-box");
 
-    let h_title = Label::new(Some("Karşılama ve kısayol rehberi"));
+    let h_title = Label::new(Some(t(
+        "Karşılama ve kısayol rehberi",
+        "Welcome & shortcuts guide",
+    )));
     h_title.add_css_class("section-title");
     h_title.set_halign(gtk4::Align::Start);
     h_sec.append(&h_title);
 
-    let h_sub = Label::new(Some(
+    let h_sub = Label::new(Some(t(
         "Klavye kısayol özetini ve ilk kurulum rehberini istediğiniz zaman açabilirsiniz",
-    ));
+        "Open the keyboard shortcut overview and setup guide at any time",
+    )));
     h_sub.add_css_class("setting-subtext");
     h_sub.set_wrap(true);
     h_sub.set_xalign(0.0);
     h_sub.set_halign(gtk4::Align::Start);
     h_sec.append(&h_sub);
 
-    let open_welcome_btn = Button::with_label("Rehberi aç");
+    let open_welcome_btn = Button::with_label(t("Rehberi aç", "Open guide"));
     open_welcome_btn.add_css_class("action-btn");
     open_welcome_btn.set_halign(gtk4::Align::Start);
     open_welcome_btn.connect_clicked(|_| {
@@ -591,14 +901,21 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     h_sec.append(&open_welcome_btn);
 
     let cfg = SolarConfig::load();
-    let chk_startup = CheckButton::with_label("Oturum açılışında karşılama penceresini göster");
+    let chk_startup = CheckButton::with_label(t(
+        "Oturum açılışında karşılama penceresini göster",
+        "Show welcome window on session startup",
+    ));
     chk_startup.set_active(cfg.shortcuts_hud.show_at_startup);
     let cloud_hud = fluid_cloud.clone();
     chk_startup.connect_toggled(move |cb| {
         let mut c = SolarConfig::load();
         c.shortcuts_hud.show_at_startup = cb.is_active();
         let _ = c.save();
-        cloud_hud.pulse("Karşılama tercihi kaydedildi", FluidCloudTone::Success, false);
+        cloud_hud.pulse(
+            t("Karşılama tercihi kaydedildi", "Welcome preference saved"),
+            FluidCloudTone::Success,
+            false,
+        );
     });
     h_sec.append(&chk_startup);
     hud_tab.append(&h_sec);
@@ -606,8 +923,11 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     // About Page
     let about_tab = GtkBox::new(Orientation::Vertical, 8);
     about_tab.append(&build_page_header(
-        "Hakkında",
-        "SolarUI sürüm ve sistem altyapı bilgileri",
+        t("Hakkında", "About"),
+        t(
+            "SolarUI sürüm ve sistem altyapı bilgileri",
+            "SolarUI version and system platform details",
+        ),
     ));
 
     let a_sec = GtkBox::new(Orientation::Vertical, 12);
@@ -627,7 +947,10 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     a_name.set_halign(gtk4::Align::Start);
     about_titles.append(&a_name);
 
-    let a_sig = Label::new(Some("Blaze SolarEvolution 5.05 masaüstü ortamı"));
+    let a_sig = Label::new(Some(t(
+        "Blaze SolarEvolution 5.05 masaüstü ortamı",
+        "Blaze SolarEvolution 5.05 desktop environment",
+    )));
     a_sig.add_css_class("setting-subtext");
     a_sig.set_halign(gtk4::Align::Start);
     about_titles.append(&a_sig);
@@ -641,46 +964,96 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "7.2.x".to_string());
 
-    a_sec.append(&build_kv_row("Sürüm", "1.1.0"));
-    a_sec.append(&build_kv_row("Çekirdek", &format!("Linux {}", kern_ver)));
-    a_sec.append(&build_kv_row("Altyapı", "Rust, GTK4, Niri Wayland"));
-    a_sec.append(&build_kv_row("Paket sistemi", "Portadora (.blz), Flathub"));
+    a_sec.append(&build_kv_row(t("Sürüm", "Version"), "1.1.0"));
+    a_sec.append(&build_kv_row(t("Çekirdek", "Kernel"), &format!("Linux {}", kern_ver)));
+    a_sec.append(&build_kv_row(t("Altyapı", "Stack"), "Rust, GTK4, Niri Wayland"));
+    a_sec.append(&build_kv_row(t("Paket sistemi", "Package system"), "Portadora (.blz), Flathub"));
     a_sec.append(&build_kv_row(
-        "Geliştirici",
+        t("Geliştirici", "Developer"),
         "Bulut Ars. E. (DarkMorpheus), BlazeOS Project",
     ));
     about_tab.append(&a_sec);
 
-    // Register pages and build uniform symbolic navigation rail
-    let default_page = match initial_tab.map(|t| t.trim().to_ascii_lowercase()) {
-        Some(ref t) if t == "display" || t == "resolution" || t == "ekran" => "display",
-        Some(ref t) if t == "personalize" || t == "wallpaper" || t == "theme" || t == "we10x" => "personalize",
-        Some(ref t) if t == "sddm" || t == "login" || t == "giris" => "sddm",
-        Some(ref t) if t == "shell" => "shell",
-        Some(ref t) if t == "taskbar" => "taskbar",
-        Some(ref t) if t == "clock" => "clock",
-        Some(ref t) if t == "perf" => "perf",
-        Some(ref t) if t == "health" => "health",
-        Some(ref t) if t == "omnibar" => "omnibar",
-        Some(ref t) if t == "hud" => "hud",
-        Some(ref t) if t == "about" => "about",
-        _ => "personalize",
-    };
-
     let pages: Vec<(&str, &str, &str, &str, GtkBox)> = vec![
-        ("Görünüm", "personalize", "preferences-desktop-wallpaper-symbolic", "Kişiselleştirme", personalize_tab),
-        ("", "sddm", "avatar-default-symbolic", "SDDM Özelleştirme", sddm_tab),
-        ("", "display", "video-display-symbolic", "Ekran", display_tab),
-        ("", "clock", "preferences-system-time-symbolic", "Masaüstü saati", clock_tab),
-        ("", "taskbar", "view-paged-symbolic", "Görev çubuğu", taskbar_tab),
-        ("Kabuk", "shell", "user-desktop-symbolic", "Masaüstü kabuğu", shell_tab),
+        (
+            t("Görünüm", "Appearance"),
+            "personalize",
+            "preferences-desktop-wallpaper-symbolic",
+            t("Kişiselleştirme", "Personalization"),
+            personalize_tab,
+        ),
+        (
+            "",
+            "sddm",
+            "avatar-default-symbolic",
+            t("SDDM Özelleştirme", "SDDM Customization"),
+            sddm_tab,
+        ),
+        (
+            "",
+            "display",
+            "video-display-symbolic",
+            t("Ekran", "Display"),
+            display_tab,
+        ),
+        (
+            "",
+            "clock",
+            "preferences-system-time-symbolic",
+            t("Masaüstü saati", "Desktop clock"),
+            clock_tab,
+        ),
+        (
+            "",
+            "taskbar",
+            "view-paged-symbolic",
+            t("Görev çubuğu", "Taskbar"),
+            taskbar_tab,
+        ),
+        (
+            t("Kabuk", "Shell"),
+            "shell",
+            "user-desktop-symbolic",
+            t("Masaüstü kabuğu", "Desktop shell"),
+            shell_tab,
+        ),
         ("", "caelestia", "view-grid-symbolic", "Caelestia", caelestia_tab),
-        ("", "noctalia", "weather-clear-night-symbolic", "Noctalia Bar", noctalia_tab),
-        ("Sistem", "perf", "power-profile-performance-symbolic", "Performans", perf_tab),
-        ("", "health", "security-high-symbolic", "Sistem sağlığı", health_tab),
+        (
+            "",
+            "noctalia",
+            "weather-clear-night-symbolic",
+            "Noctalia Bar",
+            noctalia_tab,
+        ),
+        (
+            t("Sistem", "System"),
+            "perf",
+            "power-profile-performance-symbolic",
+            t("Performans", "Performance"),
+            perf_tab,
+        ),
+        (
+            "",
+            "health",
+            "security-high-symbolic",
+            t("Sistem sağlığı", "System health"),
+            health_tab,
+        ),
         ("", "omnibar", "system-search-symbolic", "Omnibar", omnibar_tab),
-        ("", "hud", "input-keyboard-symbolic", "Kısayollar", hud_tab),
-        ("", "about", "help-about-symbolic", "Hakkında", about_tab),
+        (
+            "",
+            "hud",
+            "input-keyboard-symbolic",
+            t("Kısayollar", "Shortcuts"),
+            hud_tab,
+        ),
+        (
+            "",
+            "about",
+            "help-about-symbolic",
+            t("Hakkında", "About"),
+            about_tab,
+        ),
     ];
 
     let mut nav_buttons: Vec<(String, String, Button)> = Vec::new();
@@ -727,6 +1100,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
         let stack_ref = stack.clone();
         let stage_ref = stage_scroll.clone();
         let cloud_nav = fluid_cloud.clone();
+        let active_page_nav = active_page.clone();
         btn.connect_clicked(move |_| {
             for (other_id, _, other_btn) in btns_ref.iter() {
                 if other_id == &pid {
@@ -735,29 +1109,80 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
                     other_btn.remove_css_class("active");
                 }
             }
+            *active_page_nav.borrow_mut() = pid.clone();
             stack_ref.set_visible_child_name(&pid);
             stage_ref.vadjustment().set_value(0.0);
             cloud_nav.pulse(&t_str, FluidCloudTone::Info, false);
         });
     }
 
+    // Compact TR / EN quick language switcher pinned at the sidebar footer
+    let sidebar_footer = GtkBox::new(Orientation::Horizontal, 8);
+    sidebar_footer.add_css_class("lf-sidebar-footer");
+    sidebar_footer.set_valign(gtk4::Align::Center);
+
+    let lang_icon = create_symbolic_icon("preferences-desktop-locale-symbolic", "settings-nav-icon");
+    sidebar_footer.append(&lang_icon);
+
+    let lang_lbl = Label::new(Some(t("Dil", "Language")));
+    lang_lbl.add_css_class("settings-meta");
+    lang_lbl.set_halign(gtk4::Align::Start);
+    lang_lbl.set_hexpand(true);
+    sidebar_footer.append(&lang_lbl);
+
+    let lang_seg = GtkBox::new(Orientation::Horizontal, 2);
+    lang_seg.add_css_class("lang-seg-box");
+
+    let tr_btn = Button::with_label("TR");
+    tr_btn.add_css_class("lang-pill-btn");
+    tr_btn.set_tooltip_text(Some("Türkçe"));
+    if ui_lang().is_tr() {
+        tr_btn.add_css_class("active");
+    }
+    let lang_cb_tr = on_lang_change.clone();
+    tr_btn.connect_clicked(move |_| {
+        if ui_lang() != UiLang::Tr || SolarConfig::load().ui_language != UiLanguagePref::Tr {
+            lang_cb_tr(UiLanguagePref::Tr);
+        }
+    });
+    lang_seg.append(&tr_btn);
+
+    let en_btn = Button::with_label("EN");
+    en_btn.add_css_class("lang-pill-btn");
+    en_btn.set_tooltip_text(Some("English"));
+    if ui_lang().is_en() {
+        en_btn.add_css_class("active");
+    }
+    let lang_cb_en = on_lang_change.clone();
+    en_btn.connect_clicked(move |_| {
+        if ui_lang() != UiLang::En || SolarConfig::load().ui_language != UiLanguagePref::En {
+            lang_cb_en(UiLanguagePref::En);
+        }
+    });
+    lang_seg.append(&en_btn);
+    sidebar_footer.append(&lang_seg);
+
     stack.set_visible_child_name(default_page);
     sidebar_scroll.set_child(Some(&nav_list));
+    sidebar_pane.append(&sidebar_scroll);
+    sidebar_pane.append(&sidebar_footer);
     stage_scroll.set_child(Some(&stack));
 
-    split_box.append(&sidebar_scroll);
+    split_box.append(&sidebar_pane);
     split_box.append(&stage_scroll);
     shell_box.append(&split_box);
 
     window.set_child(Some(&shell_box));
-    window.present();
 }
 
 fn build_performance_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
-        "Performans",
-        "Donanım profili, efekt düzeyi ve arka plan kaynak yönetimi",
+        t("Performans", "Performance"),
+        t(
+            "Donanım profili, efekt düzeyi ve arka plan kaynak yönetimi",
+            "Hardware profile, visual effects level, and background resource management",
+        ),
     ));
 
     let hw = HardwareDetector::detect();
@@ -767,33 +1192,40 @@ fn build_performance_tab() -> GtkBox {
     let hw_sec = GtkBox::new(Orientation::Vertical, 8);
     hw_sec.add_css_class("section-box");
 
-    let hw_title = Label::new(Some("Algılanan donanım"));
+    let hw_title = Label::new(Some(t("Algılanan donanım", "Detected hardware")));
     hw_title.add_css_class("section-title");
     hw_title.set_halign(gtk4::Align::Start);
     hw_sec.append(&hw_title);
 
+    let gpu_vendor = if hw.gpu_vendor == "Bilinmeyen / Tümleşik" {
+        t("Bilinmeyen / Tümleşik", "Unknown / Integrated")
+    } else {
+        hw.gpu_vendor.as_str()
+    };
     let gpu_devices = if hw.gpu_devices.is_empty() {
-        "Tümleşik DRM".to_string()
+        t("Tümleşik DRM", "Integrated DRM").to_string()
     } else {
         hw.gpu_devices.join(", ")
     };
     let power_str = if hw.on_battery {
-        "Pil"
+        t("Pil", "Battery")
     } else {
-        "AC adaptör"
+        t("AC adaptör", "AC adapter")
+    };
+    let cpu_str = if ui_lang().is_en() {
+        format!("{} cores", hw.cpu_cores)
+    } else {
+        format!("{} çekirdek", hw.cpu_cores)
     };
 
-    hw_sec.append(&build_kv_row("GPU", &hw.gpu_vendor));
-    hw_sec.append(&build_kv_row("Aygıtlar", &gpu_devices));
+    hw_sec.append(&build_kv_row("GPU", gpu_vendor));
+    hw_sec.append(&build_kv_row(t("Aygıtlar", "Devices"), &gpu_devices));
     hw_sec.append(&build_kv_row(
-        "Bellek",
+        t("Bellek", "Memory"),
         &format!("{:.1} GB", (hw.total_ram_mb as f64) / 1024.0),
     ));
-    hw_sec.append(&build_kv_row(
-        "İşlemci",
-        &format!("{} çekirdek", hw.cpu_cores),
-    ));
-    hw_sec.append(&build_kv_row("Güç kaynağı", power_str));
+    hw_sec.append(&build_kv_row(t("İşlemci", "Processor"), &cpu_str));
+    hw_sec.append(&build_kv_row(t("Güç kaynağı", "Power source"), power_str));
 
     let sep_hw = Separator::new(Orientation::Horizontal);
     sep_hw.set_margin_top(4);
@@ -801,13 +1233,13 @@ fn build_performance_tab() -> GtkBox {
     hw_sec.append(&sep_hw);
 
     let rec_box = GtkBox::new(Orientation::Horizontal, 8);
-    let rec_title = Label::new(Some("Önerilen profil"));
+    let rec_title = Label::new(Some(t("Önerilen profil", "Recommended profile")));
     rec_title.add_css_class("kv-key");
     rec_title.set_hexpand(true);
     rec_title.set_halign(gtk4::Align::Start);
     rec_box.append(&rec_title);
 
-    let rec_val = Label::new(Some(hw.recommended_tier.name_tr()));
+    let rec_val = Label::new(Some(localized_tier_name(hw.recommended_tier)));
     rec_val.add_css_class("status-badge-info");
     rec_box.append(&rec_val);
     hw_sec.append(&rec_box);
@@ -818,14 +1250,15 @@ fn build_performance_tab() -> GtkBox {
     let prof_sec = GtkBox::new(Orientation::Vertical, 12);
     prof_sec.add_css_class("section-box");
 
-    let prof_title = Label::new(Some("Performans profili"));
+    let prof_title = Label::new(Some(t("Performans profili", "Performance profile")));
     prof_title.add_css_class("section-title");
     prof_title.set_halign(gtk4::Align::Start);
     prof_sec.append(&prof_title);
 
-    let prof_sub = Label::new(Some(
+    let prof_sub = Label::new(Some(t(
         "Bulanıklık ve geçiş süreleri donanıma göre ayarlanır; ekran yenileme hızı monitörün yerel frekansında kalır",
-    ));
+        "Blur and transition timings adapt to your hardware; display refresh rate stays at your monitor's native frequency",
+    )));
     prof_sub.add_css_class("setting-subtext");
     prof_sub.set_wrap(true);
     prof_sub.set_xalign(0.0);
@@ -833,9 +1266,18 @@ fn build_performance_tab() -> GtkBox {
     prof_sec.append(&prof_sub);
 
     let tier_items = StringList::new(&[
-        "Hafif (bulanıklık ve gölge kapalı, eski donanım)",
-        "Dengeli (standart geçişler, hafif bulanıklık)",
-        "Yüksek (tam bulanıklık ve derinlik efektleri)",
+        t(
+            "Hafif (bulanıklık ve gölge kapalı, eski donanım)",
+            "Lightweight (blur and shadows off, legacy hardware)",
+        ),
+        t(
+            "Dengeli (standart geçişler, hafif bulanıklık)",
+            "Balanced (standard transitions, subtle blur)",
+        ),
+        t(
+            "Yüksek (tam bulanıklık ve derinlik efektleri)",
+            "Ultra (full blur and depth effects)",
+        ),
     ]);
     let tier_dropdown = DropDown::new(Some(tier_items), None::<gtk4::Expression>);
 
@@ -863,14 +1305,18 @@ fn build_performance_tab() -> GtkBox {
     let ash_sec = GtkBox::new(Orientation::Vertical, 12);
     ash_sec.add_css_class("section-box");
 
-    let ash_title = Label::new(Some("Kararlılık ve kaynak yönetimi"));
+    let ash_title = Label::new(Some(t(
+        "Kararlılık ve kaynak yönetimi",
+        "Stability & resource management",
+    )));
     ash_title.add_css_class("section-title");
     ash_title.set_halign(gtk4::Align::Start);
     ash_sec.append(&ash_title);
 
-    let ash_sub = Label::new(Some(
+    let ash_sub = Label::new(Some(t(
         "Çöken kabuk süreçlerini otomatik yeniden başlatır ve boşta arka plan yükünü azaltır",
-    ));
+        "Automatically restarts crashed shell processes and reduces idle background load",
+    )));
     ash_sub.add_css_class("setting-subtext");
     ash_sub.set_wrap(true);
     ash_sub.set_xalign(0.0);
@@ -878,9 +1324,10 @@ fn build_performance_tab() -> GtkBox {
     ash_sec.append(&ash_sub);
 
     // Watchdog Auto-Healing
-    let chk_watchdog = CheckButton::with_label(
+    let chk_watchdog = CheckButton::with_label(t(
         "Çöken arayüz süreçlerini 3 sn içinde otomatik yeniden başlat",
-    );
+        "Automatically restart crashed UI processes within 3 seconds",
+    ));
     chk_watchdog.set_active(current_profile.watchdog_enabled);
     chk_watchdog.connect_toggled(|cb| {
         let mut p = HardwareTuningProfile::load();
@@ -890,7 +1337,10 @@ fn build_performance_tab() -> GtkBox {
     ash_sec.append(&chk_watchdog);
 
     // Idle Resource Throttling
-    let chk_idle = CheckButton::with_label("Boşta arka plan yoklamasını ve çizimi azalt");
+    let chk_idle = CheckButton::with_label(t(
+        "Boşta arka plan yoklamasını ve çizimi azalt",
+        "Reduce background polling and rendering while idle",
+    ));
     chk_idle.set_active(current_profile.idle_throttling_enabled);
     chk_idle.connect_toggled(|cb| {
         let mut p = HardwareTuningProfile::load();
@@ -900,9 +1350,10 @@ fn build_performance_tab() -> GtkBox {
     ash_sec.append(&chk_idle);
 
     // OOM Killer Shield
-    let chk_oom = CheckButton::with_label(
+    let chk_oom = CheckButton::with_label(t(
         "Bellek baskısında pencere yöneticisi ve kabuk süreçlerini koru",
-    );
+        "Protect window manager and shell processes under memory pressure",
+    ));
     chk_oom.set_active(current_profile.oom_shield_enabled);
     chk_oom.connect_toggled(|cb| {
         let mut p = HardwareTuningProfile::load();
@@ -972,56 +1423,88 @@ fn probe_live_health_components() -> Vec<(&'static str, String, &'static str)> {
         .map(|o| o.status.success())
         .unwrap_or(false);
     let core_status = if has_sock {
-        ("Çalışıyor (IPC soketi)".to_string(), "status-dot-ok")
+        (
+            t("Çalışıyor (IPC soketi)", "Running (IPC socket)").to_string(),
+            "status-dot-ok",
+        )
     } else if has_core_proc {
-        ("Çalışıyor".to_string(), "status-dot-ok")
+        (t("Çalışıyor", "Running").to_string(), "status-dot-ok")
     } else {
-        ("Beklemede".to_string(), "status-dot-muted")
+        (t("Beklemede", "Standby").to_string(), "status-dot-muted")
     };
 
     // 2. Active Shell Engine check
-    let shell_status = if Command::new("pgrep").args(["-x", "noctalia"]).output().map(|o| o.status.success()).unwrap_or(false) {
-        ("Etkin (Noctalia)".to_string(), "status-dot-ok")
-    } else if Command::new("pgrep").args(["-f", "quickshell"]).output().map(|o| o.status.success()).unwrap_or(false) {
-        ("Etkin (Quickshell)".to_string(), "status-dot-ok")
+    let shell_status = if Command::new("pgrep")
+        .args(["-x", "noctalia"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        (t("Etkin (Noctalia)", "Active (Noctalia)").to_string(), "status-dot-ok")
+    } else if Command::new("pgrep")
+        .args(["-f", "quickshell"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        (t("Etkin (Quickshell)", "Active (Quickshell)").to_string(), "status-dot-ok")
     } else {
-        ("Etkin (SolarShell)".to_string(), "status-dot-ok")
+        (t("Etkin (SolarShell)", "Active (SolarShell)").to_string(), "status-dot-ok")
     };
 
     // 3. Wayland Compositor (Niri) check
     let niri_alive = std::env::var("NIRI_SOCKET")
         .map(|p| std::path::Path::new(&p).exists())
         .unwrap_or(false)
-        || Command::new("pgrep").args(["-x", "niri"]).output().map(|o| o.status.success()).unwrap_or(false);
+        || Command::new("pgrep")
+            .args(["-x", "niri"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
     let wm_status = if niri_alive {
-        ("Etkin (Niri Wayland)".to_string(), "status-dot-ok")
+        (
+            t("Etkin (Niri Wayland)", "Active (Niri Wayland)").to_string(),
+            "status-dot-ok",
+        )
     } else {
-        ("Wayland oturumu".to_string(), "status-dot-muted")
+        (t("Wayland oturumu", "Wayland session").to_string(), "status-dot-muted")
     };
 
     // 4. Blaze Sentinel Live Security Audit
-    let sentinel_status = if let Ok(out) = Command::new("blaze-sentinel").args(["status", "--json"]).output() {
+    let sentinel_status = if let Ok(out) = Command::new("blaze-sentinel")
+        .args(["status", "--json"])
+        .output()
+    {
         if let Ok(txt) = String::from_utf8(out.stdout) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
                 let (passed, total) = parse_sentinel_posture_counts(&val);
+                let msg = if ui_lang().is_en() {
+                    format!("{}/{} security checks passed", passed, total)
+                } else {
+                    format!("{}/{} güvenlik kontrolü geçti", passed, total)
+                };
                 (
-                    format!("{}/{} güvenlik kontrolü geçti", passed, total),
-                    if passed == total { "status-dot-ok" } else { "status-dot-warn" },
+                    msg,
+                    if passed == total {
+                        "status-dot-ok"
+                    } else {
+                        "status-dot-warn"
+                    },
                 )
             } else {
-                ("Etkin".to_string(), "status-dot-ok")
+                (t("Etkin", "Active").to_string(), "status-dot-ok")
             }
         } else {
-            ("Etkin".to_string(), "status-dot-ok")
+            (t("Etkin", "Active").to_string(), "status-dot-ok")
         }
     } else {
-        ("Hazır".to_string(), "status-dot-muted")
+        (t("Hazır", "Ready").to_string(), "status-dot-muted")
     };
 
     vec![
-        ("SolarCore servisi", core_status.0, core_status.1),
-        ("Masaüstü kabuğu", shell_status.0, shell_status.1),
-        ("Pencere yöneticisi", wm_status.0, wm_status.1),
+        (t("SolarCore servisi", "SolarCore service"), core_status.0, core_status.1),
+        (t("Masaüstü kabuğu", "Desktop shell"), shell_status.0, shell_status.1),
+        (t("Pencere yöneticisi", "Window manager"), wm_status.0, wm_status.1),
         ("Blaze Sentinel", sentinel_status.0, sentinel_status.1),
     ]
 }
@@ -1029,22 +1512,26 @@ fn probe_live_health_components() -> Vec<(&'static str, String, &'static str)> {
 fn build_health_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
-        "Sistem sağlığı",
-        "Temel masaüstü süreçleri, USB depolama kilidi ve kurtarma testi",
+        t("Sistem sağlığı", "System health"),
+        t(
+            "Temel masaüstü süreçleri, USB depolama kilidi ve kurtarma testi",
+            "Core desktop processes, USB storage lock, and recovery test",
+        ),
     ));
 
     // 1. Health Status Card
     let stat_sec = GtkBox::new(Orientation::Vertical, 12);
     stat_sec.add_css_class("section-box");
 
-    let stat_title = Label::new(Some("Bileşen durumu"));
+    let stat_title = Label::new(Some(t("Bileşen durumu", "Component status")));
     stat_title.add_css_class("section-title");
     stat_title.set_halign(gtk4::Align::Start);
     stat_sec.append(&stat_title);
 
-    let stat_desc = Label::new(Some(
+    let stat_desc = Label::new(Some(t(
         "Çalışan oturum bileşenlerinin ve Blaze Sentinel denetimlerinin anlık durumu",
-    ));
+        "Live status of running session components and Blaze Sentinel checks",
+    )));
     stat_desc.add_css_class("setting-subtext");
     stat_desc.set_wrap(true);
     stat_desc.set_xalign(0.0);
@@ -1052,9 +1539,9 @@ fn build_health_tab() -> GtkBox {
     stat_sec.append(&stat_desc);
 
     let placeholder_names = [
-        "SolarCore servisi",
-        "Masaüstü kabuğu",
-        "Pencere yöneticisi",
+        t("SolarCore servisi", "SolarCore service"),
+        t("Masaüstü kabuğu", "Desktop shell"),
+        t("Pencere yöneticisi", "Window manager"),
         "Blaze Sentinel",
     ];
     let mut status_widgets: Vec<(GtkBox, Label)> = Vec::new();
@@ -1084,7 +1571,7 @@ fn build_health_tab() -> GtkBox {
         dot.set_vexpand(false);
         state_box.append(&dot);
 
-        let s_lbl = Label::new(Some("Kontrol ediliyor..."));
+        let s_lbl = Label::new(Some(t("Kontrol ediliyor...", "Checking...")));
         s_lbl.add_css_class("status-text");
         s_lbl.set_halign(gtk4::Align::End);
         state_box.append(&s_lbl);
@@ -1124,14 +1611,15 @@ fn build_health_tab() -> GtkBox {
     let usb_sec = GtkBox::new(Orientation::Vertical, 12);
     usb_sec.add_css_class("section-box");
 
-    let usb_title = Label::new(Some("USB depolama kilidi"));
+    let usb_title = Label::new(Some(t("USB depolama kilidi", "USB storage lock")));
     usb_title.add_css_class("section-title");
     usb_title.set_halign(gtk4::Align::Start);
     usb_sec.append(&usb_title);
 
-    let usb_desc = Label::new(Some(
+    let usb_desc = Label::new(Some(t(
         "Yeni takılan USB belleklerin çekirdek düzeyinde bağlanmasını engeller",
-    ));
+        "Blocks newly connected USB storage drives at the kernel level",
+    )));
     usb_desc.add_css_class("setting-subtext");
     usb_desc.set_wrap(true);
     usb_desc.set_xalign(0.0);
@@ -1141,7 +1629,10 @@ fn build_health_tab() -> GtkBox {
     let usb_locked = std::fs::read_to_string("/etc/modprobe.d/blaze-usb-guard.conf")
         .map(|c| c.contains("install usb-storage /bin/true"))
         .unwrap_or(false);
-    let chk_usb_guard = CheckButton::with_label("Yeni USB depolama aygıtlarını engelle");
+    let chk_usb_guard = CheckButton::with_label(t(
+        "Yeni USB depolama aygıtlarını engelle",
+        "Block new USB storage devices",
+    ));
     chk_usb_guard.set_active(usb_locked);
     chk_usb_guard.connect_toggled(|cb| {
         let lock = cb.is_active();
@@ -1159,7 +1650,10 @@ fn build_health_tab() -> GtkBox {
     let usb_note_row = GtkBox::new(Orientation::Horizontal, 8);
     let lock_icon = create_symbolic_icon("changes-prevent-symbolic", "settings-row-icon");
     usb_note_row.append(&lock_icon);
-    let usb_note = Label::new(Some("Günlük kullanım için kapalı tutmanız önerilir"));
+    let usb_note = Label::new(Some(t(
+        "Günlük kullanım için kapalı tutmanız önerilir",
+        "Recommended to keep off for everyday use",
+    )));
     usb_note.add_css_class("settings-meta");
     usb_note.set_halign(gtk4::Align::Start);
     usb_note_row.append(&usb_note);
@@ -1171,21 +1665,22 @@ fn build_health_tab() -> GtkBox {
     let test_sec = GtkBox::new(Orientation::Vertical, 12);
     test_sec.add_css_class("section-box");
 
-    let test_title = Label::new(Some("Kurtarma testi"));
+    let test_title = Label::new(Some(t("Kurtarma testi", "Recovery test")));
     test_title.add_css_class("section-title");
     test_title.set_halign(gtk4::Align::Start);
     test_sec.append(&test_title);
 
-    let test_info = Label::new(Some(
+    let test_info = Label::new(Some(t(
         "Görev çubuğu sürecini sonlandırıp otomatik yeniden başlatmayı doğrular; açık pencereleriniz etkilenmez",
-    ));
+        "Terminates the taskbar process to verify automatic recovery; your open windows are unaffected",
+    )));
     test_info.add_css_class("setting-subtext");
     test_info.set_wrap(true);
     test_info.set_xalign(0.0);
     test_info.set_halign(gtk4::Align::Start);
     test_sec.append(&test_info);
 
-    let crash_btn = Button::with_label("Kabuk kurtarmayı test et");
+    let crash_btn = Button::with_label(t("Kabuk kurtarmayı test et", "Test shell recovery"));
     crash_btn.add_css_class("danger-btn");
     crash_btn.set_halign(gtk4::Align::Start);
     crash_btn.connect_clicked(|_| {
@@ -1209,20 +1704,26 @@ fn build_health_tab() -> GtkBox {
 fn build_pixel_clock_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
-        "Masaüstü saati",
-        "Duvar kağıdı üzerinde çalışan saat bileşeninin stilini ve renklerini ayarlayın",
+        t("Masaüstü saati", "Desktop clock"),
+        t(
+            "Duvar kağıdı üzerinde çalışan saat bileşeninin stilini ve renklerini ayarlayın",
+            "Customize the style and colors of the wallpaper clock widget",
+        ),
     ));
 
     // Section 1: Style Selection
     let style_sec = GtkBox::new(Orientation::Vertical, 12);
     style_sec.add_css_class("section-box");
 
-    let s_title = Label::new(Some("Saat stili"));
+    let s_title = Label::new(Some(t("Saat stili", "Clock style")));
     s_title.add_css_class("section-title");
     s_title.set_halign(gtk4::Align::Start);
     style_sec.append(&s_title);
 
-    let s_sub = Label::new(Some("Masaüstü saat görünümü için dijital veya analog kadran seçin"));
+    let s_sub = Label::new(Some(t(
+        "Masaüstü saat görünümü için dijital veya analog kadran seçin",
+        "Choose a digital or analog dial for the desktop clock",
+    )));
     s_sub.add_css_class("setting-subtext");
     s_sub.set_wrap(true);
     s_sub.set_xalign(0.0);
@@ -1230,12 +1731,18 @@ fn build_pixel_clock_tab() -> GtkBox {
     style_sec.append(&s_sub);
 
     let style_choices = StringList::new(&[
-        "Kalın yatay (saat, pil ve tarih)",
-        "Dikey iki satır (büyük rakamlar)",
-        "İçi boş kontur",
-        "Analog kalın (12, 3, 6, 9)",
-        "Analog kontur",
-        "Analog takimetre",
+        t(
+            "Kalın yatay (saat, pil ve tarih)",
+            "Bold horizontal (time, battery, and date)",
+        ),
+        t(
+            "Dikey iki satır (büyük rakamlar)",
+            "Stacked vertical (large numerals)",
+        ),
+        t("İçi boş kontur", "Hollow outline"),
+        t("Analog kalın (12, 3, 6, 9)", "Analog bold (12, 3, 6, 9)"),
+        t("Analog kontur", "Analog outline"),
+        t("Analog takimetre", "Analog tachymeter"),
     ]);
     let style_dd = DropDown::new(Some(style_choices), None::<gtk4::Expression>);
 
@@ -1268,18 +1775,21 @@ fn build_pixel_clock_tab() -> GtkBox {
     let color_sec = GtkBox::new(Orientation::Vertical, 12);
     color_sec.add_css_class("section-box");
 
-    let c_title = Label::new(Some("Renklendirme"));
+    let c_title = Label::new(Some(t("Renklendirme", "Colors")));
     c_title.add_css_class("section-title");
     c_title.set_halign(gtk4::Align::Start);
     color_sec.append(&c_title);
 
     let color_choices = StringList::new(&[
-        "Dinamik (Material You, duvar kağıdına uyumlu)",
-        "Açık mavi (#80d4ff)",
-        "Lavanta (#c084fc)",
-        "Nane yeşili (#4ade80)",
-        "Mercan (#fb923c)",
-        "Beyaz (#ffffff)",
+        t(
+            "Dinamik (Material You, duvar kağıdına uyumlu)",
+            "Dynamic (Material You, adapts to wallpaper)",
+        ),
+        t("Açık mavi (#80d4ff)", "Light blue (#80d4ff)"),
+        t("Lavanta (#c084fc)", "Lavender (#c084fc)"),
+        t("Nane yeşili (#4ade80)", "Mint green (#4ade80)"),
+        t("Mercan (#fb923c)", "Coral (#fb923c)"),
+        t("Beyaz (#ffffff)", "White (#ffffff)"),
     ]);
     let color_dd = DropDown::new(Some(color_choices), None::<gtk4::Expression>);
     let color_idx = if clock_cfg.color_mode == "dynamic" {
@@ -1330,24 +1840,24 @@ fn build_pixel_clock_tab() -> GtkBox {
     let opts_sec = GtkBox::new(Orientation::Vertical, 12);
     opts_sec.add_css_class("section-box");
 
-    let o_title = Label::new(Some("Opaklık ve göstergeler"));
+    let o_title = Label::new(Some(t("Opaklık ve göstergeler", "Opacity & indicators")));
     o_title.add_css_class("section-title");
     o_title.set_halign(gtk4::Align::Start);
     opts_sec.append(&o_title);
 
     let row1 = GtkBox::new(Orientation::Horizontal, 12);
-    let op_lbl = Label::new(Some("Rakam opaklığı"));
+    let op_lbl = Label::new(Some(t("Rakam opaklığı", "Numeral opacity")));
     op_lbl.add_css_class("setting-label");
     op_lbl.set_hexpand(true);
     op_lbl.set_halign(gtk4::Align::Start);
     row1.append(&op_lbl);
 
     let op_choices = StringList::new(&[
-        "%100 (tam opak)",
-        "%95 (önerilen)",
-        "%80 (hafif saydam)",
-        "%60 (yarı saydam)",
-        "%40 (düşük)",
+        t("%100 (tam opak)", "100% (opaque)"),
+        t("%95 (önerilen)", "95% (recommended)"),
+        t("%80 (hafif saydam)", "80% (lightly translucent)"),
+        t("%60 (yarı saydam)", "60% (semi-transparent)"),
+        t("%40 (düşük)", "40% (low)"),
     ]);
     let op_dd = DropDown::new(Some(op_choices), None::<gtk4::Expression>);
     let op_idx = if clock_cfg.numeral_opacity >= 0.98 {
@@ -1377,7 +1887,7 @@ fn build_pixel_clock_tab() -> GtkBox {
     opts_sec.append(&row1);
 
     let row2 = GtkBox::new(Orientation::Horizontal, 20);
-    let bat_chk = CheckButton::with_label("Pil göstergesini göster");
+    let bat_chk = CheckButton::with_label(t("Pil göstergesini göster", "Show battery indicator"));
     bat_chk.set_active(clock_cfg.show_battery_pill);
     bat_chk.connect_toggled(|cb| {
         let mut cfg = PixelClockConfig::load();
@@ -1386,7 +1896,7 @@ fn build_pixel_clock_tab() -> GtkBox {
     });
     row2.append(&bat_chk);
 
-    let date_chk = CheckButton::with_label("Tarihi göster");
+    let date_chk = CheckButton::with_label(t("Tarihi göster", "Show date"));
     date_chk.set_active(clock_cfg.show_date);
     date_chk.connect_toggled(|cb| {
         let mut cfg = PixelClockConfig::load();
@@ -1401,7 +1911,7 @@ fn build_pixel_clock_tab() -> GtkBox {
     let act_sec = GtkBox::new(Orientation::Horizontal, 8);
     act_sec.set_halign(gtk4::Align::Start);
 
-    let launch_btn = Button::with_label("Saati başlat");
+    let launch_btn = Button::with_label(t("Saati başlat", "Launch clock"));
     launch_btn.add_css_class("action-btn");
     launch_btn.connect_clicked(|_| {
         let _ = Command::new("pkill").args(["-f", "solar-shell (clock|pixel-clock)"]).status();
@@ -1419,22 +1929,26 @@ fn build_pixel_clock_tab() -> GtkBox {
 fn build_taskbar_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
-        "Görev çubuğu",
-        "Noctalia görev çubuğunun yüzey stilini, saydamlığını ve boyutunu ayarlayın",
+        t("Görev çubuğu", "Taskbar"),
+        t(
+            "Noctalia görev çubuğunun yüzey stilini, saydamlığını ve boyutunu ayarlayın",
+            "Configure Noctalia taskbar surface style, transparency, and size",
+        ),
     ));
 
     // Section 1: Appearance Style Presets
     let preset_sec = GtkBox::new(Orientation::Vertical, 12);
     preset_sec.add_css_class("section-box");
 
-    let p_title = Label::new(Some("Görünüm stili"));
+    let p_title = Label::new(Some(t("Görünüm stili", "Appearance style")));
     p_title.add_css_class("section-title");
     p_title.set_halign(gtk4::Align::Start);
     preset_sec.append(&p_title);
 
-    let p_sub = Label::new(Some(
+    let p_sub = Label::new(Some(t(
         "Düz mat, buzlu cam, tam saydam veya duvar kağıdına uyarlanan çubuk stilini seçin",
-    ));
+        "Choose solid matte, frosted glass, fully transparent, or wallpaper-adaptive bar style",
+    )));
     p_sub.add_css_class("setting-subtext");
     p_sub.set_wrap(true);
     p_sub.set_xalign(0.0);
@@ -1442,10 +1956,13 @@ fn build_taskbar_tab() -> GtkBox {
     preset_sec.append(&p_sub);
 
     let preset_choices = StringList::new(&[
-        "Buzlu cam (%32 saydamlık)",
-        "Düz mat (%100 opak)",
-        "Tam saydam (yalnızca simgeler)",
-        "Material 3 dinamik renk",
+        t("Buzlu cam (%32 saydamlık)", "Frosted glass (32% opacity)"),
+        t("Düz mat (%100 opak)", "Solid matte (100% opaque)"),
+        t(
+            "Tam saydam (yalnızca simgeler)",
+            "Fully transparent (icons only)",
+        ),
+        t("Material 3 dinamik renk", "Material 3 dynamic color"),
     ]);
     let preset_dd = DropDown::new(Some(preset_choices), None::<gtk4::Expression>);
     preset_dd.set_selected(0);
@@ -1464,26 +1981,26 @@ fn build_taskbar_tab() -> GtkBox {
     let fine_sec = GtkBox::new(Orientation::Vertical, 12);
     fine_sec.add_css_class("section-box");
 
-    let f_title = Label::new(Some("Boyut ve saydamlık"));
+    let f_title = Label::new(Some(t("Boyut ve saydamlık", "Size & opacity")));
     f_title.add_css_class("section-title");
     f_title.set_halign(gtk4::Align::Start);
     fine_sec.append(&f_title);
 
     // Opacity
     let op_row = GtkBox::new(Orientation::Horizontal, 16);
-    let op_l = Label::new(Some("Saydamlık"));
+    let op_l = Label::new(Some(t("Saydamlık", "Opacity")));
     op_l.add_css_class("setting-label");
     op_l.set_hexpand(true);
     op_l.set_halign(gtk4::Align::Start);
     op_row.append(&op_l);
 
     let op_list = StringList::new(&[
-        "%10 (çok saydam)",
-        "%25 (hafif saydam)",
-        "%32 (varsayılan)",
-        "%50 (yarı saydam)",
-        "%75 (koyu cam)",
-        "%100 (mat)",
+        t("%10 (çok saydam)", "10% (very transparent)"),
+        t("%25 (hafif saydam)", "25% (light transparency)"),
+        t("%32 (varsayılan)", "32% (default)"),
+        t("%50 (yarı saydam)", "50% (semi-transparent)"),
+        t("%75 (koyu cam)", "75% (dark glass)"),
+        t("%100 (mat)", "100% (matte)"),
     ]);
     let op_dd = DropDown::new(Some(op_list), None::<gtk4::Expression>);
     op_dd.set_selected(2);
@@ -1503,18 +2020,18 @@ fn build_taskbar_tab() -> GtkBox {
 
     // Corner Radius
     let rad_row = GtkBox::new(Orientation::Horizontal, 16);
-    let rad_l = Label::new(Some("Köşe yarıçapı"));
+    let rad_l = Label::new(Some(t("Köşe yarıçapı", "Corner radius")));
     rad_l.add_css_class("setting-label");
     rad_l.set_hexpand(true);
     rad_l.set_halign(gtk4::Align::Start);
     rad_row.append(&rad_l);
 
     let rad_list = StringList::new(&[
-        "0 px (keskin)",
-        "8 px (hafif yuvarlak)",
-        "16 px (varsayılan)",
-        "24 px (yuvarlak)",
-        "40 px (kapsül)",
+        t("0 px (keskin)", "0 px (sharp)"),
+        t("8 px (hafif yuvarlak)", "8 px (slightly rounded)"),
+        t("16 px (varsayılan)", "16 px (default)"),
+        t("24 px (yuvarlak)", "24 px (rounded)"),
+        t("40 px (kapsül)", "40 px (pill)"),
     ]);
     let rad_dd = DropDown::new(Some(rad_list), None::<gtk4::Expression>);
     rad_dd.set_selected(2);
@@ -1533,18 +2050,18 @@ fn build_taskbar_tab() -> GtkBox {
 
     // Height / Thickness
     let h_row = GtkBox::new(Orientation::Horizontal, 16);
-    let h_l = Label::new(Some("Çubuk yüksekliği"));
+    let h_l = Label::new(Some(t("Çubuk yüksekliği", "Bar height")));
     h_l.add_css_class("setting-label");
     h_l.set_hexpand(true);
     h_l.set_halign(gtk4::Align::Start);
     h_row.append(&h_l);
 
     let h_list = StringList::new(&[
-        "36 px (kompakt)",
-        "40 px (varsayılan)",
-        "44 px (rahat)",
-        "48 px (büyük)",
-        "56 px (geniş)",
+        t("36 px (kompakt)", "36 px (compact)"),
+        t("40 px (varsayılan)", "40 px (default)"),
+        t("44 px (rahat)", "44 px (comfortable)"),
+        t("48 px (büyük)", "48 px (large)"),
+        t("56 px (geniş)", "56 px (wide)"),
     ]);
     let h_dd = DropDown::new(Some(h_list), None::<gtk4::Expression>);
     h_dd.set_selected(1);
@@ -1566,7 +2083,7 @@ fn build_taskbar_tab() -> GtkBox {
     // Section 3: Open Full Noctalia Bar Settings Button
     let btn_row = GtkBox::new(Orientation::Horizontal, 8);
     btn_row.set_halign(gtk4::Align::Start);
-    let full_btn = Button::with_label("Çubuk düzenleyiciyi aç");
+    let full_btn = Button::with_label(t("Çubuk düzenleyiciyi aç", "Open bar editor"));
     full_btn.add_css_class("action-btn");
     full_btn.connect_clicked(|_| {
         let _ = Command::new("noctalia").args(["msg", "settings-open", "bar"]).spawn();
@@ -1736,21 +2253,25 @@ fn update_noctalia_shell_settings(engine: &str, launcher: &str, dash: &str) {
 fn build_shell_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
-        "Masaüstü kabuğu",
-        "Noctalia, Caelestia, end4-pC ve We10X kabukları arasında geçiş yapın",
+        t("Masaüstü kabuğu", "Desktop shell"),
+        t(
+            "Noctalia, Caelestia, end4-pC ve We10X kabukları arasında geçiş yapın",
+            "Switch between Noctalia, Caelestia, end4-pC, and We10X desktop shells",
+        ),
     ));
 
     let sec = GtkBox::new(Orientation::Vertical, 12);
     sec.add_css_class("section-box");
 
-    let title = Label::new(Some("Kabuk motoru"));
+    let title = Label::new(Some(t("Kabuk motoru", "Shell engine")));
     title.add_css_class("section-title");
     title.set_halign(gtk4::Align::Start);
     sec.append(&title);
 
-    let desc = Label::new(Some(
+    let desc = Label::new(Some(t(
         "Her kabuk kendi üst çubuğunu, bildirimlerini ve sistem tepsisini bağımsız olarak yönetir",
-    ));
+        "Each shell independently manages its own bar, notifications, and system tray",
+    )));
     desc.add_css_class("setting-subtext");
     desc.set_wrap(true);
     desc.set_xalign(0.0);
@@ -1761,7 +2282,7 @@ fn build_shell_tab() -> GtkBox {
 
     // 1. Shell Engine Selector
     let row1 = GtkBox::new(Orientation::Horizontal, 12);
-    let lbl1 = Label::new(Some("Etkin kabuk"));
+    let lbl1 = Label::new(Some(t("Etkin kabuk", "Active shell")));
     lbl1.add_css_class("setting-label");
     lbl1.set_hexpand(true);
     lbl1.set_halign(gtk4::Align::Start);
@@ -1771,7 +2292,7 @@ fn build_shell_tab() -> GtkBox {
         "Noctalia v5",
         "Caelestia (Quickshell)",
         "end4-pC (Material 3)",
-        "We10X (klasik düzen)",
+        t("We10X (klasik düzen)", "We10X (classic layout)"),
     ];
     let engine_model = StringList::new(&engines);
     let engine_dd = DropDown::new(Some(engine_model), None::<gtk4::Expression>);
@@ -1789,7 +2310,7 @@ fn build_shell_tab() -> GtkBox {
     let btn_box = GtkBox::new(Orientation::Horizontal, 8);
     btn_box.set_margin_top(4);
 
-    let apply_btn = Button::with_label("Kabuğu değiştir");
+    let apply_btn = Button::with_label(t("Kabuğu değiştir", "Switch shell"));
     apply_btn.add_css_class("action-btn");
     apply_btn.set_halign(gtk4::Align::Start);
 
@@ -1824,10 +2345,12 @@ fn build_shell_tab() -> GtkBox {
         );
 
         let engine_str = target_engine.as_str();
-        shell_status_clone.set_text(&format!(
-            "{} kabuğuna geçiş başlatıldı",
-            engine_str
-        ));
+        let switch_msg = if ui_lang().is_en() {
+            format!("Switching to {} shell...", engine_str)
+        } else {
+            format!("{} kabuğuna geçiş başlatıldı", engine_str)
+        };
+        shell_status_clone.set_text(&switch_msg);
         shell_status_clone.set_visible(true);
 
         let engine_to_switch = engine_str.to_string();
@@ -1839,12 +2362,12 @@ fn build_shell_tab() -> GtkBox {
     });
     btn_box.append(&apply_btn);
 
-    let reconcile_btn = Button::with_label("Durumu denetle");
+    let reconcile_btn = Button::with_label(t("Durumu denetle", "Check status"));
     reconcile_btn.add_css_class("secondary-btn");
     reconcile_btn.set_halign(gtk4::Align::Start);
     let shell_status_rec = shell_status_lbl.clone();
     reconcile_btn.connect_clicked(move |_| {
-        shell_status_rec.set_text("Kabuk durumu denetleniyor");
+        shell_status_rec.set_text(t("Kabuk durumu denetleniyor", "Checking shell status"));
         shell_status_rec.set_visible(true);
         std::thread::spawn(|| {
             let _ = Command::new("solar-shell")
@@ -1854,18 +2377,21 @@ fn build_shell_tab() -> GtkBox {
     });
     btn_box.append(&reconcile_btn);
 
-    let end4_settings_btn = Button::with_label("end4-pC ayarlarını aç");
+    let end4_settings_btn = Button::with_label(t("end4-pC ayarlarını aç", "Open end4-pC settings"));
     end4_settings_btn.add_css_class("secondary-btn");
     end4_settings_btn.set_halign(gtk4::Align::Start);
     let shell_status_end4 = shell_status_lbl.clone();
     end4_settings_btn.connect_clicked(move |_| {
         let cfg = SolarConfig::load();
         if cfg.shell.engine != ShellEngine::End4Pc {
-            shell_status_end4.set_text("end4-pC ayarları için önce end4-pC kabuğunu etkinleştirin");
+            shell_status_end4.set_text(t(
+                "end4-pC ayarları için önce end4-pC kabuğunu etkinleştirin",
+                "Activate the end4-pC shell first to open end4-pC settings",
+            ));
             shell_status_end4.set_visible(true);
             return;
         }
-        shell_status_end4.set_text("end4-pC ayarları açılıyor");
+        shell_status_end4.set_text(t("end4-pC ayarları açılıyor", "Opening end4-pC settings"));
         shell_status_end4.set_visible(true);
         std::thread::spawn(|| {
             let _ = Command::new("solar-shell")
@@ -1890,14 +2416,15 @@ fn build_we10x_customization_card() -> GtkBox {
     let we10x_sec = GtkBox::new(Orientation::Vertical, 12);
     we10x_sec.add_css_class("section-box");
 
-    let we10x_title = Label::new(Some("We10X görünümü"));
+    let we10x_title = Label::new(Some(t("We10X görünümü", "We10X appearance")));
     we10x_title.add_css_class("section-title");
     we10x_title.set_halign(gtk4::Align::Start);
     we10x_sec.append(&we10x_title);
 
-    let we10x_desc = Label::new(Some(
+    let we10x_desc = Label::new(Some(t(
         "Windows 10 klasik modunun tema tonunu, vurgu rengini, görev çubuğu saydamlığını ve simgelerini ayarlayın",
-    ));
+        "Configure theme tone, accent color, taskbar opacity, and icons for Windows 10 classic mode",
+    )));
     we10x_desc.add_css_class("setting-subtext");
     we10x_desc.set_wrap(true);
     we10x_desc.set_xalign(0.0);
@@ -1911,16 +2438,16 @@ fn build_we10x_customization_card() -> GtkBox {
 
     // 1. Theme Mode: Dark / Light / Pure Black OLED
     let theme_row = GtkBox::new(Orientation::Horizontal, 12);
-    let theme_lbl = Label::new(Some("Tema modu"));
+    let theme_lbl = Label::new(Some(t("Tema modu", "Theme mode")));
     theme_lbl.add_css_class("setting-label");
     theme_lbl.set_hexpand(true);
     theme_lbl.set_halign(gtk4::Align::Start);
     theme_row.append(&theme_lbl);
 
     let we10x_themes = [
-        "Koyu",
-        "Açık",
-        "Tam siyah (OLED)",
+        t("Koyu", "Dark"),
+        t("Açık", "Light"),
+        t("Tam siyah (OLED)", "Pure black (OLED)"),
     ];
     let we10x_theme_dd = DropDown::new(Some(StringList::new(&we10x_themes)), None::<gtk4::Expression>);
     let init_theme_idx = if cfg.shell.we10x_theme_mode.eq_ignore_ascii_case("light") {
@@ -1935,12 +2462,17 @@ fn build_we10x_customization_card() -> GtkBox {
     we10x_theme_dd.set_selected(init_theme_idx);
     let st_theme = status_lbl.clone();
     we10x_theme_dd.connect_selected_notify(move |dd| {
-        let (mode, mode_tr) = match dd.selected() {
-            1 => ("light", "Açık"),
-            2 => ("oled", "Tam siyah (OLED)"),
-            _ => ("dark", "Koyu"),
+        let (mode, mode_disp) = match dd.selected() {
+            1 => ("light", t("Açık", "Light")),
+            2 => ("oled", t("Tam siyah (OLED)", "Pure black (OLED)")),
+            _ => ("dark", t("Koyu", "Dark")),
         };
-        st_theme.set_text(&format!("We10X tema modu {} olarak uygulandı", mode_tr));
+        let msg = if ui_lang().is_en() {
+            format!("We10X theme mode set to {}", mode_disp)
+        } else {
+            format!("We10X tema modu {} olarak uygulandı", mode_disp)
+        };
+        st_theme.set_text(&msg);
         st_theme.set_visible(true);
         std::thread::spawn(move || {
             let _ = Command::new("solar-shell")
@@ -1952,7 +2484,7 @@ fn build_we10x_customization_card() -> GtkBox {
     we10x_sec.append(&theme_row);
 
     // 2. Preset Color Swatches (Red, Blue, Dark Charcoal, Green, Purple, Amber, Teal)
-    let swatch_hdr = Label::new(Some("Vurgu rengi"));
+    let swatch_hdr = Label::new(Some(t("Vurgu rengi", "Accent color")));
     swatch_hdr.add_css_class("setting-label");
     swatch_hdr.set_halign(gtk4::Align::Start);
     we10x_sec.append(&swatch_hdr);
@@ -1976,7 +2508,7 @@ fn build_we10x_customization_card() -> GtkBox {
     hex_entry.add_css_class("settings-mono");
 
     let color_dialog = gtk4::ColorDialog::builder()
-        .title("We10X özel vurgu rengi")
+        .title(t("We10X özel vurgu rengi", "We10X custom accent color"))
         .with_alpha(false)
         .modal(true)
         .build();
@@ -1986,16 +2518,19 @@ fn build_we10x_customization_card() -> GtkBox {
     }
     let color_btn = gtk4::ColorDialogButton::new(Some(color_dialog));
     color_btn.set_rgba(&init_rgba);
-    color_btn.set_tooltip_text(Some("Renk seçiciden özel renk belirle"));
+    color_btn.set_tooltip_text(Some(t(
+        "Renk seçiciden özel renk belirle",
+        "Pick a custom color",
+    )));
 
     let presets: [(&str, &str, &str); 7] = [
-        ("Kırmızı", "#e81123", "swatch-dot-red"),
-        ("Mavi", "#0078d7", "swatch-dot-blue"),
-        ("Koyu", "#2d2d30", "swatch-dot-dark"),
-        ("Yeşil", "#107c10", "swatch-dot-green"),
-        ("Mor", "#881798", "swatch-dot-purple"),
-        ("Kehribar", "#ff6a00", "swatch-dot-amber"),
-        ("Turkuaz", "#008272", "swatch-dot-teal"),
+        (t("Kırmızı", "Red"), "#e81123", "swatch-dot-red"),
+        (t("Mavi", "Blue"), "#0078d7", "swatch-dot-blue"),
+        (t("Koyu", "Dark"), "#2d2d30", "swatch-dot-dark"),
+        (t("Yeşil", "Green"), "#107c10", "swatch-dot-green"),
+        (t("Mor", "Purple"), "#881798", "swatch-dot-purple"),
+        (t("Kehribar", "Amber"), "#ff6a00", "swatch-dot-amber"),
+        (t("Turkuaz", "Teal"), "#008272", "swatch-dot-teal"),
     ];
 
     let mut swatch_btns: Vec<(String, Button)> = Vec::new();
@@ -2052,10 +2587,15 @@ fn build_we10x_customization_card() -> GtkBox {
                 cbtn_ref.set_rgba(&rgba);
             }
             sync_active_swatch(&btns_ref, &hex_owned);
-            st_sw.set_text(&format!(
-                "We10X vurgu rengi {} ({}) olarak uygulandı",
-                lbl_owned, hex_owned
-            ));
+            let msg = if ui_lang().is_en() {
+                format!("We10X accent color set to {} ({})", lbl_owned, hex_owned)
+            } else {
+                format!(
+                    "We10X vurgu rengi {} ({}) olarak uygulandı",
+                    lbl_owned, hex_owned
+                )
+            };
+            st_sw.set_text(&msg);
             st_sw.set_visible(true);
             let hx = hex_owned.clone();
             std::thread::spawn(move || {
@@ -2069,7 +2609,7 @@ fn build_we10x_customization_card() -> GtkBox {
 
     // 3. Arbitrary Custom RGB / Hex Color Picker Row
     let custom_color_row = GtkBox::new(Orientation::Horizontal, 8);
-    let custom_lbl = Label::new(Some("Özel renk (Hex)"));
+    let custom_lbl = Label::new(Some(t("Özel renk (Hex)", "Custom color (Hex)")));
     custom_lbl.add_css_class("setting-label");
     custom_lbl.set_hexpand(true);
     custom_lbl.set_halign(gtk4::Align::Start);
@@ -2094,7 +2634,12 @@ fn build_we10x_customization_card() -> GtkBox {
                 sbtn.remove_css_class("swatch-active");
             }
         }
-        st_dialog.set_text(&format!("Özel vurgu rengi {} uygulandı", hex));
+        let msg = if ui_lang().is_en() {
+            format!("Custom accent color {} applied", hex)
+        } else {
+            format!("Özel vurgu rengi {} uygulandı", hex)
+        };
+        st_dialog.set_text(&msg);
         st_dialog.set_visible(true);
         std::thread::spawn(move || {
             let _ = Command::new("solar-shell")
@@ -2105,7 +2650,7 @@ fn build_we10x_customization_card() -> GtkBox {
     custom_color_row.append(&color_btn);
     custom_color_row.append(&hex_entry);
 
-    let apply_hex_btn = Button::with_label("Uygula");
+    let apply_hex_btn = Button::with_label(t("Uygula", "Apply"));
     apply_hex_btn.add_css_class("secondary-btn");
     let entry_for_btn = hex_entry.clone();
     let cbtn_for_btn = color_btn.clone();
@@ -2124,7 +2669,12 @@ fn build_we10x_customization_card() -> GtkBox {
                 sbtn.remove_css_class("swatch-active");
             }
         }
-        st_hex.set_text(&format!("Özel Hex rengi {} uygulandı", norm));
+        let msg = if ui_lang().is_en() {
+            format!("Custom hex color {} applied", norm)
+        } else {
+            format!("Özel Hex rengi {} uygulandı", norm)
+        };
+        st_hex.set_text(&msg);
         st_hex.set_visible(true);
         std::thread::spawn(move || {
             let _ = Command::new("solar-shell")
@@ -2136,14 +2686,18 @@ fn build_we10x_customization_card() -> GtkBox {
     we10x_sec.append(&custom_color_row);
 
     // 4. Colorize Taskbar, Start Menu & Titlebars Toggle
-    let colorize_chk = CheckButton::with_label(
+    let colorize_chk = CheckButton::with_label(t(
         "Görev çubuğu, Başlat menüsü ve pencere başlık çubuklarını vurgu rengiyle boya",
-    );
+        "Apply accent color to taskbar, Start menu, and window titlebars",
+    ));
     colorize_chk.set_active(cfg.shell.we10x_colorize_surfaces);
     let st_col = status_lbl.clone();
     colorize_chk.connect_toggled(move |chk| {
         let val = if chk.is_active() { "true" } else { "false" };
-        st_col.set_text("Yüzey renklendirme tercihi güncellendi");
+        st_col.set_text(t(
+            "Yüzey renklendirme tercihi güncellendi",
+            "Surface colorization preference updated",
+        ));
         st_col.set_visible(true);
         std::thread::spawn(move || {
             let _ = Command::new("solar-shell")
@@ -2155,17 +2709,17 @@ fn build_we10x_customization_card() -> GtkBox {
 
     // 5. Taskbar Opacity
     let op_row = GtkBox::new(Orientation::Horizontal, 12);
-    let op_lbl = Label::new(Some("Görev çubuğu saydamlığı"));
+    let op_lbl = Label::new(Some(t("Görev çubuğu saydamlığı", "Taskbar opacity")));
     op_lbl.add_css_class("setting-label");
     op_lbl.set_hexpand(true);
     op_lbl.set_halign(gtk4::Align::Start);
     op_row.append(&op_lbl);
 
     let op_choices = [
-        "%65 (şeffaf)",
-        "%85 (yarı saydam)",
-        "%95 (varsayılan koyu)",
-        "%100 (tam mat)",
+        t("%65 (şeffaf)", "65% (transparent)"),
+        t("%85 (yarı saydam)", "85% (translucent)"),
+        t("%95 (varsayılan koyu)", "95% (default dark)"),
+        t("%100 (tam mat)", "100% (opaque)"),
     ];
     let op_vals: [u8; 4] = [65, 85, 95, 100];
     let op_dd = DropDown::new(Some(StringList::new(&op_choices)), None::<gtk4::Expression>);
@@ -2194,15 +2748,15 @@ fn build_we10x_customization_card() -> GtkBox {
 
     // 6. Start Icon & Desktop Icons
     let icon_row = GtkBox::new(Orientation::Horizontal, 12);
-    let icon_lbl = Label::new(Some("Başlat düğmesi simgesi"));
+    let icon_lbl = Label::new(Some(t("Başlat düğmesi simgesi", "Start button icon")));
     icon_lbl.add_css_class("setting-label");
     icon_lbl.set_hexpand(true);
     icon_lbl.set_halign(gtk4::Align::Start);
     icon_row.append(&icon_lbl);
 
     let start_icons = [
-        "We10X dört bölmeli simge",
-        "BlazeOS alev simgesi",
+        t("We10X dört bölmeli simge", "We10X four-pane icon"),
+        t("BlazeOS alev simgesi", "BlazeOS flame icon"),
     ];
     let start_icon_dd = DropDown::new(Some(StringList::new(&start_icons)), None::<gtk4::Expression>);
     start_icon_dd.set_selected(if cfg.shell.we10x_start_icon.eq_ignore_ascii_case("blaze") {
@@ -2221,9 +2775,10 @@ fn build_we10x_customization_card() -> GtkBox {
     icon_row.append(&start_icon_dd);
     we10x_sec.append(&icon_row);
 
-    let desk_chk = CheckButton::with_label(
+    let desk_chk = CheckButton::with_label(t(
         "Masaüstü simgelerini göster (Bu Bilgisayar, Geri Dönüşüm Kutusu, FireHub)",
-    );
+        "Show desktop icons (This PC, Recycle Bin, FireHub)",
+    ));
     desk_chk.set_active(cfg.shell.we10x_desktop_icons);
     desk_chk.connect_toggled(|chk| {
         let val = if chk.is_active() { "true" } else { "false" };
@@ -2239,12 +2794,93 @@ fn build_we10x_customization_card() -> GtkBox {
     we10x_sec
 }
 
-fn build_personalize_tab() -> GtkBox {
+fn build_personalize_tab(on_lang_change: Rc<dyn Fn(UiLanguagePref)>) -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
-        "Kişiselleştirme",
-        "Masaüstü duvar kağıdını ve We10X görünüm tercihlerini yönetin",
+        t("Kişiselleştirme", "Personalization"),
+        t(
+            "Arayüz dilini, masaüstü duvar kağıdını ve We10X görünüm tercihlerini yönetin",
+            "Manage interface language, desktop wallpaper, and We10X appearance preferences",
+        ),
     ));
+
+    // Section 0: Interface Language Selector (Auto / Türkçe / English)
+    let lang_sec = GtkBox::new(Orientation::Vertical, 10);
+    lang_sec.add_css_class("section-box");
+
+    let lang_title = Label::new(Some(t("Arayüz Dili", "Interface Language")));
+    lang_title.add_css_class("section-title");
+    lang_title.set_halign(gtk4::Align::Start);
+    lang_sec.append(&lang_title);
+
+    let lang_desc = Label::new(Some(t(
+        "SolarUI Ayarları ve masaüstü araçlarının dilini seçin; değişiklik anında uygulanır",
+        "Choose the display language for SolarUI Settings and desktop utilities; changes apply immediately",
+    )));
+    lang_desc.add_css_class("setting-subtext");
+    lang_desc.set_wrap(true);
+    lang_desc.set_xalign(0.0);
+    lang_desc.set_halign(gtk4::Align::Start);
+    lang_sec.append(&lang_desc);
+
+    let lang_row = GtkBox::new(Orientation::Horizontal, 12);
+    let lang_row_lbl = Label::new(Some(t("Görünüm dili", "Display language")));
+    lang_row_lbl.add_css_class("setting-label");
+    lang_row_lbl.set_hexpand(true);
+    lang_row_lbl.set_halign(gtk4::Align::Start);
+    lang_row.append(&lang_row_lbl);
+
+    let lang_options = [
+        t("Otomatik (Sistem)", "Auto (System)"),
+        "Türkçe",
+        "English",
+    ];
+    let lang_dd = DropDown::new(Some(StringList::new(&lang_options)), None::<gtk4::Expression>);
+    let current_lang_pref = SolarConfig::load().ui_language;
+    let init_lang_idx = match current_lang_pref {
+        UiLanguagePref::Auto => 0,
+        UiLanguagePref::Tr => 1,
+        UiLanguagePref::En => 2,
+    };
+    lang_dd.set_selected(init_lang_idx);
+    lang_dd.connect_selected_notify(move |dd| {
+        let pref = match dd.selected() {
+            1 => UiLanguagePref::Tr,
+            2 => UiLanguagePref::En,
+            _ => UiLanguagePref::Auto,
+        };
+        if pref != SolarConfig::load().ui_language {
+            on_lang_change(pref);
+        }
+    });
+    lang_row.append(&lang_dd);
+    lang_sec.append(&lang_row);
+
+    let lang_active_txt = if ui_lang().is_en() {
+        format!(
+            "Active language: English ({})",
+            match current_lang_pref {
+                UiLanguagePref::Auto => "System locale",
+                UiLanguagePref::Tr => "Turkish",
+                UiLanguagePref::En => "Manual",
+            }
+        )
+    } else {
+        format!(
+            "Etkin dil: Türkçe ({})",
+            match current_lang_pref {
+                UiLanguagePref::Auto => "Sistem yerel ayarı",
+                UiLanguagePref::Tr => "Elle seçili",
+                UiLanguagePref::En => "İngilizce",
+            }
+        )
+    };
+    let lang_meta = Label::new(Some(&lang_active_txt));
+    lang_meta.add_css_class("settings-meta");
+    lang_meta.set_halign(gtk4::Align::Start);
+    lang_sec.append(&lang_meta);
+
+    tab.append(&lang_sec);
 
     // Section 1: Universal Wallpaper Gallery & Custom File Picker (Works in Noctalia, We10X, Caelestia, end4-pC)
     let wp_sec = GtkBox::new(Orientation::Vertical, 12);
@@ -2256,14 +2892,15 @@ fn build_personalize_tab() -> GtkBox {
     let wp_hdr_left = GtkBox::new(Orientation::Vertical, 4);
     wp_hdr_left.set_hexpand(true);
 
-    let wp_title = Label::new(Some("Duvar kağıdı"));
+    let wp_title = Label::new(Some(t("Duvar kağıdı", "Wallpaper")));
     wp_title.add_css_class("section-title");
     wp_title.set_halign(gtk4::Align::Start);
     wp_hdr_left.append(&wp_title);
 
-    let wp_desc = Label::new(Some(
+    let wp_desc = Label::new(Some(t(
         "Seçilen görsel etkin kabuğa ve Nautilus dosya yöneticisine anında uygulanır",
-    ));
+        "The selected image is applied immediately to the active shell and Nautilus",
+    )));
     wp_desc.add_css_class("setting-subtext");
     wp_desc.set_wrap(true);
     wp_desc.set_xalign(0.0);
@@ -2271,7 +2908,12 @@ fn build_personalize_tab() -> GtkBox {
     wp_hdr_left.append(&wp_desc);
     wp_hdr_row.append(&wp_hdr_left);
 
-    let active_wp_lbl = Label::new(Some(&format!("Geçerli: {}", current_wp)));
+    let active_wp_txt = if ui_lang().is_en() {
+        format!("Current: {}", current_wp)
+    } else {
+        format!("Geçerli: {}", current_wp)
+    };
+    let active_wp_lbl = Label::new(Some(&active_wp_txt));
     active_wp_lbl.add_css_class("settings-meta");
     active_wp_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
     active_wp_lbl.set_halign(gtk4::Align::Start);
@@ -2320,7 +2962,7 @@ fn build_personalize_tab() -> GtkBox {
         name_l.set_halign(gtk4::Align::Start);
         footer.append(&name_l);
 
-        let use_btn = Button::with_label("Uygula");
+        let use_btn = Button::with_label(t("Uygula", "Apply"));
         use_btn.add_css_class("secondary-btn");
         use_btn.add_css_class("wp-apply-btn");
         footer.append(&use_btn);
@@ -2397,7 +3039,12 @@ fn build_personalize_tab() -> GtkBox {
         let lbl_card = active_wp_lbl.clone();
         let cards_ref = wp_cards_rc.clone();
         use_btn.connect_clicked(move |_| {
-            lbl_card.set_text(&format!("Geçerli: {}", img_path));
+            let txt = if ui_lang().is_en() {
+                format!("Current: {}", img_path)
+            } else {
+                format!("Geçerli: {}", img_path)
+            };
+            lbl_card.set_text(&txt);
             for (path_k, c_box) in cards_ref.iter() {
                 if path_k == &img_path {
                     c_box.add_css_class("wp-active");
@@ -2412,18 +3059,21 @@ fn build_personalize_tab() -> GtkBox {
         });
     }
 
-    let pick_btn = Button::with_label("Görsel seç");
+    let pick_btn = Button::with_label(t("Görsel seç", "Choose image"));
     pick_btn.add_css_class("action-btn");
     let lbl_after_pick = active_wp_lbl.clone();
     let cards_after_pick = wp_cards_rc.clone();
     pick_btn.connect_clicked(move |btn| {
         let win = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
         let dialog = gtk4::FileDialog::builder()
-            .title("Duvar kağıdı görseli seç")
+            .title(t("Duvar kağıdı görseli seç", "Select wallpaper image"))
             .modal(true)
             .build();
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Görseller (PNG, JPG, JPEG, WEBP)"));
+        filter.set_name(Some(t(
+            "Görseller (PNG, JPG, JPEG, WEBP)",
+            "Images (PNG, JPG, JPEG, WEBP)",
+        )));
         filter.add_mime_type("image/png");
         filter.add_mime_type("image/jpeg");
         filter.add_mime_type("image/webp");
@@ -2436,7 +3086,12 @@ fn build_personalize_tab() -> GtkBox {
             if let Ok(file) = res {
                 if let Some(path) = file.path() {
                     let path_str = path.to_string_lossy().to_string();
-                    lbl_cb.set_text(&format!("Geçerli: {}", path_str));
+                    let txt = if ui_lang().is_en() {
+                        format!("Current: {}", path_str)
+                    } else {
+                        format!("Geçerli: {}", path_str)
+                    };
+                    lbl_cb.set_text(&txt);
                     for (path_k, c_box) in cards_cb.iter() {
                         if path_k == &path_str {
                             c_box.add_css_class("wp-active");
@@ -2453,7 +3108,7 @@ fn build_personalize_tab() -> GtkBox {
     });
     action_row.append(&pick_btn);
 
-    let open_dir_btn = Button::with_label("Klasörü aç");
+    let open_dir_btn = Button::with_label(t("Klasörü aç", "Open folder"));
     open_dir_btn.add_css_class("secondary-btn");
     open_dir_btn.connect_clicked(|_| {
         let _ = Command::new("nautilus")
@@ -2478,7 +3133,10 @@ fn build_caelestia_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
         "Caelestia",
-        "Duvar kağıdı renk şeması ve tema modu",
+        t(
+            "Duvar kağıdı renk şeması ve tema modu",
+            "Wallpaper color scheme and theme mode",
+        ),
     ));
 
     let cfg = SolarConfig::load();
@@ -2486,14 +3144,15 @@ fn build_caelestia_tab() -> GtkBox {
         let empty_sec = GtkBox::new(Orientation::Vertical, 8);
         empty_sec.add_css_class("section-box");
 
-        let empty_title = Label::new(Some("Caelestia etkin değil"));
+        let empty_title = Label::new(Some(t("Caelestia etkin değil", "Caelestia is not active")));
         empty_title.add_css_class("section-title");
         empty_title.set_halign(gtk4::Align::Start);
         empty_sec.append(&empty_title);
 
-        let msg = Label::new(Some(
+        let msg = Label::new(Some(t(
             "Bu ayarları kullanmak için Masaüstü kabuğu bölümünden Caelestia seçeneğini etkinleştirin",
-        ));
+            "Enable Caelestia from the Desktop shell section to use these settings",
+        )));
         msg.add_css_class("setting-subtext");
         msg.set_wrap(true);
         msg.set_xalign(0.0);
@@ -2508,14 +3167,18 @@ fn build_caelestia_tab() -> GtkBox {
     let sec_wall = GtkBox::new(Orientation::Vertical, 12);
     sec_wall.add_css_class("section-box");
 
-    let w_title = Label::new(Some("Duvar kağıdı ve renk şeması"));
+    let w_title = Label::new(Some(t(
+        "Duvar kağıdı ve renk şeması",
+        "Wallpaper & color scheme",
+    )));
     w_title.add_css_class("section-title");
     w_title.set_halign(gtk4::Align::Start);
     sec_wall.append(&w_title);
 
-    let w_desc = Label::new(Some(
+    let w_desc = Label::new(Some(t(
         "Duvar kağıdı değiştiğinde Caelestia arayüzünün Material 3 renk paleti otomatik güncellenir",
-    ));
+        "When the wallpaper changes, Caelestia's Material 3 color palette updates automatically",
+    )));
     w_desc.add_css_class("setting-subtext");
     w_desc.set_wrap(true);
     w_desc.set_xalign(0.0);
@@ -2524,7 +3187,7 @@ fn build_caelestia_tab() -> GtkBox {
 
     let btn_row = GtkBox::new(Orientation::Horizontal, 8);
 
-    let btn_rand = Button::with_label("Rastgele seç");
+    let btn_rand = Button::with_label(t("Rastgele seç", "Random wallpaper"));
     btn_rand.add_css_class("action-btn");
     btn_rand.connect_clicked(|_| {
         std::thread::spawn(|| {
@@ -2533,16 +3196,16 @@ fn build_caelestia_tab() -> GtkBox {
     });
     btn_row.append(&btn_rand);
 
-    let btn_pick = Button::with_label("Dosyadan seç");
+    let btn_pick = Button::with_label(t("Dosyadan seç", "Choose file"));
     btn_pick.add_css_class("secondary-btn");
     btn_pick.connect_clicked(|btn| {
         let win = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
         let dialog = gtk4::FileDialog::builder()
-            .title("Caelestia duvar kağıdı seç")
+            .title(t("Caelestia duvar kağıdı seç", "Select Caelestia wallpaper"))
             .modal(true)
             .build();
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Görseller (PNG, JPG, WEBP)"));
+        filter.set_name(Some(t("Görseller (PNG, JPG, WEBP)", "Images (PNG, JPG, WEBP)")));
         filter.add_mime_type("image/png");
         filter.add_mime_type("image/jpeg");
         filter.add_mime_type("image/webp");
@@ -2569,14 +3232,15 @@ fn build_caelestia_tab() -> GtkBox {
     let sec_lay = GtkBox::new(Orientation::Vertical, 12);
     sec_lay.add_css_class("section-box");
 
-    let l_title = Label::new(Some("Tema modu"));
+    let l_title = Label::new(Some(t("Tema modu", "Theme mode")));
     l_title.add_css_class("section-title");
     l_title.set_halign(gtk4::Align::Start);
     sec_lay.append(&l_title);
 
-    let l_desc = Label::new(Some(
+    let l_desc = Label::new(Some(t(
         "Caelestia ve GTK uygulamaları için koyu veya açık renk şemasını seçin",
-    ));
+        "Choose dark or light color scheme for Caelestia and GTK apps",
+    )));
     l_desc.add_css_class("setting-subtext");
     l_desc.set_wrap(true);
     l_desc.set_xalign(0.0);
@@ -2584,13 +3248,16 @@ fn build_caelestia_tab() -> GtkBox {
     sec_lay.append(&l_desc);
 
     let row_mode = GtkBox::new(Orientation::Horizontal, 12);
-    let lbl_mode = Label::new(Some("Renk şeması"));
+    let lbl_mode = Label::new(Some(t("Renk şeması", "Color scheme")));
     lbl_mode.add_css_class("setting-label");
     lbl_mode.set_hexpand(true);
     lbl_mode.set_halign(gtk4::Align::Start);
     row_mode.append(&lbl_mode);
 
-    let mode_dd = DropDown::new(Some(StringList::new(&["Koyu", "Açık"])), None::<gtk4::Expression>);
+    let mode_dd = DropDown::new(
+        Some(StringList::new(&[t("Koyu", "Dark"), t("Açık", "Light")])),
+        None::<gtk4::Expression>,
+    );
 
     // Initial read
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
@@ -2627,19 +3294,25 @@ fn build_caelestia_tab() -> GtkBox {
 fn build_display_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
-        "Ekran",
-        "Çözünürlük, yenileme hızı ve DPI ölçeğini ekran bazında veya genel olarak ayarlayın",
+        t("Ekran", "Display"),
+        t(
+            "Çözünürlük, yenileme hızı ve DPI ölçeğini ekran bazında veya genel olarak ayarlayın",
+            "Configure resolution, refresh rate, and DPI scaling per display or globally",
+        ),
     ));
 
     let cfg = SolarConfig::load();
     let scale_presets = [
-        "0.75x (%75, kompakt)",
-        "0.85x (%85, 1280×800 için önerilen)",
-        "1.00x (%100, varsayılan)",
-        "1.25x (%125)",
-        "1.50x (%150, 2K ekranlar)",
-        "1.75x (%175)",
-        "2.00x (%200, 4K ekranlar)",
+        t("0.75x (%75, kompakt)", "0.75x (75%, compact)"),
+        t(
+            "0.85x (%85, 1280×800 için önerilen)",
+            "0.85x (85%, recommended for 1280×800)",
+        ),
+        t("1.00x (%100, varsayılan)", "1.00x (100%, default)"),
+        t("1.25x (%125)", "1.25x (125%)"),
+        t("1.50x (%150, 2K ekranlar)", "1.50x (150%, 2K displays)"),
+        t("1.75x (%175)", "1.75x (175%)"),
+        t("2.00x (%200, 4K ekranlar)", "2.00x (200%, 4K displays)"),
     ];
     let scale_values = [0.75, 0.85, 1.00, 1.25, 1.50, 1.75, 2.00];
 
@@ -2647,14 +3320,15 @@ fn build_display_tab() -> GtkBox {
     let sec_mon = GtkBox::new(Orientation::Vertical, 12);
     sec_mon.add_css_class("section-box");
 
-    let title_mon = Label::new(Some("Bağlı ekranlar"));
+    let title_mon = Label::new(Some(t("Bağlı ekranlar", "Connected displays")));
     title_mon.add_css_class("section-title");
     title_mon.set_halign(gtk4::Align::Start);
     sec_mon.append(&title_mon);
 
-    let desc_mon = Label::new(Some(
+    let desc_mon = Label::new(Some(t(
         "Her ekran için çözünürlük, yenileme hızı ve bağımsız DPI ölçeği seçin veya özel mod girin",
-    ));
+        "Choose resolution, refresh rate, and independent DPI scale for each display or enter a custom mode",
+    )));
     desc_mon.add_css_class("setting-subtext");
     desc_mon.set_wrap(true);
     desc_mon.set_xalign(0.0);
@@ -2694,10 +3368,12 @@ fn build_display_tab() -> GtkBox {
         name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         info_box.append(&name_lbl);
 
-        let res_lbl = Label::new(Some(&format!(
-            "Etkin mod: {} · Ölçek: {:.2}x",
-            out.resolution, out.scale
-        )));
+        let init_res_meta = if ui_lang().is_en() {
+            format!("Active mode: {} · Scale: {:.2}x", out.resolution, out.scale)
+        } else {
+            format!("Etkin mod: {} · Ölçek: {:.2}x", out.resolution, out.scale)
+        };
+        let res_lbl = Label::new(Some(&init_res_meta));
         res_lbl.add_css_class("settings-meta");
         res_lbl.set_halign(gtk4::Align::Start);
         info_box.append(&res_lbl);
@@ -2727,11 +3403,12 @@ fn build_display_tab() -> GtkBox {
         let res_labels: Vec<String> = res_items
             .iter()
             .map(|(w, h, is_hw)| {
-                if *is_hw {
-                    format!("{} × {} (donanım)", w, h)
+                let tag = if *is_hw {
+                    t("donanım", "hardware")
                 } else {
-                    format!("{} × {} (özel)", w, h)
-                }
+                    t("özel", "custom")
+                };
+                format!("{} × {} ({})", w, h, tag)
             })
             .collect();
         let res_label_refs: Vec<&str> = res_labels.iter().map(|s| s.as_str()).collect();
@@ -2773,11 +3450,12 @@ fn build_display_tab() -> GtkBox {
         let hz_labels_init: Vec<String> = init_hz_opts
             .iter()
             .map(|(mhz, is_hw)| {
-                if *is_hw {
-                    format!("{:.2} Hz (donanım)", *mhz as f64 / 1000.0)
+                let tag = if *is_hw {
+                    t("donanım", "hardware")
                 } else {
-                    format!("{:.2} Hz (özel)", *mhz as f64 / 1000.0)
-                }
+                    t("özel", "custom")
+                };
+                format!("{:.2} Hz ({})", *mhz as f64 / 1000.0, tag)
             })
             .collect();
         let hz_refs_init: Vec<&str> = hz_labels_init.iter().map(|s| s.as_str()).collect();
@@ -2804,11 +3482,12 @@ fn build_display_tab() -> GtkBox {
             let labels: Vec<String> = next_opts
                 .iter()
                 .map(|(mhz, is_hw)| {
-                    if *is_hw {
-                        format!("{:.2} Hz (donanım)", *mhz as f64 / 1000.0)
+                    let tag = if *is_hw {
+                        t("donanım", "hardware")
                     } else {
-                        format!("{:.2} Hz (özel)", *mhz as f64 / 1000.0)
-                    }
+                        t("özel", "custom")
+                    };
+                    format!("{:.2} Hz ({})", *mhz as f64 / 1000.0, tag)
                 })
                 .collect();
             let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
@@ -2836,12 +3515,12 @@ fn build_display_tab() -> GtkBox {
 
         // Controls row 1: Resolution + Refresh Rate (Hz)
         let row_mode_sel = GtkBox::new(Orientation::Horizontal, 12);
-        let l_res = Label::new(Some("Çözünürlük"));
+        let l_res = Label::new(Some(t("Çözünürlük", "Resolution")));
         l_res.add_css_class("setting-label");
         row_mode_sel.append(&l_res);
         row_mode_sel.append(&res_dd);
 
-        let l_hz = Label::new(Some("Yenileme hızı (Hz)"));
+        let l_hz = Label::new(Some(t("Yenileme hızı (Hz)", "Refresh rate (Hz)")));
         l_hz.add_css_class("setting-label");
         l_hz.set_margin_start(8);
         row_mode_sel.append(&l_hz);
@@ -2850,12 +3529,12 @@ fn build_display_tab() -> GtkBox {
 
         // Controls row 2: DPI Scale + Apply Button
         let row_scale_sel = GtkBox::new(Orientation::Horizontal, 12);
-        let l_sc = Label::new(Some("Monitör ölçeği"));
+        let l_sc = Label::new(Some(t("Monitör ölçeği", "Monitor scale")));
         l_sc.add_css_class("setting-label");
         row_scale_sel.append(&l_sc);
         row_scale_sel.append(&mon_scale_dd);
 
-        let mon_apply = Button::with_label("Uygula");
+        let mon_apply = Button::with_label(t("Uygula", "Apply"));
         mon_apply.add_css_class("action-btn");
 
         let mon_status = Label::new(None);
@@ -2897,26 +3576,47 @@ fn build_display_tab() -> GtkBox {
             match apply_per_output_mode_dynamically(&out_name, &mode_spec, is_custom) {
                 Ok(()) => {
                     apply_per_output_scale_dynamically(&out_name, sc_val);
-                    res_lbl_apply.set_text(&format!(
-                        "Etkin mod: {}×{} @ {:.2} Hz · Ölçek: {:.2}x",
-                        w,
-                        h,
-                        mhz as f64 / 1000.0,
-                        sc_val
-                    ));
+                    let meta = if ui_lang().is_en() {
+                        format!(
+                            "Active mode: {}×{} @ {:.2} Hz · Scale: {:.2}x",
+                            w,
+                            h,
+                            mhz as f64 / 1000.0,
+                            sc_val
+                        )
+                    } else {
+                        format!(
+                            "Etkin mod: {}×{} @ {:.2} Hz · Ölçek: {:.2}x",
+                            w,
+                            h,
+                            mhz as f64 / 1000.0,
+                            sc_val
+                        )
+                    };
+                    res_lbl_apply.set_text(&meta);
                     mon_status_apply.add_css_class("status-text-ok");
-                    mon_status_apply.set_text(&format!(
-                        "{} için {} ({:.2}x ölçek) uygulandı ve kaydedildi",
-                        out_name, mode_spec, sc_val
-                    ));
+                    let ok_msg = if ui_lang().is_en() {
+                        format!(
+                            "Applied and saved {} ({:.2}x scale) for {}",
+                            mode_spec, sc_val, out_name
+                        )
+                    } else {
+                        format!(
+                            "{} için {} ({:.2}x ölçek) uygulandı ve kaydedildi",
+                            out_name, mode_spec, sc_val
+                        )
+                    };
+                    mon_status_apply.set_text(&ok_msg);
                     mon_status_apply.set_visible(true);
                 }
                 Err(err) => {
                     mon_status_apply.add_css_class("status-text-warn");
-                    mon_status_apply.set_text(&format!(
-                        "{} modu uygulanamadı: {}",
-                        mode_spec, err
-                    ));
+                    let err_msg = if ui_lang().is_en() {
+                        format!("Failed to apply mode {}: {}", mode_spec, err)
+                    } else {
+                        format!("{} modu uygulanamadı: {}", mode_spec, err)
+                    };
+                    mon_status_apply.set_text(&err_msg);
                     mon_status_apply.set_visible(true);
                 }
             }
@@ -2929,7 +3629,7 @@ fn build_display_tab() -> GtkBox {
 
         // Controls row 3: Custom W x H @ Hz Manual Entry
         let custom_row = GtkBox::new(Orientation::Horizontal, 8);
-        let c_lbl = Label::new(Some("Özel mod"));
+        let c_lbl = Label::new(Some(t("Özel mod", "Custom mode")));
         c_lbl.add_css_class("setting-subtext");
         custom_row.append(&c_lbl);
 
@@ -2958,7 +3658,7 @@ fn build_display_tab() -> GtkBox {
         let hz_u_lbl = Label::new(Some("Hz"));
         hz_u_lbl.add_css_class("setting-subtext");
 
-        let custom_btn = Button::with_label("Özel modu uygula");
+        let custom_btn = Button::with_label(t("Özel modu uygula", "Apply custom mode"));
         custom_btn.add_css_class("secondary-btn");
         let out_custom = out.name.clone();
         let st_custom = mon_status.clone();
@@ -2984,29 +3684,45 @@ fn build_display_tab() -> GtkBox {
                 || !(24.0..=500.0).contains(&hz_ok)
             {
                 st_custom.add_css_class("status-text-danger");
-                st_custom.set_text(
+                st_custom.set_text(t(
                     "Geçerli bir çözünürlük (640..7680 × 480..4320) ve yenileme hızı (24..500 Hz) girin",
-                );
+                    "Enter a valid resolution (640..7680 × 480..4320) and refresh rate (24..500 Hz)",
+                ));
                 st_custom.set_visible(true);
                 return;
             }
             let spec = format!("{}x{}@{:.3}", w_ok, h_ok, hz_ok);
             match apply_per_output_mode_dynamically(&out_custom, &spec, true) {
                 Ok(()) => {
-                    rl_custom.set_text(&format!(
-                        "Etkin mod: {}×{} @ {:.2} Hz · Ölçek: {:.2}x",
-                        w_ok, h_ok, hz_ok, cur_sc
-                    ));
+                    let meta = if ui_lang().is_en() {
+                        format!(
+                            "Active mode: {}×{} @ {:.2} Hz · Scale: {:.2}x",
+                            w_ok, h_ok, hz_ok, cur_sc
+                        )
+                    } else {
+                        format!(
+                            "Etkin mod: {}×{} @ {:.2} Hz · Ölçek: {:.2}x",
+                            w_ok, h_ok, hz_ok, cur_sc
+                        )
+                    };
+                    rl_custom.set_text(&meta);
                     st_custom.add_css_class("status-text-ok");
-                    st_custom.set_text(&format!(
-                        "Özel mod {} uygulandı ve kaydedildi",
-                        spec
-                    ));
+                    let ok_msg = if ui_lang().is_en() {
+                        format!("Custom mode {} applied and saved", spec)
+                    } else {
+                        format!("Özel mod {} uygulandı ve kaydedildi", spec)
+                    };
+                    st_custom.set_text(&ok_msg);
                     st_custom.set_visible(true);
                 }
                 Err(e) => {
                     st_custom.add_css_class("status-text-warn");
-                    st_custom.set_text(&format!("Özel mod uygulanamadı: {}", e));
+                    let err_msg = if ui_lang().is_en() {
+                        format!("Failed to apply custom mode: {}", e)
+                    } else {
+                        format!("Özel mod uygulanamadı: {}", e)
+                    };
+                    st_custom.set_text(&err_msg);
                     st_custom.set_visible(true);
                 }
             }
@@ -3033,14 +3749,15 @@ fn build_display_tab() -> GtkBox {
     let sec = GtkBox::new(Orientation::Vertical, 12);
     sec.add_css_class("section-box");
 
-    let title = Label::new(Some("Genel ölçek"));
+    let title = Label::new(Some(t("Genel ölçek", "Global scale")));
     title.add_css_class("section-title");
     title.set_halign(gtk4::Align::Start);
     sec.append(&title);
 
-    let desc = Label::new(Some(
+    let desc = Label::new(Some(t(
         "Tüm ekranlardaki pencere ve metin boyutunu tek seferde ölçeklendirin",
-    ));
+        "Scale window and text size across all displays at once",
+    )));
     desc.add_css_class("setting-subtext");
     desc.set_wrap(true);
     desc.set_xalign(0.0);
@@ -3048,7 +3765,7 @@ fn build_display_tab() -> GtkBox {
     sec.append(&desc);
 
     let row_scale = GtkBox::new(Orientation::Horizontal, 12);
-    let lbl_scale = Label::new(Some("Sistem ölçeği"));
+    let lbl_scale = Label::new(Some(t("Sistem ölçeği", "System scale")));
     lbl_scale.add_css_class("setting-label");
     lbl_scale.set_hexpand(true);
     lbl_scale.set_halign(gtk4::Align::Start);
@@ -3077,7 +3794,7 @@ fn build_display_tab() -> GtkBox {
     let btn_box = GtkBox::new(Orientation::Horizontal, 8);
     btn_box.set_margin_top(4);
 
-    let apply_btn = Button::with_label("Tüm ekranlara uygula");
+    let apply_btn = Button::with_label(t("Tüm ekranlara uygula", "Apply to all displays"));
     apply_btn.add_css_class("action-btn");
 
     let scale_dd_clone = scale_dd.clone();
@@ -3098,15 +3815,17 @@ fn build_display_tab() -> GtkBox {
 
         apply_display_scale_dynamically(chosen_scale);
 
-        status_clone.set_text(&format!(
-            "Genel ölçek {:.2}x uygulandı ve kaydedildi",
-            chosen_scale
-        ));
+        let ok_msg = if ui_lang().is_en() {
+            format!("Global scale {:.2}x applied and saved", chosen_scale)
+        } else {
+            format!("Genel ölçek {:.2}x uygulandı ve kaydedildi", chosen_scale)
+        };
+        status_clone.set_text(&ok_msg);
         status_clone.set_visible(true);
     });
     btn_box.append(&apply_btn);
 
-    let reset_btn = Button::with_label("Sıfırla");
+    let reset_btn = Button::with_label(t("Sıfırla", "Reset"));
     reset_btn.add_css_class("secondary-btn");
     let scale_dd_reset = scale_dd.clone();
     let status_reset = status_lbl.clone();
@@ -3117,7 +3836,10 @@ fn build_display_tab() -> GtkBox {
         c.display.text_scale = 1.00;
         let _ = c.save();
         apply_display_scale_dynamically(1.00);
-        status_reset.set_text("Ölçek varsayılan 1.00x değerine sıfırlandı");
+        status_reset.set_text(t(
+            "Ölçek varsayılan 1.00x değerine sıfırlandı",
+            "Scale reset to default 1.00x",
+        ));
         status_reset.set_visible(true);
     });
     btn_box.append(&reset_btn);
@@ -3291,7 +4013,7 @@ pub fn get_detected_outputs() -> Vec<OutputDetails> {
                         let desc = if !make.is_empty() || !model.is_empty() {
                             format!("{} {}", make, model).trim().to_string()
                         } else {
-                            "Dahili veya harici ekran".to_string()
+                            t("Dahili veya harici ekran", "Built-in or external display").to_string()
                         };
 
                         let mut parsed_modes = Vec::new();
@@ -3371,7 +4093,7 @@ pub fn get_detected_outputs() -> Vec<OutputDetails> {
     if outputs.is_empty() {
         outputs.push(OutputDetails {
             name: "Virtual-1".to_string(),
-            description: "Sanal ekran".to_string(),
+            description: t("Sanal ekran", "Virtual display").to_string(),
             resolution: "1920×1080 @ 60.00 Hz".to_string(),
             scale: cfg.display.scale,
             current_width: 1920,
@@ -3816,20 +4538,24 @@ fn build_omnibar_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
         "Omnibar",
-        "Uygulama başlatıcı, komut arama, hesap makinesi ve pano geçmişi",
+        t(
+            "Uygulama başlatıcı, komut arama, hesap makinesi ve pano geçmişi",
+            "App launcher, command search, calculator, and clipboard history",
+        ),
     ));
 
     let sec = GtkBox::new(Orientation::Vertical, 12);
     sec.add_css_class("section-box");
 
-    let title = Label::new(Some("Başlatıcı ve arama"));
+    let title = Label::new(Some(t("Başlatıcı ve arama", "Launcher & search")));
     title.add_css_class("section-title");
     title.set_halign(gtk4::Align::Start);
     sec.append(&title);
 
-    let desc = Label::new(Some(
+    let desc = Label::new(Some(t(
         "Uygulama başlatma, hesaplama, birim çevirme ve pano geçmişine (cb) hızlı erişim sağlar",
-    ));
+        "Quick access to app launching, calculations, unit conversion, and clipboard history (cb)",
+    )));
     desc.add_css_class("setting-subtext");
     desc.set_wrap(true);
     desc.set_xalign(0.0);
@@ -3841,18 +4567,25 @@ fn build_omnibar_tab() -> GtkBox {
     shortcut_row.set_margin_top(4);
     shortcut_row.set_margin_bottom(4);
 
+    let space_key = t("Boşluk", "Space");
+    let open_chord = ["Super", space_key];
+    let open_chords: [&[&str]; 1] = [&open_chord];
+
     let open_sc = GtkBox::new(Orientation::Horizontal, 8);
-    let open_lbl = Label::new(Some("Başlatıcı"));
+    let open_lbl = Label::new(Some(t("Başlatıcı", "Launcher")));
     open_lbl.add_css_class("kv-key");
     open_sc.append(&open_lbl);
-    open_sc.append(&build_keycap_combo(&[&["Super", "Boşluk"]]));
+    open_sc.append(&build_keycap_combo(&open_chords));
     shortcut_row.append(&open_sc);
 
+    let force_chord = ["Super", "Shift", space_key];
+    let force_chords: [&[&str]; 1] = [&force_chord];
+
     let force_sc = GtkBox::new(Orientation::Horizontal, 8);
-    let force_lbl = Label::new(Some("Zorla aç"));
+    let force_lbl = Label::new(Some(t("Zorla aç", "Force open")));
     force_lbl.add_css_class("kv-key");
     force_sc.append(&force_lbl);
-    force_sc.append(&build_keycap_combo(&[&["Super", "Shift", "Boşluk"]]));
+    force_sc.append(&build_keycap_combo(&force_chords));
     shortcut_row.append(&force_sc);
     sec.append(&shortcut_row);
 
@@ -3862,9 +4595,10 @@ fn build_omnibar_tab() -> GtkBox {
     let cfg = SolarConfig::load();
 
     // 0. Omnibar Etkinleştirme & Kabuk Başlatıcısı Davranışı
-    let chk_enabled = CheckButton::with_label(
+    let chk_enabled = CheckButton::with_label(t(
         "SolarUI Omnibar'ı etkinleştir (kapalıysa etkin kabuğun başlatıcısı açılır)",
-    );
+        "Enable SolarUI Omnibar (when off, opens the active shell's launcher)",
+    ));
     chk_enabled.set_active(cfg.omnibar.enabled);
     chk_enabled.connect_toggled(|cb| {
         let active = cb.is_active();
@@ -3877,15 +4611,19 @@ fn build_omnibar_tab() -> GtkBox {
     });
     sec.append(&chk_enabled);
 
-    let chk_override = CheckButton::with_label(
+    let chk_override = CheckButton::with_label(t(
         "Tüm kabuklarda Super+Boşluk Omnibar'ı açar (Super+R: end4-pC / kabuk araması)",
-    );
+        "Super+Space opens Omnibar across all shells (Super+R: end4-pC / shell search)",
+    ));
     chk_override.set_active(true);
     chk_override.set_sensitive(false);
     sec.append(&chk_override);
 
     // 1. Web Arama Geçişi
-    let chk_web = CheckButton::with_label("Çevrimiçi web arama sonuçlarını göster");
+    let chk_web = CheckButton::with_label(t(
+        "Çevrimiçi web arama sonuçlarını göster",
+        "Show online web search results",
+    ));
     chk_web.set_active(cfg.omnibar.enable_web_search);
     chk_web.connect_toggled(|cb| {
         let active = cb.is_active();
@@ -3897,7 +4635,7 @@ fn build_omnibar_tab() -> GtkBox {
 
     // 2. Arama Motoru Seçimi
     let engine_box = GtkBox::new(Orientation::Horizontal, 12);
-    let engine_lbl = Label::new(Some("Varsayılan arama motoru"));
+    let engine_lbl = Label::new(Some(t("Varsayılan arama motoru", "Default search engine")));
     engine_lbl.add_css_class("setting-label");
     engine_lbl.set_hexpand(true);
     engine_lbl.set_halign(gtk4::Align::Start);
@@ -3927,7 +4665,7 @@ fn build_omnibar_tab() -> GtkBox {
 
     // Action Buttons
     let btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let btn_test = Button::with_label("Omnibar'ı aç");
+    let btn_test = Button::with_label(t("Omnibar'ı aç", "Open Omnibar"));
     btn_test.add_css_class("action-btn");
     btn_test.connect_clicked(|_| {
         let _ = Command::new("solar-shell")
@@ -3936,7 +4674,7 @@ fn build_omnibar_tab() -> GtkBox {
     });
     btn_row.append(&btn_test);
 
-    let btn_shell_launcher = Button::with_label("Kabuk başlatıcısını aç");
+    let btn_shell_launcher = Button::with_label(t("Kabuk başlatıcısını aç", "Open shell launcher"));
     btn_shell_launcher.add_css_class("secondary-btn");
     btn_shell_launcher.connect_clicked(|_| {
         let _ = Command::new("solar-shell")
@@ -3955,23 +4693,25 @@ fn build_omnibar_tab() -> GtkBox {
     let ai_sec = GtkBox::new(Orientation::Vertical, 12);
     ai_sec.add_css_class("section-box");
 
-    let ai_title = Label::new(Some("Karakter ve BlazeAI"));
+    let ai_title = Label::new(Some(t("Karakter ve BlazeAI", "Companion & BlazeAI")));
     ai_title.add_css_class("section-title");
     ai_title.set_halign(gtk4::Align::Start);
     ai_sec.append(&ai_title);
 
-    let ai_desc = Label::new(Some(
+    let ai_desc = Label::new(Some(t(
         "Sol paneldeki vektör karakteri, yapay zeka sağlayıcısını ve yerel hafıza tercihlerini yapılandırır",
-    ));
+        "Configure the left-panel vector companion, AI provider, and local memory preferences",
+    )));
     ai_desc.add_css_class("setting-subtext");
     ai_desc.set_wrap(true);
     ai_desc.set_xalign(0.0);
     ai_desc.set_halign(gtk4::Align::Start);
     ai_sec.append(&ai_desc);
 
-    let chk_panel_open = CheckButton::with_label(
+    let chk_panel_open = CheckButton::with_label(t(
         "Sol karakter ve BlazeAI panelini varsayılan olarak açık tut",
-    );
+        "Keep the left companion and BlazeAI panel open by default",
+    ));
     chk_panel_open.set_active(ai_cfg.omnibar.companion_panel_open);
     chk_panel_open.connect_toggled(|cb| {
         let active = cb.is_active();
@@ -3985,26 +4725,22 @@ fn build_omnibar_tab() -> GtkBox {
 
     // Official 6-Character Preset Selector row
     let preset_row = GtkBox::new(Orientation::Horizontal, 12);
-    let preset_lbl = Label::new(Some("Hazır karakter profili"));
+    let preset_lbl = Label::new(Some(t("Hazır karakter profili", "Character preset")));
     preset_lbl.add_css_class("setting-label");
     preset_lbl.set_hexpand(true);
     preset_lbl.set_halign(gtk4::Align::Start);
     preset_row.append(&preset_lbl);
 
-    let preset_titles: Vec<String> = solar_common::CompanionCharacter::ALL
+    let preset_titles: Vec<String> = CompanionCharacter::ALL
         .iter()
-        .map(|ch| format!("{} — {}", ch.display_name(), ch.role_title_tr()))
+        .map(|ch| format!("{} — {}", ch.display_name(), localized_character_role(*ch)))
         .collect();
     let preset_refs: Vec<&str> = preset_titles.iter().map(|s| s.as_str()).collect();
     let preset_dd = DropDown::new(Some(StringList::new(&preset_refs)), None::<gtk4::Expression>);
     let cur_char_idx = ai_cfg
         .omnibar
         .active_character()
-        .and_then(|cur| {
-            solar_common::CompanionCharacter::ALL
-                .iter()
-                .position(|c| *c == cur)
-        })
+        .and_then(|cur| CompanionCharacter::ALL.iter().position(|c| *c == cur))
         .unwrap_or(0);
     preset_dd.set_selected(cur_char_idx as u32);
     preset_row.append(&preset_dd);
@@ -4012,7 +4748,7 @@ fn build_omnibar_tab() -> GtkBox {
 
     // Companion Name row
     let cname_row = GtkBox::new(Orientation::Horizontal, 12);
-    let cname_lbl = Label::new(Some("Karakter adı"));
+    let cname_lbl = Label::new(Some(t("Karakter adı", "Companion name")));
     cname_lbl.add_css_class("setting-label");
     cname_lbl.set_hexpand(true);
     cname_lbl.set_halign(gtk4::Align::Start);
@@ -4025,20 +4761,23 @@ fn build_omnibar_tab() -> GtkBox {
     syncing_ai_tab.set(false);
     cname_row.append(&cname_entry);
 
-    let cname_reset_btn = Button::with_label("Varsayılan isme dön");
+    let cname_reset_btn = Button::with_label(t("Varsayılan isme dön", "Reset to default name"));
     cname_reset_btn.add_css_class("secondary-btn");
     cname_row.append(&cname_reset_btn);
     ai_sec.append(&cname_row);
 
     // Companion Shape row
     let shape_row = GtkBox::new(Orientation::Horizontal, 12);
-    let shape_lbl = Label::new(Some("Karakter şekli"));
+    let shape_lbl = Label::new(Some(t("Karakter şekli", "Companion shape")));
     shape_lbl.add_css_class("setting-label");
     shape_lbl.set_hexpand(true);
     shape_lbl.set_halign(gtk4::Align::Start);
     shape_row.append(&shape_lbl);
 
-    let shape_labels: Vec<&str> = CompanionShape::ALL.iter().map(|s| s.label_tr()).collect();
+    let shape_labels: Vec<&str> = CompanionShape::ALL
+        .iter()
+        .map(|s| localized_shape_label(*s))
+        .collect();
     let shape_dd = DropDown::new(Some(StringList::new(&shape_labels)), None::<gtk4::Expression>);
     let cur_shape_idx = CompanionShape::ALL
         .iter()
@@ -4057,7 +4796,7 @@ fn build_omnibar_tab() -> GtkBox {
 
     // Companion Expression row + live meaning caption
     let expr_row = GtkBox::new(Orientation::Horizontal, 12);
-    let expr_lbl = Label::new(Some("İfade ve kişilik"));
+    let expr_lbl = Label::new(Some(t("İfade ve kişilik", "Expression & personality")));
     expr_lbl.add_css_class("setting-label");
     expr_lbl.set_hexpand(true);
     expr_lbl.set_halign(gtk4::Align::Start);
@@ -4065,7 +4804,7 @@ fn build_omnibar_tab() -> GtkBox {
 
     let expr_titles: Vec<String> = CompanionExpression::ALL
         .iter()
-        .map(|e| format!("{} ({})", e.title_tr(), e.default_name()))
+        .map(|e| format!("{} ({})", localized_expression_title(*e), e.default_name()))
         .collect();
     let expr_title_refs: Vec<&str> = expr_titles.iter().map(|s| s.as_str()).collect();
     let expr_dd = DropDown::new(Some(StringList::new(&expr_title_refs)), None::<gtk4::Expression>);
@@ -4077,7 +4816,7 @@ fn build_omnibar_tab() -> GtkBox {
     expr_row.append(&expr_dd);
     ai_sec.append(&expr_row);
 
-    let expr_meaning_lbl = Label::new(Some(ai_cfg.omnibar.effective_companion_summary()));
+    let expr_meaning_lbl = Label::new(Some(localized_effective_companion_summary(&ai_cfg.omnibar)));
     expr_meaning_lbl.add_css_class("setting-subtext");
     expr_meaning_lbl.set_wrap(true);
     expr_meaning_lbl.set_xalign(0.0);
@@ -4094,7 +4833,7 @@ fn build_omnibar_tab() -> GtkBox {
             if sync_flag.get() {
                 return;
             }
-            if let Some(ch) = solar_common::CompanionCharacter::ALL
+            if let Some(ch) = CompanionCharacter::ALL
                 .get(dd.selected() as usize)
                 .copied()
             {
@@ -4115,7 +4854,7 @@ fn build_omnibar_tab() -> GtkBox {
                 {
                     expr_c.set_selected(ei as u32);
                 }
-                meaning_c.set_text(ch.focus_summary_tr());
+                meaning_c.set_text(localized_character_summary(ch));
                 sync_flag.set(false);
             }
         });
@@ -4162,7 +4901,7 @@ fn build_omnibar_tab() -> GtkBox {
                     next_name = c.omnibar.effective_companion_name();
                     is_custom = c.omnibar.companion_name_custom;
                 });
-                meaning_c.set_text(expr.meaning_tr());
+                meaning_c.set_text(localized_expression_meaning(expr));
                 if !is_custom {
                     sync_flag.set(true);
                     entry_c.set_text(&next_name);
@@ -4176,7 +4915,7 @@ fn build_omnibar_tab() -> GtkBox {
 
     // AI Provider, Model, URL and 0600 Secrets
     let prov_row = GtkBox::new(Orientation::Horizontal, 12);
-    let prov_lbl = Label::new(Some("BlazeAI sağlayıcısı"));
+    let prov_lbl = Label::new(Some(t("BlazeAI sağlayıcısı", "BlazeAI provider")));
     prov_lbl.add_css_class("setting-label");
     prov_lbl.set_hexpand(true);
     prov_lbl.set_halign(gtk4::Align::Start);
@@ -4184,7 +4923,7 @@ fn build_omnibar_tab() -> GtkBox {
 
     let prov_labels: Vec<&str> = BlazeAiProvider::ALL
         .iter()
-        .map(|p| p.display_name())
+        .map(|p| localized_provider_name(*p))
         .collect();
     let prov_dd = DropDown::new(Some(StringList::new(&prov_labels)), None::<gtk4::Expression>);
     let cur_prov_idx = BlazeAiProvider::ALL
@@ -4196,7 +4935,7 @@ fn build_omnibar_tab() -> GtkBox {
     ai_sec.append(&prov_row);
 
     let model_row = GtkBox::new(Orientation::Horizontal, 12);
-    let model_lbl = Label::new(Some("Model adı"));
+    let model_lbl = Label::new(Some(t("Model adı", "Model name")));
     model_lbl.add_css_class("setting-label");
     model_lbl.set_hexpand(true);
     model_lbl.set_halign(gtk4::Align::Start);
@@ -4211,7 +4950,10 @@ fn build_omnibar_tab() -> GtkBox {
     ai_sec.append(&model_row);
 
     let url_row = GtkBox::new(Orientation::Horizontal, 12);
-    let url_lbl = Label::new(Some("Özel API veya Ollama adresi"));
+    let url_lbl = Label::new(Some(t(
+        "Özel API veya Ollama adresi",
+        "Custom API or Ollama URL",
+    )));
     url_lbl.add_css_class("setting-label");
     url_lbl.set_hexpand(true);
     url_lbl.set_halign(gtk4::Align::Start);
@@ -4230,14 +4972,20 @@ fn build_omnibar_tab() -> GtkBox {
     ai_sec.append(&url_row);
 
     let key_row = GtkBox::new(Orientation::Horizontal, 12);
-    let key_lbl = Label::new(Some("API anahtarı (0600 yerel kasa)"));
+    let key_lbl = Label::new(Some(t(
+        "API anahtarı (0600 yerel kasa)",
+        "API key (0600 local vault)",
+    )));
     key_lbl.add_css_class("setting-label");
     key_lbl.set_hexpand(true);
     key_lbl.set_halign(gtk4::Align::Start);
     key_row.append(&key_lbl);
 
     let key_entry = PasswordEntry::builder()
-        .placeholder_text("Anahtar girin (Ollama için gerekmez)")
+        .placeholder_text(t(
+            "Anahtar girin (Ollama için gerekmez)",
+            "Enter key (not required for Ollama)",
+        ))
         .show_peek_icon(true)
         .build();
     key_entry.set_width_chars(24);
@@ -4329,7 +5077,7 @@ fn build_omnibar_tab() -> GtkBox {
         });
     }
 
-    let chk_ai_persist = CheckButton::with_label("Sohbet geçmişini koru");
+    let chk_ai_persist = CheckButton::with_label(t("Sohbet geçmişini koru", "Keep chat history"));
     chk_ai_persist.set_active(ai_cfg.omnibar.ai_persist_chat);
     chk_ai_persist.connect_toggled(|cb| {
         let active = cb.is_active();
@@ -4339,7 +5087,7 @@ fn build_omnibar_tab() -> GtkBox {
     });
     ai_sec.append(&chk_ai_persist);
 
-    let chk_ai_mem = CheckButton::with_label("Uzun vadeli yerel hafıza");
+    let chk_ai_mem = CheckButton::with_label(t("Uzun vadeli yerel hafıza", "Long-term local memory"));
     chk_ai_mem.set_active(ai_cfg.omnibar.ai_local_memory_enabled);
     chk_ai_mem.connect_toggled(|cb| {
         let active = cb.is_active();
@@ -4349,7 +5097,10 @@ fn build_omnibar_tab() -> GtkBox {
     });
     ai_sec.append(&chk_ai_mem);
 
-    let chk_ai_guide = CheckButton::with_label("Yerleşik BlazeOS rehberini bağlama ekle");
+    let chk_ai_guide = CheckButton::with_label(t(
+        "Yerleşik BlazeOS rehberini bağlama ekle",
+        "Include built-in BlazeOS guide in context",
+    ));
     chk_ai_guide.set_active(ai_cfg.omnibar.ai_include_blazeos_guide);
     chk_ai_guide.connect_toggled(|cb| {
         let active = cb.is_active();
@@ -4359,8 +5110,10 @@ fn build_omnibar_tab() -> GtkBox {
     });
     ai_sec.append(&chk_ai_guide);
 
-    let chk_ai_slang =
-        CheckButton::with_label("Argo serbest (samimi halk dili — tüm karakterler için)");
+    let chk_ai_slang = CheckButton::with_label(t(
+        "Argo serbest (samimi halk dili — tüm karakterler için)",
+        "Allow casual slang (informal tone — all characters)",
+    ));
     chk_ai_slang.set_active(ai_cfg.omnibar.ai_slang_enabled);
     chk_ai_slang.connect_toggled(|cb| {
         let active = cb.is_active();
@@ -4371,7 +5124,10 @@ fn build_omnibar_tab() -> GtkBox {
     ai_sec.append(&chk_ai_slang);
 
     let clear_row = GtkBox::new(Orientation::Horizontal, 12);
-    let clear_mem_btn = Button::with_label("Yerel sohbet ve hafıza verilerini temizle");
+    let clear_mem_btn = Button::with_label(t(
+        "Yerel sohbet ve hafıza verilerini temizle",
+        "Clear local chat and memory data",
+    ));
     clear_mem_btn.add_css_class("danger-btn");
     clear_row.append(&clear_mem_btn);
 
@@ -4385,9 +5141,12 @@ fn build_omnibar_tab() -> GtkBox {
         clear_mem_btn.connect_clicked(move |_| {
             let mut store = crate::blazeai::LocalMemoryStore::load(true);
             if store.clear_all_memory().is_ok() {
-                status_c.set_text("Yerel veriler temizlendi");
+                status_c.set_text(t("Yerel veriler temizlendi", "Local data cleared"));
             } else {
-                status_c.set_text("Temizleme sırasında hata oluştu");
+                status_c.set_text(t(
+                    "Temizleme sırasında hata oluştu",
+                    "Error while clearing data",
+                ));
             }
         });
     }
@@ -4585,12 +5344,22 @@ fn run_sddm_customize_async(
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 if err.is_empty() {
-                    Err("İşlem iptal edildi veya yönetici onayı alınamadı.".to_string())
+                    Err(t(
+                        "İşlem iptal edildi veya yönetici onayı alınamadı.",
+                        "Action cancelled or administrator authentication failed.",
+                    )
+                    .to_string())
                 } else {
                     Err(err)
                 }
             }
-            Err(e) => Err(format!("pkexec başlatılamadı: {}", e)),
+            Err(e) => {
+                if ui_lang().is_en() {
+                    Err(format!("Failed to start pkexec: {}", e))
+                } else {
+                    Err(format!("pkexec başlatılamadı: {}", e))
+                }
+            }
         };
         let _ = tx.send_blocking(res);
     });
@@ -4604,8 +5373,11 @@ fn run_sddm_customize_async(
 fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 14);
     tab.append(&build_page_header(
-        "SDDM Özelleştirme",
-        "Pixie SDDM giriş ekranı arka planını, profil resminizi, saat düzenini ve görünür imleci yönetin",
+        t("SDDM Özelleştirme", "SDDM Customization"),
+        t(
+            "Pixie SDDM giriş ekranı arka planını, profil resminizi, saat düzenini ve görünür imleci yönetin",
+            "Manage Pixie SDDM login screen background, profile avatar, clock format, and visible cursor",
+        ),
     ));
 
     let current_user = std::env::var("USER")
@@ -4620,14 +5392,15 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     let bg_sec = GtkBox::new(Orientation::Vertical, 12);
     bg_sec.add_css_class("section-box");
 
-    let bg_title = Label::new(Some("Giriş ekranı arka planı"));
+    let bg_title = Label::new(Some(t("Giriş ekranı arka planı", "Login screen background")));
     bg_title.add_css_class("section-title");
     bg_title.set_halign(gtk4::Align::Start);
     bg_sec.append(&bg_title);
 
-    let bg_desc = Label::new(Some(
+    let bg_desc = Label::new(Some(t(
         "Bilgisayarınızdan herhangi bir PNG, JPG veya WebP görseli seçerek SDDM giriş ekranı duvar kağıdını değiştirebilirsiniz.",
-    ));
+        "Choose any PNG, JPG, or WebP image from your computer to change the SDDM login screen wallpaper.",
+    )));
     bg_desc.add_css_class("setting-subtext");
     bg_desc.set_wrap(true);
     bg_desc.set_xalign(0.0);
@@ -4654,23 +5427,37 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     bg_ctrl_col.set_hexpand(true);
     bg_ctrl_col.set_valign(gtk4::Align::Center);
 
-    let bg_path_lbl = Label::new(Some(&format!("Aktif görsel: {}", state.background)));
+    let init_bg_path = if ui_lang().is_en() {
+        format!("Active image: {}", state.background)
+    } else {
+        format!("Aktif görsel: {}", state.background)
+    };
+    let bg_path_lbl = Label::new(Some(&init_bg_path));
     bg_path_lbl.add_css_class("settings-meta");
     bg_path_lbl.set_halign(gtk4::Align::Start);
     bg_path_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
     bg_ctrl_col.append(&bg_path_lbl);
 
-    let bg_meta_lbl = Label::new(Some("Aktif tema: Pixie SDDM · Dizgici: Niri Wayland"));
+    let bg_meta_lbl = Label::new(Some(t(
+        "Aktif tema: Pixie SDDM · Dizgici: Niri Wayland",
+        "Active theme: Pixie SDDM · Compositor: Niri Wayland",
+    )));
     bg_meta_lbl.add_css_class("setting-subtext");
     bg_meta_lbl.set_halign(gtk4::Align::Start);
     bg_ctrl_col.append(&bg_meta_lbl);
 
     let bg_btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let pick_bg_btn = Button::with_label("Bilgisayardan görsel seç");
+    let pick_bg_btn = Button::with_label(t(
+        "Bilgisayardan görsel seç",
+        "Choose image from computer",
+    ));
     pick_bg_btn.add_css_class("action-btn");
-    let sync_wp_btn = Button::with_label("Masaüstü duvar kağıdını kullan");
+    let sync_wp_btn = Button::with_label(t(
+        "Masaüstü duvar kağıdını kullan",
+        "Use desktop wallpaper",
+    ));
     sync_wp_btn.add_css_class("secondary-btn");
-    let reset_bg_btn = Button::with_label("Varsayılana dön");
+    let reset_bg_btn = Button::with_label(t("Varsayılana dön", "Reset to default"));
     reset_bg_btn.add_css_class("secondary-btn");
     bg_btn_row.append(&pick_bg_btn);
     bg_btn_row.append(&sync_wp_btn);
@@ -4694,11 +5481,14 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
         pick_bg_btn.connect_clicked(move |btn| {
             let win = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
             let dialog = gtk4::FileDialog::builder()
-                .title("SDDM arka plan görseli seç")
+                .title(t("SDDM arka plan görseli seç", "Select SDDM background image"))
                 .modal(true)
                 .build();
             let filter = gtk4::FileFilter::new();
-            filter.set_name(Some("Görseller (PNG, JPG, JPEG, WEBP)"));
+            filter.set_name(Some(t(
+                "Görseller (PNG, JPG, JPEG, WEBP)",
+                "Images (PNG, JPG, JPEG, WEBP)",
+            )));
             filter.add_mime_type("image/png");
             filter.add_mime_type("image/jpeg");
             filter.add_mime_type("image/webp");
@@ -4714,7 +5504,10 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                 if let Ok(file) = res {
                     if let Some(path) = file.path() {
                         let pstr = path.to_string_lossy().to_string();
-                        st_cb.set_text("SDDM arka planı uygulanıyor (yönetici onayı bekleniyor)...");
+                        st_cb.set_text(t(
+                            "SDDM arka planı uygulanıyor (yönetici onayı bekleniyor)...",
+                            "Applying SDDM background (waiting for admin approval)...",
+                        ));
                         let pic_done = pic_cb.clone();
                         let path_done = path_cb.clone();
                         let st_done = st_cb.clone();
@@ -4725,13 +5518,37 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                             move |r| match r {
                                 Ok(()) => {
                                     load_scaled_picture_async(&pic_done, p_preview.clone(), 512, 288);
-                                    path_done.set_text(&format!("Aktif görsel: {}", p_preview));
-                                    st_done.set_text("SDDM arka planı kaydedildi (sonraki giriş ekranında geçerli).");
-                                    cl_done.pulse("SDDM arka planı güncellendi", FluidCloudTone::Success, false);
+                                    let p_lbl = if ui_lang().is_en() {
+                                        format!("Active image: {}", p_preview)
+                                    } else {
+                                        format!("Aktif görsel: {}", p_preview)
+                                    };
+                                    path_done.set_text(&p_lbl);
+                                    st_done.set_text(t(
+                                        "SDDM arka planı kaydedildi (sonraki giriş ekranında geçerli).",
+                                        "SDDM background saved (takes effect on next login screen).",
+                                    ));
+                                    cl_done.pulse(
+                                        t("SDDM arka planı güncellendi", "SDDM background updated"),
+                                        FluidCloudTone::Success,
+                                        false,
+                                    );
                                 }
                                 Err(err) => {
-                                    st_done.set_text(&format!("Hata: {}", err));
-                                    cl_done.pulse("SDDM arka planı güncellenemedi", FluidCloudTone::Warning, false);
+                                    let err_lbl = if ui_lang().is_en() {
+                                        format!("Error: {}", err)
+                                    } else {
+                                        format!("Hata: {}", err)
+                                    };
+                                    st_done.set_text(&err_lbl);
+                                    cl_done.pulse(
+                                        t(
+                                            "SDDM arka planı güncellenemedi",
+                                            "Failed to update SDDM background",
+                                        ),
+                                        FluidCloudTone::Warning,
+                                        false,
+                                    );
                                 }
                             },
                         );
@@ -4749,10 +5566,16 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
         sync_wp_btn.connect_clicked(move |_| {
             let wp = crate::wallpaper::current_effective_wallpaper();
             if wp.trim().is_empty() || !std::path::Path::new(&wp).is_file() {
-                st_l.set_text("Aktif masaüstü duvar kağıdı dosyası bulunamadı.");
+                st_l.set_text(t(
+                    "Aktif masaüstü duvar kağıdı dosyası bulunamadı.",
+                    "Active desktop wallpaper file not found.",
+                ));
                 return;
             }
-            st_l.set_text("Masaüstü duvar kağıdı SDDM'ye uygulanıyor...");
+            st_l.set_text(t(
+                "Masaüstü duvar kağıdı SDDM'ye uygulanıyor...",
+                "Applying desktop wallpaper to SDDM...",
+            ));
             let pic_done = pic_c.clone();
             let path_done = path_l.clone();
             let st_done = st_l.clone();
@@ -4763,13 +5586,37 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                 move |r| match r {
                     Ok(()) => {
                         load_scaled_picture_async(&pic_done, wp_preview.clone(), 512, 288);
-                        path_done.set_text(&format!("Aktif görsel: {}", wp_preview));
-                        st_done.set_text("Masaüstü duvar kağıdı SDDM arka planı olarak ayarlandı.");
-                        cl_done.pulse("SDDM duvar kağıdı eşitlendi", FluidCloudTone::Success, false);
+                        let p_lbl = if ui_lang().is_en() {
+                            format!("Active image: {}", wp_preview)
+                        } else {
+                            format!("Aktif görsel: {}", wp_preview)
+                        };
+                        path_done.set_text(&p_lbl);
+                        st_done.set_text(t(
+                            "Masaüstü duvar kağıdı SDDM arka planı olarak ayarlandı.",
+                            "Desktop wallpaper set as SDDM background.",
+                        ));
+                        cl_done.pulse(
+                            t("SDDM duvar kağıdı eşitlendi", "SDDM wallpaper synced"),
+                            FluidCloudTone::Success,
+                            false,
+                        );
                     }
                     Err(err) => {
-                        st_done.set_text(&format!("Hata: {}", err));
-                        cl_done.pulse("SDDM duvar kağıdı uygulanamadı", FluidCloudTone::Warning, false);
+                        let err_lbl = if ui_lang().is_en() {
+                            format!("Error: {}", err)
+                        } else {
+                            format!("Hata: {}", err)
+                        };
+                        st_done.set_text(&err_lbl);
+                        cl_done.pulse(
+                            t(
+                                "SDDM duvar kağıdı uygulanamadı",
+                                "Failed to apply SDDM wallpaper",
+                            ),
+                            FluidCloudTone::Warning,
+                            false,
+                        );
                     }
                 },
             );
@@ -4782,7 +5629,10 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
         let st_l = bg_status_lbl.clone();
         let cl = fluid_cloud.clone();
         reset_bg_btn.connect_clicked(move |_| {
-            st_l.set_text("Varsayılan BlazeOS SDDM arka planı yükleniyor...");
+            st_l.set_text(t(
+                "Varsayılan BlazeOS SDDM arka planı yükleniyor...",
+                "Restoring default BlazeOS SDDM background...",
+            ));
             let pic_done = pic_c.clone();
             let path_done = path_l.clone();
             let st_done = st_l.clone();
@@ -4791,12 +5641,29 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                 Ok(()) => {
                     let def = "/usr/share/backgrounds/blazeos/Wallpaperdefault.jpg".to_string();
                     load_scaled_picture_async(&pic_done, def.clone(), 512, 288);
-                    path_done.set_text(&format!("Aktif görsel: {}", def));
-                    st_done.set_text("Varsayılan SDDM arka planına dönüldü.");
-                    cl_done.pulse("SDDM arka planı sıfırlandı", FluidCloudTone::Info, false);
+                    let p_lbl = if ui_lang().is_en() {
+                        format!("Active image: {}", def)
+                    } else {
+                        format!("Aktif görsel: {}", def)
+                    };
+                    path_done.set_text(&p_lbl);
+                    st_done.set_text(t(
+                        "Varsayılan SDDM arka planına dönüldü.",
+                        "Restored default SDDM background.",
+                    ));
+                    cl_done.pulse(
+                        t("SDDM arka planı sıfırlandı", "SDDM background reset"),
+                        FluidCloudTone::Info,
+                        false,
+                    );
                 }
                 Err(err) => {
-                    st_done.set_text(&format!("Hata: {}", err));
+                    let err_lbl = if ui_lang().is_en() {
+                        format!("Error: {}", err)
+                    } else {
+                        format!("Hata: {}", err)
+                    };
+                    st_done.set_text(&err_lbl);
                 }
             });
         });
@@ -4810,14 +5677,15 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     let av_sec = GtkBox::new(Orientation::Vertical, 12);
     av_sec.add_css_class("section-box");
 
-    let av_title = Label::new(Some("Kullanıcı profil resmi"));
+    let av_title = Label::new(Some(t("Kullanıcı profil resmi", "User profile picture")));
     av_title.add_css_class("section-title");
     av_title.set_halign(gtk4::Align::Start);
     av_sec.append(&av_title);
 
-    let av_desc = Label::new(Some(
+    let av_desc = Label::new(Some(t(
         "Giriş ekranında kullanıcı adınızın üzerinde görünecek profil fotoğrafını bilgisayardan seçin; SDDM ve AccountsService ile otomatik eşitlenir.",
-    ));
+        "Choose the profile picture shown above your username on the login screen; synced automatically with SDDM and AccountsService.",
+    )));
     av_desc.add_css_class("setting-subtext");
     av_desc.set_wrap(true);
     av_desc.set_xalign(0.0);
@@ -4867,23 +5735,36 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     av_ctrl_col.set_hexpand(true);
     av_ctrl_col.set_valign(gtk4::Align::Center);
 
-    let av_user_lbl = Label::new(Some(&format!(
-        "Hesap: {} · {}",
-        current_user,
-        if state.avatar_path.is_some() {
-            "Özel profil resmi etkin"
-        } else {
-            "Varsayılan baş harf rozeti"
-        }
-    )));
+    let av_user_txt = if ui_lang().is_en() {
+        format!(
+            "Account: {} · {}",
+            current_user,
+            if state.avatar_path.is_some() {
+                "Custom profile picture active"
+            } else {
+                "Default monogram badge"
+            }
+        )
+    } else {
+        format!(
+            "Hesap: {} · {}",
+            current_user,
+            if state.avatar_path.is_some() {
+                "Özel profil resmi etkin"
+            } else {
+                "Varsayılan baş harf rozeti"
+            }
+        )
+    };
+    let av_user_lbl = Label::new(Some(&av_user_txt));
     av_user_lbl.add_css_class("settings-meta");
     av_user_lbl.set_halign(gtk4::Align::Start);
     av_ctrl_col.append(&av_user_lbl);
 
     let av_btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let pick_av_btn = Button::with_label("Profil resmi seç");
+    let pick_av_btn = Button::with_label(t("Profil resmi seç", "Choose profile picture"));
     pick_av_btn.add_css_class("action-btn");
-    let reset_av_btn = Button::with_label("Profil resmini kaldır");
+    let reset_av_btn = Button::with_label(t("Profil resmini kaldır", "Remove profile picture"));
     reset_av_btn.add_css_class("secondary-btn");
     av_btn_row.append(&pick_av_btn);
     av_btn_row.append(&reset_av_btn);
@@ -4908,11 +5789,14 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
         pick_av_btn.connect_clicked(move |btn| {
             let win = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
             let dialog = gtk4::FileDialog::builder()
-                .title("Profil resmi seç")
+                .title(t("Profil resmi seç", "Select profile picture"))
                 .modal(true)
                 .build();
             let filter = gtk4::FileFilter::new();
-            filter.set_name(Some("Görseller (PNG, JPG, JPEG, WEBP)"));
+            filter.set_name(Some(t(
+                "Görseller (PNG, JPG, JPEG, WEBP)",
+                "Images (PNG, JPG, JPEG, WEBP)",
+            )));
             filter.add_mime_type("image/png");
             filter.add_mime_type("image/jpeg");
             filter.add_mime_type("image/webp");
@@ -4930,7 +5814,10 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                 if let Ok(file) = res {
                     if let Some(path) = file.path() {
                         let pstr = path.to_string_lossy().to_string();
-                        st_cb.set_text("Profil resmi SDDM için kaydediliyor...");
+                        st_cb.set_text(t(
+                            "Profil resmi SDDM için kaydediliyor...",
+                            "Saving profile picture for SDDM...",
+                        ));
                         let pic_done = pic_cb.clone();
                         let mono_done = mono_cb.clone();
                         let u_done = u_cb.clone();
@@ -4945,23 +5832,37 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                                     mono_done.set_visible(false);
                                     pic_done.set_visible(true);
                                     load_scaled_picture_async(&pic_done, p_preview, 192, 192);
-                                    u_done.set_text(&format!(
-                                        "Hesap: {} · Özel profil resmi etkin",
-                                        uname_done
-                                    ));
-                                    st_done.set_text(
+                                    let u_txt = if ui_lang().is_en() {
+                                        format!("Account: {} · Custom profile picture active", uname_done)
+                                    } else {
+                                        format!("Hesap: {} · Özel profil resmi etkin", uname_done)
+                                    };
+                                    u_done.set_text(&u_txt);
+                                    st_done.set_text(t(
                                         "Profil resmi kaydedildi (/usr/share/sddm/faces ve AccountsService).",
-                                    );
+                                        "Profile picture saved (/usr/share/sddm/faces and AccountsService).",
+                                    ));
                                     cl_done.pulse(
-                                        "SDDM profil resmi güncellendi",
+                                        t(
+                                            "SDDM profil resmi güncellendi",
+                                            "SDDM profile picture updated",
+                                        ),
                                         FluidCloudTone::Success,
                                         false,
                                     );
                                 }
                                 Err(err) => {
-                                    st_done.set_text(&format!("Hata: {}", err));
+                                    let err_lbl = if ui_lang().is_en() {
+                                        format!("Error: {}", err)
+                                    } else {
+                                        format!("Hata: {}", err)
+                                    };
+                                    st_done.set_text(&err_lbl);
                                     cl_done.pulse(
-                                        "Profil resmi güncellenemedi",
+                                        t(
+                                            "Profil resmi güncellenemedi",
+                                            "Failed to update profile picture",
+                                        ),
                                         FluidCloudTone::Warning,
                                         false,
                                     );
@@ -4982,7 +5883,10 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
         let st_l = av_status_lbl.clone();
         let cl = fluid_cloud.clone();
         reset_av_btn.connect_clicked(move |_| {
-            st_l.set_text("Profil resmi kaldırılıyor...");
+            st_l.set_text(t(
+                "Profil resmi kaldırılıyor...",
+                "Removing profile picture...",
+            ));
             let pic_done = pic_c.clone();
             let mono_done = mono_c.clone();
             let u_done = u_lbl.clone();
@@ -4996,15 +5900,29 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                         pic_done.set_paintable(None::<&gdk::Paintable>);
                         pic_done.set_visible(false);
                         mono_done.set_visible(true);
-                        u_done.set_text(&format!(
-                            "Hesap: {} · Varsayılan baş harf rozeti",
-                            uname_done
+                        let u_txt = if ui_lang().is_en() {
+                            format!("Account: {} · Default monogram badge", uname_done)
+                        } else {
+                            format!("Hesap: {} · Varsayılan baş harf rozeti", uname_done)
+                        };
+                        u_done.set_text(&u_txt);
+                        st_done.set_text(t(
+                            "Profil resmi kaldırıldı; baş harf rozeti kullanılacak.",
+                            "Profile picture removed; default monogram badge will be used.",
                         ));
-                        st_done.set_text("Profil resmi kaldırıldı; baş harf rozeti kullanılacak.");
-                        cl_done.pulse("Profil resmi kaldırıldı", FluidCloudTone::Info, false);
+                        cl_done.pulse(
+                            t("Profil resmi kaldırıldı", "Profile picture removed"),
+                            FluidCloudTone::Info,
+                            false,
+                        );
                     }
                     Err(err) => {
-                        st_done.set_text(&format!("Hata: {}", err));
+                        let err_lbl = if ui_lang().is_en() {
+                            format!("Error: {}", err)
+                        } else {
+                            format!("Hata: {}", err)
+                        };
+                        st_done.set_text(&err_lbl);
                     }
                 },
             );
@@ -5019,18 +5937,25 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     let opt_sec = GtkBox::new(Orientation::Vertical, 12);
     opt_sec.add_css_class("section-box");
 
-    let opt_title = Label::new(Some("Saat, renk ve imleç ayarları"));
+    let opt_title = Label::new(Some(t(
+        "Saat, renk ve imleç ayarları",
+        "Clock, color, and cursor settings",
+    )));
     opt_title.add_css_class("section-title");
     opt_title.set_halign(gtk4::Align::Start);
     opt_sec.append(&opt_title);
 
-    let chk_24h = CheckButton::with_label("24 saatlik saat formatını kullan (örn. 19:45)");
+    let chk_24h = CheckButton::with_label(t(
+        "24 saatlik saat formatını kullan (örn. 19:45)",
+        "Use 24-hour clock format (e.g. 19:45)",
+    ));
     chk_24h.set_active(state.use_24h_clock);
     opt_sec.append(&chk_24h);
 
-    let chk_auto = CheckButton::with_label(
+    let chk_auto = CheckButton::with_label(t(
         "Duvar kağıdından otomatik vurgu rengi çıkar (Material You)",
-    );
+        "Extract accent color from wallpaper automatically (Material You)",
+    ));
     chk_auto.set_active(state.auto_color);
     opt_sec.append(&chk_auto);
 
@@ -5042,21 +5967,31 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     }
 
     let cur_row = GtkBox::new(Orientation::Horizontal, 12);
-    let cur_lbl = Label::new(Some("Giriş ekranı imleç teması"));
+    let cur_lbl = Label::new(Some(t(
+        "Giriş ekranı imleç teması",
+        "Login screen cursor theme",
+    )));
     cur_lbl.set_hexpand(true);
     cur_lbl.set_halign(gtk4::Align::Start);
     cur_row.append(&cur_lbl);
     cur_row.append(&cursor_dd);
     opt_sec.append(&cur_row);
 
-    let size_dd = DropDown::from_strings(&["24 px", "32 px (Önerilen)", "48 px"]);
+    let size_dd = DropDown::from_strings(&[
+        "24 px",
+        t("32 px (Önerilen)", "32 px (Recommended)"),
+        "48 px",
+    ]);
     size_dd.set_selected(match state.cursor_size {
         24 => 0,
         48 => 2,
         _ => 1,
     });
     let sz_row = GtkBox::new(Orientation::Horizontal, 12);
-    let sz_lbl = Label::new(Some("Giriş ekranı imleç boyutu"));
+    let sz_lbl = Label::new(Some(t(
+        "Giriş ekranı imleç boyutu",
+        "Login screen cursor size",
+    )));
     sz_lbl.set_hexpand(true);
     sz_lbl.set_halign(gtk4::Align::Start);
     sz_row.append(&sz_lbl);
@@ -5064,7 +5999,7 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     opt_sec.append(&sz_row);
 
     let save_opt_row = GtkBox::new(Orientation::Horizontal, 10);
-    let save_opt_btn = Button::with_label("SDDM ayarlarını kaydet");
+    let save_opt_btn = Button::with_label(t("SDDM ayarlarını kaydet", "Save SDDM settings"));
     save_opt_btn.add_css_class("action-btn");
     let opt_status_lbl = Label::new(None);
     opt_status_lbl.add_css_class("settings-meta");
@@ -5092,7 +6027,10 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                 2 => "48",
                 _ => "32",
             };
-            st_l.set_text("SDDM yapılandırması kaydediliyor...");
+            st_l.set_text(t(
+                "SDDM yapılandırması kaydediliyor...",
+                "Saving SDDM configuration...",
+            ));
             let st_done = st_l.clone();
             let cl_done = cl.clone();
             run_sddm_customize_async(
@@ -5109,12 +6047,28 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
                 ],
                 move |r| match r {
                     Ok(()) => {
-                        st_done.set_text("SDDM görünüm ve imleç ayarları kaydedildi.");
-                        cl_done.pulse("SDDM ayarları kaydedildi", FluidCloudTone::Success, false);
+                        st_done.set_text(t(
+                            "SDDM görünüm ve imleç ayarları kaydedildi.",
+                            "SDDM appearance and cursor settings saved.",
+                        ));
+                        cl_done.pulse(
+                            t("SDDM ayarları kaydedildi", "SDDM settings saved"),
+                            FluidCloudTone::Success,
+                            false,
+                        );
                     }
                     Err(err) => {
-                        st_done.set_text(&format!("Hata: {}", err));
-                        cl_done.pulse("SDDM ayarları kaydedilemedi", FluidCloudTone::Warning, false);
+                        let err_lbl = if ui_lang().is_en() {
+                            format!("Error: {}", err)
+                        } else {
+                            format!("Hata: {}", err)
+                        };
+                        st_done.set_text(&err_lbl);
+                        cl_done.pulse(
+                            t("SDDM ayarları kaydedilemedi", "Failed to save SDDM settings"),
+                            FluidCloudTone::Warning,
+                            false,
+                        );
                     }
                 },
             );

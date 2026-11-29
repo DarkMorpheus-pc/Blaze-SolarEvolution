@@ -20,17 +20,19 @@ if (( $(stat -c %s "$PATCHED_INITRD") % 4 != 0 )); then
     echo "Refusing to build: patched_initrd size is not 4-byte aligned for trailing cpio archives" >&2
     exit 1
 fi
-RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/build" cargo build --manifest-path "$SOLARUI_SRC/Cargo.toml" --locked --offline --release -p solar-shell -p solar-session -p solar-core -p blaze-recovery -p blaze-akrep-daemon -p blaze-akrep-privd -p blaze-akrep-ui
-strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,solar-session,solar-core,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
-install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-shell"
-install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-settings"
-install -m 0755 "$SOLARUI_SRC/target/release/solar-session" "$OVERLAY/usr/bin/solar-session"
-install -m 0755 "$SOLARUI_SRC/target/release/solar-core" "$OVERLAY/usr/bin/solar-core"
-install -m 0755 "$SOLARUI_SRC/target/release/blaze-recovery" "$OVERLAY/usr/bin/blaze-recovery"
-install -m 0755 "$SOLARUI_SRC/target/release/blaze-sentinel" "$OVERLAY/usr/bin/blaze-sentinel"
-install -m 0755 "$SOLARUI_SRC/target/release/akrepd" "$OVERLAY/usr/bin/akrepd"
-install -m 0755 "$SOLARUI_SRC/target/release/akrep-privd" "$OVERLAY/usr/bin/akrep-privd"
-install -m 0755 "$SOLARUI_SRC/target/release/akrep-ui" "$OVERLAY/usr/bin/akrep-ui"
+if [ "${SKIP_CARGO_BUILD:-0}" != "1" ]; then
+    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/build" cargo build --manifest-path "$SOLARUI_SRC/Cargo.toml" --locked --offline --release -p solar-shell -p solar-session -p solar-core -p blaze-recovery -p blaze-akrep-daemon -p blaze-akrep-privd -p blaze-akrep-ui
+    strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,solar-session,solar-core,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
+    install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-shell"
+    install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-settings"
+    install -m 0755 "$SOLARUI_SRC/target/release/solar-session" "$OVERLAY/usr/bin/solar-session"
+    install -m 0755 "$SOLARUI_SRC/target/release/solar-core" "$OVERLAY/usr/bin/solar-core"
+    install -m 0755 "$SOLARUI_SRC/target/release/blaze-recovery" "$OVERLAY/usr/bin/blaze-recovery"
+    install -m 0755 "$SOLARUI_SRC/target/release/blaze-sentinel" "$OVERLAY/usr/bin/blaze-sentinel"
+    install -m 0755 "$SOLARUI_SRC/target/release/akrepd" "$OVERLAY/usr/bin/akrepd"
+    install -m 0755 "$SOLARUI_SRC/target/release/akrep-privd" "$OVERLAY/usr/bin/akrep-privd"
+    install -m 0755 "$SOLARUI_SRC/target/release/akrep-ui" "$OVERLAY/usr/bin/akrep-ui"
+fi
 SOLAR_SHELL_PROBE="$($OVERLAY/usr/bin/solar-shell switch __blazeos_build_probe__ 2>&1 || true)"
 if ! grep -q 'end4-pc' <<<"$SOLAR_SHELL_PROBE"; then
     echo "Refusing to build: solar-shell does not contain the End4 switch implementation" >&2
@@ -94,6 +96,9 @@ grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLA
 grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLAY/etc/skel/.config/solarui/niri.kdl"
 grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLAY/etc/skel/.config/niri/config.kdl"
 grep -q 'spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"' "$OVERLAY/usr/share/solarui/niri.kdl"
+python3 -B -c 'compile(open("'"$OVERLAY/usr/bin/blazeos-welcome"'", encoding="utf-8").read(), "blazeos-welcome", "exec")'
+python3 -B -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-sddm-customize"'", encoding="utf-8").read(), "blazeos-sddm-customize", "exec")'
+sh -n "$OVERLAY/usr/libexec/blazeos-sddm-compositor"
 python3 -c 'compile(open("'"$OVERLAY/usr/bin/blaze-setup"'", encoding="utf-8").read(), "blaze-setup", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-update-notifier"'", encoding="utf-8").read(), "blazeos-update-notifier", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-wallpaper-portal"'", encoding="utf-8").read(), "blazeos-wallpaper-portal", "exec")'
@@ -124,6 +129,7 @@ test -x "$OVERLAY/usr/libexec/blaze-oobe-session"
 grep -qx "Exec=/usr/libexec/blaze-oobe-session" "$OVERLAY/usr/share/wayland-sessions/blaze-oobe.desktop"
 if [ -x "$OVERLAY/usr/bin/niri" ]; then
     "$OVERLAY/usr/bin/niri" validate -c "$OVERLAY/usr/share/blaze-setup/niri-setup.kdl"
+    "$OVERLAY/usr/bin/niri" validate -c "$OVERLAY/etc/sddm/niri.kdl"
 fi
 if grep -Eq 'id="input-password(-confirm)?"[^>]*value=' \
     "$OVERLAY/usr/share/blaze-setup/index.html"; then
@@ -739,6 +745,16 @@ setfattr -n security.selinux -v "system_u:object_r:shadow_t:s0" "$ROOTFS/etc/gsh
 setfattr -n security.selinux -v "system_u:object_r:user_home_dir_t:s0" "$ROOTFS/var/lib/blaze-setup" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/udev/rules.d/99-blaze-recovery-vault.rules" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm.conf.d/00-blaze-oobe.conf" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm.conf.d/10-blaze-theme.conf" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm/niri.kdl" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm/weston.ini" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/libexec/blazeos-sddm-compositor" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/libexec/blazeos-sddm-customize" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy" 2>/dev/null || true
+find "$ROOTFS/usr/share/sddm/themes/pixie" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/icons/Moga-Cursor" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/fonts/blazeos" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/lib64/qt6/qml/M3Shapes" -exec setfattr -n security.selinux -v "system_u:object_r:lib_t:s0" {} + 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sudoers.d/99-blaze-setup" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/wayland-sessions/blaze-oobe.desktop" 2>/dev/null || true
 find "$ROOTFS/usr/share/blaze-setup" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
