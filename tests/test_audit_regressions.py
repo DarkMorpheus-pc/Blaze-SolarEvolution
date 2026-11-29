@@ -2076,6 +2076,17 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         ):
             self.assertIn(sym, omni_rs)
 
+        tools_rs = (ROOT / 'solarui/crates/solar-shell/src/agent_tools.rs').read_text(encoding='utf-8')
+        for sym in ('extract_urls_from_prompt', 'fetch_url_readable_content', 'try_fetch_github_summary'):
+            self.assertIn(sym, tools_rs)
+
+        self.assertIn('find_matching_tool_bracket', ws_rs)
+        self.assertIn('FetchUrl', ws_rs)
+
+        ai_rs = (ROOT / 'solarui/crates/solar-shell/src/blazeai.rs').read_text(encoding='utf-8')
+        for sym in ('wants_browser_cdp', 'execute_provider_resilient', 'WEB_OKU'):
+            self.assertIn(sym, ai_rs)
+
 
 if __name__ == '__main__':
     unittest.main()

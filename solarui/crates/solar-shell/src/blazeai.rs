@@ -10,8 +10,9 @@
 
 use crate::agent_tools::{
     execute_web_research, extract_command_proposals_from_reply, extract_file_proposals_from_reply,
-    extract_web_links_from_reply, extract_web_search_tag, format_web_research_context,
-    looks_like_app_install_query, PendingCommandProposal, PendingFileProposal, WebLinkItem,
+    extract_urls_from_prompt, extract_web_links_from_reply, extract_web_search_tag,
+    fetch_url_readable_content, format_web_research_context, looks_like_app_install_query,
+    PendingCommandProposal, PendingFileProposal, WebLinkItem,
 };
 use crate::brain_store::{normalize_turkish, BrainStore};
 use crate::browser_cdp::execute_browser_cdp_action;
@@ -1365,6 +1366,55 @@ pub fn should_auto_research_for_stolas(cfg: &OmnibarConfig, prompt: &str) -> boo
     TRIGGERS.iter().any(|kw| norm.contains(kw))
 }
 
+/// Detects natural Turkish or English requests asking BlazeAI to open, inspect, or debug
+/// a page inside Google Chrome via CDP even without explicitly starting the message with `/browser`.
+pub fn wants_browser_cdp(prompt: &str) -> bool {
+    let norm = normalize_turkish(prompt);
+    const DIRECT_CUES: &[&str] = &[
+        "web tarayici",
+        "tarayicim",
+        "tarayicida",
+        "tarayiciyi",
+        "tarayicidan",
+        "chrome'da",
+        "chromeda",
+        "chrome ile",
+        "chrome'u",
+        "chrome uzerinden",
+        "devtools",
+        "konsol hata",
+        "dom hata",
+        "acik sekme",
+        "sekmelerimi",
+        "in browser",
+        "in chrome",
+        "open chrome",
+        "my browser",
+    ];
+    if DIRECT_CUES.iter().any(|c| norm.contains(c)) {
+        return true;
+    }
+    let mentions_browser = norm.contains("tarayici") || norm.contains("chrome") || norm.contains("browser");
+    if !mentions_browser {
+        return false;
+    }
+    const ACTION_CUES: &[&str] = &[
+        "eris",
+        "incele",
+        "ac",
+        "kontrol",
+        "hata",
+        "sekme",
+        "tikla",
+        "ekran",
+        "inspect",
+        "debug",
+        "open",
+        "navigate",
+    ];
+    ACTION_CUES.iter().any(|a| norm.contains(a))
+}
+
 /// Builds the 2-layer system prompt combining immutable technical grounding,
 /// optional BlazeOS guide + local Brain memory + safe tool instructions + slang gate,
 /// and the 6 official character engines (Persephone, Köz, Solar, Stolas, Kıvılcım, Sis).
@@ -1426,6 +1476,7 @@ yalnızca şu etiketi üret: [SOHBET_ARA: kısa anahtar kelime] — sistem tüm 
         parts.push(
             "Güncel internet bilgisi (uygulama indirme, resmi link, haber, resmi eğitim müfredatı, sınav konuları, yeni yazılım sürümü vb.) gerektiren sorularda \
 tahmin yürütmek yerine yalnızca şu tek etiketi üret: [WEB_ARA: kısa arama sorgusu]. Sistem aramayı yapıp sonuçları sana geri verecektir. \
+Belirli bir web adresini veya GitHub organizasyon/depo sayfasını doğrudan okumak için [WEB_OKU: https://...] kullan; sistem sayfayı (GitHub için canlı REST API ve depolar dahil) okuyup gerçek içeriği sana verir. \
 Doğrulanmış resmi web sayfası veya indirme linki paylaşırken tıklanabilir düğme oluşturmak için şu etiketi ekle: [LINK: Kısa sayfa adı | https://...]"
                 .to_string(),
         );
@@ -1441,17 +1492,19 @@ Doğrulanmış resmi web sayfası veya indirme linki paylaşırken tıklanabilir
         parts.push(format!(
             "Yerel çalışma alanı, kod inceleme, komut ve Chrome tarayıcı araçları (AÇIK) — \
 Aktif izin modu: {} ({}) | Aktif proje dizini: {}.\n\
-Gerçek dosya içeriği, dizin yapısı, kod araması, komut çıktısı veya canlı Chrome tarayıcı incelemesi gerektiğinde tahmin yürütme; \
+Gerçek dosya içeriği, dizin yapısı, kod araması, web/GitHub incelemesi, komut çıktısı veya canlı Chrome tarayıcı incelemesi gerektiğinde tahmin yürütme; \
 tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı sana geri verecektir:\n\
+- Web sayfası / GitHub organizasyon veya depo oku (canlı GitHub REST API + HTML özeti): [WEB_OKU: https://...]\n\
 - Dosya oku: [DOSYA_OKU: goreli_veya_tam_yol]\n\
 - Dizin listele: [DIZIN_LISTELE: .]\n\
 - Proje içinde kod ara: [KOD_ARA: aranan_metin | .]\n\
-- Komut çalıştır (izin moduna göre otomatik çalışır veya onay kartı çıkarır): [KOMUT_CALISTIR: Kısa başlık | komut]\n\
+- Komut çalıştır (izin moduna göre otomatik çalışır veya onay kartı çıkarır): [KOMUT_CALISTIR: Kısa başlık | tek_satir_komut]\n\
 - Dosya oluştur/güncelle (izin moduna göre yazar veya onay kartı çıkarır): [DOSYA_YAZ: yol]\\niçerik\\n[/DOSYA_YAZ]\n\
 - Kullanıcı onayıyla etkileşimli terminal kurulumu öner: [KOMUT_ONER: Kısa başlık | flatpak install -y flathub com.ornek.Uygulama]\n\
 - Chrome CDP tarayıcı kontrolü/hata ayıklama: [TARAYICI: ac | https://...], [TARAYICI: incele], [TARAYICI: ekran], [TARAYICI: tikla | metin_veya_secici], [TARAYICI: yaz | secici | metin], [TARAYICI: js | ifade], [TARAYICI: sekmeler]\n\
 - Plan kartı (/plan): [PLAN_OLUSTUR: Plan Başlığı]\\n1. Adım...\\n[/PLAN_OLUSTUR]\n\
-- Kalıcı kural öğren (/learn): [OGREN: Kısa Başlık | kalıcı kural]",
+- Kalıcı kural öğren (/learn): [OGREN: Kısa Başlık | kalıcı kural]\n\
+KRİTİK KURAL: Web sayfası, JSON API veya GitHub organizasyonu/deposu incelemek için ASLA [KOMUT_CALISTIR] ile python3/curl bash komutu yazma! İçerik okumak için [WEB_OKU: https://...], kullanıcı tarayıcıda açıp kontrol etmeni istediyse [TARAYICI: ac | https://...] ve [TARAYICI: incele] kullan.",
             perm.title_tr(),
             perm.description_tr(),
             active_proj
@@ -2780,6 +2833,80 @@ fn execute_provider_http_with_timeout(
     Ok((http_code, raw_body))
 }
 
+/// Executes an LLM HTTP request with automatic Gemini HTTP 503/429/timeout Flash-Lite fallback
+/// and HTTP 404 deprecated-model self-healing so multi-step agent turns never silently stall.
+fn execute_provider_resilient(
+    effective_cfg: &mut OmnibarConfig,
+    api_key: &str,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    upgraded_model: &mut Option<String>,
+    fallback_model_used: &mut Option<String>,
+) -> Result<(u16, String), String> {
+    let primary_res =
+        execute_provider_http(effective_cfg, api_key, system_prompt, history, visions);
+
+    let (mut http_code, mut raw_body) = if effective_cfg.ai_provider == BlazeAiProvider::Gemini
+        && is_transient_gemini_overload_or_quota(&primary_res)
+    {
+        let mut recovered: Option<(u16, String)> = None;
+        for fb_model in gemini_overload_fallback_candidates(&effective_cfg.effective_ai_model()) {
+            let mut fb_cfg = effective_cfg.clone();
+            fb_cfg.ai_model = fb_model.to_string();
+            if let Ok((fb_code, fb_body)) = execute_provider_http_with_timeout(
+                &fb_cfg,
+                api_key,
+                system_prompt,
+                history,
+                visions,
+                "18",
+            ) {
+                if fb_code < 400 {
+                    *fallback_model_used = Some(fb_model.to_string());
+                    *effective_cfg = fb_cfg;
+                    recovered = Some((fb_code, fb_body));
+                    break;
+                }
+            }
+        }
+        match recovered {
+            Some(pair) => pair,
+            None => primary_res?,
+        }
+    } else {
+        primary_res?
+    };
+
+    if http_code == 404 && effective_cfg.ai_provider == BlazeAiProvider::Gemini {
+        let first_err = parse_provider_response(effective_cfg.ai_provider, &raw_body)
+            .err()
+            .unwrap_or_default();
+        if let Some(recommended) = extract_recommended_gemini_model(&first_err) {
+            if recommended != effective_cfg.effective_ai_model() {
+                let mut retry_cfg = effective_cfg.clone();
+                retry_cfg.ai_model = recommended.clone();
+                if let Ok((retry_code, retry_body)) = execute_provider_http(
+                    &retry_cfg,
+                    api_key,
+                    system_prompt,
+                    history,
+                    visions,
+                ) {
+                    http_code = retry_code;
+                    raw_body = retry_body;
+                    if retry_code < 400 {
+                        *effective_cfg = retry_cfg;
+                        *upgraded_model = Some(recommended);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((http_code, raw_body))
+}
+
 /// Executes a non-blocking HTTP request (intended to run inside a background thread)
 /// via `/usr/bin/curl -sS -K -`, keeping API keys out of argv/disk.
 pub fn send_chat_completion(
@@ -2952,6 +3079,69 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
     }
 
     let mut collected_links: Vec<WebLinkItem> = Vec::new();
+    let mut tool_steps: Vec<AgentToolStepLog> = Vec::new();
+
+    // Natural-language Chrome CDP activation when user explicitly mentions their browser / Chrome
+    if !matches!(slash_mode, ParsedSlashInvocation::Browser(_))
+        && cfg.ai_agent_tools_enabled
+        && wants_browser_cdp(latest_prompt)
+    {
+        ctx_parts.push(
+            "KULLANICI TARAYICI ERİŞİMİ İSTEDİ (Google Chrome CDP): \
+Kullanıcının isteğini yerine getirmek için doğrudan [TARAYICI: ac | https://...], [TARAYICI: incele], \
+[TARAYICI: ekran] veya [TARAYICI: sekmeler] araçlarını kullanabilirsin. \
+127.0.0.1:9222 portu açık değilse BlazeAI otomatik olarak izole bir Google Chrome hata ayıklama penceresi başlatır. \
+Sayfa içeriği aşağıda zaten okunmuşsa bile kullanıcı tarayıcıda açılmasını istediyse [TARAYICI: ac | URL] ile açıp incele."
+                .to_string(),
+        );
+    }
+
+    // Automatically read explicit http(s):// URLs mentioned in the prompt (including GitHub REST API
+    // for orgs/users/repos) so the model receives real live data immediately without fragile bash hacks.
+    if cfg.ai_web_research_enabled {
+        let prompt_urls = extract_urls_from_prompt(latest_prompt);
+        for url in prompt_urls {
+            if !collected_links.iter().any(|l| l.url == url) {
+                let short_title = url
+                    .strip_prefix("https://")
+                    .or_else(|| url.strip_prefix("http://"))
+                    .unwrap_or(&url)
+                    .trim_end_matches('/')
+                    .to_string();
+                collected_links.push(WebLinkItem {
+                    title: short_title,
+                    url: url.clone(),
+                });
+            }
+            match fetch_url_readable_content(&url) {
+                Ok(content) => {
+                    tool_steps.push(AgentToolStepLog {
+                        tool: "Web / GitHub Oku".to_string(),
+                        target: url.clone(),
+                        status: "Tamamlandı".to_string(),
+                        preview: compact_snippet(&content, 140),
+                    });
+                    ctx_parts.push(format!(
+                        "[DOĞRUDAN OKUNAN SAYFA / API İÇERİĞİ: {}]\n{}",
+                        url, content
+                    ));
+                }
+                Err(err) => {
+                    tool_steps.push(AgentToolStepLog {
+                        tool: "Web / GitHub Oku".to_string(),
+                        target: url.clone(),
+                        status: "Hata".to_string(),
+                        preview: err.clone(),
+                    });
+                    ctx_parts.push(format!(
+                        "[DOĞRUDAN SAYFA OKUMA HATASI: {}]\n{}",
+                        url, err
+                    ));
+                }
+            }
+        }
+    }
+
     let want_initial_web = !matches!(slash_mode, ParsedSlashInvocation::Browser(_))
         && (force_web_research || should_auto_web_research(cfg, latest_prompt))
         && cfg.ai_web_research_enabled;
@@ -2975,69 +3165,19 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
     let extra_context = ctx_parts.join("\n\n");
     let mut dynamic_visions: Vec<VisionAttachment> = visions.to_vec();
     let system_prompt = build_system_prompt_with_brain(cfg, memory_facts, &extra_context);
-    let primary_res = execute_provider_http(cfg, api_key, &system_prompt, history, &dynamic_visions);
     let mut upgraded_model: Option<String> = None;
     let mut fallback_model_used: Option<String> = None;
     let mut effective_call_cfg = cfg.clone();
 
-    let (mut http_code, mut raw_body) = if cfg.ai_provider == BlazeAiProvider::Gemini
-        && is_transient_gemini_overload_or_quota(&primary_res)
-    {
-        let mut recovered: Option<(u16, String)> = None;
-        for fb_model in gemini_overload_fallback_candidates(&cfg.effective_ai_model()) {
-            let mut fb_cfg = cfg.clone();
-            fb_cfg.ai_model = fb_model.to_string();
-            if let Ok((fb_code, fb_body)) = execute_provider_http_with_timeout(
-                &fb_cfg,
-                api_key,
-                &system_prompt,
-                history,
-                &dynamic_visions,
-                "16",
-            ) {
-                if fb_code < 400 {
-                    fallback_model_used = Some(fb_model.to_string());
-                    effective_call_cfg = fb_cfg;
-                    recovered = Some((fb_code, fb_body));
-                    break;
-                }
-            }
-        }
-        match recovered {
-            Some(pair) => pair,
-            None => primary_res?,
-        }
-    } else {
-        primary_res?
-    };
-
-    // If Google AI Studio reports HTTP 404 for a deprecated Gemini model and suggests a replacement,
-    // automatically retry once with the recommended model so chat never silently breaks on deprecation.
-    if http_code == 404 && cfg.ai_provider == BlazeAiProvider::Gemini {
-        let first_err = parse_provider_response(cfg.ai_provider, &raw_body)
-            .err()
-            .unwrap_or_default();
-        if let Some(recommended) = extract_recommended_gemini_model(&first_err) {
-            if recommended != cfg.effective_ai_model() {
-                let mut retry_cfg = cfg.clone();
-                retry_cfg.ai_model = recommended.clone();
-                if let Ok((retry_code, retry_body)) = execute_provider_http(
-                    &retry_cfg,
-                    api_key,
-                    &system_prompt,
-                    history,
-                    &dynamic_visions,
-                ) {
-                    http_code = retry_code;
-                    raw_body = retry_body;
-                    if retry_code < 400 {
-                        effective_call_cfg = retry_cfg;
-                        upgraded_model = Some(recommended);
-                    }
-                }
-            }
-        }
-    }
+    let (http_code, raw_body) = execute_provider_resilient(
+        &mut effective_call_cfg,
+        api_key,
+        &system_prompt,
+        history,
+        &dynamic_visions,
+        &mut upgraded_model,
+        &mut fallback_model_used,
+    )?;
 
     if http_code >= 400 {
         let api_err = parse_provider_response(cfg.ai_provider, &raw_body)
@@ -3049,9 +3189,8 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
     let (mut raw_reply, mut thinking_text) =
         parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)?;
 
-    // Multi-step Autonomous Workspace & Chrome CDP Agent Loop (up to 6 tool calls per user turn,
+    // Multi-step Autonomous Workspace, Web/GitHub & Chrome CDP Agent Loop (up to 6 tool calls per user turn,
     // strictly gated by cfg.ai_permission_mode + immutable Core Safety Shield)
-    let mut tool_steps: Vec<AgentToolStepLog> = Vec::new();
     let mut deferred_cmd_proposals: Vec<PendingCommandProposal> = Vec::new();
     let mut deferred_file_proposals: Vec<PendingFileProposal> = Vec::new();
     let mut running_prompt = system_prompt.clone();
@@ -3114,6 +3253,13 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
                     };
                     ("Tarayıcı CDP", format!("{} {}", action, arg).trim().to_string(), k, arg.clone(), true)
                 }
+                AgentToolCall::FetchUrl { url } => (
+                    "Web / GitHub Oku",
+                    url.clone(),
+                    ToolActionKind::ReadOnly,
+                    url.clone(),
+                    true,
+                ),
             };
 
             // In /plan mode, never auto-write files or auto-execute shell commands
@@ -3335,21 +3481,57 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
                             }
                         }
                     }
+                    AgentToolCall::FetchUrl { url } => {
+                        if !collected_links.iter().any(|l| l.url == url) {
+                            let short_title = url
+                                .strip_prefix("https://")
+                                .or_else(|| url.strip_prefix("http://"))
+                                .unwrap_or(&url)
+                                .trim_end_matches('/')
+                                .to_string();
+                            collected_links.push(WebLinkItem {
+                                title: short_title,
+                                url: url.clone(),
+                            });
+                        }
+                        match fetch_url_readable_content(&url) {
+                            Ok(content) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Web / GitHub Oku".to_string(),
+                                    target: url.clone(),
+                                    status: "Tamamlandı".to_string(),
+                                    preview: compact_snippet(&content, 140),
+                                });
+                                tool_feedback = format!("[WEB_OKU SONUCU: {}]\n{}", url, content);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: "Web / GitHub Oku".to_string(),
+                                    target: url.clone(),
+                                    status: "Hata".to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[WEB_OKU HATA: {}]: {}", url, err);
+                            }
+                        }
+                    }
                 },
             }
 
             running_prompt.push_str("\n\n");
             running_prompt.push_str(&tool_feedback);
             running_prompt.push_str(
-                "\nYukarıdaki gerçek araç çıktısını kullanarak ilerle; başka bilgi gerekmiyorsa doğrudan kullanıcıya son yanıtını ver.",
+                "\nYukarıdaki gerçek araç çıktısını kullanarak ilerle; başka bilgi gerekmiyorsa artık araç etiketi üretmeden doğrudan kullanıcıya son yanıtını ver.",
             );
 
-            match execute_provider_http(
-                &effective_call_cfg,
+            match execute_provider_resilient(
+                &mut effective_call_cfg,
                 api_key,
                 &running_prompt,
                 history,
                 &dynamic_visions,
+                &mut upgraded_model,
+                &mut fallback_model_used,
             ) {
                 Ok((code_step, body_step)) if code_step < 400 => {
                     if let Ok((reply_step, think_step)) =
@@ -3402,12 +3584,14 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
                 )
             };
             let grounded_prompt = format!("{}\n\n{}", running_prompt, lookup_block);
-            if let Ok((code_c, body_c)) = execute_provider_http(
-                &effective_call_cfg,
+            if let Ok((code_c, body_c)) = execute_provider_resilient(
+                &mut effective_call_cfg,
                 api_key,
                 &grounded_prompt,
                 history,
                 &dynamic_visions,
+                &mut upgraded_model,
+                &mut fallback_model_used,
             ) {
                 if code_c < 400 {
                     if let Ok((reply_c, think_c)) =
@@ -3438,12 +3622,14 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
                 let web_block = format_web_research_context(&web_query, &results);
                 if !web_block.is_empty() {
                     let grounded_prompt = format!("{}\n\n{}", running_prompt, web_block);
-                    if let Ok((code2, body2)) = execute_provider_http(
-                        &effective_call_cfg,
+                    if let Ok((code2, body2)) = execute_provider_resilient(
+                        &mut effective_call_cfg,
                         api_key,
                         &grounded_prompt,
                         history,
                         &dynamic_visions,
+                        &mut upgraded_model,
+                        &mut fallback_model_used,
                     ) {
                         if code2 < 400 {
                             if let Ok((reply2, think2)) =
@@ -3454,6 +3640,45 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
                                     thinking_text = think2;
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Guaranteed final synthesis pass if tools ran but the last model output contained ONLY internal tags
+    // (for example when hitting MAX_AGENT_TOOL_STEPS or recovering from an intermediate tool/network error).
+    let preliminary_clean = strip_internal_agent_tags(&strip_chat_search_tags(&raw_reply));
+    if preliminary_clean.trim().is_empty()
+        && deferred_cmd_proposals.is_empty()
+        && deferred_file_proposals.is_empty()
+        && !tool_steps.is_empty()
+    {
+        let synth_prompt = format!(
+            "{}\n\nÖNEMLİ SON ADIM: Artık hiçbir araç etiketi ([WEB_OKU], [TARAYICI], [KOMUT_CALISTIR], [DOSYA_OKU], [WEB_ARA] vb.) üretme! \
+Yukarıda toplanan tüm gerçek verilere, sayfa/API içeriklerine ve araç sonuçlarına (hata olduysa hatanın açık nedenine) dayanarak \
+kullanıcıya açık, doyurucu ve yardımcı son yanıtını yaz.",
+            running_prompt
+        );
+        if let Ok((code_s, body_s)) = execute_provider_resilient(
+            &mut effective_call_cfg,
+            api_key,
+            &synth_prompt,
+            history,
+            &dynamic_visions,
+            &mut upgraded_model,
+            &mut fallback_model_used,
+        ) {
+            if code_s < 400 {
+                if let Ok((reply_s, think_s)) =
+                    parse_provider_response_with_thinking(cfg.ai_provider, &body_s)
+                {
+                    let check_s = strip_internal_agent_tags(&strip_chat_search_tags(&reply_s));
+                    if !check_s.trim().is_empty() {
+                        raw_reply = reply_s;
+                        if !think_s.is_empty() {
+                            thinking_text = think_s;
                         }
                     }
                 }
@@ -3498,8 +3723,11 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
         && command_proposals.is_empty()
         && plan_cards.is_empty()
     {
-        if !tool_steps.is_empty() {
-            "İstenen işlem adımları tamamlandı; ayrıntılar yukarıdaki adım kaydında yer alıyor.".to_string()
+        if let Some(last_step) = tool_steps.last() {
+            format!(
+                "İşlem adımı ({} · {}) durumu: {} — {}",
+                last_step.tool, last_step.target, last_step.status, last_step.preview
+            )
         } else {
             raw_reply.clone()
         }
@@ -4339,5 +4567,21 @@ mod tests {
         assert!(store.messages.is_empty());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn natural_browser_cdp_detection_and_prompt_web_oku_rules_work() {
+        assert!(wants_browser_cdp(
+            "https://github.com/ProjectBlaze-Staging web tarayıcıma erişip incele"
+        ));
+        assert!(wants_browser_cdp("Chrome'da localhost:5173 açıp konsol hatalarına bak"));
+        assert!(wants_browser_cdp("Tarayıcıda bu sayfayı aç"));
+        assert!(!wants_browser_cdp("Hangi tarayıcı daha az RAM kullanır?"));
+        assert!(!wants_browser_cdp("Rust cargo build nasıl çalışır?"));
+
+        let cfg = OmnibarConfig::default();
+        let prompt = build_system_prompt(&cfg, &[]);
+        assert!(prompt.contains("[WEB_OKU: https://...]"));
+        assert!(prompt.contains("ASLA [KOMUT_CALISTIR] ile python3/curl bash komutu yazma"));
     }
 }

@@ -748,9 +748,324 @@ fn clean_html_text(raw: &str) -> String {
         .join(" ")
 }
 
+/// Extracts up to 2 explicit `http://` or `https://` URLs directly from a user prompt.
+pub fn extract_urls_from_prompt(prompt: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    for tok in prompt.split_whitespace() {
+        let cleaned = tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';' | '.' | '!' | '?'
+            )
+        });
+        if is_safe_web_url(cleaned) && !urls.iter().any(|u| u == cleaned) {
+            urls.push(cleaned.to_string());
+            if urls.len() >= 2 {
+                break;
+            }
+        }
+    }
+    urls
+}
+
+fn curl_get_text(url: &str, accept: Option<&str>, max_secs: &str) -> Result<String, String> {
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "6",
+        "--max-time",
+        max_secs,
+        "--max-filesize",
+        "2097152",
+        "-A",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) BlazeOS/5.05",
+    ]);
+    if let Some(acc) = accept {
+        cmd.args(["-H", &format!("Accept: {}", acc)]);
+    }
+    cmd.arg(url);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("URL isteği başlatılamadı: {}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("Sayfaya erişilemedi: {}", url)
+        } else {
+            format!("Sayfa okunamadı ({}): {}", url, err)
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn format_github_org_or_user_json(profile_raw: &str, repos_raw: &str, url: &str) -> Option<String> {
+    let prof: serde_json::Value = serde_json::from_str(profile_raw).ok()?;
+    let login = prof.get("login").and_then(|v| v.as_str()).unwrap_or("");
+    if login.is_empty() {
+        return None;
+    }
+    let name = prof.get("name").and_then(|v| v.as_str()).unwrap_or(login);
+    let kind = prof.get("type").and_then(|v| v.as_str()).unwrap_or("GitHub");
+    let desc = prof
+        .get("description")
+        .or_else(|| prof.get("bio"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let blog = prof.get("blog").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let location = prof.get("location").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let public_repos = prof.get("public_repos").and_then(|v| v.as_u64()).unwrap_or(0);
+    let followers = prof.get("followers").and_then(|v| v.as_u64()).unwrap_or(0);
+    let created = prof
+        .get("created_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(10)
+        .collect::<String>();
+
+    let mut out = format!(
+        "GitHub Canlı İnceleme ({})\nTür: {} | Ad: {} (@{})\nHerkese açık depo: {} | Takipçi: {} | Kuruluş tarihi: {}\n",
+        url, kind, name, login, public_repos, followers, created
+    );
+    if !desc.is_empty() {
+        out.push_str(&format!("Açıklama: {}\n", desc));
+    }
+    if !location.is_empty() {
+        out.push_str(&format!("Konum: {}\n", location));
+    }
+    if !blog.is_empty() {
+        out.push_str(&format!("Web sitesi: {}\n", blog));
+    }
+
+    if let Ok(repos) = serde_json::from_str::<serde_json::Value>(repos_raw) {
+        if let Some(arr) = repos.as_array() {
+            if !arr.is_empty() {
+                out.push_str("\nÖne çıkan ve son güncellenen depolar:\n");
+                for r in arr.iter().take(12) {
+                    let rname = r.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let rdesc = r.get("description").and_then(|v| v.as_str()).unwrap_or("Açıklama yok");
+                    let lang = r.get("language").and_then(|v| v.as_str()).unwrap_or("Belirtilmemiş");
+                    let stars = r.get("stargazers_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let forks = r.get("forks_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let upd: String = r
+                        .get("pushed_at")
+                        .or_else(|| r.get("updated_at"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(10)
+                        .collect();
+                    let is_fork = r.get("fork").and_then(|v| v.as_bool()).unwrap_or(false);
+                    out.push_str(&format!(
+                        "- {}{} [{} | {} yıldız | {} çatal | son güncelleme: {}]: {}\n",
+                        rname,
+                        if is_fork { " (fork)" } else { "" },
+                        lang,
+                        stars,
+                        forks,
+                        upd,
+                        rdesc
+                    ));
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn try_fetch_github_summary(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("https://www.github.com/"))?;
+    let parts: Vec<&str> = rest
+        .split(['/', '?', '#'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let owner = parts[0];
+    if matches!(
+        owner.to_ascii_lowercase().as_str(),
+        "explore" | "topics" | "trending" | "search" | "settings" | "login" | "signup" | "marketplace" | "orgs" | "features"
+    ) {
+        return None;
+    }
+    if !owner
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+
+    if parts.len() == 1 {
+        let org_url = format!("https://api.github.com/orgs/{}", owner);
+        let org_repos_url = format!(
+            "https://api.github.com/orgs/{}/repos?sort=updated&per_page=12",
+            owner
+        );
+        if let Ok(org_json) = curl_get_text(&org_url, Some("application/vnd.github+json"), "8") {
+            let repos_json =
+                curl_get_text(&org_repos_url, Some("application/vnd.github+json"), "8")
+                    .unwrap_or_else(|_| "[]".to_string());
+            if let Some(formatted) = format_github_org_or_user_json(&org_json, &repos_json, url) {
+                return Some(formatted);
+            }
+        }
+        let user_url = format!("https://api.github.com/users/{}", owner);
+        let user_repos_url = format!(
+            "https://api.github.com/users/{}/repos?sort=updated&per_page=12",
+            owner
+        );
+        if let Ok(user_json) = curl_get_text(&user_url, Some("application/vnd.github+json"), "8") {
+            let repos_json =
+                curl_get_text(&user_repos_url, Some("application/vnd.github+json"), "8")
+                    .unwrap_or_else(|_| "[]".to_string());
+            if let Some(formatted) = format_github_org_or_user_json(&user_json, &repos_json, url) {
+                return Some(formatted);
+            }
+        }
+        return None;
+    }
+
+    let repo = parts[1];
+    if !repo
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    let repo_api = format!("https://api.github.com/repos/{}/{}", owner, repo);
+    let repo_json = curl_get_text(&repo_api, Some("application/vnd.github+json"), "8").ok()?;
+    let val: serde_json::Value = serde_json::from_str(&repo_json).ok()?;
+    let full_name = val.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
+    if full_name.is_empty() {
+        return None;
+    }
+    let desc = val
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Açıklama yok");
+    let lang = val
+        .get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Belirtilmemiş");
+    let stars = val.get("stargazers_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let forks = val.get("forks_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let issues = val.get("open_issues_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let license = val
+        .get("license")
+        .and_then(|l| l.get("spdx_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Belirtilmemiş");
+    let default_branch = val
+        .get("default_branch")
+        .and_then(|v| v.as_str())
+        .unwrap_or("main");
+    let mut out = format!(
+        "GitHub Depo İncelemesi ({})\nDepo: {} | Dil: {} | Lisans: {} | Dal: {}\nYıldız: {} | Çatal: {} | Açık sorun: {}\nAçıklama: {}\n",
+        url, full_name, lang, license, default_branch, stars, forks, issues, desc
+    );
+    let readme_api = format!("https://api.github.com/repos/{}/{}/readme", owner, repo);
+    if let Ok(readme) = curl_get_text(&readme_api, Some("application/vnd.github.raw+json"), "8") {
+        let excerpt: String = readme.trim().chars().take(3200).collect();
+        if !excerpt.is_empty() {
+            out.push_str("\nREADME Özeti:\n");
+            out.push_str(&excerpt);
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+pub fn strip_html_blocks_and_extract_readable(html: &str, url: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let title = lower
+        .find("<title")
+        .and_then(|s| {
+            let gt = html[s..].find('>')? + s + 1;
+            let end = lower[gt..].find("</title>")? + gt;
+            Some(clean_html_text(&html[gt..end]))
+        })
+        .unwrap_or_default();
+
+    // Strip <script>, <style>, <svg>, <noscript> blocks cleanly before text extraction
+    let mut stripped = html.to_string();
+    for tag in ["script", "style", "svg", "noscript"] {
+        let open_pat = format!("<{}", tag);
+        let close_pat = format!("</{}>", tag);
+        loop {
+            let low_cur = stripped.to_ascii_lowercase();
+            let Some(s) = low_cur.find(&open_pat) else {
+                break;
+            };
+            let end = low_cur[s..]
+                .find(&close_pat)
+                .map(|rel| s + rel + close_pat.len())
+                .unwrap_or(stripped.len());
+            stripped.replace_range(s..end, " ");
+        }
+    }
+    let body = clean_html_text(&stripped);
+    let body_cap: String = body.chars().take(5000).collect();
+    let mut out = format!("Web Sayfası İçeriği ({})\n", url);
+    if !title.is_empty() {
+        out.push_str(&format!("Başlık: {}\n", title));
+    }
+    out.push_str(&body_cap);
+    out
+}
+
+/// Directly fetches a public `http://`/`https://` URL (with native GitHub REST API support for
+/// GitHub organizations/users/repositories) and returns clean readable text for BlazeAI.
+pub fn fetch_url_readable_content(url: &str) -> Result<String, String> {
+    let cleaned = url.trim();
+    if !is_safe_web_url(cleaned) {
+        return Err("Yalnızca geçerli http:// veya https:// adresleri okunabilir".to_string());
+    }
+    if let Some(gh_summary) = try_fetch_github_summary(cleaned) {
+        return Ok(gh_summary);
+    }
+    let raw = curl_get_text(cleaned, None, "10")?;
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        let cap: String = trimmed.chars().take(5200).collect();
+        return Ok(format!("JSON Yanıtı ({}):\n{}", cleaned, cap));
+    }
+    Ok(strip_html_blocks_and_extract_readable(&raw, cleaned))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_extraction_html_reader_and_github_formatter_work() {
+        let urls = extract_urls_from_prompt(
+            "https://github.com/ProjectBlaze-Staging bu organizasyonu inceleyip yorumlarmısın ?",
+        );
+        assert_eq!(urls, vec!["https://github.com/ProjectBlaze-Staging".to_string()]);
+
+        let sample_html = "<html><head><title>BlazeOS</title><style>body{color:red}</style></head>\
+            <body><script>alert('x')</script><h1>Merhaba Blaze</h1><p>Fedora 45 &amp; Niri</p></body></html>";
+        let readable = strip_html_blocks_and_extract_readable(sample_html, "https://blazeos.test");
+        assert!(readable.contains("Başlık: BlazeOS"));
+        assert!(readable.contains("Merhaba Blaze"));
+        assert!(readable.contains("Fedora 45 & Niri"));
+        assert!(!readable.contains("alert("));
+        assert!(!readable.contains("color:red"));
+
+        let org_json = r#"{"login":"ProjectBlaze-Staging","name":"ProjectBlaze Staging","type":"Organization","description":"Android ROM staging","public_repos":42,"followers":10,"created_at":"2024-01-01T00:00:00Z"}"#;
+        let repos_json = r#"[{"name":"blaze_manifest","description":"ROM manifest","language":"XML","stargazers_count":5,"forks_count":2,"pushed_at":"2026-11-20T00:00:00Z","fork":false}]"#;
+        let gh = format_github_org_or_user_json(org_json, repos_json, "https://github.com/ProjectBlaze-Staging").unwrap();
+        assert!(gh.contains("ProjectBlaze Staging"));
+        assert!(gh.contains("blaze_manifest"));
+        assert!(gh.contains("ROM manifest"));
+    }
 
     #[test]
     fn ddg_html_parser_extracts_clean_results_and_unwraps_redirects() {

@@ -161,6 +161,14 @@ pub fn list_cdp_tabs(port: u16) -> Result<Vec<CdpTabTarget>, String> {
         if ws.is_empty() {
             continue;
         }
+        let url = item
+            .get("url")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        if url.starts_with("devtools://") || url.starts_with("chrome-extension://") {
+            continue;
+        }
         out.push(CdpTabTarget {
             id: item
                 .get("id")
@@ -172,11 +180,7 @@ pub fn list_cdp_tabs(port: u16) -> Result<Vec<CdpTabTarget>, String> {
                 .and_then(|s| s.as_str())
                 .unwrap_or("")
                 .to_string(),
-            url: item
-                .get("url")
-                .and_then(|s| s.as_str())
-                .unwrap_or("")
-                .to_string(),
+            url,
             ws_debugger_url: ws,
         });
     }
@@ -503,7 +507,9 @@ pub fn execute_browser_cdp_action(action: &str, arg: &str) -> Result<BrowserActi
     }
 
     let active_tab = tabs
-        .first()
+        .iter()
+        .find(|t| !t.url.starts_with("chrome://"))
+        .or_else(|| tabs.first())
         .ok_or_else(|| "Chrome'da etkin sekme bulunamadı".to_string())?;
     let mut ws = LoopbackWsClient::connect(&active_tab.ws_debugger_url)?;
     let _ = ws.call_cdp("Page.enable", serde_json::json!({}));
@@ -513,7 +519,22 @@ pub fn execute_browser_cdp_action(action: &str, arg: &str) -> Result<BrowserActi
         "ac" | "open" | "git" | "navigate" => {
             let url = validate_browser_navigation_url(arg)?;
             ws.call_cdp("Page.navigate", serde_json::json!({ "url": url }))?;
-            std::thread::sleep(Duration::from_millis(1200));
+            std::thread::sleep(Duration::from_millis(600));
+            let load_deadline = Instant::now() + Duration::from_millis(4500);
+            while Instant::now() < load_deadline {
+                if let Ok(state) = eval_js_string(
+                    &mut ws,
+                    "document.readyState + '|' + (location.href || '')",
+                ) {
+                    if let Some((rs, href)) = state.split_once('|') {
+                        if rs == "complete" && !href.is_empty() && href != "about:blank" {
+                            break;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            std::thread::sleep(Duration::from_millis(350));
             inspect_active_page(&mut ws)
         }
         "incele" | "inspect" | "oku" | "konsol" => inspect_active_page(&mut ws),

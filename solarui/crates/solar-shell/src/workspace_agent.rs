@@ -97,6 +97,7 @@ pub enum AgentToolCall {
     RunCommand { title: String, command: String },
     WriteFile { path: String, content: String },
     Browser { action: String, arg: String },
+    FetchUrl { url: String },
 }
 
 /// Evaluates whether a tool action can run automatically under the active Antigravity permission
@@ -847,16 +848,93 @@ pub fn extract_at_file_mentions(prompt: &str, project_dir: Option<&Path>, home_d
     blocks.join("\n\n")
 }
 
+/// Finds the matching closing `]` for a tool tag starting at `open_idx` (`[`), properly ignoring
+/// nested `[...]` and any `]` inside shell single/double quotes (with backslash escapes) while
+/// not being tripped up by Turkish apostrophes inside words (e.g. `GitHub'dan`, `BlazeOS'un`).
+pub fn find_matching_tool_bracket(s: &str, open_idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(open_idx) != Some(&b'[') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for (offset, &b) in bytes[open_idx..].iter().enumerate() {
+        let idx = open_idx + offset;
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'\'' => {
+                // Only treat `'` as opening a shell quote when not attached to a preceding letter/digit
+                let prev_is_word = idx > open_idx && {
+                    let prev = bytes[idx - 1];
+                    prev >= 0x80 || prev.is_ascii_alphanumeric()
+                };
+                if !prev_is_word {
+                    in_single = true;
+                }
+            }
+            b'"' => in_double = true,
+            b'[' => depth += 1,
+            b']' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(idx);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Fallback when quotes inside the tag were unbalanced: match by pure bracket depth
+    let mut fallback_depth = 0usize;
+    for (offset, &b) in bytes[open_idx..].iter().enumerate() {
+        match b {
+            b'[' => fallback_depth += 1,
+            b']' => {
+                if fallback_depth > 0 {
+                    fallback_depth -= 1;
+                    if fallback_depth == 0 {
+                        return Some(open_idx + offset);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    s[open_idx + 1..].find(']').map(|rel| open_idx + 1 + rel)
+}
+
 /// Extracts the FIRST executable agent tool call emitted by the LLM in a turn so the multi-step
 /// agent loop can execute it (or gate it behind approval) and feed the real result back.
 pub fn extract_next_agent_tool_call(reply: &str) -> Option<AgentToolCall> {
     let mut cursor = 0;
     while let Some(open_rel) = reply[cursor..].find('[') {
         let open_idx = cursor + open_rel;
-        let Some(close_rel) = reply[open_idx..].find(']') else {
+        let Some(close_idx) = find_matching_tool_bracket(reply, open_idx) else {
             break;
         };
-        let close_idx = open_idx + close_rel;
         let inner = &reply[open_idx + 1..close_idx];
         if let Some((tag_raw, rest_raw)) = inner.trim().split_once(':') {
             let tag = normalize_turkish(tag_raw.trim());
@@ -882,12 +960,40 @@ pub fn extract_next_agent_tool_call(reply: &str) -> Option<AgentToolCall> {
                     }
                 }
                 "komut_calistir" | "run_command" if !rest.is_empty() => {
-                    let (title, cmd) = rest
-                        .split_once('|')
-                        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
-                        .unwrap_or_else(|| ("Komut çalıştır".to_string(), rest.to_string()));
-                    if !cmd.is_empty() {
-                        return Some(AgentToolCall::RunCommand { title, command: cmd });
+                    if let Some((a, b)) = rest.split_once('|') {
+                        let title = a.trim().to_string();
+                        let cmd = b.trim().to_string();
+                        if !cmd.is_empty() {
+                            return Some(AgentToolCall::RunCommand {
+                                title: if title.is_empty() {
+                                    "Komut çalıştır".to_string()
+                                } else {
+                                    title
+                                },
+                                command: cmd,
+                            });
+                        }
+                    } else {
+                        let body_start = close_idx + 1;
+                        let end_tag = if tag == "komut_calistir" {
+                            "[/KOMUT_CALISTIR]"
+                        } else {
+                            "[/RUN_COMMAND]"
+                        };
+                        if let Some(end_rel) = reply[body_start..].find(end_tag) {
+                            let cmd = reply[body_start..body_start + end_rel].trim().to_string();
+                            if !cmd.is_empty() {
+                                return Some(AgentToolCall::RunCommand {
+                                    title: rest.to_string(),
+                                    command: cmd,
+                                });
+                            }
+                        } else {
+                            return Some(AgentToolCall::RunCommand {
+                                title: "Komut çalıştır".to_string(),
+                                command: rest.to_string(),
+                            });
+                        }
                     }
                 }
                 "dosya_yaz" | "write_file" if !rest.is_empty() => {
@@ -913,6 +1019,11 @@ pub fn extract_next_agent_tool_call(reply: &str) -> Option<AgentToolCall> {
                         .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
                         .unwrap_or_else(|| (rest.to_string(), String::new()));
                     return Some(AgentToolCall::Browser { action, arg });
+                }
+                "web_oku" | "fetch_url" | "sayfa_oku" | "github_oku" if !rest.is_empty() => {
+                    return Some(AgentToolCall::FetchUrl {
+                        url: rest.to_string(),
+                    });
                 }
                 _ => {}
             }
@@ -1001,12 +1112,19 @@ pub fn extract_learned_tags_from_reply(
 /// Strips any stray internal agent tool tags so raw protocol markers never leak to chat bubbles.
 pub fn strip_internal_agent_tags(reply: &str) -> String {
     let mut text = reply.to_string();
-    // Strip block [DOSYA_YAZ: ...]...[/DOSYA_YAZ]
-    while let Some(start) = text.find("[DOSYA_YAZ:") {
-        if let Some(end_rel) = text[start..].find("[/DOSYA_YAZ]") {
-            text.replace_range(start..start + end_rel + "[/DOSYA_YAZ]".len(), "");
-        } else {
-            break;
+    // Strip block tags first
+    for (open_pref, close_tag) in [
+        ("[DOSYA_YAZ:", "[/DOSYA_YAZ]"),
+        ("[WRITE_FILE:", "[/WRITE_FILE]"),
+        ("[KOMUT_CALISTIR:", "[/KOMUT_CALISTIR]"),
+        ("[RUN_COMMAND:", "[/RUN_COMMAND]"),
+    ] {
+        while let Some(start) = text.find(open_pref) {
+            if let Some(end_rel) = text[start..].find(close_tag) {
+                text.replace_range(start..start + end_rel + close_tag.len(), "");
+            } else {
+                break;
+            }
         }
     }
     let prefixes = [
@@ -1015,6 +1133,10 @@ pub fn strip_internal_agent_tags(reply: &str) -> String {
         "[KOD_ARA:",
         "[KOMUT_CALISTIR:",
         "[TARAYICI:",
+        "[WEB_OKU:",
+        "[FETCH_URL:",
+        "[SAYFA_OKU:",
+        "[GITHUB_OKU:",
         "[READ_FILE:",
         "[LIST_DIR:",
         "[SEARCH_CODE:",
@@ -1023,8 +1145,8 @@ pub fn strip_internal_agent_tags(reply: &str) -> String {
     ];
     for pref in prefixes {
         while let Some(start) = text.find(pref) {
-            if let Some(end_rel) = text[start..].find(']') {
-                text.replace_range(start..start + end_rel + 1, "");
+            if let Some(end_idx) = find_matching_tool_bracket(&text, start) {
+                text.replace_range(start..end_idx + 1, "");
             } else {
                 break;
             }
@@ -1226,6 +1348,29 @@ mod tests {
                 action: "ac".to_string(),
                 arg: "https://example.com".to_string()
             })
+        );
+        assert_eq!(
+            extract_next_agent_tool_call("[WEB_OKU: https://github.com/ProjectBlaze-Staging]"),
+            Some(AgentToolCall::FetchUrl {
+                url: "https://github.com/ProjectBlaze-Staging".to_string()
+            })
+        );
+        // Nested brackets inside quotes AND Turkish apostrophe in title must NOT truncate command
+        let complex_cmd = "[KOMUT_CALISTIR: GitHub'dan çek | python3 -c 'import json; print(d[\"name\"][:5])']";
+        assert_eq!(
+            extract_next_agent_tool_call(complex_cmd),
+            Some(AgentToolCall::RunCommand {
+                title: "GitHub'dan çek".to_string(),
+                command: "python3 -c 'import json; print(d[\"name\"][:5])'".to_string()
+            })
+        );
+        assert_eq!(
+            strip_internal_agent_tags(&format!("Ön yazı {} son yazı", complex_cmd)),
+            "Ön yazı  son yazı"
+        );
+        assert_eq!(
+            strip_internal_agent_tags("Bakıyorum [WEB_OKU: https://github.com/ProjectBlaze-Staging]"),
+            "Bakıyorum"
         );
     }
 }
