@@ -19,6 +19,8 @@ pub mod router;
 pub mod settings_gui;
 pub mod shelf;
 pub mod snap_gui;
+pub mod studio_theme;
+pub mod studio_views;
 pub mod supervisor;
 pub mod switcher;
 pub mod voice_pipeline;

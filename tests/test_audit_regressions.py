@@ -2087,6 +2087,67 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         for sym in ('wants_browser_cdp', 'execute_provider_resilient', 'WEB_OKU'):
             self.assertIn(sym, ai_rs)
 
+    def test_blaze_ai_motion_studio_theme_views_and_character_integration(self) -> None:
+        cfg_rs = (ROOT / 'solarui/crates/solar-common/src/config.rs').read_text(encoding='utf-8')
+        for sym in (
+            'StudioThemePreset',
+            'StudioRadiusScale',
+            'StudioDensityMode',
+            'StudioThemeConfig',
+            'studio_theme',
+            'ai_layout_engineering',
+            'ai_send_with_ctrl_enter',
+            'Antigravity Obsidian',
+            'GlassCode Graphite',
+            'Midnight Slate',
+            'Pure OLED Pitch',
+            'Warm Carbon',
+        ):
+            self.assertIn(sym, cfg_rs)
+
+        theme_rs = (ROOT / 'solarui/crates/solar-shell/src/studio_theme.rs').read_text(encoding='utf-8')
+        for sym in (
+            'LiveStudioCssManager',
+            'generate_studio_gtk4_css',
+            'generate_rust_theme_struct',
+            'build_studio_brand_mark',
+            'compute_local_usage_snapshot',
+            'build_usage_heatmap_canvas',
+            'AntigravityObsidian',
+            'GlassCodeGraphite',
+            'MidnightSlate',
+            'PureOled',
+            'WarmCarbon',
+        ):
+            self.assertIn(sym, theme_rs)
+
+        views_rs = (ROOT / 'solarui/crates/solar-shell/src/studio_views.rs').read_text(encoding='utf-8')
+        for sym in (
+            'StudioViewId',
+            'StudioNavHistory',
+            'build_studio_character_popover',
+            'build_studio_models_view',
+            'build_studio_providers_view',
+            'build_studio_usage_view',
+            'build_studio_theme_view',
+            'open_studio_settings_modal',
+            'open_studio_command_palette',
+        ):
+            self.assertIn(sym, views_rs)
+
+        omni_rs = (ROOT / 'solarui/crates/solar-shell/src/omnibar.rs').read_text(encoding='utf-8')
+        for sym in (
+            'Blaze AI Motion',
+            'hero_avatar_slot',
+            'studio-composer-tray',
+            'studio-composer-inner',
+            'studio-send-circle',
+            'studio_customizer_popover',
+            'navigate_studio_view',
+            'ai_send_with_ctrl_enter',
+        ):
+            self.assertIn(sym, omni_rs)
+
 
 if __name__ == '__main__':
     unittest.main()

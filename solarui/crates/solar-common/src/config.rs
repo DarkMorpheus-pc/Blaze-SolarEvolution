@@ -1211,6 +1211,156 @@ impl AgentPermissionMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioThemePreset {
+    #[default]
+    AntigravityObsidian,
+    GlassCodeGraphite,
+    MidnightSlate,
+    PureOled,
+    WarmCarbon,
+}
+
+impl StudioThemePreset {
+    pub const ALL: [StudioThemePreset; 5] = [
+        StudioThemePreset::AntigravityObsidian,
+        StudioThemePreset::GlassCodeGraphite,
+        StudioThemePreset::MidnightSlate,
+        StudioThemePreset::PureOled,
+        StudioThemePreset::WarmCarbon,
+    ];
+
+    pub fn id(&self) -> &'static str {
+        match self {
+            StudioThemePreset::AntigravityObsidian => "antigravity-obsidian",
+            StudioThemePreset::GlassCodeGraphite => "glasscode-graphite",
+            StudioThemePreset::MidnightSlate => "midnight-slate",
+            StudioThemePreset::PureOled => "pure-oled",
+            StudioThemePreset::WarmCarbon => "warm-carbon",
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            StudioThemePreset::AntigravityObsidian => "Antigravity Obsidian",
+            StudioThemePreset::GlassCodeGraphite => "GlassCode Graphite",
+            StudioThemePreset::MidnightSlate => "Midnight Slate",
+            StudioThemePreset::PureOled => "Pure OLED Pitch",
+            StudioThemePreset::WarmCarbon => "Warm Carbon",
+        }
+    }
+
+    pub fn description_tr(&self) -> &'static str {
+        match self {
+            StudioThemePreset::AntigravityObsidian => {
+                "Saf koyu tuval ve nötr grafit kenar çubuğu dengesi"
+            }
+            StudioThemePreset::GlassCodeGraphite => {
+                "İnce yarı saydam katmanlar ve yumuşak grafit kontrast"
+            }
+            StudioThemePreset::MidnightSlate => {
+                "Soğuk arduvaz alt tonlu yüksek okunabilirlikli gece teması"
+            }
+            StudioThemePreset::PureOled => {
+                "AMOLED ekranlar için sıfır ışık sızıntılı derin siyah yüzey"
+            }
+            StudioThemePreset::WarmCarbon => {
+                "Göz yorgunluğunu azaltan sıcak antrasit ve kömür dokusu"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioRadiusScale {
+    Sharp,
+    #[default]
+    Balanced,
+    Soft,
+}
+
+impl StudioRadiusScale {
+    pub const ALL: [StudioRadiusScale; 3] = [
+        StudioRadiusScale::Sharp,
+        StudioRadiusScale::Balanced,
+        StudioRadiusScale::Soft,
+    ];
+
+    pub fn label_tr(&self) -> &'static str {
+        match self {
+            StudioRadiusScale::Sharp => "Keskin",
+            StudioRadiusScale::Balanced => "Dengeli",
+            StudioRadiusScale::Soft => "Yumuşak",
+        }
+    }
+
+    pub fn radii_px(&self) -> (u16, u16, u16) {
+        match self {
+            StudioRadiusScale::Sharp => (8, 6, 5),
+            StudioRadiusScale::Balanced => (16, 12, 9),
+            StudioRadiusScale::Soft => (22, 16, 12),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioDensityMode {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl StudioDensityMode {
+    pub const ALL: [StudioDensityMode; 2] = [
+        StudioDensityMode::Comfortable,
+        StudioDensityMode::Compact,
+    ];
+
+    pub fn label_tr(&self) -> &'static str {
+        match self {
+            StudioDensityMode::Comfortable => "Rahat",
+            StudioDensityMode::Compact => "Kompakt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StudioThemeConfig {
+    #[serde(default)]
+    pub preset: StudioThemePreset,
+    #[serde(default = "default_studio_accent_hex")]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub radius_scale: StudioRadiusScale,
+    #[serde(default = "default_studio_border_contrast")]
+    pub border_contrast: u8,
+    #[serde(default)]
+    pub density: StudioDensityMode,
+}
+
+fn default_studio_accent_hex() -> String {
+    "#38bdf8".to_string()
+}
+
+fn default_studio_border_contrast() -> u8 {
+    48
+}
+
+impl Default for StudioThemeConfig {
+    fn default() -> Self {
+        Self {
+            preset: StudioThemePreset::AntigravityObsidian,
+            accent_hex: default_studio_accent_hex(),
+            radius_scale: StudioRadiusScale::Balanced,
+            border_contrast: default_studio_border_contrast(),
+            density: StudioDensityMode::Comfortable,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OmnibarConfig {
     #[serde(default = "default_true")]
@@ -1271,6 +1421,12 @@ pub struct OmnibarConfig {
     pub ai_active_project_dir: String,
     #[serde(default)]
     pub ai_recent_projects: Vec<String>,
+    #[serde(default)]
+    pub studio_theme: StudioThemeConfig,
+    #[serde(default = "default_true")]
+    pub ai_layout_engineering: bool,
+    #[serde(default)]
+    pub ai_send_with_ctrl_enter: bool,
 }
 
 fn default_search_engine() -> String {
@@ -1329,6 +1485,9 @@ impl Default for OmnibarConfig {
             ai_permission_mode: AgentPermissionMode::Default,
             ai_active_project_dir: String::new(),
             ai_recent_projects: Vec::new(),
+            studio_theme: StudioThemeConfig::default(),
+            ai_layout_engineering: true,
+            ai_send_with_ctrl_enter: false,
         }
     }
 }
@@ -1825,5 +1984,13 @@ enable_web_search = false
         "#;
         let cfg2: SolarConfig = toml::from_str(toml_str2).unwrap();
         assert_eq!(cfg2.omnibar.ai_provider, BlazeAiProvider::OpenAi);
+
+        // Studio theme defaults and round-trip serialization
+        assert_eq!(StudioThemePreset::ALL.len(), 5);
+        assert_eq!(cfg2.omnibar.studio_theme.preset, StudioThemePreset::AntigravityObsidian);
+        assert_eq!(cfg2.omnibar.studio_theme.accent_hex, "#38bdf8");
+        assert_eq!(cfg2.omnibar.studio_theme.border_contrast, 48);
+        assert!(cfg2.omnibar.ai_layout_engineering);
+        assert!(!cfg2.omnibar.ai_send_with_ctrl_enter);
     }
 }

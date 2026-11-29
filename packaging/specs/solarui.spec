@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -43,6 +43,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/backgrounds/blazeos/we10x
 
 %changelog
+* Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10
+- Port Blaze AI Motion Full AI Studio design natively to Rust/GTK4: minimalist top chrome bar with live 6-character Cairo avatar switcher and view history, collapsible 5-view sidebar (Workspace, Local Models, API & Providers, Real Local Usage with 52-week Cairo heatmap, Live Theme Studio with 5 dark palettes and 6 accents), cursor-tracking character hero welcome screen, double-shell nested composer deck, split-pane Settings modal (Ctrl+,), and searchable Command Palette (Ctrl+K)
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-9
 - Add direct GitHub REST API and HTML web page reader ([WEB_OKU] + automatic prompt URL pre-fetch), fix quote/nested-bracket truncation in agent tool parser, trigger Chrome CDP for natural Turkish browser requests with readyState load waiting, and add resilient Gemini fallback across multi-step agent turns with guaranteed final synthesis
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-8
