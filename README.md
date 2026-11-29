@@ -6,7 +6,7 @@
 
 <table>
   <tr>
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/5920c95e-7eb7-45f7-a143-0fc017d98758" /> 
+<td align="center"><img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/5920c95e-7eb7-45f7-a143-0fc017d98758" /> </td>
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/f18d164a-26cb-4410-919f-4ca209b4164b" />
     </tr>
 </table>
