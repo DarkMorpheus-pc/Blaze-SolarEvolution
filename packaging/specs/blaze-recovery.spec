@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
 Version:        5.05.1
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -62,6 +62,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4
+- Sync berp-recovery-gui with the user's SolarUI appearance theme via /api/theme target-root config scan (Dark, Light, and Frosted Glass CSS presets with Better-UI layered shadows) and add a quiet header theme switcher pill
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-3
 - Add full Turkish and English (TR/EN) bilingual support with locale auto-detection and pre-login TR/EN toggle across berp-recovery-gui recovery backend and interface
 * Thu Nov 26 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-2

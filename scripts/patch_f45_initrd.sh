@@ -87,7 +87,7 @@ fakeroot bash -c '
 
   mkdir -p usr/share/plymouth/themes/blazeos
   cp -a --no-preserve=ownership "$overlay/usr/share/plymouth/themes/blazeos/." usr/share/plymouth/themes/blazeos/
-  chmod 0644 usr/share/plymouth/themes/blazeos/*
+  find usr/share/plymouth/themes/blazeos -type f -exec chmod 0644 {} +
   install -D -m 0644 "$overlay/transparent_boot_logo.png" usr/share/plymouth/themes/blazeos/logo.png
   install -D -m 0644 "$overlay/transparent_boot_logo.png" usr/share/plymouth/themes/blazeos/logo-glow.png
 

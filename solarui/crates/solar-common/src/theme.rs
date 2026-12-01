@@ -220,3 +220,1446 @@ impl M3Theme {
 fn argb_to_hex(argb: Argb) -> String {
     format!("#{:02x}{:02x}{:02x}", argb.red, argb.green, argb.blue)
 }
+
+// ==============================================================================
+// BlazeOS Unified System-Wide Appearance & Craft Token Engine
+// - Implements Unslop (CC-BY-4.0), Better-UI concentric geometry & shadow rings,
+//   and Designer-Skills neutral/semantic ramps across all first-party apps:
+//   Blaze AI Motion, Solar Omnibar, SolarUI Settings, Akrep, Welcome, Snap,
+//   Installer, and BERP Recovery GUI.
+// - Supports 8 curated themes: 4 Dark, 2 Light, 2 Real Niri GPU Frosted Glass.
+// ==============================================================================
+
+use crate::config::{StudioDensityMode, StudioRadiusScale, StudioThemeConfig, StudioThemePreset};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlazeThemeCategory {
+    Dark,
+    Light,
+    FrostedGlass,
+}
+
+impl BlazeThemeCategory {
+    pub fn label(&self) -> &'static str {
+        match self {
+            BlazeThemeCategory::Dark => crate::t("Koyu Temalar", "Dark Themes"),
+            BlazeThemeCategory::Light => crate::t("Açık Temalar", "Light Themes"),
+            BlazeThemeCategory::FrostedGlass => crate::t("Buzlu Cam Temalar", "Frosted Glass"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BlazeThemePreset {
+    #[default]
+    #[serde(alias = "obsidian", alias = "antigravity-obsidian")]
+    AntigravityObsidian,
+    #[serde(alias = "warm-carbon")]
+    WarmCarbon,
+    #[serde(alias = "midnight-slate")]
+    MidnightSlate,
+    #[serde(alias = "pure-oled")]
+    PureOled,
+    #[serde(alias = "porcelain-light")]
+    PorcelainLight,
+    #[serde(alias = "warm-paper-light")]
+    WarmPaperLight,
+    #[serde(
+        alias = "glass_code_graphite",
+        alias = "glasscode_graphite",
+        alias = "frosted-dark"
+    )]
+    FrostedDark,
+    #[serde(alias = "frosted-light")]
+    FrostedLight,
+}
+
+impl BlazeThemePreset {
+    pub const ALL: [BlazeThemePreset; 8] = [
+        BlazeThemePreset::AntigravityObsidian,
+        BlazeThemePreset::WarmCarbon,
+        BlazeThemePreset::MidnightSlate,
+        BlazeThemePreset::PureOled,
+        BlazeThemePreset::PorcelainLight,
+        BlazeThemePreset::WarmPaperLight,
+        BlazeThemePreset::FrostedDark,
+        BlazeThemePreset::FrostedLight,
+    ];
+
+    pub const DARK: [BlazeThemePreset; 4] = [
+        BlazeThemePreset::AntigravityObsidian,
+        BlazeThemePreset::WarmCarbon,
+        BlazeThemePreset::MidnightSlate,
+        BlazeThemePreset::PureOled,
+    ];
+
+    pub const LIGHT: [BlazeThemePreset; 2] = [
+        BlazeThemePreset::PorcelainLight,
+        BlazeThemePreset::WarmPaperLight,
+    ];
+
+    pub const GLASS: [BlazeThemePreset; 2] = [
+        BlazeThemePreset::FrostedDark,
+        BlazeThemePreset::FrostedLight,
+    ];
+
+    pub fn id(&self) -> &'static str {
+        match self {
+            BlazeThemePreset::AntigravityObsidian => "antigravity-obsidian",
+            BlazeThemePreset::WarmCarbon => "warm-carbon",
+            BlazeThemePreset::MidnightSlate => "midnight-slate",
+            BlazeThemePreset::PureOled => "pure-oled",
+            BlazeThemePreset::PorcelainLight => "porcelain-light",
+            BlazeThemePreset::WarmPaperLight => "warm-paper-light",
+            BlazeThemePreset::FrostedDark => "frosted-dark",
+            BlazeThemePreset::FrostedLight => "frosted-light",
+        }
+    }
+
+    pub fn category(&self) -> BlazeThemeCategory {
+        match self {
+            BlazeThemePreset::AntigravityObsidian
+            | BlazeThemePreset::WarmCarbon
+            | BlazeThemePreset::MidnightSlate
+            | BlazeThemePreset::PureOled => BlazeThemeCategory::Dark,
+            BlazeThemePreset::PorcelainLight | BlazeThemePreset::WarmPaperLight => {
+                BlazeThemeCategory::Light
+            }
+            BlazeThemePreset::FrostedDark | BlazeThemePreset::FrostedLight => {
+                BlazeThemeCategory::FrostedGlass
+            }
+        }
+    }
+
+    pub fn is_light(&self) -> bool {
+        matches!(
+            self,
+            BlazeThemePreset::PorcelainLight
+                | BlazeThemePreset::WarmPaperLight
+                | BlazeThemePreset::FrostedLight
+        )
+    }
+
+    pub fn is_glass(&self) -> bool {
+        matches!(
+            self,
+            BlazeThemePreset::FrostedDark | BlazeThemePreset::FrostedLight
+        )
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            BlazeThemePreset::AntigravityObsidian => {
+                crate::t("Obsidian Grafit", "Obsidian Graphite")
+            }
+            BlazeThemePreset::WarmCarbon => crate::t("Sıcak Karbon", "Warm Carbon"),
+            BlazeThemePreset::MidnightSlate => crate::t("Gece Arduvazı", "Midnight Slate"),
+            BlazeThemePreset::PureOled => crate::t("Saf OLED", "Pure OLED"),
+            BlazeThemePreset::PorcelainLight => crate::t("Porselen Açık", "Porcelain Light"),
+            BlazeThemePreset::WarmPaperLight => {
+                crate::t("Sıcak Kâğıt Açık", "Warm Paper Light")
+            }
+            BlazeThemePreset::FrostedDark => crate::t("Koyu Buzlu Cam", "Frosted Glass Dark"),
+            BlazeThemePreset::FrostedLight => {
+                crate::t("Açık Buzlu Cam", "Frosted Glass Light")
+            }
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            BlazeThemePreset::AntigravityObsidian => crate::t(
+                "Saf koyu tuval ve nötr grafit yüzey dengesi",
+                "Pure dark canvas balanced with neutral graphite surfaces",
+            ),
+            BlazeThemePreset::WarmCarbon => crate::t(
+                "Göz yorgunluğunu azaltan sıcak antrasit ve kömür dokusu",
+                "Warm anthracite and charcoal surfaces to ease eye strain",
+            ),
+            BlazeThemePreset::MidnightSlate => crate::t(
+                "Soğuk arduvaz alt tonlu yüksek okunabilirlikli gece paleti",
+                "High-readability night palette with cool slate undertones",
+            ),
+            BlazeThemePreset::PureOled => crate::t(
+                "OLED ekranlar için sıfır ışık sızıntılı derin siyah yüzey",
+                "True-black surfaces crafted for zero glow on OLED displays",
+            ),
+            BlazeThemePreset::PorcelainLight => crate::t(
+                "Yüksek kontrastlı, katmanlı gölgeli berrak açık tema",
+                "Crisp high-contrast light mode with layered neutral shadows",
+            ),
+            BlazeThemePreset::WarmPaperLight => crate::t(
+                "Yumuşak kâğıt tonunda göz dostu sıcak gündüz teması",
+                "Warm archival paper light mode designed for long reading",
+            ),
+            BlazeThemePreset::FrostedDark => crate::t(
+                "Gerçek Niri GPU bulanıklığı ve yarı saydam koyu buzlu cam",
+                "Real Niri GPU blur with translucent dark frosted glass",
+            ),
+            BlazeThemePreset::FrostedLight => crate::t(
+                "Gerçek Niri GPU bulanıklığı ve aydınlık yarı saydam buzlu cam",
+                "Real Niri GPU blur with luminous light frosted glass",
+            ),
+        }
+    }
+
+    pub fn from_studio_preset(p: StudioThemePreset) -> Self {
+        match p {
+            StudioThemePreset::AntigravityObsidian => BlazeThemePreset::AntigravityObsidian,
+            StudioThemePreset::GlassCodeGraphite => BlazeThemePreset::FrostedDark,
+            StudioThemePreset::MidnightSlate => BlazeThemePreset::MidnightSlate,
+            StudioThemePreset::PureOled => BlazeThemePreset::PureOled,
+            StudioThemePreset::WarmCarbon => BlazeThemePreset::WarmCarbon,
+        }
+    }
+
+    pub fn to_studio_preset(&self) -> StudioThemePreset {
+        match self {
+            BlazeThemePreset::AntigravityObsidian | BlazeThemePreset::PorcelainLight => {
+                StudioThemePreset::AntigravityObsidian
+            }
+            BlazeThemePreset::WarmCarbon | BlazeThemePreset::WarmPaperLight => {
+                StudioThemePreset::WarmCarbon
+            }
+            BlazeThemePreset::MidnightSlate => StudioThemePreset::MidnightSlate,
+            BlazeThemePreset::PureOled => StudioThemePreset::PureOled,
+            BlazeThemePreset::FrostedDark | BlazeThemePreset::FrostedLight => {
+                StudioThemePreset::GlassCodeGraphite
+            }
+        }
+    }
+
+    /// Returns `(shell_hex, canvas_hex, surface_hex)` for compact miniature swatch previews.
+    pub fn preview_swatches(&self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            BlazeThemePreset::AntigravityObsidian => ("#0f0f11", "#141416", "#1d1d21"),
+            BlazeThemePreset::WarmCarbon => ("#12110f", "#171513", "#221f1c"),
+            BlazeThemePreset::MidnightSlate => ("#0a0e14", "#0f141d", "#182130"),
+            BlazeThemePreset::PureOled => ("#000000", "#050507", "#101014"),
+            BlazeThemePreset::PorcelainLight => ("#f1f2f5", "#fafafa", "#ffffff"),
+            BlazeThemePreset::WarmPaperLight => ("#efeae0", "#f7f4ee", "#fdfbf7"),
+            BlazeThemePreset::FrostedDark => ("#141821", "#1c2230", "#273042"),
+            BlazeThemePreset::FrostedLight => ("#e4eaf4", "#f2f5fa", "#ffffff"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BlazeAccentSwatch {
+    pub id: &'static str,
+    pub name_tr: &'static str,
+    pub name_en: &'static str,
+    pub hex: &'static str,
+}
+
+impl BlazeAccentSwatch {
+    pub fn display_name(&self) -> &'static str {
+        crate::t(self.name_tr, self.name_en)
+    }
+}
+
+pub const BLAZE_ACCENT_SWATCHES: &[BlazeAccentSwatch] = &[
+    BlazeAccentSwatch {
+        id: "ice-blue",
+        name_tr: "Buz Mavi",
+        name_en: "Ice Blue",
+        hex: "#38bdf8",
+    },
+    BlazeAccentSwatch {
+        id: "blaze-ember",
+        name_tr: "Blaze Mercan",
+        name_en: "Blaze Ember",
+        hex: "#e0573c",
+    },
+    BlazeAccentSwatch {
+        id: "emerald-pulse",
+        name_tr: "Zümrüt",
+        name_en: "Emerald",
+        hex: "#10b981",
+    },
+    BlazeAccentSwatch {
+        id: "amber-forge",
+        name_tr: "Kehribar",
+        name_en: "Amber",
+        hex: "#f59e0b",
+    },
+    BlazeAccentSwatch {
+        id: "cobalt-iris",
+        name_tr: "Kobalt",
+        name_en: "Cobalt",
+        hex: "#2563eb",
+    },
+    BlazeAccentSwatch {
+        id: "monochrome",
+        name_tr: "Monokrom",
+        name_en: "Monochrome",
+        hex: "#e4e4e7",
+    },
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlazeAppearanceConfig {
+    #[serde(default)]
+    pub preset: BlazeThemePreset,
+    #[serde(default = "default_blaze_accent_hex")]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub radius_scale: StudioRadiusScale,
+    #[serde(default = "default_blaze_border_contrast")]
+    pub border_contrast: u8,
+    #[serde(default)]
+    pub density: StudioDensityMode,
+    #[serde(default = "default_blaze_true")]
+    pub glass_blur_enabled: bool,
+    #[serde(default = "default_glass_blur_passes")]
+    pub glass_blur_passes: u8,
+    #[serde(default = "default_glass_opacity_pct")]
+    pub glass_opacity_pct: u8,
+    /// Marks whether `[appearance]` was explicitly written by the user so legacy
+    /// `[omnibar.studio_theme]` configs can migrate automatically on first load.
+    #[serde(default)]
+    pub configured: bool,
+    /// When true (default), BlazeOS synthesizes managed GTK4/Libadwaita & GTK3 CSS
+    /// and Flatpak config overrides so stock system & Flatpak apps match SolarUI.
+    #[serde(default = "default_blaze_true")]
+    pub sync_system_gtk: bool,
+    /// Empty or `"auto"` selects `Colloid-Grey-Dark` / `Colloid-Grey` automatically
+    /// (falling back to `Colloid-*` -> `Papirus-*` -> `Adwaita`). Any non-empty
+    /// installed icon theme name is respected verbatim.
+    #[serde(default)]
+    pub icon_theme_override: String,
+}
+
+fn default_blaze_accent_hex() -> String {
+    "#38bdf8".to_string()
+}
+
+fn default_blaze_border_contrast() -> u8 {
+    48
+}
+
+fn default_blaze_true() -> bool {
+    true
+}
+
+fn default_glass_blur_passes() -> u8 {
+    3
+}
+
+fn default_glass_opacity_pct() -> u8 {
+    74
+}
+
+impl Default for BlazeAppearanceConfig {
+    fn default() -> Self {
+        Self {
+            preset: BlazeThemePreset::AntigravityObsidian,
+            accent_hex: default_blaze_accent_hex(),
+            radius_scale: StudioRadiusScale::Balanced,
+            border_contrast: default_blaze_border_contrast(),
+            density: StudioDensityMode::Comfortable,
+            glass_blur_enabled: true,
+            glass_blur_passes: default_glass_blur_passes(),
+            glass_opacity_pct: default_glass_opacity_pct(),
+            configured: false,
+            sync_system_gtk: true,
+            icon_theme_override: String::new(),
+        }
+    }
+}
+
+impl BlazeAppearanceConfig {
+    pub fn from_legacy_studio(st: &StudioThemeConfig) -> Self {
+        Self {
+            preset: BlazeThemePreset::from_studio_preset(st.preset),
+            accent_hex: normalize_hex_color(&st.accent_hex),
+            radius_scale: st.radius_scale,
+            border_contrast: st.border_contrast.clamp(20, 100),
+            density: st.density,
+            glass_blur_enabled: true,
+            glass_blur_passes: default_glass_blur_passes(),
+            glass_opacity_pct: default_glass_opacity_pct(),
+            configured: false,
+            sync_system_gtk: true,
+            icon_theme_override: String::new(),
+        }
+    }
+
+    pub fn to_legacy_studio(&self) -> StudioThemeConfig {
+        StudioThemeConfig {
+            preset: self.preset.to_studio_preset(),
+            accent_hex: normalize_hex_color(&self.accent_hex),
+            radius_scale: self.radius_scale,
+            border_contrast: self.border_contrast.clamp(20, 100),
+            density: self.density,
+        }
+    }
+
+    pub fn clamped_opacity_pct(&self) -> u8 {
+        self.glass_opacity_pct.clamp(62, 92)
+    }
+
+    pub fn clamped_blur_passes(&self) -> u8 {
+        self.glass_blur_passes.clamp(1, 5)
+    }
+
+    pub fn clamped_border_contrast(&self) -> u8 {
+        self.border_contrast.clamp(20, 100)
+    }
+}
+
+pub fn normalize_hex_color(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{}", trimmed.to_ascii_lowercase())
+    } else if trimmed.len() == 3 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        let chars: Vec<char> = trimmed.chars().collect();
+        format!(
+            "#{0}{0}{1}{1}{2}{2}",
+            chars[0].to_ascii_lowercase(),
+            chars[1].to_ascii_lowercase(),
+            chars[2].to_ascii_lowercase()
+        )
+    } else {
+        "#38bdf8".to_string()
+    }
+}
+
+pub fn hex_to_rgb(hex: &str) -> (u8, u8, u8) {
+    let clean = normalize_hex_color(hex);
+    let r = u8::from_str_radix(&clean[1..3], 16).unwrap_or(56);
+    let g = u8::from_str_radix(&clean[3..5], 16).unwrap_or(189);
+    let b = u8::from_str_radix(&clean[5..7], 16).unwrap_or(248);
+    (r, g, b)
+}
+
+fn srgb_channel_luminance(c: u8) -> f64 {
+    let v = (c as f64) / 255.0;
+    if v <= 0.03928 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn relative_luminance(rgb: (u8, u8, u8)) -> f64 {
+    0.2126 * srgb_channel_luminance(rgb.0)
+        + 0.7152 * srgb_channel_luminance(rgb.1)
+        + 0.0722 * srgb_channel_luminance(rgb.2)
+}
+
+pub fn wcag_contrast_ratio(rgb1: (u8, u8, u8), rgb2: (u8, u8, u8)) -> f64 {
+    let l1 = relative_luminance(rgb1);
+    let l2 = relative_luminance(rgb2);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Picks `#09090b` or `#ffffff` foreground text with the highest WCAG contrast against `hex`.
+pub fn accent_fg_for_hex(hex: &str) -> &'static str {
+    let rgb = hex_to_rgb(hex);
+    let dark_ratio = wcag_contrast_ratio(rgb, (9, 9, 11));
+    let light_ratio = wcag_contrast_ratio(rgb, (255, 255, 255));
+    if dark_ratio >= light_ratio {
+        "#09090b"
+    } else {
+        "#ffffff"
+    }
+}
+
+fn darken_rgb(rgb: (u8, u8, u8), factor: f64) -> String {
+    let r = ((rgb.0 as f64) * factor).round().clamp(0.0, 255.0) as u8;
+    let g = ((rgb.1 as f64) * factor).round().clamp(0.0, 255.0) as u8;
+    let b = ((rgb.2 as f64) * factor).round().clamp(0.0, 255.0) as u8;
+    format!("#{:02x}{:02x}{:02x}", r, g, b)
+}
+
+fn rgba_str(rgb: (u8, u8, u8), alpha: f64) -> String {
+    format!(
+        "rgba({}, {}, {}, {:.3})",
+        rgb.0,
+        rgb.1,
+        rgb.2,
+        alpha.clamp(0.0, 1.0)
+    )
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedThemeTokens {
+    pub preset: BlazeThemePreset,
+    pub is_light: bool,
+    pub is_glass: bool,
+    pub blur_active: bool,
+    pub blur_passes: u8,
+    pub glass_opacity_pct: u8,
+
+    // Effective CSS surface colors (solid hex or calibrated rgba for Frosted Glass)
+    pub shell_bg: String,
+    pub canvas_bg: String,
+    pub surface_bg: String,
+    pub raised_bg: String,
+    pub hover_bg: String,
+    pub input_bg: String,
+    pub popover_bg: String,
+
+    // Solid fallback hex colors (for Cairo rendering and opaque charts)
+    pub shell_hex: &'static str,
+    pub canvas_hex: &'static str,
+    pub surface_hex: &'static str,
+    pub raised_hex: &'static str,
+
+    // Typography ramp
+    pub text_primary: &'static str,
+    pub text_secondary: &'static str,
+    pub text_muted: &'static str,
+
+    // Structural hairlines & top specular highlights
+    pub border_subtle: String,
+    pub border_default: String,
+    pub border_strong: String,
+    pub glass_top_highlight: String,
+
+    // Calibrated accent ramp (automatically flips light monochrome to deep graphite)
+    pub accent_hex: String,
+    pub accent_hover_hex: String,
+    pub accent_fg: &'static str,
+    pub accent_soft_bg: String,
+    pub accent_border: String,
+    pub accent_focus_ring: String,
+    pub accent_rgb: (u8, u8, u8),
+
+    // Semantic status ramp (separate tuned Dark vs Light values from unslop/tokens.md)
+    pub positive: &'static str,
+    pub positive_soft: &'static str,
+    pub warning: &'static str,
+    pub warning_soft: &'static str,
+    pub danger: &'static str,
+    pub danger_soft: &'static str,
+    pub danger_solid: &'static str,
+
+    // Concentric border radii (outer = inner + pad)
+    pub radius_window: u16,
+    pub radius_card: u16,
+    pub radius_control: u16,
+    pub radius_inner: u16,
+    pub radius_pill: u16,
+
+    // 4px spacing grid + 2px optical icon-side padding nudge
+    pub pad_card: u16,
+    pub pad_control_v: u16,
+    pub pad_control_h: u16,
+    pub pad_control_icon_side: u16,
+    pub gap_section: u16,
+    pub gap_row: u16,
+
+    // Better-UI layered elevation shadows + pure black/white content image outlines
+    pub shadow_card: String,
+    pub shadow_card_hover: String,
+    pub shadow_modal: String,
+    pub image_outline: &'static str,
+}
+
+pub fn resolve_theme_tokens(cfg: &BlazeAppearanceConfig) -> ResolvedThemeTokens {
+    let preset = cfg.preset;
+    let is_light = preset.is_light();
+    let is_glass = preset.is_glass();
+    let blur_active = is_glass && cfg.glass_blur_enabled;
+    let opacity_pct = cfg.clamped_opacity_pct();
+    let base_alpha = (opacity_pct as f64) / 100.0;
+
+    let (shell_hex, canvas_hex, surface_hex, raised_hex, hover_hex, input_hex, text_primary, text_secondary, text_muted) =
+        match preset {
+            BlazeThemePreset::AntigravityObsidian => (
+                "#0f0f11", "#141416", "#19191c", "#222226", "#2a2a30", "#111114",
+                "#ededed", "#a1a1a6", "#85858b",
+            ),
+            BlazeThemePreset::WarmCarbon => (
+                "#12110f", "#161513", "#1c1a18", "#262421", "#302d29", "#141311",
+                "#efe9de", "#aaa398", "#8a847a",
+            ),
+            BlazeThemePreset::MidnightSlate => (
+                "#080c12", "#0d121a", "#131a25", "#1c2636", "#243145", "#0f1520",
+                "#eef0f5", "#9fb0c7", "#74859d",
+            ),
+            BlazeThemePreset::PureOled => (
+                "#000000", "#050507", "#0d0d10", "#17171c", "#212128", "#09090c",
+                "#f4f4f6", "#a1a1aa", "#767680",
+            ),
+            BlazeThemePreset::PorcelainLight => (
+                "#f1f2f5", "#fafafa", "#ffffff", "#eef0f3", "#e5e7ec", "#ffffff",
+                "#171717", "#525252", "#6e6e75",
+            ),
+            BlazeThemePreset::WarmPaperLight => (
+                "#efeae0", "#f7f4ee", "#fdfbf7", "#ebe4d8", "#e2d9c9", "#fdfbf7",
+                "#1f1b16", "#5e554a", "#766d61",
+            ),
+            BlazeThemePreset::FrostedDark => (
+                "#101218", "#0c0e13", "#171a23", "#232836", "#2c3344", "#12151e",
+                "#f1f3f7", "#a6aebc", "#7c8596",
+            ),
+            BlazeThemePreset::FrostedLight => (
+                "#e9edf5", "#f4f6fa", "#ffffff", "#e5eaf2", "#dce3ef", "#ffffff",
+                "#14171f", "#475163", "#647085",
+            ),
+        };
+
+    let (shell_bg, canvas_bg, surface_bg, raised_bg, hover_bg, input_bg, popover_bg) = if is_glass {
+        let shell_a = (base_alpha + 0.04).min(0.94);
+        let canvas_a = (base_alpha - 0.04).max(0.58);
+        let surf_a = (base_alpha + 0.02).min(0.92);
+        let raised_a = (base_alpha + 0.08).min(0.95);
+        let pop_a = (base_alpha + 0.16).min(0.96);
+        (
+            rgba_str(hex_to_rgb(shell_hex), shell_a),
+            rgba_str(hex_to_rgb(canvas_hex), canvas_a),
+            rgba_str(hex_to_rgb(surface_hex), surf_a),
+            rgba_str(hex_to_rgb(raised_hex), raised_a),
+            rgba_str(hex_to_rgb(hover_hex), (raised_a + 0.04).min(0.97)),
+            rgba_str(hex_to_rgb(input_hex), (surf_a + 0.04).min(0.94)),
+            rgba_str(hex_to_rgb(surface_hex), pop_a),
+        )
+    } else {
+        (
+            shell_hex.to_string(),
+            canvas_hex.to_string(),
+            surface_hex.to_string(),
+            raised_hex.to_string(),
+            hover_hex.to_string(),
+            input_hex.to_string(),
+            surface_hex.to_string(),
+        )
+    };
+
+    // Calibrate monochrome swatch (#e4e4e7) to deep ink (#171717) on light themes so it stays visible
+    let mut accent_hex = normalize_hex_color(&cfg.accent_hex);
+    if is_light && accent_hex == "#e4e4e7" {
+        accent_hex = "#171717".to_string();
+    } else if is_light && accent_hex == "#38bdf8" {
+        // Deeper sky blue on light backgrounds to guarantee >= 4.5:1 text/control contrast
+        accent_hex = "#0284c7".to_string();
+    } else if is_light && accent_hex == "#10b981" {
+        accent_hex = "#059669".to_string();
+    } else if is_light && accent_hex == "#f59e0b" {
+        accent_hex = "#d97706".to_string();
+    } else if is_light && accent_hex == "#e0573c" {
+        accent_hex = "#c83b22".to_string();
+    }
+
+    let accent_rgb = hex_to_rgb(&accent_hex);
+    let accent_fg = accent_fg_for_hex(&accent_hex);
+    let accent_hover_hex = if is_light {
+        darken_rgb(accent_rgb, 0.88)
+    } else {
+        darken_rgb(accent_rgb, 0.90)
+    };
+    let accent_soft_bg = rgba_str(accent_rgb, if is_light { 0.12 } else { 0.15 });
+    let accent_border = rgba_str(accent_rgb, if is_light { 0.34 } else { 0.42 });
+    let accent_focus_ring = rgba_str(accent_rgb, 0.65);
+
+    let bc_scale = (cfg.clamped_border_contrast() as f64) / 48.0;
+    let (border_subtle, border_default, border_strong, glass_top_highlight) = if is_light {
+        let a_sub = (0.07 * bc_scale).clamp(0.05, 0.16);
+        let a_def = (0.11 * bc_scale).clamp(0.08, 0.24);
+        let a_str = (0.18 * bc_scale).clamp(0.12, 0.36);
+        let top_hi = if is_glass {
+            "inset 0 1px 0 rgba(255, 255, 255, 0.85)".to_string()
+        } else {
+            "inset 0 1px 0 rgba(255, 255, 255, 0.65)".to_string()
+        };
+        (
+            format!("rgba(15, 23, 42, {:.3})", a_sub),
+            format!("rgba(15, 23, 42, {:.3})", a_def),
+            format!("rgba(15, 23, 42, {:.3})", a_str),
+            top_hi,
+        )
+    } else {
+        let a_sub = ((if is_glass { 0.10 } else { 0.07 }) * bc_scale).clamp(0.05, 0.20);
+        let a_def = ((if is_glass { 0.15 } else { 0.10 }) * bc_scale).clamp(0.08, 0.28);
+        let a_str = ((if is_glass { 0.22 } else { 0.17 }) * bc_scale).clamp(0.12, 0.38);
+        let top_hi = if is_glass {
+            "inset 0 1px 0 rgba(255, 255, 255, 0.16)".to_string()
+        } else {
+            "inset 0 1px 0 rgba(255, 255, 255, 0.08)".to_string()
+        };
+        (
+            format!("rgba(255, 255, 255, {:.3})", a_sub),
+            format!("rgba(255, 255, 255, {:.3})", a_def),
+            format!("rgba(255, 255, 255, {:.3})", a_str),
+            top_hi,
+        )
+    };
+
+    let (positive, positive_soft, warning, warning_soft, danger, danger_soft, danger_solid) =
+        if is_light {
+            (
+                "#15803d",
+                "rgba(22, 163, 74, 0.12)",
+                "#b45309",
+                "rgba(217, 119, 6, 0.13)",
+                "#dc2626",
+                "rgba(220, 38, 38, 0.11)",
+                "#b91c1c",
+            )
+        } else {
+            (
+                "#4cc38a",
+                "rgba(76, 195, 138, 0.14)",
+                "#d9a03f",
+                "rgba(217, 160, 63, 0.14)",
+                "#e5484d",
+                "rgba(229, 72, 77, 0.14)",
+                "#c62f34",
+            )
+        };
+
+    // Concentric radius system (outer = inner + pad)
+    let (radius_window, radius_card, radius_control, radius_inner, radius_pill) =
+        match cfg.radius_scale {
+            StudioRadiusScale::Sharp => (8, 8, 6, 4, 6),
+            StudioRadiusScale::Balanced => (16, 14, 10, 8, 10),
+            StudioRadiusScale::Soft => (20, 18, 12, 10, 12),
+        };
+
+    // Strict 4px spacing scale + 2px optical icon-side padding nudge
+    let (pad_card, pad_control_v, pad_control_h, gap_section, gap_row): (u16, u16, u16, u16, u16) =
+        match cfg.density {
+            StudioDensityMode::Comfortable => (16, 8, 14, 20, 8),
+            StudioDensityMode::Compact => (12, 6, 12, 16, 4),
+        };
+    let pad_control_icon_side = pad_control_h.saturating_sub(2);
+
+    // Better-UI layered neutral shadows (Light) vs 1px hairline ring + specular highlight (Dark/Glass)
+    let (shadow_card, shadow_card_hover, shadow_modal, image_outline) = if is_light {
+        (
+            if is_glass {
+                format!(
+                    "{}, 0 0 0 1px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.06)",
+                    glass_top_highlight
+                )
+            } else {
+                "0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.06), 0 2px 4px 0 rgba(0, 0, 0, 0.04)".to_string()
+            },
+            "0 0 0 1px rgba(0, 0, 0, 0.10), 0 2px 4px -1px rgba(0, 0, 0, 0.08), 0 4px 8px 0 rgba(0, 0, 0, 0.06)".to_string(),
+            "0 0 0 1px rgba(0, 0, 0, 0.09), 0 14px 36px rgba(15, 23, 42, 0.16)".to_string(),
+            "rgba(0, 0, 0, 0.10)",
+        )
+    } else {
+        (
+            format!("{}, 0 0 0 1px {}", glass_top_highlight, border_subtle),
+            format!("{}, 0 0 0 1px {}", glass_top_highlight, border_strong),
+            format!(
+                "{}, 0 0 0 1px {}, 0 16px 40px rgba(0, 0, 0, 0.50)",
+                glass_top_highlight, border_default
+            ),
+            "rgba(255, 255, 255, 0.10)",
+        )
+    };
+
+    ResolvedThemeTokens {
+        preset,
+        is_light,
+        is_glass,
+        blur_active,
+        blur_passes: cfg.clamped_blur_passes(),
+        glass_opacity_pct: opacity_pct,
+        shell_bg,
+        canvas_bg,
+        surface_bg,
+        raised_bg,
+        hover_bg,
+        input_bg,
+        popover_bg,
+        shell_hex,
+        canvas_hex,
+        surface_hex,
+        raised_hex,
+        text_primary,
+        text_secondary,
+        text_muted,
+        border_subtle,
+        border_default,
+        border_strong,
+        glass_top_highlight,
+        accent_hex,
+        accent_hover_hex,
+        accent_fg,
+        accent_soft_bg,
+        accent_border,
+        accent_focus_ring,
+        accent_rgb,
+        positive,
+        positive_soft,
+        warning,
+        warning_soft,
+        danger,
+        danger_soft,
+        danger_solid,
+        radius_window,
+        radius_card,
+        radius_control,
+        radius_inner,
+        radius_pill,
+        pad_card,
+        pad_control_v,
+        pad_control_h,
+        pad_control_icon_side,
+        gap_section,
+        gap_row,
+        shadow_card,
+        shadow_card_hover,
+        shadow_modal,
+        image_outline,
+    }
+}
+
+pub const SYSTEM_GTK_CSS_START: &str = "/* BLAZE-SYSTEM-GTK-THEME-START */";
+pub const SYSTEM_GTK_CSS_END: &str = "/* BLAZE-SYSTEM-GTK-THEME-END */";
+
+/// Resolves the active system GTK icon theme for `cfg` using `is_installed`.
+/// Auto mode prefers neutral `Colloid-Grey-Dark` / `Colloid-Grey`, falling back to
+/// `Colloid-Dark`/`Colloid` -> `Papirus-Dark`/`Papirus` -> `Adwaita`.
+pub fn resolve_system_icon_theme_name(
+    cfg: &BlazeAppearanceConfig,
+    is_installed: impl Fn(&str) -> bool,
+) -> String {
+    let custom = cfg.icon_theme_override.trim();
+    if !custom.is_empty() && !custom.eq_ignore_ascii_case("auto") && is_installed(custom) {
+        return custom.to_string();
+    }
+
+    let candidates: &[&str] = if cfg.preset.is_light() {
+        &[
+            "Colloid-Grey",
+            "Colloid",
+            "Colloid-Grey-Dark",
+            "Papirus-Light",
+            "Papirus",
+            "Adwaita",
+        ]
+    } else {
+        &[
+            "Colloid-Grey-Dark",
+            "Colloid-Dark",
+            "Colloid-Grey",
+            "Papirus-Dark",
+            "Papirus",
+            "Adwaita",
+        ]
+    };
+
+    for &name in candidates {
+        if is_installed(name) {
+            return name.to_string();
+        }
+    }
+    "Adwaita".to_string()
+}
+
+/// Inserts, updates, or removes the delimited BlazeOS managed CSS block inside
+/// `~/.config/gtk-{3,4}.0/gtk.css` while preserving all user-authored CSS outside
+/// the markers verbatim (including recovery from an unclosed start marker).
+pub fn upsert_managed_css_block(existing: &str, managed_block: Option<&str>) -> String {
+    let mut preserved: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == SYSTEM_GTK_CSS_START {
+            skipping = true;
+            continue;
+        }
+        if trimmed == SYSTEM_GTK_CSS_END {
+            skipping = false;
+            continue;
+        }
+        if !skipping {
+            preserved.push(line);
+        }
+    }
+    while preserved.last().is_some_and(|l| l.trim().is_empty()) {
+        preserved.pop();
+    }
+
+    let mut out = preserved.join("\n");
+    if let Some(block) = managed_block {
+        let trimmed_block = block.trim();
+        if !trimmed_block.is_empty() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(trimmed_block);
+        }
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Generates a delimited Libadwaita / GTK4 stylesheet block from `BlazeAppearanceConfig`.
+/// Strictly scoped to Libadwaita `@define-color` variables and Libadwaita container classes
+/// (never bare `window`, `button`, or `entry` selectors) so non-Libadwaita GTK4 apps remain untouched.
+pub fn generate_system_gtk4_libadwaita_css(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
+    let base_alpha = (tk.glass_opacity_pct as f64) / 100.0;
+
+    let (
+        win_bg,
+        sidebar_bg,
+        sec_sidebar_bg,
+        header_bg,
+        view_bg,
+        card_bg,
+        popover_bg,
+        dialog_bg,
+        shade_col,
+        sidebar_shade,
+    ) = if tk.blur_active {
+        let shell_rgb = hex_to_rgb(tk.shell_hex);
+        let canvas_rgb = hex_to_rgb(tk.canvas_hex);
+        let surf_rgb = hex_to_rgb(tk.surface_hex);
+        let win_a = (base_alpha + 0.02).clamp(0.62, 0.92);
+        let sb_a = (base_alpha - 0.06).clamp(0.54, 0.88);
+        let hdr_a = (base_alpha - 0.04).clamp(0.56, 0.90);
+        let view_a = (base_alpha + 0.08).clamp(0.72, 0.95);
+        let card_a = (base_alpha + 0.06).clamp(0.70, 0.94);
+        let pop_a = 0.96;
+        (
+            rgba_str(shell_rgb, win_a),
+            rgba_str(shell_rgb, sb_a),
+            rgba_str(shell_rgb, hdr_a),
+            rgba_str(shell_rgb, hdr_a),
+            rgba_str(canvas_rgb, view_a),
+            rgba_str(surf_rgb, card_a),
+            rgba_str(surf_rgb, pop_a),
+            rgba_str(surf_rgb, pop_a),
+            if tk.is_light {
+                "rgba(15, 23, 42, 0.08)".to_string()
+            } else {
+                "rgba(0, 0, 0, 0.28)".to_string()
+            },
+            if tk.is_light {
+                "rgba(15, 23, 42, 0.06)".to_string()
+            } else {
+                "rgba(0, 0, 0, 0.22)".to_string()
+            },
+        )
+    } else if tk.is_light {
+        (
+            tk.canvas_hex.to_string(),
+            tk.shell_hex.to_string(),
+            tk.shell_hex.to_string(),
+            tk.canvas_hex.to_string(),
+            tk.surface_hex.to_string(),
+            tk.surface_hex.to_string(),
+            tk.surface_hex.to_string(),
+            tk.surface_hex.to_string(),
+            "rgba(15, 23, 42, 0.07)".to_string(),
+            "rgba(15, 23, 42, 0.06)".to_string(),
+        )
+    } else {
+        (
+            tk.shell_hex.to_string(),
+            tk.shell_hex.to_string(),
+            tk.canvas_hex.to_string(),
+            tk.shell_hex.to_string(),
+            tk.canvas_hex.to_string(),
+            tk.surface_hex.to_string(),
+            tk.surface_hex.to_string(),
+            tk.surface_hex.to_string(),
+            "rgba(0, 0, 0, 0.36)".to_string(),
+            "rgba(0, 0, 0, 0.28)".to_string(),
+        )
+    };
+
+    let card_shadow = if tk.is_light && !tk.blur_active {
+        tk.shadow_card.clone()
+    } else if tk.blur_active {
+        tk.glass_top_highlight.clone()
+    } else {
+        "none".to_string()
+    };
+    let unified_shadow = if tk.blur_active {
+        tk.glass_top_highlight.clone()
+    } else {
+        "none".to_string()
+    };
+
+    format!(
+        r#"{start}
+/* Generated by BlazeOS solar-common ({preset}, blur={blur}) */
+@define-color accent_bg_color {accent};
+@define-color accent_fg_color {accent_fg};
+@define-color accent_color {accent};
+
+@define-color destructive_bg_color {danger_solid};
+@define-color destructive_fg_color #ffffff;
+@define-color destructive_color {danger};
+
+@define-color success_bg_color {positive};
+@define-color success_fg_color #ffffff;
+@define-color success_color {positive};
+
+@define-color warning_bg_color {warning};
+@define-color warning_fg_color #09090b;
+@define-color warning_color {warning};
+
+@define-color window_bg_color {win_bg};
+@define-color window_fg_color {tp};
+
+@define-color view_bg_color {view_bg};
+@define-color view_fg_color {tp};
+
+@define-color headerbar_bg_color {header_bg};
+@define-color headerbar_fg_color {tp};
+@define-color headerbar_border_color {border_subtle};
+@define-color headerbar_backdrop_color {header_bg};
+@define-color headerbar_shade_color {shade_col};
+
+@define-color sidebar_bg_color {sidebar_bg};
+@define-color sidebar_fg_color {tp};
+@define-color sidebar_backdrop_color {sidebar_bg};
+@define-color sidebar_border_color {border_subtle};
+@define-color sidebar_shade_color {sidebar_shade};
+
+@define-color secondary_sidebar_bg_color {sec_sidebar_bg};
+@define-color secondary_sidebar_fg_color {tp};
+@define-color secondary_sidebar_backdrop_color {sec_sidebar_bg};
+@define-color secondary_sidebar_border_color {border_subtle};
+@define-color secondary_sidebar_shade_color {sidebar_shade};
+
+@define-color card_bg_color {card_bg};
+@define-color card_fg_color {tp};
+@define-color card_shade_color {shade_col};
+
+@define-color dialog_bg_color {dialog_bg};
+@define-color dialog_fg_color {tp};
+
+@define-color popover_bg_color {popover_bg};
+@define-color popover_fg_color {tp};
+
+@define-color shade_color {shade_col};
+
+window.csd.unified {{
+    background-color: @window_bg_color;
+    color: @window_fg_color;
+    box-shadow: {unified_shadow};
+    font-variation-settings: "opsz" 14;
+}}
+
+navigation-split-view,
+overlay-split-view,
+toolbarview {{
+    font-variation-settings: "opsz" 14;
+}}
+
+.navigation-sidebar {{
+    background-color: @sidebar_bg_color;
+    color: @sidebar_fg_color;
+}}
+
+.navigation-sidebar row {{
+    border-radius: {r_ctrl}px;
+    margin: 2px 6px;
+}}
+
+.navigation-sidebar row:selected {{
+    background-color: {accent_soft};
+    color: {tp};
+    box-shadow: inset 0 0 0 1px {accent_border};
+}}
+
+.nautilus-window .nautilus-canvas-item,
+.nautilus-window flowboxchild,
+.nautilus-window listview > row {{
+    border-radius: {r_ctrl}px;
+}}
+
+.nautilus-window headerbar,
+toolbarview > .top-bar > headerbar {{
+    background-color: @headerbar_bg_color;
+    border-bottom: 1px solid {border_subtle};
+}}
+
+list.boxed-list,
+preferencesgroup list.boxed-list {{
+    background-color: @card_bg_color;
+    border: 1px solid {border_subtle};
+    border-radius: {r_card}px;
+    box-shadow: {card_shadow};
+}}
+
+popover.menu > contents,
+popover > contents {{
+    background-color: @popover_bg_color;
+    color: @popover_fg_color;
+    border: 1px solid {border_default};
+    border-radius: {r_card}px;
+    box-shadow: {shadow_modal};
+}}
+
+adw-status-page .title,
+.title-1,
+.title-2,
+.numeric {{
+    font-feature-settings: "tnum";
+}}
+
+/* Opaque Media Guard: keep photo and video surfaces color-accurate */
+picture,
+video,
+.loupe-image-view,
+.media-canvas {{
+    background-color: transparent;
+    opacity: 1;
+}}
+{end}"#,
+        start = SYSTEM_GTK_CSS_START,
+        end = SYSTEM_GTK_CSS_END,
+        preset = cfg.preset.id(),
+        blur = tk.blur_active,
+        accent = tk.accent_hex,
+        accent_fg = tk.accent_fg,
+        accent_soft = tk.accent_soft_bg,
+        accent_border = tk.accent_border,
+        danger_solid = tk.danger_solid,
+        danger = tk.danger,
+        positive = tk.positive,
+        warning = tk.warning,
+        win_bg = win_bg,
+        view_bg = view_bg,
+        header_bg = header_bg,
+        sidebar_bg = sidebar_bg,
+        sec_sidebar_bg = sec_sidebar_bg,
+        card_bg = card_bg,
+        dialog_bg = dialog_bg,
+        popover_bg = popover_bg,
+        shade_col = shade_col,
+        sidebar_shade = sidebar_shade,
+        tp = tk.text_primary,
+        border_subtle = tk.border_subtle,
+        border_default = tk.border_default,
+        r_card = tk.radius_card,
+        r_ctrl = tk.radius_control,
+        card_shadow = card_shadow,
+        unified_shadow = unified_shadow,
+        shadow_modal = tk.shadow_modal,
+    )
+}
+
+/// Generates a delimited GTK3 stylesheet block compatible with `adw-gtk3` / `adw-gtk3-dark`
+/// (and fallback `Adwaita`) so GTK3 utilities match SolarUI & Libadwaita apps.
+pub fn generate_system_gtk3_css(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
+    let base_alpha = (tk.glass_opacity_pct as f64) / 100.0;
+
+    let (win_bg, view_bg, header_bg, sidebar_bg, popover_bg) = if tk.blur_active {
+        let shell_rgb = hex_to_rgb(tk.shell_hex);
+        let canvas_rgb = hex_to_rgb(tk.canvas_hex);
+        let surf_rgb = hex_to_rgb(tk.surface_hex);
+        (
+            rgba_str(shell_rgb, (base_alpha + 0.02).clamp(0.62, 0.92)),
+            rgba_str(canvas_rgb, (base_alpha + 0.08).clamp(0.72, 0.95)),
+            rgba_str(shell_rgb, (base_alpha - 0.04).clamp(0.56, 0.90)),
+            rgba_str(shell_rgb, (base_alpha - 0.06).clamp(0.54, 0.88)),
+            rgba_str(surf_rgb, 0.96),
+        )
+    } else if tk.is_light {
+        (
+            tk.canvas_hex.to_string(),
+            tk.surface_hex.to_string(),
+            tk.canvas_hex.to_string(),
+            tk.shell_hex.to_string(),
+            tk.surface_hex.to_string(),
+        )
+    } else {
+        (
+            tk.shell_hex.to_string(),
+            tk.canvas_hex.to_string(),
+            tk.shell_hex.to_string(),
+            tk.shell_hex.to_string(),
+            tk.surface_hex.to_string(),
+        )
+    };
+
+    format!(
+        r#"{start}
+/* Generated by BlazeOS solar-common GTK3 / adw-gtk3 ({preset}, blur={blur}) */
+@define-color accent_bg_color {accent};
+@define-color accent_fg_color {accent_fg};
+@define-color accent_color {accent};
+@define-color theme_selected_bg_color {accent};
+@define-color theme_selected_fg_color {accent_fg};
+
+@define-color window_bg_color {win_bg};
+@define-color window_fg_color {tp};
+@define-color theme_bg_color {win_bg};
+@define-color theme_fg_color {tp};
+@define-color theme_base_color {view_bg};
+@define-color theme_text_color {tp};
+@define-color view_bg_color {view_bg};
+@define-color view_fg_color {tp};
+@define-color headerbar_bg_color {header_bg};
+@define-color headerbar_fg_color {tp};
+@define-color headerbar_backdrop_color {header_bg};
+@define-color sidebar_bg_color {sidebar_bg};
+@define-color sidebar_fg_color {tp};
+@define-color card_bg_color {popover_bg};
+@define-color card_fg_color {tp};
+@define-color popover_bg_color {popover_bg};
+@define-color popover_fg_color {tp};
+@define-color borders {border_subtle};
+@define-color unfocused_borders {border_subtle};
+{end}"#,
+        start = SYSTEM_GTK_CSS_START,
+        end = SYSTEM_GTK_CSS_END,
+        preset = cfg.preset.id(),
+        blur = tk.blur_active,
+        accent = tk.accent_hex,
+        accent_fg = tk.accent_fg,
+        win_bg = win_bg,
+        view_bg = view_bg,
+        header_bg = header_bg,
+        sidebar_bg = sidebar_bg,
+        popover_bg = popover_bg,
+        tp = tk.text_primary,
+        border_subtle = tk.border_subtle,
+    )
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use crate::config::{PerformanceProfile, SolarConfig};
+
+    #[test]
+    fn all_eight_presets_resolve_with_wcag_accent_contrast_and_concentric_radii() {
+        for preset in BlazeThemePreset::ALL {
+            for swatch in BLAZE_ACCENT_SWATCHES {
+                let cfg = BlazeAppearanceConfig {
+                    preset,
+                    accent_hex: swatch.hex.to_string(),
+                    radius_scale: StudioRadiusScale::Balanced,
+                    border_contrast: 48,
+                    density: StudioDensityMode::Comfortable,
+                    glass_blur_enabled: true,
+                    glass_blur_passes: 3,
+                    glass_opacity_pct: 74,
+                    configured: true,
+                    sync_system_gtk: true,
+                    icon_theme_override: String::new(),
+                };
+                let t = resolve_theme_tokens(&cfg);
+                assert_eq!(t.is_light, preset.is_light());
+                assert_eq!(t.is_glass, preset.is_glass());
+
+                // Accent foreground contrast must always satisfy WCAG AA (>= 4.5:1)
+                let ratio = wcag_contrast_ratio(hex_to_rgb(&t.accent_hex), hex_to_rgb(t.accent_fg));
+                assert!(
+                    ratio >= 4.5,
+                    "Preset {:?} accent {} on {} contrast {:.2} < 4.5",
+                    preset,
+                    t.accent_hex,
+                    t.accent_fg,
+                    ratio
+                );
+
+                // Concentric radius invariant: outer window > card > control > inner
+                assert!(t.radius_window >= t.radius_card);
+                assert!(t.radius_card > t.radius_control);
+                assert!(t.radius_control > t.radius_inner);
+
+                // Optical icon-side padding is 2px tighter than text side
+                assert_eq!(t.pad_control_icon_side + 2, t.pad_control_h);
+
+                // Frosted Glass presets use translucent rgba surfaces; solid themes use hex
+                if preset.is_glass() {
+                    assert!(t.canvas_bg.starts_with("rgba("));
+                    assert!(t.blur_active);
+                } else {
+                    assert!(t.canvas_bg.starts_with('#'));
+                    assert!(!t.blur_active);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_studio_theme_migrates_and_glass_opacity_clamps_safely() {
+        // Legacy glass_code_graphite alias parses cleanly to FrostedDark
+        let legacy_toml = r#"
+[appearance]
+preset = "glass_code_graphite"
+glass_opacity_pct = 15
+glass_blur_passes = 99
+configured = true
+"#;
+        let parsed: SolarConfig = toml::from_str(legacy_toml).unwrap();
+        let eff = parsed.effective_appearance();
+        assert_eq!(eff.preset, BlazeThemePreset::FrostedDark);
+        assert_eq!(eff.clamped_opacity_pct(), 62);
+        assert_eq!(eff.clamped_blur_passes(), 5);
+
+        // Legacy config without [appearance] auto-migrates from [omnibar.studio_theme]
+        let old_toml = r##"
+[omnibar.studio_theme]
+preset = "warm_carbon"
+accent_hex = "#f59e0b"
+radius_scale = "soft"
+density = "compact"
+"##;
+        let old_cfg: SolarConfig = toml::from_str(old_toml).unwrap();
+        let migrated = old_cfg.effective_appearance();
+        assert_eq!(migrated.preset, BlazeThemePreset::WarmCarbon);
+        assert_eq!(migrated.accent_hex, "#f59e0b");
+        assert_eq!(migrated.radius_scale, StudioRadiusScale::Soft);
+        assert_eq!(migrated.density, StudioDensityMode::Compact);
+
+        // PerformanceProfile::Legacy forces glass_blur_enabled = false
+        let mut legacy_perf = parsed.clone();
+        legacy_perf.performance.profile = PerformanceProfile::Legacy;
+        assert!(!legacy_perf.effective_appearance().glass_blur_enabled);
+    }
+
+    #[test]
+    fn legacy_config_toml_defaults_sync_system_gtk_true_and_auto_icon() {
+        let old_toml = r##"
+[appearance]
+preset = "antigravity-obsidian"
+configured = true
+"##;
+        let parsed: SolarConfig = toml::from_str(old_toml).unwrap();
+        let eff = parsed.effective_appearance();
+        assert!(eff.sync_system_gtk);
+        assert!(eff.icon_theme_override.is_empty());
+    }
+
+    #[test]
+    fn system_gtk4_libadwaita_css_adapts_dark_light_frosted_and_legacy_without_generic_leaks() {
+        let mut cfg = BlazeAppearanceConfig::default();
+        let dark = generate_system_gtk4_libadwaita_css(&cfg);
+        assert!(dark.contains(SYSTEM_GTK_CSS_START));
+        assert!(dark.contains(SYSTEM_GTK_CSS_END));
+        assert!(dark.contains("@define-color window_bg_color #0f0f11;"));
+        assert!(dark.contains("@define-color accent_bg_color #38bdf8;"));
+        assert!(!dark.contains("\nwindow {"));
+        assert!(!dark.contains("\nbutton {"));
+        assert!(!dark.contains("\nentry {"));
+        assert!(!dark.contains("inset 0 1px 0 inset"));
+
+        cfg.preset = BlazeThemePreset::PorcelainLight;
+        let light = generate_system_gtk4_libadwaita_css(&cfg);
+        assert!(light.contains("@define-color window_bg_color #fafafa;"));
+        assert!(light.contains("@define-color window_fg_color #171717;"));
+        assert!(light.contains("list.boxed-list"));
+        assert!(!light.contains("\nwindow {"));
+
+        cfg.preset = BlazeThemePreset::FrostedDark;
+        cfg.glass_opacity_pct = 74;
+        cfg.glass_blur_enabled = true;
+        let glass = generate_system_gtk4_libadwaita_css(&cfg);
+        assert!(glass.contains("@define-color window_bg_color rgba("));
+        assert!(glass.contains("@define-color sidebar_bg_color rgba("));
+        assert!(glass.contains("@define-color view_bg_color rgba("));
+        assert!(glass.contains("@define-color popover_bg_color rgba("));
+        assert!(glass.contains("inset 0 1px 0 rgba("));
+        assert!(!glass.contains("inset 0 1px 0 inset"));
+        assert!(glass.contains("picture"));
+
+        // Safe opaque fallback when blur is disabled (e.g., Legacy profile or user toggle off)
+        cfg.glass_blur_enabled = false;
+        let opaque_fallback = generate_system_gtk4_libadwaita_css(&cfg);
+        assert!(opaque_fallback.contains("@define-color window_bg_color #101218;"));
+        assert!(!opaque_fallback.contains("@define-color window_bg_color rgba("));
+    }
+
+    #[test]
+    fn system_gtk3_css_emits_adw_gtk3_define_colors() {
+        let mut cfg = BlazeAppearanceConfig::default();
+        let dark = generate_system_gtk3_css(&cfg);
+        assert!(dark.contains(SYSTEM_GTK_CSS_START));
+        assert!(dark.contains("@define-color theme_bg_color #0f0f11;"));
+        assert!(dark.contains("@define-color window_bg_color #0f0f11;"));
+        assert!(dark.contains("@define-color accent_bg_color #38bdf8;"));
+
+        cfg.preset = BlazeThemePreset::PorcelainLight;
+        let light = generate_system_gtk3_css(&cfg);
+        assert!(light.contains("@define-color window_bg_color #fafafa;"));
+        assert!(light.contains("@define-color window_fg_color #171717;"));
+
+        cfg.preset = BlazeThemePreset::FrostedDark;
+        cfg.glass_blur_enabled = true;
+        let glass = generate_system_gtk3_css(&cfg);
+        assert!(glass.contains("@define-color window_bg_color rgba("));
+    }
+
+    #[test]
+    fn upsert_managed_css_block_preserves_user_css_and_recovers_from_unclosed_marker() {
+        let user_css = "/* my custom rule */\n.my-badge { padding: 4px; }\n";
+        let block_a = format!("{}\n/* v1 */\n{}", SYSTEM_GTK_CSS_START, SYSTEM_GTK_CSS_END);
+        let block_b = format!("{}\n/* v2 */\n{}", SYSTEM_GTK_CSS_START, SYSTEM_GTK_CSS_END);
+
+        let inserted = upsert_managed_css_block(user_css, Some(&block_a));
+        assert!(inserted.contains(".my-badge { padding: 4px; }"));
+        assert!(inserted.contains("/* v1 */"));
+
+        let updated = upsert_managed_css_block(&inserted, Some(&block_b));
+        assert!(updated.contains(".my-badge { padding: 4px; }"));
+        assert!(!updated.contains("/* v1 */"));
+        assert!(updated.contains("/* v2 */"));
+        assert_eq!(updated.matches(SYSTEM_GTK_CSS_START).count(), 1);
+
+        let removed = upsert_managed_css_block(&updated, None);
+        assert!(removed.contains(".my-badge { padding: 4px; }"));
+        assert!(!removed.contains(SYSTEM_GTK_CSS_START));
+
+        // Corrupt file with unclosed start marker must still preserve pre-marker user CSS
+        let corrupt = format!("{}\n{}\n/* truncated */\n", user_css, SYSTEM_GTK_CSS_START);
+        let recovered = upsert_managed_css_block(&corrupt, Some(&block_b));
+        assert!(recovered.contains(".my-badge { padding: 4px; }"));
+        assert!(!recovered.contains("/* truncated */"));
+        assert!(recovered.contains("/* v2 */"));
+        assert_eq!(recovered.matches(SYSTEM_GTK_CSS_START).count(), 1);
+    }
+
+    #[test]
+    fn resolve_system_icon_theme_name_prefers_colloid_grey_and_respects_override() {
+        let mut cfg = BlazeAppearanceConfig::default();
+        let all_installed = |name: &str| {
+            matches!(
+                name,
+                "Colloid-Grey-Dark" | "Colloid-Grey" | "Papirus-Dark" | "Adwaita"
+            )
+        };
+        assert_eq!(
+            resolve_system_icon_theme_name(&cfg, all_installed),
+            "Colloid-Grey-Dark"
+        );
+
+        cfg.preset = BlazeThemePreset::PorcelainLight;
+        assert_eq!(
+            resolve_system_icon_theme_name(&cfg, all_installed),
+            "Colloid-Grey"
+        );
+
+        cfg.icon_theme_override = "Papirus-Dark".to_string();
+        assert_eq!(
+            resolve_system_icon_theme_name(&cfg, all_installed),
+            "Papirus-Dark"
+        );
+
+        // Missing override gracefully falls back to Auto chain
+        cfg.icon_theme_override = "NonExistentPack".to_string();
+        assert_eq!(
+            resolve_system_icon_theme_name(&cfg, all_installed),
+            "Colloid-Grey"
+        );
+
+        // Minimal system with only Adwaita
+        cfg.icon_theme_override.clear();
+        assert_eq!(
+            resolve_system_icon_theme_name(&cfg, |n| n == "Adwaita"),
+            "Adwaita"
+        );
+    }
+}

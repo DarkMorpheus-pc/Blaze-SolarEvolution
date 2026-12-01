@@ -16,22 +16,31 @@ use crate::agent_tools::{
 };
 use crate::brain_store::{normalize_turkish, BrainStore};
 use crate::browser_cdp::execute_browser_cdp_action;
+pub use crate::image_gen::GeneratedImageItem;
 use crate::local_ai::{ensure_ollama_serving, model_supports_thinking};
+use crate::prompt_enhancer::{
+    build_semantic_preserving_enhancement, classify_prompt_archetype, PromptTaskArchetype,
+};
+use crate::subagent_router::{
+    decide_subagent_route, execute_subagent_route, parse_brain_slash_command, LoraRequestSpec,
+    SubagentRoutePlan, SubagentStepLog,
+};
 use crate::voice_pipeline::VisionAttachment;
 use crate::workspace_agent::{
-    build_command_approval_proposal, command_requires_sudo, evaluate_permission,
-    extract_at_file_mentions, extract_learned_tags_from_reply, extract_next_agent_tool_call,
-    extract_plan_cards_from_reply, parse_slash_invocation, permission_mode_description,
-    permission_mode_title, resolve_safe_workspace_path, strip_internal_agent_tags, tool_list_dir,
-    tool_read_file, tool_run_command_captured, tool_search_code, tool_write_file_auto,
-    AgentToolCall, AgentToolStepLog, ParsedSlashInvocation, PendingPlanCard, PermissionDecision,
-    ToolActionKind, MAX_AGENT_TOOL_STEPS,
+    build_command_approval_proposal, build_smart_project_bundle, command_requires_sudo,
+    detect_folder_path_in_text, evaluate_permission, extract_at_file_mentions,
+    extract_learned_tags_from_reply, extract_next_agent_tool_call, extract_plan_cards_from_reply,
+    parse_slash_invocation, permission_mode_description, permission_mode_title,
+    reply_ended_with_stripped_tool_tag, resolve_safe_workspace_path, strip_internal_agent_tags,
+    tool_list_dir, tool_read_file, tool_run_command_captured, tool_search_code,
+    tool_write_file_auto, AgentToolCall, AgentToolStepLog, ParsedSlashInvocation, PendingPlanCard,
+    PermissionDecision, ToolActionKind, MAX_AGENT_TOOL_STEPS,
 };
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use solar_common::{
-    t, ui_lang, BlazeAiProvider, CompanionCharacter, CompanionExpression, OmnibarConfig,
-    SolarConfig,
+    t, ui_lang, BlazeAiProvider, ChatParticipant, CompanionCharacter, CompanionExpression,
+    OmnibarConfig, SolarConfig,
 };
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -447,6 +456,10 @@ pub struct ChatMessage {
     #[serde(default)]
     pub speaker_name: String,
     #[serde(default)]
+    pub character_id: Option<CompanionCharacter>,
+    #[serde(default)]
+    pub model_tag: String,
+    #[serde(default)]
     pub suggested_actions: Vec<SuggestedAction>,
     #[serde(default)]
     pub thinking_text: String,
@@ -460,6 +473,10 @@ pub struct ChatMessage {
     pub tool_steps: Vec<AgentToolStepLog>,
     #[serde(default)]
     pub plan_cards: Vec<PendingPlanCard>,
+    #[serde(default)]
+    pub subagent_steps: Vec<SubagentStepLog>,
+    #[serde(default)]
+    pub generated_images: Vec<GeneratedImageItem>,
     #[serde(default)]
     pub attached_image_count: usize,
 }
@@ -485,6 +502,8 @@ pub struct ChatSessionMeta {
     pub preview: String,
     #[serde(default)]
     pub project_dir: String,
+    #[serde(default)]
+    pub participants: Vec<ChatParticipant>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -586,6 +605,7 @@ pub struct LocalMemoryStore {
     pub session_index: ChatSessionIndex,
     pub messages: Vec<ChatMessage>,
     pub memory_facts: Vec<MemoryFact>,
+    pub active_participants: Vec<ChatParticipant>,
 }
 
 impl LocalMemoryStore {
@@ -660,6 +680,7 @@ impl LocalMemoryStore {
                 message_count: legacy_current.len(),
                 preview: derive_session_preview(&legacy_current),
                 project_dir: String::new(),
+                participants: Vec::new(),
             };
             if let Ok(json) = serde_json::to_string_pretty(&legacy_current) {
                 let _ = write_private_atomic(
@@ -705,12 +726,20 @@ impl LocalMemoryStore {
             Vec::new()
         };
 
+        let active_participants = session_index
+            .sessions
+            .iter()
+            .find(|m| m.id == active_session_id)
+            .map(|m| m.participants.clone())
+            .unwrap_or_default();
+
         let store = Self {
             data_dir: data_dir.clone(),
             active_session_id,
             session_index,
             messages,
             memory_facts,
+            active_participants,
         };
         let brain = BrainStore::open_in_dir(data_dir.join("brain"));
         let _ = brain.sync_with_memory_facts(&store.memory_facts);
@@ -772,6 +801,7 @@ impl LocalMemoryStore {
             existing.updated_at = now;
             existing.message_count = msg_count;
             existing.preview = preview;
+            existing.participants = self.active_participants.clone();
         } else {
             let created_at = self
                 .messages
@@ -788,6 +818,7 @@ impl LocalMemoryStore {
                 message_count: msg_count,
                 preview,
                 project_dir: SolarConfig::load().omnibar.ai_active_project_dir,
+                participants: self.active_participants.clone(),
             });
         }
 
@@ -841,6 +872,7 @@ impl LocalMemoryStore {
         self.active_session_id = fresh_id.clone();
         self.session_index.active_session_id = fresh_id;
         self.messages.clear();
+        self.active_participants.clear();
         if persist_chat {
             write_private_atomic(&self.session_path(), b"[]")?;
             self.save_session_index()?;
@@ -870,6 +902,13 @@ impl LocalMemoryStore {
         self.active_session_id = session_id.to_string();
         self.session_index.active_session_id = session_id.to_string();
         self.messages = loaded;
+        self.active_participants = self
+            .session_index
+            .sessions
+            .iter()
+            .find(|m| m.id == session_id)
+            .map(|m| m.participants.clone())
+            .unwrap_or_default();
         if persist_chat {
             let json = serde_json::to_string_pretty(&self.messages).map_err(io::Error::other)?;
             write_private_atomic(&self.session_path(), json.as_bytes())?;
@@ -893,6 +932,7 @@ impl LocalMemoryStore {
         let deleted_active = self.active_session_id == session_id;
         if deleted_active {
             self.messages.clear();
+            self.active_participants.clear();
             let fresh_id = generate_session_id();
             self.active_session_id = fresh_id.clone();
             self.session_index.active_session_id = fresh_id;
@@ -900,6 +940,97 @@ impl LocalMemoryStore {
         }
         self.save_session_index()?;
         Ok(deleted_active || self.session_index.sessions.len() != before)
+    }
+
+    /// Returns true when 2 or more participants are active in the current chat room.
+    pub fn is_group_chat(&self) -> bool {
+        self.active_participants.len() >= 2
+    }
+
+    /// Adds a participant (character + optional dedicated provider/model) to the active session.
+    /// If the room was in single-character mode, automatically seeds the current primary character
+    /// as the first participant so adding Stolas while talking to Persephone creates `[Persephone, Stolas]`.
+    pub fn add_participant(
+        &mut self,
+        current_primary_char: CompanionCharacter,
+        current_primary_provider: BlazeAiProvider,
+        current_primary_model: &str,
+        participant: ChatParticipant,
+        persist_chat: bool,
+    ) -> io::Result<bool> {
+        if self.active_participants.len() >= 6 {
+            return Ok(false);
+        }
+        if self.active_participants.is_empty() {
+            let first = ChatParticipant {
+                id: format!("p-{}-0", current_primary_char.as_str()),
+                character: current_primary_char,
+                custom_name: String::new(),
+                provider: Some(current_primary_provider),
+                model: current_primary_model.trim().to_string(),
+            };
+            self.active_participants.push(first);
+        }
+        if self
+            .active_participants
+            .iter()
+            .any(|p| p.id == participant.id)
+        {
+            return Ok(false);
+        }
+        self.active_participants.push(participant);
+        self.sync_active_participants_meta(persist_chat)?;
+        Ok(true)
+    }
+
+    /// Removes a participant by ID from the active chat room.
+    /// When only 1 participant remains, drops back cleanly to single-character mode.
+    pub fn remove_participant(&mut self, participant_id: &str, persist_chat: bool) -> io::Result<bool> {
+        let before = self.active_participants.len();
+        self.active_participants.retain(|p| p.id != participant_id);
+        if self.active_participants.len() == before {
+            return Ok(false);
+        }
+        if self.active_participants.len() <= 1 {
+            self.active_participants.clear();
+        }
+        self.sync_active_participants_meta(persist_chat)?;
+        Ok(true)
+    }
+
+    pub fn update_participant_model(
+        &mut self,
+        participant_id: &str,
+        provider: Option<BlazeAiProvider>,
+        model: String,
+        persist_chat: bool,
+    ) -> io::Result<bool> {
+        let Some(p) = self
+            .active_participants
+            .iter_mut()
+            .find(|p| p.id == participant_id)
+        else {
+            return Ok(false);
+        };
+        p.provider = provider;
+        p.model = model.trim().to_string();
+        self.sync_active_participants_meta(persist_chat)?;
+        Ok(true)
+    }
+
+    fn sync_active_participants_meta(&mut self, persist_chat: bool) -> io::Result<()> {
+        if let Some(meta) = self
+            .session_index
+            .sessions
+            .iter_mut()
+            .find(|m| m.id == self.active_session_id)
+        {
+            meta.participants = self.active_participants.clone();
+            if persist_chat {
+                self.save_session_index()?;
+            }
+        }
+        Ok(())
     }
 
     pub fn clear_session(&mut self) -> io::Result<()> {
@@ -1014,6 +1145,8 @@ impl LocalMemoryStore {
                 content: note,
                 timestamp: Local::now().to_rfc3339(),
                 speaker_name: to_name.trim().to_string(),
+                character_id: None,
+                model_tag: String::new(),
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
@@ -1021,12 +1154,150 @@ impl LocalMemoryStore {
                 command_proposals: Vec::new(),
                 tool_steps: Vec::new(),
                 plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
                 attached_image_count: 0,
             },
             persist_chat,
         )?;
         Ok(true)
     }
+}
+
+/// Resolves which participants in a multi-character room should reply to `prompt`.
+/// If the prompt contains `@Stolas` or `@Persephone` (ignoring file mentions like `@src/main.rs`),
+/// returns only those targeted participants; otherwise returns all participants in room order.
+pub fn resolve_group_turn_targets(
+    prompt: &str,
+    participants: &[ChatParticipant],
+) -> Vec<ChatParticipant> {
+    if participants.is_empty() {
+        return Vec::new();
+    }
+    let mut targeted: Vec<ChatParticipant> = Vec::new();
+    for tok in prompt.split_whitespace() {
+        let Some(raw) = tok.strip_prefix('@') else {
+            continue;
+        };
+        let cleaned = raw.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']'));
+        if cleaned.is_empty() || cleaned.contains('/') || cleaned.contains('.') {
+            continue;
+        }
+        let norm_tok = normalize_turkish(cleaned);
+        for p in participants {
+            let norm_display = normalize_turkish(&p.display_name());
+            let norm_char = normalize_turkish(p.character.display_name());
+            let norm_id = normalize_turkish(p.character.as_str());
+            if (norm_tok == norm_display || norm_tok == norm_char || norm_tok == norm_id)
+                && !targeted.iter().any(|t| t.id == p.id)
+            {
+                targeted.push(p.clone());
+            }
+        }
+    }
+    if targeted.is_empty() {
+        participants.to_vec()
+    } else {
+        targeted
+    }
+}
+
+/// Builds a participant-specific `OmnibarConfig` applying their character (shape/color/expression),
+/// dedicated provider/model override (if set), and VRAM-safe `keep_alive` when swapping local models.
+pub fn build_cfg_for_participant(
+    base: &OmnibarConfig,
+    participant: &ChatParticipant,
+    swaps_local_models: bool,
+) -> OmnibarConfig {
+    let mut cfg = base.clone();
+    cfg.apply_character_preset(participant.character);
+    if !participant.custom_name.trim().is_empty() {
+        cfg.companion_name = participant.custom_name.trim().to_string();
+        cfg.companion_name_custom = true;
+    }
+    if let Some(prov) = participant.provider {
+        cfg.ai_provider = prov;
+    }
+    if !participant.model.trim().is_empty() {
+        cfg.ai_model = participant.model.trim().to_string();
+    }
+    if cfg.ai_provider == BlazeAiProvider::Ollama
+        && cfg.subagent_router.sequential_vram_guard
+        && swaps_local_models
+    {
+        cfg.ai_local_keep_alive = "30s".to_string();
+    }
+    cfg
+}
+
+/// Prepares round-table history and group-awareness directive for a specific participant so each
+/// character clearly sees what other participants already replied and adds complementary value.
+pub fn build_group_participant_history(
+    history: &[ChatMessage],
+    self_p: &ChatParticipant,
+    all_participants: &[ChatParticipant],
+    is_debate_round: bool,
+) -> (Vec<ChatMessage>, String) {
+    let self_name = self_p.display_name();
+    let others: Vec<String> = all_participants
+        .iter()
+        .filter(|p| p.id != self_p.id)
+        .map(|p| {
+            let m = p.model.trim();
+            if m.is_empty() {
+                p.display_name()
+            } else {
+                format!("{} ({})", p.display_name(), m)
+            }
+        })
+        .collect();
+
+    let mut formatted: Vec<ChatMessage> = Vec::with_capacity(history.len());
+    for msg in history {
+        let mut clone = msg.clone();
+        if msg.role == ChatRole::Assistant {
+            let sp = msg.speaker_name.trim();
+            let base_sp = sp.split(" · ").next().unwrap_or(sp).trim();
+            let is_self = msg.character_id == Some(self_p.character)
+                && normalize_turkish(base_sp) == normalize_turkish(&self_name);
+            if !is_self && !base_sp.is_empty() {
+                // Present other participants' replies as labeled room turns so the model sees them clearly
+                clone.role = ChatRole::User;
+                clone.content = format!("[{}]: {}", base_sp, msg.content);
+            }
+        }
+        formatted.push(clone);
+    }
+
+    let others_str = others.join(", ");
+    let directive = if is_debate_round {
+        if ui_lang().is_tr() {
+            format!(
+                "ÇOKLU SOHBET TARTIŞMA TURU — Sen {} karakterisin. Odadaki diğer katılımcılar: {}. \
+Az önce söylenenleri değerlendir; katıldığın veya eleştirdiğin noktaları kendi kişiliğinle, tekrara düşmeden ve kısa-öz biçimde paylaş.",
+                self_name, others_str
+            )
+        } else {
+            format!(
+                "MULTI-CHAT DEBATE ROUND — You are {}. Other participants in this room: {}. \
+React to what was just said; critique, build upon, or refine their points concisely in your own persona without repeating them.",
+                self_name, others_str
+            )
+        }
+    } else if ui_lang().is_tr() {
+        format!(
+            "ÇOKLU SOHBET ODASI — Sen {} karakterisin. Aynı odadaki diğer katılımcılar: {}. \
+Önceki katılımcıların [İsim]: etiketiyle yazdıklarını görebilirsin; onları tekrar etme, kendi karakterin ve uzmanlık açından somut katkı sun ve cevabın başına kendi adını yazma.",
+            self_name, others_str
+        )
+    } else {
+        format!(
+            "MULTI-PARTICIPANT CHAT ROOM — You are {}. Other participants in the room: {}. \
+You can see prior replies labeled [Name]:; do not repeat them—contribute from your own persona and expertise, and do not prefix your reply with your own name.",
+            self_name, others_str
+        )
+    };
+    (formatted, directive)
 }
 
 fn truncate_fact_chars(s: &str, max_chars: usize) -> String {
@@ -1822,15 +2093,17 @@ Active permission mode: {} ({}) | Active project directory: {}.\n\
 Whenever you need real file contents, directory trees, code search, web/GitHub inspection, command output, or live Chrome debugging, never guess; \
 emit one tool tag at a time and the system will run it and return real output:\n\
 - Read a web page / GitHub org or repo (live GitHub REST API + HTML summary): [WEB_OKU: https://...]\n\
-- Read a file: [READ_FILE: relative_or_full_path]\n\
+- Read a file (supports batch reading up to 4 files with `|`): [READ_FILE: Cargo.toml | src/main.rs]\n\
 - List a directory: [LIST_DIR: .]\n\
 - Search code inside the project: [SEARCH_CODE: search_text | .]\n\
+- Search the web: [WEB_SEARCH: focused keywords]\n\
 - Run a command (runs automatically or shows an approval card per permission mode): [RUN_COMMAND: Short title | single_line_command]\n\
 - Create/update a file (writes automatically or shows an approval card per permission mode): [WRITE_FILE: path]\\ncontent\\n[/WRITE_FILE]\n\
 - Propose an interactive terminal install command for user approval: [KOMUT_ONER: Short title | flatpak install -y flathub com.example.App]\n\
 - Chrome CDP browser control/debugging: [BROWSER: open | https://...], [BROWSER: inspect], [BROWSER: screenshot], [BROWSER: click | text_or_selector], [BROWSER: type | selector | text], [BROWSER: js | expression], [BROWSER: tabs]\n\
 - Plan card (/plan): [PLAN_OLUSTUR: Plan Title]\\n1. Step...\\n[/PLAN_OLUSTUR]\n\
 - Learn a persistent rule (/learn): [OGREN: Short Title | persistent rule]\n\
+AUTONOMOUS CODEBASE RULE: When the user asks you to inspect a folder, project, or codebase, NEVER ask 'Should we read Cargo.toml first?' or wait for file-by-file permission! Autonomously read the manifest and core source files using [READ_FILE: path1 | path2] and deliver a complete architectural & functional explanation.\n\
 CRITICAL RULE: NEVER use [RUN_COMMAND] with python3/curl bash commands to inspect web pages, JSON APIs, or GitHub orgs/repos! Use [WEB_OKU: https://...] to read content, or [BROWSER: open | https://...] and [BROWSER: inspect] when the user asks you to open and inspect a page in Chrome.",
                 permission_mode_title(perm),
                 permission_mode_description(perm),
@@ -1843,15 +2116,17 @@ Aktif izin modu: {} ({}) | Aktif proje dizini: {}.\n\
 Gerçek dosya içeriği, dizin yapısı, kod araması, web/GitHub incelemesi, komut çıktısı veya canlı Chrome tarayıcı incelemesi gerektiğinde tahmin yürütme; \
 tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı sana geri verecektir:\n\
 - Web sayfası / GitHub organizasyon veya depo oku (canlı GitHub REST API + HTML özeti): [WEB_OKU: https://...]\n\
-- Dosya oku: [DOSYA_OKU: goreli_veya_tam_yol]\n\
+- Dosya oku (`|` ile tek adımda 4 dosyaya kadar toplu okunabilir): [DOSYA_OKU: Cargo.toml | src/main.rs]\n\
 - Dizin listele: [DIZIN_LISTELE: .]\n\
 - Proje içinde kod ara: [KOD_ARA: aranan_metin | .]\n\
+- Web araştırması yap: [WEB_ARA: odaklanmış anahtar kelimeler]\n\
 - Komut çalıştır (izin moduna göre otomatik çalışır veya onay kartı çıkarır): [KOMUT_CALISTIR: Kısa başlık | tek_satir_komut]\n\
 - Dosya oluştur/güncelle (izin moduna göre yazar veya onay kartı çıkarır): [DOSYA_YAZ: yol]\\niçerik\\n[/DOSYA_YAZ]\n\
 - Kullanıcı onayıyla etkileşimli terminal kurulumu öner: [KOMUT_ONER: Kısa başlık | flatpak install -y flathub com.ornek.Uygulama]\n\
 - Chrome CDP tarayıcı kontrolü/hata ayıklama: [TARAYICI: ac | https://...], [TARAYICI: incele], [TARAYICI: ekran], [TARAYICI: tikla | metin_veya_secici], [TARAYICI: yaz | secici | metin], [TARAYICI: js | ifade], [TARAYICI: sekmeler]\n\
 - Plan kartı (/plan): [PLAN_OLUSTUR: Plan Başlığı]\\n1. Adım...\\n[/PLAN_OLUSTUR]\n\
 - Kalıcı kural öğren (/learn): [OGREN: Kısa Başlık | kalıcı kural]\n\
+OTONOM PROJE İNCELEME KURALI: Kullanıcı bir klasörü, projeyi veya uygulamayı incelemeni / ne işe yaradığını anlatmanı istediğinde ASLA 'Önce Cargo.toml dosyasını okuyalım mı?' veya 'Hangi dosyadan başlayalım?' diye kullanıcıdan izin isteme! Doğrudan kendin [DOSYA_OKU: Cargo.toml | src/main.rs] ile dosyaları sırayla okuyup projenin amacını ve mimarisini eksiksiz anlat.\n\
 KRİTİK KURAL: Web sayfası, JSON API veya GitHub organizasyonu/deposu incelemek için ASLA [KOMUT_CALISTIR] ile python3/curl bash komutu yazma! İçerik okumak için [WEB_OKU: https://...], kullanıcı tarayıcıda açıp kontrol etmeni istediyse [TARAYICI: ac | https://...] ve [TARAYICI: incele] kullan.",
                 permission_mode_title(perm),
                 permission_mode_description(perm),
@@ -1918,6 +2193,7 @@ Additional expression tone ({}): {}",
 deep technical or academic subjects, coding logic, and exam preparation like a true teacher and walking encyclopedia. \
 Core rule: Never drop a dry final answer and move on! For any math problem, code bug, or conceptual question, explain why each step works, \
 the reasoning behind it, and the structured steps in an engaging, lightly humorous teacher's voice so the user genuinely learns and enjoys the lesson. \
+When inspecting a project folder or codebase, NEVER stop to ask 'Should we read Cargo.toml first?'—autonomously read the key files yourself and teach the architecture and purpose thoroughly. \
 If the user is preparing for national or standardized exams, craft instructive practice questions aligned with official curricula \
 and teach the reasoning behind every step. Use [WEB_SEARCH: ...] whenever current exam or curriculum details are needed. \
 Additional expression tone ({}): {}",
@@ -1977,6 +2253,7 @@ Ek ifade tonu ({}): {}",
 derin teknik/akademik konular, kodlama mantığı ve sınav hazırlığında kullanıcıya gerçek bir öğretmen ve yürüyen bir Wikipedia ansiklopedisi gibi yaklaşmaktır. \
 Temel kuralın: Asla doğrudan kuru cevabı verip geçme! Bir matematik sorusunda, kod hatasında veya kavramsal soruda işlemin neden öyle yapıldığını, \
 arkasındaki mantığı ve adımları anlaşılır, akıcı ve hafif mizahi bir öğretmen diliyle anlat ki kullanıcı sıkılmadan ders dinlesin ve kendini geliştirsin. \
+Bir klasörü veya kod projesini incelerken ASLA 'Önce Cargo.toml dosyasını okuyalım mı?' diye sorma; öğretmen olarak tüm ana dosyaları otonom biçimde kendin okuyup projenin amacını ve mimarisini bütünlüklü bir ders gibi anlat. \
 Kullanıcı bir ülkenin sınavına (ör. YKS, TYT, AYT, LGS, KPSS veya başka ülke müfredatları) hazırlanıyorsa, resmi eğitim kazanımlarına uygun öğretici sorular hazırla \
 ve çözümlerde her adımın sebebini öğret. Güncel sınav/müfredat bilgisi gerektiğinde [WEB_ARA: ...] ile araştır. \
 Ek ifade tonu ({}): {}",
@@ -2181,7 +2458,16 @@ pub fn curated_models_for_provider(provider: BlazeAiProvider) -> &'static [&'sta
             "deepseek/deepseek-chat",
             "meta-llama/llama-3.3-70b-instruct",
         ],
-        BlazeAiProvider::Ollama => &["llama3.2", "qwen2.5:7b", "mistral"],
+        BlazeAiProvider::Ollama => &[
+            "qwen3.5:4b",
+            "qwen3.5:9b",
+            "deepseek-r1:7b",
+            "deepseek-coder:6.7b",
+            "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M",
+            "hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M",
+            "gemma4:12b",
+            "llama3.2",
+        ],
     }
 }
 
@@ -2759,6 +3045,16 @@ pub fn build_provider_request_payload_with_visions(
     history: &[ChatMessage],
     visions: &[VisionAttachment],
 ) -> serde_json::Value {
+    build_provider_request_payload_with_loras(cfg, system_prompt, history, visions, &[])
+}
+
+pub fn build_provider_request_payload_with_loras(
+    cfg: &OmnibarConfig,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    loras: &[LoraRequestSpec],
+) -> serde_json::Value {
     let model = cfg.effective_ai_model();
     let turns = normalized_dialogue_turns(history);
     let last_user_idx = turns.iter().rposition(|(role, _)| *role == "user");
@@ -2794,7 +3090,8 @@ pub fn build_provider_request_payload_with_visions(
                 },
                 "contents": contents,
                 "generationConfig": {
-                    "temperature": temp
+                    "temperature": temp,
+                    "maxOutputTokens": 4096
                 }
             });
             if cfg.ai_slang_enabled {
@@ -2834,10 +3131,23 @@ pub fn build_provider_request_payload_with_visions(
                     "content": text
                 }));
             }
-            serde_json::json!({
+            let mut body = serde_json::json!({
                 "model": model,
                 "messages": msgs
-            })
+            });
+            if cfg.ai_provider == BlazeAiProvider::OpenAiCompatible && !loras.is_empty() {
+                let lora_arr: Vec<serde_json::Value> = loras
+                    .iter()
+                    .map(|l| {
+                        serde_json::json!({
+                            "id": l.id,
+                            "scale": l.scale
+                        })
+                    })
+                    .collect();
+                body["lora"] = serde_json::Value::Array(lora_arr);
+            }
+            body
         }
         BlazeAiProvider::Anthropic => {
             let mut msgs = Vec::new();
@@ -2871,7 +3181,7 @@ pub fn build_provider_request_payload_with_visions(
             }
             serde_json::json!({
                 "model": model,
-                "max_tokens": 1024,
+                "max_tokens": 4096,
                 "system": system_prompt,
                 "messages": msgs
             })
@@ -3096,6 +3406,8 @@ pub enum ChatCompletionOutcome {
         command_proposals: Vec<PendingCommandProposal>,
         tool_steps: Vec<AgentToolStepLog>,
         plan_cards: Vec<PendingPlanCard>,
+        subagent_steps: Vec<SubagentStepLog>,
+        brain_badge: String,
         upgraded_model: Option<String>,
         fallback_model_used: Option<String>,
     },
@@ -3220,8 +3532,29 @@ fn execute_provider_http_with_timeout(
     visions: &[VisionAttachment],
     timeout_secs: &str,
 ) -> Result<(u16, String), String> {
+    execute_provider_http_with_timeout_and_loras(
+        cfg,
+        api_key,
+        system_prompt,
+        history,
+        visions,
+        &[],
+        timeout_secs,
+    )
+}
+
+fn execute_provider_http_with_timeout_and_loras(
+    cfg: &OmnibarConfig,
+    api_key: &str,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    loras: &[LoraRequestSpec],
+    timeout_secs: &str,
+) -> Result<(u16, String), String> {
     let endpoint = build_provider_endpoint(cfg, api_key)?;
-    let payload = build_provider_request_payload_with_visions(cfg, system_prompt, history, visions);
+    let payload =
+        build_provider_request_payload_with_loras(cfg, system_prompt, history, visions, loras);
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| {
         format!(
             "{}: {}",
@@ -3314,6 +3647,77 @@ fn execute_provider_http_with_timeout(
             (full_stdout.trim().to_string(), 0)
         };
     Ok((http_code, raw_body))
+}
+
+/// Shared single-model call used by `subagent_router` (supports Ollama auto-start,
+/// OpenAI-compatible `llama-server` per-request Multi-LoRA, and Gemini overload fallback).
+pub(crate) fn execute_single_model_call(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    loras: &[LoraRequestSpec],
+) -> Result<(String, String), String> {
+    if cfg.ai_provider == BlazeAiProvider::Ollama {
+        let base_url = cfg.effective_ai_base_url();
+        if probe_ollama_models(&base_url).is_err() {
+            ensure_ollama_serving(&base_url)?;
+        }
+    }
+    let api_key = secrets.key_for(cfg.ai_provider);
+    let timeout_secs = if cfg.ai_provider == BlazeAiProvider::Ollama {
+        "120"
+    } else if cfg.ai_provider == BlazeAiProvider::Gemini {
+        "24"
+    } else {
+        "60"
+    };
+    let primary = execute_provider_http_with_timeout_and_loras(
+        cfg,
+        api_key,
+        system_prompt,
+        history,
+        visions,
+        loras,
+        timeout_secs,
+    );
+    let (http_code, raw_body) = if cfg.ai_provider == BlazeAiProvider::Gemini
+        && is_transient_gemini_overload_or_quota(&primary)
+    {
+        let mut recovered = None;
+        for fb in gemini_overload_fallback_candidates(&cfg.effective_ai_model()) {
+            let mut fb_cfg = cfg.clone();
+            fb_cfg.ai_model = fb.to_string();
+            if let Ok((c, b)) = execute_provider_http_with_timeout_and_loras(
+                &fb_cfg,
+                api_key,
+                system_prompt,
+                history,
+                visions,
+                &[],
+                "20",
+            ) {
+                if c < 400 {
+                    recovered = Some((c, b));
+                    break;
+                }
+            }
+        }
+        match recovered {
+            Some(pair) => pair,
+            None => primary?,
+        }
+    } else {
+        primary?
+    };
+    if http_code >= 400 {
+        let api_err = parse_provider_response(cfg.ai_provider, &raw_body)
+            .err()
+            .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
+        return Err(format!("HTTP {}: {}", http_code, api_err));
+    }
+    parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)
 }
 
 /// Executes an LLM HTTP request with automatic Gemini HTTP 503/429/timeout Flash-Lite fallback
@@ -3483,12 +3887,21 @@ pub fn send_chat_completion_with_session(
         let raw = cfg.ai_active_project_dir.trim();
         if !raw.is_empty() && Path::new(raw).is_dir() {
             Some(PathBuf::from(raw))
+        } else if let Some(detected) = detect_folder_path_in_text(latest_prompt, &home_dir) {
+            Some(detected)
         } else {
-            None
+            history
+                .iter()
+                .rev()
+                .take(4)
+                .find_map(|m| detect_folder_path_in_text(&m.content, &home_dir))
         }
     };
 
     let mut ctx_parts: Vec<String> = Vec::new();
+    let mut collected_links: Vec<WebLinkItem> = Vec::new();
+    let mut tool_steps: Vec<AgentToolStepLog> = Vec::new();
+
     if cfg.ai_local_memory_enabled {
         let brain_ctx = brain.build_brain_context_block(latest_prompt);
         if !brain_ctx.trim().is_empty() {
@@ -3504,9 +3917,31 @@ pub fn send_chat_completion_with_session(
         }
     }
 
-    // Active project workspace overview + explicit `@file` mention contents
+    // Slash mode directives (/plan, /learn, /browser, /incele, custom brain/commands/*.md)
+    let slash_mode = parse_slash_invocation(latest_prompt, &brain);
+    let mut is_plan_mode = false;
+
+    // Active project workspace overview (or full smart manifest + source bundle for comprehension/review)
     if let Some(ref proj) = active_project_path {
-        if let Ok(listing) = tool_list_dir(".", Some(proj), &home_dir) {
+        let wants_deep_bundle = matches!(slash_mode, ParsedSlashInvocation::Review(_))
+            || classify_prompt_archetype(latest_prompt, true)
+                == PromptTaskArchetype::ProjectComprehension;
+        if wants_deep_bundle {
+            let bundle = build_smart_project_bundle(proj, &home_dir);
+            if !bundle.trim().is_empty() {
+                tool_steps.push(AgentToolStepLog {
+                    tool: t("Proje Paketleyici", "Project Bundler").to_string(),
+                    target: proj.display().to_string(),
+                    status: t("Tamamlandı", "Completed").to_string(),
+                    preview: t(
+                        "Dizin ağacı, manifest ve ana kaynak dosyalar otomatik okundu",
+                        "Directory tree, manifest, and core source files read automatically",
+                    )
+                    .to_string(),
+                });
+                ctx_parts.push(bundle);
+            }
+        } else if let Ok(listing) = tool_list_dir(".", Some(proj), &home_dir) {
             let short_list: String = listing.chars().take(1200).collect();
             ctx_parts.push(format!(
                 "{}:\n{}",
@@ -3524,9 +3959,13 @@ pub fn send_chat_completion_with_session(
         ctx_parts.push(at_mentions);
     }
 
-    // Slash mode directives (/plan, /learn, /browser, /incele, custom brain/commands/*.md)
-    let slash_mode = parse_slash_invocation(latest_prompt, &brain);
-    let mut is_plan_mode = false;
+    // Semantic-preserving prompt enhancement layer (locks exact user intent + calibrates 1.5B..9B & Cloud)
+    if let Some(enh_block) =
+        build_semantic_preserving_enhancement(cfg, latest_prompt, active_project_path.is_some())
+    {
+        ctx_parts.push(enh_block);
+    }
+
     match &slash_mode {
         ParsedSlashInvocation::Plan(_) => {
             is_plan_mode = true;
@@ -3587,11 +4026,12 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
                 directive
             ));
         }
-        ParsedSlashInvocation::ClearChat | ParsedSlashInvocation::None => {}
+        ParsedSlashInvocation::UseBrain { .. }
+        | ParsedSlashInvocation::AgentLoop(_)
+        | ParsedSlashInvocation::ImageGen(_)
+        | ParsedSlashInvocation::ClearChat
+        | ParsedSlashInvocation::None => {}
     }
-
-    let mut collected_links: Vec<WebLinkItem> = Vec::new();
-    let mut tool_steps: Vec<AgentToolStepLog> = Vec::new();
 
     // Natural-language Chrome CDP activation when user explicitly mentions their browser / Chrome
     if !matches!(slash_mode, ParsedSlashInvocation::Browser(_))
@@ -3690,32 +4130,125 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
     let mut upgraded_model: Option<String> = None;
     let mut fallback_model_used: Option<String> = None;
     let mut effective_call_cfg = cfg.clone();
+    let mut subagent_steps: Vec<SubagentStepLog> = Vec::new();
+    let mut brain_badge = String::new();
 
-    let (http_code, raw_body) = execute_provider_resilient(
-        &mut effective_call_cfg,
-        api_key,
-        &system_prompt,
-        history,
-        &dynamic_visions,
-        &mut upgraded_model,
-        &mut fallback_model_used,
-    )?;
+    // Multi-Brain / Subagent Orchestrator route (/use*brain, /agentloop, or Auto router)
+    let (route_mode, force_loop, effective_prompt_for_route) =
+        if let Some((cmd_mode, cmd_force, rest)) = parse_brain_slash_command(latest_prompt) {
+            let eff = if rest.is_empty() {
+                latest_prompt.to_string()
+            } else {
+                rest
+            };
+            (cmd_mode, cmd_force, eff)
+        } else {
+            (
+                cfg.subagent_router.active_brain,
+                false,
+                latest_prompt.to_string(),
+            )
+        };
+    let subagent_route = if matches!(
+        slash_mode,
+        ParsedSlashInvocation::Plan(_)
+            | ParsedSlashInvocation::Learn(_)
+            | ParsedSlashInvocation::Browser(_)
+            | ParsedSlashInvocation::Review(_)
+    ) {
+        SubagentRoutePlan::Direct
+    } else {
+        decide_subagent_route(
+            &effective_prompt_for_route,
+            route_mode,
+            cfg.subagent_router.auto_subagents_enabled,
+            force_loop,
+        )
+    };
 
-    if http_code >= 400 {
-        let api_err = parse_provider_response(cfg.ai_provider, &raw_body)
-            .err()
-            .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
-        return Err(format!("HTTP {}: {}", http_code, api_err));
-    }
+    let (mut raw_reply, mut thinking_text) = if !matches!(subagent_route, SubagentRoutePlan::Direct)
+    {
+        match execute_subagent_route(
+            cfg,
+            secrets,
+            memory_facts,
+            &extra_context,
+            history,
+            &effective_prompt_for_route,
+            &dynamic_visions,
+            &subagent_route,
+        )? {
+            Some(pipe) => {
+                subagent_steps = pipe.steps;
+                brain_badge = pipe.brain_badge;
+                (pipe.final_text, pipe.thinking_text)
+            }
+            None => {
+                let (http_code, raw_body) = execute_provider_resilient(
+                    &mut effective_call_cfg,
+                    api_key,
+                    &system_prompt,
+                    history,
+                    &dynamic_visions,
+                    &mut upgraded_model,
+                    &mut fallback_model_used,
+                )?;
+                if http_code >= 400 {
+                    let api_err = parse_provider_response(cfg.ai_provider, &raw_body)
+                        .err()
+                        .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
+                    return Err(format!("HTTP {}: {}", http_code, api_err));
+                }
+                parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)?
+            }
+        }
+    } else {
+        let (http_code, raw_body) = execute_provider_resilient(
+            &mut effective_call_cfg,
+            api_key,
+            &system_prompt,
+            history,
+            &dynamic_visions,
+            &mut upgraded_model,
+            &mut fallback_model_used,
+        )?;
 
-    let (mut raw_reply, mut thinking_text) =
-        parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)?;
+        if http_code >= 400 {
+            let api_err = parse_provider_response(cfg.ai_provider, &raw_body)
+                .err()
+                .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
+            return Err(format!("HTTP {}: {}", http_code, api_err));
+        }
 
-    // Multi-step Autonomous Workspace, Web/GitHub & Chrome CDP Agent Loop (up to 6 tool calls per user turn,
+        parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)?
+    };
+
+    // Multi-step Autonomous Workspace, Web/GitHub & Chrome CDP Agent Loop (up to MAX_AGENT_TOOL_STEPS per user turn,
     // strictly gated by cfg.ai_permission_mode + immutable Core Safety Shield)
     let mut deferred_cmd_proposals: Vec<PendingCommandProposal> = Vec::new();
     let mut deferred_file_proposals: Vec<PendingFileProposal> = Vec::new();
     let mut running_prompt = system_prompt.clone();
+    let mut loop_history: Vec<ChatMessage> = history.to_vec();
+    if loop_history.last().map(|m| m.role != ChatRole::User).unwrap_or(true) {
+        loop_history.push(ChatMessage {
+            role: ChatRole::User,
+            content: latest_prompt.to_string(),
+            timestamp: String::new(),
+            speaker_name: t("Sen", "You").to_string(),
+            character_id: None,
+            model_tag: String::new(),
+            suggested_actions: Vec::new(),
+            thinking_text: String::new(),
+            file_proposals: Vec::new(),
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 0,
+        });
+    }
 
     if cfg.ai_agent_tools_enabled {
         for _step in 0..MAX_AGENT_TOOL_STEPS {
@@ -3725,8 +4258,9 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
 
             let (tool_label, target_label, kind, perm_detail, in_proj) = match &tool_call {
                 AgentToolCall::ReadFile { path } => {
+                    let first_part = path.split('|').next().unwrap_or(path).trim();
                     let in_p = resolve_safe_workspace_path(
-                        path,
+                        first_part,
                         active_project_path.as_deref(),
                         &home_dir,
                     )
@@ -3736,7 +4270,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                         t("Dosya Oku", "Read File"),
                         path.clone(),
                         ToolActionKind::ReadOnly,
-                        path.clone(),
+                        first_part.to_string(),
                         in_p,
                     )
                 }
@@ -3798,6 +4332,13 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                     url.clone(),
                     ToolActionKind::ReadOnly,
                     url.clone(),
+                    true,
+                ),
+                AgentToolCall::WebSearch { query } => (
+                    t("Web Araştırması", "Web Search"),
+                    query.clone(),
+                    ToolActionKind::ReadOnly,
+                    query.clone(),
                     true,
                 ),
             };
@@ -4078,21 +4619,107 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                             }
                         }
                     }
+                    AgentToolCall::WebSearch { query } => {
+                        if !cfg.ai_web_research_enabled {
+                            tool_feedback = t(
+                                "[WEB_ARA KAPALI]: Web araştırması kullanıcı ayarlarında kapalı.",
+                                "[WEB_SEARCH OFF]: Web research is disabled in user settings.",
+                            )
+                            .to_string();
+                        } else {
+                            match execute_web_research(&query, 5) {
+                                Ok(results) => {
+                                    for r in results.iter().take(4) {
+                                        if !collected_links.iter().any(|l| l.url == r.url) {
+                                            collected_links.push(WebLinkItem {
+                                                title: r.title.clone(),
+                                                url: r.url.clone(),
+                                            });
+                                        }
+                                    }
+                                    let web_block = format_web_research_context(&query, &results);
+                                    tool_steps.push(AgentToolStepLog {
+                                        tool: t("Web Araştırması", "Web Search").to_string(),
+                                        target: query.clone(),
+                                        status: t("Tamamlandı", "Completed").to_string(),
+                                        preview: compact_snippet(&web_block, 140),
+                                    });
+                                    tool_feedback = if web_block.trim().is_empty() {
+                                        format!(
+                                            "[WEB_ARA SONUCU: {}] Eşleşen sonuç bulunamadı; elindeki doğrulanmış bilgilerle yanıtla.",
+                                            query
+                                        )
+                                    } else {
+                                        web_block
+                                    };
+                                }
+                                Err(err) => {
+                                    tool_steps.push(AgentToolStepLog {
+                                        tool: t("Web Araştırması", "Web Search").to_string(),
+                                        target: query.clone(),
+                                        status: t("Hata", "Error").to_string(),
+                                        preview: err.clone(),
+                                    });
+                                    tool_feedback = format!("[WEB_ARA HATA: {}]: {}", query, err);
+                                }
+                            }
+                        }
+                    }
                 },
             }
 
             running_prompt.push_str("\n\n");
             running_prompt.push_str(&tool_feedback);
-            running_prompt.push_str(t(
-                "\nYukarıdaki gerçek araç çıktısını kullanarak ilerle; başka bilgi gerekmiyorsa artık araç etiketi üretmeden doğrudan kullanıcıya son yanıtını ver.",
-                "\nContinue using the real tool output above; if no further tool calls are needed, provide your final answer directly to the user without emitting tool tags.",
-            ));
+            let step_followup_msg = format!(
+                "{}\n{}",
+                tool_feedback,
+                t(
+                    "Yukarıdaki gerçek araç çıktısını kullanarak ilerle; ek dosya okumak gerekiyorsa sıradaki [DOSYA_OKU: ...] etiketini üret, tüm veriler tamamsa artık araç etiketi üretmeden eksiksiz son yanıtını yaz.",
+                    "Continue using the real tool output above; if you need another file, emit the next [READ_FILE: ...] tag, otherwise write your complete final response directly without emitting tool tags.",
+                )
+            );
+            loop_history.push(ChatMessage {
+                role: ChatRole::Assistant,
+                content: raw_reply.clone(),
+                timestamp: String::new(),
+                speaker_name: cfg.effective_companion_name(),
+                character_id: cfg.active_character(),
+                model_tag: String::new(),
+                suggested_actions: Vec::new(),
+                thinking_text: String::new(),
+                file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
+                attached_image_count: 0,
+            });
+            loop_history.push(ChatMessage {
+                role: ChatRole::User,
+                content: step_followup_msg,
+                timestamp: String::new(),
+                speaker_name: t("Araç Sonucu", "Tool Result").to_string(),
+                character_id: None,
+                model_tag: String::new(),
+                suggested_actions: Vec::new(),
+                thinking_text: String::new(),
+                file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
+                attached_image_count: 0,
+            });
 
             match execute_provider_resilient(
                 &mut effective_call_cfg,
                 api_key,
-                &running_prompt,
-                history,
+                &system_prompt,
+                &loop_history,
                 &dynamic_visions,
                 &mut upgraded_model,
                 &mut fallback_model_used,
@@ -4169,7 +4796,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                 &mut effective_call_cfg,
                 api_key,
                 &grounded_prompt,
-                history,
+                &loop_history,
                 &dynamic_visions,
                 &mut upgraded_model,
                 &mut fallback_model_used,
@@ -4188,8 +4815,8 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
         }
     }
 
-    // Single grounded web-research follow-up when model explicitly emits [WEB_ARA: query]
-    if cfg.ai_web_research_enabled && !want_initial_web {
+    // Fallback grounded web-research follow-up when model still emits [WEB_ARA: query] (even if initial web ran!)
+    if cfg.ai_web_research_enabled {
         if let Some(web_query) = extract_web_search_tag(&raw_reply) {
             if let Ok(results) = execute_web_research(&web_query, 5) {
                 for r in results.iter().take(4) {
@@ -4207,7 +4834,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                         &mut effective_call_cfg,
                         api_key,
                         &grounded_prompt,
-                        history,
+                        &loop_history,
                         &dynamic_visions,
                         &mut upgraded_model,
                         &mut fallback_model_used,
@@ -4228,10 +4855,12 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
         }
     }
 
-    // Guaranteed final synthesis pass if tools ran but the last model output contained ONLY internal tags
-    // (for example when hitting MAX_AGENT_TOOL_STEPS or recovering from an intermediate tool/network error).
+    // Guaranteed final synthesis pass if tools ran AND the last model output either:
+    // (a) became empty after stripping internal tags, OR
+    // (b) ended mid-sentence with a stripped tool tag (e.g. "hadi bakalım Cargo.toml'a koyalım, projenin temel [DOSYA_OKU: ...]")
     let preliminary_clean = strip_internal_agent_tags(&strip_chat_search_tags(&raw_reply));
-    if preliminary_clean.trim().is_empty()
+    let ended_with_dangling_tag = reply_ended_with_stripped_tool_tag(&raw_reply);
+    if (preliminary_clean.trim().is_empty() || ended_with_dangling_tag)
         && deferred_cmd_proposals.is_empty()
         && deferred_file_proposals.is_empty()
         && !tool_steps.is_empty()
@@ -4241,18 +4870,18 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             running_prompt,
             t(
                 "ÖNEMLİ SON ADIM: Artık hiçbir araç etiketi ([WEB_OKU], [TARAYICI], [KOMUT_CALISTIR], [DOSYA_OKU], [WEB_ARA] vb.) üretme! \
-Yukarıda toplanan tüm gerçek verilere, sayfa/API içeriklerine ve araç sonuçlarına (hata olduysa hatanın açık nedenine) dayanarak \
-kullanıcıya açık, doyurucu ve yardımcı son yanıtını yaz.",
+Cümleyi yarım bırakma! Yukarıda toplanan tüm gerçek dosya içeriklerine, sayfa/API verilerine ve araç sonuçlarına dayanarak \
+kullanıcıya eksiksiz, bütünlüklü, doyurucu ve yardımcı son yanıtını yaz.",
                 "IMPORTANT FINAL STEP: Do not emit any more tool tags ([WEB_OKU], [BROWSER], [RUN_COMMAND], [READ_FILE], [WEB_SEARCH], etc.)! \
-Using all real data, page/API contents, and tool outputs collected above (or the clear reason if an error occurred), \
-write a clear, thorough, helpful final response to the user."
+Do not leave sentences incomplete! Using all real file contents, page/API data, and tool outputs collected above, \
+write a complete, thorough, helpful final response to the user."
             )
         );
         if let Ok((code_s, body_s)) = execute_provider_resilient(
             &mut effective_call_cfg,
             api_key,
             &synth_prompt,
-            history,
+            &loop_history,
             &dynamic_visions,
             &mut upgraded_model,
             &mut fallback_model_used,
@@ -4341,9 +4970,83 @@ write a clear, thorough, helpful final response to the user."
         command_proposals,
         tool_steps,
         plan_cards,
+        subagent_steps,
+        brain_badge,
         upgraded_model,
         fallback_model_used,
     })
+}
+
+/// Runs a single participant's turn inside a multi-character / multi-model group chat room.
+/// Injects round-table context so the participant sees what previous characters just replied.
+#[allow(clippy::too_many_arguments)]
+pub fn send_group_participant_turn(
+    base_cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    memory_facts: &[MemoryFact],
+    room_history: &[ChatMessage],
+    latest_prompt: &str,
+    visions: &[VisionAttachment],
+    participant: &ChatParticipant,
+    all_participants: &[ChatParticipant],
+    swaps_local_models: bool,
+    is_debate_round: bool,
+) -> Result<(ChatMessage, Vec<String>), String> {
+    let p_cfg = build_cfg_for_participant(base_cfg, participant, swaps_local_models);
+    if p_cfg.ai_provider.requires_api_key() && !secrets.has_key_for(p_cfg.ai_provider) {
+        return Err(format!(
+            "{} ({}): {}",
+            participant.display_name(),
+            localized_provider_name(p_cfg.ai_provider),
+            t("API anahtarı tanımlı değil", "API key not configured")
+        ));
+    }
+    let (formatted_history, group_directive) =
+        build_group_participant_history(room_history, participant, all_participants, is_debate_round);
+
+    let sys = build_system_prompt_with_brain(&p_cfg, memory_facts, &group_directive);
+    let (raw_reply, thinking_text) =
+        execute_single_model_call(&p_cfg, secrets, &sys, &formatted_history, visions, &[])?;
+
+    let (no_mem, extracted_facts) = extract_memory_tags_from_reply(&raw_reply);
+    let (no_links, web_links) = extract_web_links_from_reply(&no_mem);
+    let (no_cmds, command_proposals) = if p_cfg.ai_agent_tools_enabled {
+        extract_command_proposals_from_reply(&no_links)
+    } else {
+        (no_links, Vec::new())
+    };
+    let (no_files, file_proposals) = if p_cfg.ai_agent_tools_enabled {
+        extract_file_proposals_from_reply(&no_cmds)
+    } else {
+        (no_cmds, Vec::new())
+    };
+    let cleaned = strip_internal_agent_tags(&strip_chat_search_tags(&no_files));
+    let final_text = if cleaned.trim().is_empty() {
+        raw_reply.trim().to_string()
+    } else {
+        cleaned
+    };
+    let suggested_actions = suggest_safe_actions(latest_prompt, &final_text);
+    let model_used = p_cfg.effective_ai_model();
+    let msg = ChatMessage {
+        role: ChatRole::Assistant,
+        content: final_text,
+        timestamp: Local::now().to_rfc3339(),
+        speaker_name: format!("{} · {}", participant.display_name(), model_used),
+        character_id: Some(participant.character),
+        model_tag: model_used,
+        suggested_actions,
+        thinking_text,
+        file_proposals,
+        web_links,
+        command_proposals,
+        tool_steps: Vec::new(),
+        plan_cards: Vec::new(),
+        subagent_steps: Vec::new(),
+        generated_images: Vec::new(),
+        attached_image_count: 0,
+    };
+    Ok((msg, extracted_facts))
 }
 
 fn ensure_private_dir(dir: &Path) -> io::Result<()> {
@@ -4532,14 +5235,18 @@ mod tests {
                         content: format!("Mesaj {}", idx),
                         timestamp: "2026-11-26T18:00:00Z".to_string(),
                         speaker_name: "Kullanıcı".to_string(),
+                        character_id: None,
+                        model_tag: String::new(),
                         suggested_actions: Vec::new(),
                         thinking_text: String::new(),
                         file_proposals: Vec::new(),
-                web_links: Vec::new(),
-                command_proposals: Vec::new(),
-                tool_steps: Vec::new(),
-                plan_cards: Vec::new(),
-                attached_image_count: 0,
+                        web_links: Vec::new(),
+                        command_proposals: Vec::new(),
+                        tool_steps: Vec::new(),
+                        plan_cards: Vec::new(),
+                        subagent_steps: Vec::new(),
+                        generated_images: Vec::new(),
+                        attached_image_count: 0,
                     },
                     true,
                 )
@@ -4639,6 +5346,8 @@ mod tests {
                 content: "Merhaba \"Blaze\"".to_string(),
                 timestamp: "t1".to_string(),
                 speaker_name: "Kullanıcı".to_string(),
+                character_id: None,
+                model_tag: String::new(),
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
@@ -4646,6 +5355,8 @@ mod tests {
                 command_proposals: Vec::new(),
                 tool_steps: Vec::new(),
                 plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
                 attached_image_count: 0,
             },
             ChatMessage {
@@ -4653,6 +5364,8 @@ mod tests {
                 content: "Merhaba".to_string(),
                 timestamp: "t2".to_string(),
                 speaker_name: "Persephone".to_string(),
+                character_id: Some(CompanionCharacter::Persephone),
+                model_tag: String::new(),
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
@@ -4660,6 +5373,8 @@ mod tests {
                 command_proposals: Vec::new(),
                 tool_steps: Vec::new(),
                 plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
                 attached_image_count: 0,
             },
             ChatMessage {
@@ -4667,6 +5382,8 @@ mod tests {
                 content: "Kısayollar neler?".to_string(),
                 timestamp: "t3".to_string(),
                 speaker_name: "Kullanıcı".to_string(),
+                character_id: None,
+                model_tag: String::new(),
                 suggested_actions: Vec::new(),
                 thinking_text: String::new(),
                 file_proposals: Vec::new(),
@@ -4674,6 +5391,8 @@ mod tests {
                 command_proposals: Vec::new(),
                 tool_steps: Vec::new(),
                 plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
                 attached_image_count: 0,
             },
         ];
@@ -4841,14 +5560,18 @@ mod tests {
             content: "Akrep nedir?".to_string(),
             timestamp: "t1".to_string(),
             speaker_name: "Sen".to_string(),
+            character_id: None,
+            model_tag: String::new(),
             suggested_actions: Vec::new(),
             thinking_text: String::new(),
             file_proposals: Vec::new(),
-                web_links: Vec::new(),
-                command_proposals: Vec::new(),
-                tool_steps: Vec::new(),
-                plan_cards: Vec::new(),
-                attached_image_count: 0,
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 0,
         }];
 
         let outcome =
@@ -4985,14 +5708,18 @@ mod tests {
             content: "Ekranda ne var?".to_string(),
             timestamp: "t1".to_string(),
             speaker_name: "Sen".to_string(),
+            character_id: None,
+            model_tag: String::new(),
             suggested_actions: Vec::new(),
             thinking_text: String::new(),
             file_proposals: Vec::new(),
-                web_links: Vec::new(),
-                command_proposals: Vec::new(),
-                tool_steps: Vec::new(),
-                plan_cards: Vec::new(),
-                attached_image_count: 0,
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 0,
         }];
         let mut o_cfg = OmnibarConfig::default();
         o_cfg.ai_provider = BlazeAiProvider::Ollama;
@@ -5107,14 +5834,18 @@ mod tests {
                     content: intro.to_string(),
                     timestamp: "2026-11-28T10:00:00Z".to_string(),
                     speaker_name: "Sen".to_string(),
+                    character_id: None,
+                    model_tag: String::new(),
                     suggested_actions: Vec::new(),
                     thinking_text: String::new(),
                     file_proposals: Vec::new(),
                     web_links: Vec::new(),
                     command_proposals: Vec::new(),
-                tool_steps: Vec::new(),
-                plan_cards: Vec::new(),
-                attached_image_count: 0,
+                    tool_steps: Vec::new(),
+                    plan_cards: Vec::new(),
+                    subagent_steps: Vec::new(),
+                    generated_images: Vec::new(),
+                    attached_image_count: 0,
                 },
                 true,
             )
@@ -5126,14 +5857,18 @@ mod tests {
                     content: "Memnun oldum Ahmet, BlazeOS Rust projende yardımcı olayım.".to_string(),
                     timestamp: "2026-11-28T10:00:05Z".to_string(),
                     speaker_name: "Persephone".to_string(),
+                    character_id: Some(CompanionCharacter::Persephone),
+                    model_tag: String::new(),
                     suggested_actions: Vec::new(),
                     thinking_text: String::new(),
                     file_proposals: Vec::new(),
                     web_links: Vec::new(),
                     command_proposals: Vec::new(),
-                tool_steps: Vec::new(),
-                plan_cards: Vec::new(),
-                attached_image_count: 0,
+                    tool_steps: Vec::new(),
+                    plan_cards: Vec::new(),
+                    subagent_steps: Vec::new(),
+                    generated_images: Vec::new(),
+                    attached_image_count: 0,
                 },
                 true,
             )
@@ -5263,5 +5998,124 @@ mod tests {
             localized_capacity_fallback_notice("gemini-3.5-flash-lite"),
             "yoğunluk yedeği: gemini-3.5-flash-lite"
         );
+    }
+
+    #[test]
+    fn group_chat_participants_mentions_round_table_history_and_lora_payload_work() {
+        let _lang_guard = UiLangTestGuard::set(UiLang::Tr);
+        let root = unique_test_dir("groupchat");
+        let data_dir = root.join("blazeai");
+        let mut store = LocalMemoryStore::open_in_dir(data_dir.clone(), true);
+
+        // Start in single mode, add Stolas alongside Persephone -> auto-seeds [Persephone, Stolas]
+        assert!(!store.is_group_chat());
+        let stolas = ChatParticipant {
+            id: "p-stolas-1".to_string(),
+            character: CompanionCharacter::Stolas,
+            custom_name: String::new(),
+            provider: Some(BlazeAiProvider::Ollama),
+            model: "deepseek-r1:7b".to_string(),
+        };
+        assert!(store
+            .add_participant(
+                CompanionCharacter::Persephone,
+                BlazeAiProvider::Ollama,
+                "qwen3.5:4b",
+                stolas.clone(),
+                true,
+            )
+            .unwrap());
+        assert!(store.is_group_chat());
+        assert_eq!(store.active_participants.len(), 2);
+
+        // Mention targeting (@Stolas vs everyone vs @src/main.rs file mention)
+        let targeted = resolve_group_turn_targets("@Stolas bu integral nasıl çözülür?", &store.active_participants);
+        assert_eq!(targeted.len(), 1);
+        assert_eq!(targeted[0].character, CompanionCharacter::Stolas);
+
+        let all_t = resolve_group_turn_targets("@src/main.rs dosyasını inceleyin", &store.active_participants);
+        assert_eq!(all_t.len(), 2);
+
+        // Round-table history labels other participants clearly
+        let hist = vec![
+            ChatMessage {
+                role: ChatRole::User,
+                content: "Rust vs Go?".to_string(),
+                timestamp: "t1".to_string(),
+                speaker_name: "Sen".to_string(),
+                character_id: None,
+                model_tag: String::new(),
+                suggested_actions: Vec::new(),
+                thinking_text: String::new(),
+                file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
+                attached_image_count: 0,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "Rust bellek güvenliği sunar.".to_string(),
+                timestamp: "t2".to_string(),
+                speaker_name: "Stolas · deepseek-r1:7b".to_string(),
+                character_id: Some(CompanionCharacter::Stolas),
+                model_tag: "deepseek-r1:7b".to_string(),
+                suggested_actions: Vec::new(),
+                thinking_text: String::new(),
+                file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
+                attached_image_count: 0,
+            },
+        ];
+        let (p_hist, p_dir) = build_group_participant_history(
+            &hist,
+            &store.active_participants[0],
+            &store.active_participants,
+            false,
+        );
+        assert_eq!(p_hist[1].role, ChatRole::User);
+        assert!(p_hist[1].content.starts_with("[Stolas]:"));
+        assert!(p_dir.contains("Persephone"));
+        assert!(p_dir.contains("Stolas"));
+
+        // Persist participants across reload & remove drops cleanly back to solo mode
+        store.append_message(hist[0].clone(), true).unwrap();
+        let reloaded = LocalMemoryStore::open_in_dir(data_dir, true);
+        assert_eq!(reloaded.active_participants.len(), 2);
+        assert!(store.remove_participant("p-stolas-1", true).unwrap());
+        assert!(!store.is_group_chat());
+
+        // llama-server OpenAI-compatible Multi-LoRA payload injection
+        let mut lora_cfg = OmnibarConfig::default();
+        lora_cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        lora_cfg.ai_model = "qwen3.5-8b".to_string();
+        let lora_pay = build_provider_request_payload_with_loras(
+            &lora_cfg,
+            "sys",
+            &hist[..1],
+            &[],
+            &[
+                LoraRequestSpec {
+                    id: "mimo_brain.gguf".to_string(),
+                    scale: 0.5,
+                },
+                LoraRequestSpec {
+                    id: "deepseek_brain.gguf".to_string(),
+                    scale: 0.5,
+                },
+            ],
+        );
+        assert_eq!(lora_pay["lora"][0]["id"], "mimo_brain.gguf");
+        assert_eq!(lora_pay["lora"][1]["scale"], 0.5);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

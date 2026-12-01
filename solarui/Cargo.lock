@@ -166,6 +166,7 @@ dependencies = [
  "gtk4",
  "serde",
  "serde_json",
+ "solar-common",
  "tempfile",
  "tokio",
  "tracing",

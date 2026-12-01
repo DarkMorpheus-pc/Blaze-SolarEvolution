@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 pub const MAX_READ_FILE_BYTES: usize = 32 * 1024;
 pub const MAX_CMD_OUTPUT_BYTES: usize = 16 * 1024;
-pub const MAX_AGENT_TOOL_STEPS: usize = 6;
+pub const MAX_AGENT_TOOL_STEPS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolActionKind {
@@ -81,6 +81,12 @@ pub enum ParsedSlashInvocation {
     Browser(String),
     Review(String),
     ClearChat,
+    UseBrain {
+        mode: solar_common::AiBrainMode,
+        rest: String,
+    },
+    AgentLoop(String),
+    ImageGen(String),
     Custom {
         name: String,
         directive: String,
@@ -98,6 +104,7 @@ pub enum AgentToolCall {
     WriteFile { path: String, content: String },
     Browser { action: String, arg: String },
     FetchUrl { url: String },
+    WebSearch { query: String },
 }
 
 /// Returns the localized display name for an `AgentPermissionMode` tier.
@@ -361,7 +368,10 @@ pub fn resolve_safe_workspace_path(
     project_dir: Option<&Path>,
     home_dir: &Path,
 ) -> Result<(PathBuf, bool), String> {
-    let trimmed = raw_path.trim().trim_matches('"').trim_matches('\'');
+    let trimmed = raw_path
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*'))
+        .trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err(t("Geçersiz boş dosya yolu", "Invalid empty file path").to_string());
     }
@@ -449,7 +459,29 @@ pub fn resolve_safe_workspace_path(
 }
 
 /// Reads a UTF-8 source/text file safely (`O_NOFOLLOW`, capped at `MAX_READ_FILE_BYTES`) with line numbers.
+/// Also supports batch multi-file reads separated by `|` (up to 4 files in one step).
 pub fn tool_read_file(
+    raw_path: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<String, String> {
+    if raw_path.contains('|') {
+        let mut combined = Vec::new();
+        for sub in raw_path.split('|').map(str::trim).filter(|s| !s.is_empty()).take(4) {
+            match read_single_file_numbered(sub, project_dir, home_dir) {
+                Ok(content) => combined.push(format!("=== {} ===\n{}", sub, content)),
+                Err(e) => combined.push(format!("=== {} (HATA) ===\n{}", sub, e)),
+            }
+        }
+        if combined.is_empty() {
+            return Err(t("Geçersiz boş dosya yolu", "Invalid empty file path").to_string());
+        }
+        return Ok(combined.join("\n\n"));
+    }
+    read_single_file_numbered(raw_path, project_dir, home_dir)
+}
+
+fn read_single_file_numbered(
     raw_path: &str,
     project_dir: Option<&Path>,
     home_dir: &Path,
@@ -495,6 +527,116 @@ pub fn tool_read_file(
         ));
     }
     Ok(numbered)
+}
+
+/// Detects an explicit existing folder path under `$HOME` (`~/...` or `/home/...`) mentioned in
+/// `prompt` or recent messages so users can point the assistant at a directory naturally in chat
+/// even before selecting it in the Project dropdown.
+pub fn detect_folder_path_in_text(text: &str, home_dir: &Path) -> Option<PathBuf> {
+    for tok in text.split_whitespace() {
+        let clean = tok
+            .trim_start_matches('@')
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ':' | ')' | '(' | ']' | '['));
+        if !(clean.starts_with("~/") || clean.starts_with("/home/")) {
+            continue;
+        }
+        if let Ok((resolved, _)) = resolve_safe_workspace_path(clean, None, home_dir) {
+            if resolved.is_dir() {
+                return Some(resolved);
+            }
+            if resolved.is_file() {
+                if let Some(parent) = resolved.parent() {
+                    if parent.is_dir() && parent != home_dir {
+                        return Some(parent.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Builds an autonomous, token-efficient Smart Project Bundle (manifest + README + key entrypoints)
+/// so even compact 1.5B–8B models immediately comprehend the project's purpose and architecture
+/// on Turn 1 without asking "Should we read Cargo.toml?".
+pub fn build_smart_project_bundle(proj_dir: &Path, home_dir: &Path) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    const MAX_BUNDLE_CHARS: usize = 6800;
+
+    let candidates = [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "CMakeLists.txt",
+        "meson.build",
+        "go.mod",
+        "README.md",
+        "README",
+        "src/main.rs",
+        "src/lib.rs",
+        "main.py",
+        "app.py",
+        "src/index.ts",
+        "src/main.ts",
+        "src/App.tsx",
+    ];
+
+    for rel in candidates {
+        if total_chars >= MAX_BUNDLE_CHARS {
+            break;
+        }
+        let full = proj_dir.join(rel);
+        if !full.is_file() {
+            continue;
+        }
+        if let Ok(content) = read_single_file_numbered(rel, Some(proj_dir), home_dir) {
+            let cap = (MAX_BUNDLE_CHARS - total_chars).min(2200);
+            let snippet: String = content.chars().take(cap).collect();
+            total_chars += snippet.len();
+            sections.push(format!("[OTOMATİK PROJE DOSYASI: {}]\n{}", rel, snippet));
+        }
+    }
+
+    // Also discover up to 3 workspace sub-crate manifests (`crates/*/Cargo.toml` or `packages/*/package.json`)
+    for sub_root in ["crates", "packages", "apps"] {
+        if total_chars >= MAX_BUNDLE_CHARS {
+            break;
+        }
+        let sub_dir = proj_dir.join(sub_root);
+        if let Ok(entries) = fs::read_dir(&sub_dir) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for d in dirs.into_iter().take(3) {
+                for mf in ["Cargo.toml", "package.json", "src/lib.rs", "src/main.rs"] {
+                    if total_chars >= MAX_BUNDLE_CHARS {
+                        break;
+                    }
+                    let candidate = d.join(mf);
+                    if candidate.is_file() {
+                        if let Ok(rel_p) = candidate.strip_prefix(proj_dir) {
+                            let rel_s = rel_p.to_string_lossy().to_string();
+                            if let Ok(content) = read_single_file_numbered(&rel_s, Some(proj_dir), home_dir) {
+                                let cap = (MAX_BUNDLE_CHARS - total_chars).min(1200);
+                                let snippet: String = content.chars().take(cap).collect();
+                                total_chars += snippet.len();
+                                sections.push(format!(
+                                    "[OTOMATİK ALT MODÜL DOSYASI: {}]\n{}",
+                                    rel_s, snippet
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    sections.join("\n\n")
 }
 
 const SKIP_DIRS: &[&str] = &[
@@ -971,6 +1113,83 @@ pub fn available_slash_commands(brain: &BrainStore) -> Vec<SlashCommandDef> {
             prompt_directive: String::new(),
             is_custom: false,
         },
+        SlashCommandDef {
+            command: "/usemimobrain".to_string(),
+            title_tr: t("Xiaomi MiMo Beyni", "Xiaomi MiMo Brain").to_string(),
+            description_tr: t(
+                "Temiz kod yazımı ve algoritmik çözüm için MiMo kodlayıcı beynine geçer",
+                "Switches to the MiMo coder brain for clean code and algorithmic solutions",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/usedeepseekbrain".to_string(),
+            title_tr: t("DeepSeek Eleştirmen Beyni", "DeepSeek Critic Brain").to_string(),
+            description_tr: t(
+                "Derin adım adım mantık yürütme ve kod eleştirisi için DeepSeek-R1 beynine geçer",
+                "Switches to DeepSeek-R1 brain for deep step-by-step reasoning and code auditing",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/usehybridbrain".to_string(),
+            title_tr: t("Hibrit Beyin (MiMo + DeepSeek)", "Hybrid Brain (MiMo + DeepSeek)").to_string(),
+            description_tr: t(
+                "MiMo kod üretimi ile DeepSeek eleştirel doğrulamasını (veya Multi-LoRA) birleştirir",
+                "Combines MiMo coding with DeepSeek critical verification (or llama-server Multi-LoRA)",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/useqwenbrain".to_string(),
+            title_tr: t("Qwen Kontrolcü Beyni", "Qwen Orchestrator Brain").to_string(),
+            description_tr: t(
+                "Hızlı genel sohbet ve Türkçe koordinasyon için Qwen kontrolcü beynine geçer",
+                "Switches to Qwen orchestrator brain for fast general chat and coordination",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/usemathbrain".to_string(),
+            title_tr: t("DeepSeek Matematik Beyni", "DeepSeek Math Brain").to_string(),
+            description_tr: t(
+                "Sembolik ispat, integral ve denklem çözümleri için DeepSeek-Math beynini kullanır",
+                "Uses DeepSeek-Math brain for symbolic proofs, calculus, and equation solving",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/agentloop".to_string(),
+            title_tr: t("Alt Ajan Döngüsü", "Subagent Loop").to_string(),
+            description_tr: t(
+                "Kod Yazıcı (MiMo) -> Eleştirmen (DeepSeek) -> Onaylı Çözüm döngüsünü zorlar",
+                "Forces a full Coder (MiMo) -> Critic (DeepSeek) -> Verified Fix loop",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/gorsel".to_string(),
+            title_tr: t("Görsel Oluştur (Sanat Yönetmeni)", "Generate Image (Art Director)").to_string(),
+            description_tr: t(
+                "Kısa açıklamayı stil ve ışıklandırmayla zenginleştirip hibrit motorla görsel üretir",
+                "Expands your short description with style & lighting and generates an AI image",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
     ];
 
     let cmd_dir = brain.root_dir.join("commands");
@@ -1027,6 +1246,34 @@ pub fn parse_slash_invocation(prompt: &str, brain: &BrainStore) -> ParsedSlashIn
         "/browser" | "/tarayici" => ParsedSlashInvocation::Browser(rest),
         "/incele" | "/review" | "/code" | "/kod" => ParsedSlashInvocation::Review(rest),
         "/temizle" | "/clear" => ParsedSlashInvocation::ClearChat,
+        "/usemimobrain" | "/mimo" => ParsedSlashInvocation::UseBrain {
+            mode: solar_common::AiBrainMode::MiMo,
+            rest,
+        },
+        "/usedeepseekbrain" | "/deepseek" => ParsedSlashInvocation::UseBrain {
+            mode: solar_common::AiBrainMode::DeepSeek,
+            rest,
+        },
+        "/usehybridbrain" | "/hybrid" | "/hibrit" => ParsedSlashInvocation::UseBrain {
+            mode: solar_common::AiBrainMode::Hybrid,
+            rest,
+        },
+        "/useqwenbrain" | "/qwen" => ParsedSlashInvocation::UseBrain {
+            mode: solar_common::AiBrainMode::Qwen,
+            rest,
+        },
+        "/usemathbrain" | "/math" | "/matematik" => ParsedSlashInvocation::UseBrain {
+            mode: solar_common::AiBrainMode::Math,
+            rest,
+        },
+        "/useautobrain" | "/auto" | "/oto" => ParsedSlashInvocation::UseBrain {
+            mode: solar_common::AiBrainMode::Auto,
+            rest,
+        },
+        "/agentloop" | "/altajan" | "/subagents" => ParsedSlashInvocation::AgentLoop(rest),
+        "/gorsel" | "/imagine" | "/resim" | "/draw" | "/ciz" => {
+            ParsedSlashInvocation::ImageGen(rest)
+        }
         _ => {
             for cmd in available_slash_commands(brain) {
                 if cmd.is_custom && normalize_turkish(&cmd.command) == head_norm {
@@ -1257,7 +1504,12 @@ pub fn extract_next_agent_tool_call(reply: &str) -> Option<AgentToolCall> {
                 }
                 "web_oku" | "fetch_url" | "sayfa_oku" | "github_oku" if !rest.is_empty() => {
                     return Some(AgentToolCall::FetchUrl {
-                        url: rest.to_string(),
+                        url: rest.trim_matches('`').trim().to_string(),
+                    });
+                }
+                "web_ara" | "web_search" | "internet_ara" if !rest.is_empty() => {
+                    return Some(AgentToolCall::WebSearch {
+                        query: rest.trim_matches('`').trim_matches('"').trim().to_string(),
                     });
                 }
                 _ => {}
@@ -1370,6 +1622,9 @@ pub fn strip_internal_agent_tags(reply: &str) -> String {
         "[KOMUT_CALISTIR:",
         "[TARAYICI:",
         "[WEB_OKU:",
+        "[WEB_ARA:",
+        "[WEB_SEARCH:",
+        "[INTERNET_ARA:",
         "[FETCH_URL:",
         "[SAYFA_OKU:",
         "[GITHUB_OKU:",
@@ -1380,7 +1635,13 @@ pub fn strip_internal_agent_tags(reply: &str) -> String {
         "[BROWSER:",
     ];
     for pref in prefixes {
-        while let Some(start) = text.find(pref) {
+        loop {
+            let found = text
+                .to_ascii_uppercase()
+                .find(&pref.to_ascii_uppercase());
+            let Some(start) = found else {
+                break;
+            };
             if let Some(end_idx) = find_matching_tool_bracket(&text, start) {
                 text.replace_range(start..end_idx + 1, "");
             } else {
@@ -1389,6 +1650,19 @@ pub fn strip_internal_agent_tags(reply: &str) -> String {
         }
     }
     text.trim().to_string()
+}
+
+/// Returns true if `reply` contained an internal tool tag at the tail (or anywhere unexecuted)
+/// so `blazeai.rs` knows that stripping the tag left an incomplete lead-in fragment (e.g.
+/// `"Tamam bakalım, Cargo.toml'a koyalım, projenin temel [DOSYA_OKU: Cargo.toml]"`) and MUST
+/// run a final synthesis pass instead of returning the cut-off half-sentence!
+pub fn reply_ended_with_stripped_tool_tag(raw_reply: &str) -> bool {
+    let trimmed = raw_reply.trim_end();
+    if !trimmed.ends_with(']') {
+        return extract_next_agent_tool_call(raw_reply).is_some();
+    }
+    extract_next_agent_tool_call(raw_reply).is_some()
+        || strip_internal_agent_tags(trimmed).len() + 6 < trimmed.len()
 }
 
 pub fn build_command_approval_proposal(title: &str, command: &str) -> PendingCommandProposal {

@@ -4,7 +4,7 @@ use gtk4::prelude::*;
 use gtk4::{
     Box as GtkBox, Button, CssProvider, Grid, IconTheme, Label, Orientation, Window,
 };
-use solar_common::t;
+use solar_common::{resolve_theme_tokens, t, BlazeAppearanceConfig, SolarConfig};
 use std::process::Command;
 
 pub fn launch_snap_window() {
@@ -147,39 +147,55 @@ fn execute_snap_action(action: &'static str, target_id: Option<u64>) {
     });
 }
 
-fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
-    let provider = CssProvider::new();
-    let css = r#"
-        window {
+fn generate_snap_css(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
+    let r_outer = tk.radius_window;
+    let r_frame = tk.radius_control;
+    let r_zone = tk.radius_inner.max(4);
+    let card_shadow = if tk.is_glass {
+        format!("{}, {}", tk.glass_top_highlight, tk.shadow_modal)
+    } else {
+        tk.shadow_modal.clone()
+    };
+    let close_hover_border = if tk.is_light {
+        "rgba(185, 28, 28, 0.32)"
+    } else {
+        "rgba(239, 68, 68, 0.35)"
+    };
+    format!(
+        r#"
+        window {{
             background-color: transparent;
-        }
+            font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+            font-variation-settings: "opsz" 14;
+        }}
 
-        *:focus-visible {
-            outline: 2px solid rgba(224, 87, 60, 0.65);
+        *:focus-visible {{
+            outline: 2px solid {accent_focus};
             outline-offset: 2px;
-        }
+        }}
 
-        .snap-card {
-            background-color: #141415;
-            border: 1px solid rgba(237, 237, 237, 0.12);
-            border-radius: 16px;
+        .snap-card {{
+            background-color: {shell_bg};
+            border: 1px solid {border_default};
+            border-radius: {r_outer}px;
             padding: 16px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-        }
+            box-shadow: {card_shadow};
+        }}
 
-        .snap-header-label {
-            color: #ededed;
+        .snap-header-label {{
+            color: {tp};
             font-size: 14px;
-            font-weight: 500;
-            letter-spacing: 0px;
-        }
+            font-weight: 600;
+            letter-spacing: -0.1px;
+        }}
 
-        .snap-close-btn {
+        .snap-close-btn {{
             background-color: transparent;
             background-image: none;
-            color: #85858b;
+            color: {tm};
             border: 1px solid transparent;
-            border-radius: 8px;
+            border-radius: {r_frame}px;
             min-width: 28px;
             min-height: 28px;
             padding: 0px;
@@ -190,59 +206,88 @@ fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
                         border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
+        }}
 
-        .snap-close-btn image {
+        .snap-close-btn image {{
             -gtk-icon-size: 16px;
-        }
+        }}
 
-        .snap-close-btn:hover {
-            background-color: #232325;
-            border-color: rgba(229, 72, 77, 0.35);
-            color: #e5484d;
-        }
+        .snap-close-btn:hover {{
+            background-color: {danger_soft};
+            border-color: {close_hover_border};
+            color: {danger};
+        }}
 
-        .snap-close-btn:active {
+        .snap-close-btn:active {{
             transform: scale(0.98);
-        }
+        }}
 
-        .snap-template-frame {
-            background-color: #19191b;
-            border: 1px solid rgba(237, 237, 237, 0.08);
-            border-radius: 8px;
+        .snap-template-frame {{
+            background-color: {surface_bg};
+            border: 1px solid {border_subtle};
+            border-radius: {r_frame}px;
             padding: 4px;
-        }
+        }}
 
-        .snap-zone {
-            background-color: #232325;
+        .snap-zone {{
+            background-color: {raised_bg};
             background-image: none;
-            border: 1px solid rgba(237, 237, 237, 0.10);
-            border-radius: 4px;
+            border: 1px solid {border_default};
+            border-radius: {r_zone}px;
             box-shadow: none;
             padding: 0px;
             margin: 0px;
             transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
+        }}
 
-        .snap-zone:hover {
-            background-color: #c83b22;
-            border-color: #e0573c;
+        .snap-zone:hover {{
+            background-color: {accent};
+            border-color: {accent};
             box-shadow: none;
-        }
+        }}
 
-        .snap-zone:active {
+        .snap-zone:active {{
             transform: scale(0.98);
-        }
-    "#;
-    provider.load_from_string(css);
+        }}
+    "#,
+        accent_focus = tk.accent_focus_ring,
+        shell_bg = tk.shell_bg,
+        surface_bg = tk.surface_bg,
+        raised_bg = tk.raised_bg,
+        border_subtle = tk.border_subtle,
+        border_default = tk.border_default,
+        tp = tk.text_primary,
+        tm = tk.text_muted,
+        accent = tk.accent_hex,
+        danger = tk.danger,
+        danger_soft = tk.danger_soft,
+        close_hover_border = close_hover_border,
+        card_shadow = card_shadow,
+        r_outer = r_outer,
+        r_frame = r_frame,
+        r_zone = r_zone,
+    )
+}
+
+fn build_snap_ui(main_loop: glib::MainLoop, target_win_id: Option<u64>) {
+    let init_cfg = SolarConfig::load().effective_appearance();
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(!init_cfg.preset.is_light());
+    }
+    let provider = CssProvider::new();
+    provider.load_from_string(&generate_snap_css(&init_cfg));
     let display = gdk::Display::default().expect("No default display");
     gtk4::style_context_add_provider_for_display(
         &display,
         &provider,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        gtk4::STYLE_PROVIDER_PRIORITY_USER + 10,
     );
+    let prov_watch = provider.clone();
+    crate::appearance_sync::install_live_theme_watcher(move |next_cfg| {
+        prov_watch.load_from_string(&generate_snap_css(next_cfg));
+    });
 
     let window = Window::builder()
         .title(t("Pencere yerleşimi", "Window layout"))

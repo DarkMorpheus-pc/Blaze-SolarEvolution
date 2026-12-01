@@ -12,11 +12,11 @@
 use crate::blazeai::LocalMemoryStore;
 use solar_common::{t, ui_lang};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -793,9 +793,137 @@ impl VoiceSpeaker {
     }
 }
 
+/// Computes normalized RMS amplitude (`0.0..=1.0`) for signed 16-bit mono PCM samples.
+pub fn compute_pcm16_rms(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&s| {
+            let norm = (s as f64) / 32768.0;
+            norm * norm
+        })
+        .sum();
+    (sum_sq / (samples.len() as f64)).sqrt().clamp(0.0, 1.0) as f32
+}
+
+/// Writes raw mono s16le PCM bytes wrapped in a valid 44-byte RIFF/WAVE header (0600 mode).
+pub fn write_pcm16_mono_wav(path: &Path, sample_rate: u32, pcm_bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let data_len = pcm_bytes.len().min(u32::MAX as usize - 36) as u32;
+    let riff_chunk_size = 36u32.saturating_add(data_len);
+    let byte_rate = sample_rate.saturating_mul(2);
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&riff_chunk_size.to_le_bytes());
+    header.extend_from_slice(b"WAVE");
+    header.extend_from_slice(b"fmt ");
+    header.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
+    header.extend_from_slice(&1u16.to_le_bytes()); // AudioFormat = 1 (PCM)
+    header.extend_from_slice(&1u16.to_le_bytes()); // NumChannels = 1 (mono)
+    header.extend_from_slice(&sample_rate.to_le_bytes());
+    header.extend_from_slice(&byte_rate.to_le_bytes());
+    header.extend_from_slice(&2u16.to_le_bytes()); // BlockAlign = 2 bytes
+    header.extend_from_slice(&16u16.to_le_bytes()); // BitsPerSample = 16
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data_len.to_le_bytes());
+
+    let mut file = fs::File::create(path)
+        .map_err(|e| format!("{}: {}", t("WAV dosyası oluşturulamadı", "Could not create WAV file"), e))?;
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    file.write_all(&header)
+        .and_then(|_| file.write_all(&pcm_bytes[..data_len as usize]))
+        .map_err(|e| format!("{}: {}", t("WAV verisi yazılamadı", "Could not write WAV data"), e))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VadDecision {
+    Continue,
+    AutoEndpoint,
+}
+
+/// Adaptive Voice Activity Detector (250ms ambient noise-floor calibration, speech onset,
+/// 1.4s trailing-silence auto-endpointing in Hands-Free mode, and 45s safety cap).
+#[derive(Debug, Clone)]
+pub struct VadTracker {
+    pub hands_free: bool,
+    pub calibration_ms: u32,
+    pub silence_endpoint_ms: u32,
+    pub max_duration_ms: u32,
+    elapsed_ms: u32,
+    noise_floor_sum: f64,
+    noise_floor_frames: u32,
+    noise_floor: f32,
+    speech_detected: bool,
+    trailing_silence_ms: u32,
+}
+
+impl VadTracker {
+    pub fn new(hands_free: bool) -> Self {
+        Self {
+            hands_free,
+            calibration_ms: 250,
+            silence_endpoint_ms: 1400,
+            max_duration_ms: 45_000,
+            elapsed_ms: 0,
+            noise_floor_sum: 0.0,
+            noise_floor_frames: 0,
+            noise_floor: 0.012,
+            speech_detected: false,
+            trailing_silence_ms: 0,
+        }
+    }
+
+    pub fn noise_floor(&self) -> f32 {
+        self.noise_floor
+    }
+
+    pub fn speech_detected(&self) -> bool {
+        self.speech_detected
+    }
+
+    pub fn push_frame(&mut self, rms: f32, frame_ms: u32) -> VadDecision {
+        self.elapsed_ms = self.elapsed_ms.saturating_add(frame_ms);
+        if self.elapsed_ms >= self.max_duration_ms {
+            return VadDecision::AutoEndpoint;
+        }
+        if self.elapsed_ms <= self.calibration_ms {
+            self.noise_floor_sum += rms.clamp(0.0, 1.0) as f64;
+            self.noise_floor_frames = self.noise_floor_frames.saturating_add(1);
+            if self.noise_floor_frames > 0 {
+                self.noise_floor = ((self.noise_floor_sum / self.noise_floor_frames as f64) as f32)
+                    .clamp(0.008, 0.12);
+            }
+            return VadDecision::Continue;
+        }
+
+        let onset_threshold = (self.noise_floor * 2.4).max(0.028);
+        if rms >= onset_threshold {
+            self.speech_detected = true;
+            self.trailing_silence_ms = 0;
+            return VadDecision::Continue;
+        }
+
+        if self.speech_detected {
+            self.trailing_silence_ms = self.trailing_silence_ms.saturating_add(frame_ms);
+            if self.hands_free && self.trailing_silence_ms >= self.silence_endpoint_ms {
+                return VadDecision::AutoEndpoint;
+            }
+        }
+        VadDecision::Continue
+    }
+}
+
 pub struct ActiveRecording {
     child: Child,
     wav_path: PathBuf,
+    stop_flag: Option<Arc<AtomicBool>>,
+    reader_handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ActiveRecording {
@@ -825,14 +953,128 @@ impl ActiveRecording {
                 )
             })?;
 
-        Ok(Self { child, wav_path })
+        Ok(Self {
+            child,
+            wav_path,
+            stop_flag: None,
+            reader_handle: None,
+        })
+    }
+
+    /// Starts streaming 16 kHz mono s16le PCM capture from PipeWire `pw-record -`,
+    /// publishing real-time RMS (`f32::to_bits`) for the reactive waveform UI and firing
+    /// `vad_rx` when Hands-Free VAD detects end-of-utterance (or 45s safety cap).
+    pub fn start_streaming_with_vad(
+        hands_free: bool,
+    ) -> Result<(Self, Arc<AtomicU32>, async_channel::Receiver<()>), String> {
+        let rt_dir = solar_common::get_solar_runtime_dir().join("blazeai");
+        let _ = fs::create_dir_all(&rt_dir);
+        let _ = fs::set_permissions(&rt_dir, fs::Permissions::from_mode(0o700));
+        let seq = VOICE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let wav_path = rt_dir.join(format!("rec-vad-{}-{}.wav", std::process::id(), seq));
+
+        let mut child = Command::new("/usr/bin/pw-record")
+            .args(["--rate", "16000", "--channels", "1", "--format", "s16", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                format!(
+                    "{}: {}",
+                    t(
+                        "Mikrofon kaydı (pw-record) başlatılamadı",
+                        "Could not start microphone recording (pw-record)"
+                    ),
+                    e
+                )
+            })?;
+
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(t(
+                "Mikrofon ses akışı açılamadı",
+                "Could not open microphone audio stream",
+            )
+            .to_string());
+        };
+
+        let rms_atomic = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (vad_tx, vad_rx) = async_channel::bounded::<()>(1);
+
+        let rms_thr = rms_atomic.clone();
+        let stop_thr = stop_flag.clone();
+        let wav_thr = wav_path.clone();
+
+        let reader_handle = std::thread::spawn(move || {
+            // 20ms @ 16kHz mono s16le = 320 samples = 640 bytes
+            const CHUNK_BYTES: usize = 640;
+            const MAX_PCM_BYTES: usize = 16000 * 2 * 45;
+            let mut pcm_buf: Vec<u8> = Vec::with_capacity(16000 * 2 * 6);
+            let mut chunk = [0u8; CHUNK_BYTES];
+            let mut samples = [0i16; CHUNK_BYTES / 2];
+            let mut vad = VadTracker::new(hands_free);
+
+            while !stop_thr.load(Ordering::Relaxed) {
+                let mut read_total = 0usize;
+                while read_total < CHUNK_BYTES {
+                    match stdout.read(&mut chunk[read_total..]) {
+                        Ok(0) => break,
+                        Ok(n) => read_total += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => {
+                            read_total = 0;
+                            break;
+                        }
+                    }
+                }
+                if read_total < 2 {
+                    break;
+                }
+                let aligned = read_total - (read_total % 2);
+                if pcm_buf.len() + aligned <= MAX_PCM_BYTES {
+                    pcm_buf.extend_from_slice(&chunk[..aligned]);
+                }
+                let sample_count = aligned / 2;
+                for i in 0..sample_count {
+                    samples[i] = i16::from_le_bytes([chunk[2 * i], chunk[2 * i + 1]]);
+                }
+                let rms = compute_pcm16_rms(&samples[..sample_count]);
+                rms_thr.store(rms.to_bits(), Ordering::Relaxed);
+
+                let frame_ms = ((sample_count as u32) * 1000 / 16000).max(1);
+                if vad.push_frame(rms, frame_ms) == VadDecision::AutoEndpoint {
+                    stop_thr.store(true, Ordering::SeqCst);
+                    let _ = vad_tx.try_send(());
+                    break;
+                }
+            }
+
+            rms_thr.store(0.0f32.to_bits(), Ordering::Relaxed);
+            if !pcm_buf.is_empty() {
+                let _ = write_pcm16_mono_wav(&wav_thr, 16000, &pcm_buf);
+            }
+        });
+
+        Ok((
+            Self {
+                child,
+                wav_path,
+                stop_flag: Some(stop_flag),
+                reader_handle: Some(reader_handle),
+            },
+            rms_atomic,
+            vad_rx,
+        ))
     }
 
     pub fn stop_and_transcribe(self, stt_model: &str) -> Result<String, String> {
         self.stop_and_transcribe_with_fallback(stt_model, "")
     }
 
-    /// Transcribes recorded 16kHz Turkish audio offline via `whisper-cli` + `ggml-base.bin`,
+    /// Transcribes recorded 16kHz audio offline via `whisper-cli` + `ggml-base.bin`,
     /// or transparently falls back to Gemini native audio STT when `whisper-cli` is not yet
     /// installed and a Gemini API key is configured. Temp WAV is always deleted immediately.
     pub fn stop_and_transcribe_with_fallback(
@@ -840,13 +1082,19 @@ impl ActiveRecording {
         stt_model: &str,
         gemini_api_key: &str,
     ) -> Result<String, String> {
+        if let Some(ref flag) = self.stop_flag {
+            flag.store(true, Ordering::SeqCst);
+        }
         let pid = self.child.id() as i32;
         unsafe {
             libc::kill(pid, libc::SIGINT);
         }
-        std::thread::sleep(Duration::from_millis(140));
+        std::thread::sleep(Duration::from_millis(120));
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(handle) = self.reader_handle.take() {
+            let _ = handle.join();
+        }
 
         let wav = self.wav_path.clone();
         let cleanup = || {
@@ -920,8 +1168,14 @@ impl ActiveRecording {
     }
 
     pub fn cancel(mut self) {
+        if let Some(ref flag) = self.stop_flag {
+            flag.store(true, Ordering::SeqCst);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(handle) = self.reader_handle.take() {
+            let _ = handle.join();
+        }
         let _ = fs::remove_file(&self.wav_path);
     }
 }
@@ -1197,5 +1451,70 @@ mod tests {
             whisper_model_ready: true,
         };
         assert_eq!(status.status_summary(), "TTS ready (2/3) · Offline STT ready");
+    }
+
+    #[test]
+    fn pcm16_rms_and_wav_header_writer_produce_valid_output() {
+        assert_eq!(compute_pcm16_rms(&[]), 0.0);
+        assert_eq!(compute_pcm16_rms(&[0, 0, 0, 0]), 0.0);
+        let half_scale = vec![16384i16; 320];
+        let rms = compute_pcm16_rms(&half_scale);
+        assert!((rms - 0.5).abs() < 0.01, "expected ~0.5 RMS, got {}", rms);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let wav_path = tmp.path().join("test.wav");
+        let pcm = vec![0u8; 640];
+        write_pcm16_mono_wav(&wav_path, 16000, &pcm).unwrap();
+        let bytes = fs::read(&wav_path).unwrap();
+        assert_eq!(bytes.len(), 44 + 640);
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(&bytes[36..40], b"data");
+        let data_sz = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+        assert_eq!(data_sz, 640);
+    }
+
+    #[test]
+    fn vad_tracker_calibrates_noise_floor_detects_speech_and_endpoints_after_1400ms_silence() {
+        let mut vad = VadTracker::new(true);
+        // 260ms of low ambient noise (13 x 20ms frames)
+        for _ in 0..13 {
+            assert_eq!(vad.push_frame(0.010, 20), VadDecision::Continue);
+        }
+        assert!(!vad.speech_detected());
+        assert!((vad.noise_floor() - 0.010).abs() < 0.002);
+
+        // 400ms of clear speech
+        for _ in 0..20 {
+            assert_eq!(vad.push_frame(0.18, 20), VadDecision::Continue);
+        }
+        assert!(vad.speech_detected());
+
+        // 1380ms of trailing silence (69 x 20ms) -> still Continue
+        for _ in 0..69 {
+            assert_eq!(vad.push_frame(0.009, 20), VadDecision::Continue);
+        }
+        // 1400ms frame -> AutoEndpoint!
+        assert_eq!(vad.push_frame(0.009, 20), VadDecision::AutoEndpoint);
+    }
+
+    #[test]
+    fn vad_tracker_ignores_silence_only_and_enforces_45s_safety_cap() {
+        let mut vad = VadTracker::new(true);
+        // 10 seconds of pure ambient silence must NEVER falsely endpoint
+        for _ in 0..500 {
+            assert_eq!(vad.push_frame(0.008, 20), VadDecision::Continue);
+        }
+        assert!(!vad.speech_detected());
+
+        // Push up to 45s cap (remaining 35s = 1750 frames)
+        let mut hit_cap = false;
+        for _ in 0..1760 {
+            if vad.push_frame(0.008, 20) == VadDecision::AutoEndpoint {
+                hit_cap = true;
+                break;
+            }
+        }
+        assert!(hit_cap, "VAD must enforce 45s safety cap");
     }
 }

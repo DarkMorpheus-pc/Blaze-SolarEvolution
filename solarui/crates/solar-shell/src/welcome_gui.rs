@@ -5,69 +5,92 @@ use gtk4::{
     Box as GtkBox, Button, CheckButton, Label, Orientation, ScrolledWindow, SizeGroup,
     SizeGroupMode, Window,
 };
-use solar_common::{t, SolarConfig};
+use solar_common::{resolve_theme_tokens, t, BlazeAppearanceConfig, SolarConfig};
 
 use crate::living_flow::{
-    apply_living_flow_theme, build_living_flow_topbar, load_png_emblem,
+    apply_living_flow_theme_dynamic, build_living_flow_topbar, load_png_emblem,
 };
 
 const WELCOME_EMBLEM_PNG: &[u8] =
     include_bytes!("../../../data/icons/living-flow/solar-welcome-64.png");
 
-const WELCOME_EXTRA_CSS: &str = r#"
-    .welcome-body {
+fn generate_welcome_extra_css(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
+    let card_border = if tk.is_light && !tk.is_glass {
+        "transparent".to_string()
+    } else {
+        tk.border_subtle.clone()
+    };
+    let row_hover = if tk.is_light {
+        "rgba(9, 9, 11, 0.04)"
+    } else {
+        "rgba(255, 255, 255, 0.04)"
+    };
+    format!(
+        r#"
+    .welcome-body {{
         padding: 16px 24px 20px 24px;
-    }
+    }}
 
-    .welcome-header {
+    .welcome-header {{
         margin-bottom: 16px;
-    }
+    }}
 
-    .welcome-title {
-        color: #ededed;
+    .welcome-title {{
+        color: {tp};
         font-size: 20px;
         font-weight: 600;
-        letter-spacing: 0px;
-    }
+        letter-spacing: -0.25px;
+    }}
 
-    .welcome-subtitle {
-        color: #a1a1a6;
+    .welcome-subtitle {{
+        color: {ts};
         font-size: 13px;
         font-weight: 400;
         letter-spacing: 0px;
-    }
+    }}
 
-    .shortcut-grid-card {
-        background-color: #19191b;
+    .shortcut-grid-card {{
+        background-color: {surface_bg};
         background-image: none;
-        border: 1px solid rgba(237, 237, 237, 0.08);
-        border-radius: 12px;
+        border: 1px solid {card_border};
+        border-radius: {r_card}px;
         padding: 8px 12px;
         margin-bottom: 16px;
-        box-shadow: none;
-    }
+        box-shadow: {shadow_card};
+    }}
 
-    .shortcut-row {
+    .shortcut-row {{
         padding: 4px 8px;
-        border-bottom: 1px solid rgba(237, 237, 237, 0.06);
+        border-bottom: 1px solid {border_subtle};
         transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
+    }}
 
-    .shortcut-row:last-child {
+    .shortcut-row:last-child {{
         border-bottom: none;
-    }
+    }}
 
-    .shortcut-row:hover {
-        background-color: rgba(237, 237, 237, 0.03);
-    }
+    .shortcut-row:hover {{
+        background-color: {row_hover};
+    }}
 
-    .shortcut-desc {
-        color: #a1a1a6;
+    .shortcut-desc {{
+        color: {ts};
         font-size: 13px;
         font-weight: 400;
         letter-spacing: 0px;
-    }
-"#;
+    }}
+"#,
+        tp = tk.text_primary,
+        ts = tk.text_secondary,
+        surface_bg = tk.surface_bg,
+        card_border = card_border,
+        r_card = tk.radius_card,
+        shadow_card = tk.shadow_card,
+        border_subtle = tk.border_subtle,
+        row_hover = row_hover,
+    )
+}
 
 fn build_keycap_combo(chords: &[&[&str]]) -> GtkBox {
     let combo = GtkBox::new(Orientation::Horizontal, 4);
@@ -115,7 +138,7 @@ pub fn launch_welcome_window() {
 }
 
 fn build_welcome_ui(main_loop: glib::MainLoop) {
-    apply_living_flow_theme(WELCOME_EXTRA_CSS);
+    let _live_theme = apply_living_flow_theme_dynamic(generate_welcome_extra_css);
 
     let window = Window::builder()
         .title(t("SolarUI Masaüstü Rehberi", "SolarUI Desktop Guide"))

@@ -258,6 +258,13 @@ Rectangle {
         source: config.background
         anchors.fill: parent
         fillMode: Image.PreserveAspectCrop
+        scale: container.isLoggingIn ? 1.025 : 1.0
+        Behavior on scale {
+            NumberAnimation {
+                duration: 380
+                easing.type: Easing.InOutCubic
+            }
+        }
         onStatusChanged: {
             if (status === Image.Error && source !== Qt.resolvedUrl("assets/background.jpg")) {
                 source = Qt.resolvedUrl("assets/background.jpg");
@@ -271,8 +278,8 @@ Rectangle {
         anchors.fill: parent
         source: backgroundImage
         blurEnabled: true
-        blur: loginState.visible ? 1.0 : 0.0
-        opacity: loginState.visible ? 1.0 : 0.0
+        blur: (loginState.visible && !container.isLoggingIn) ? 1.0 : 0.0
+        opacity: (loginState.visible && !container.isLoggingIn) ? 1.0 : 0.0
         autoPaddingEnabled: false
 
         Behavior on opacity { NumberAnimation { duration: 400; easing.type: Easing.InOutQuad } }

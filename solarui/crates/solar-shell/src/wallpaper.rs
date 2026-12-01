@@ -381,6 +381,12 @@ pub fn apply_wallpaper_everywhere(raw_path: &str, update_gsettings: bool) -> Res
             .env("XDG_RUNTIME_DIR", &rt_dir)
             .args(["wallpaper", "-f", &clean_path])
             .status();
+        let eff_app = cfg.effective_appearance();
+        let has_custom_icon = !eff_app.icon_theme_override.trim().is_empty()
+            && !eff_app.icon_theme_override.trim().eq_ignore_ascii_case("auto");
+        if eff_app.sync_system_gtk || has_custom_icon {
+            crate::appearance_sync::sync_system_appearance_headless(&cfg);
+        }
     }
 
     // 4. Update end4-pC state & live shell (if active)
@@ -394,7 +400,10 @@ pub fn apply_wallpaper_everywhere(raw_path: &str, update_gsettings: bool) -> Res
                 let _ = Command::new("bash")
                     .env("XDG_RUNTIME_DIR", &rt_dir)
                     .args([sw, &clean_path])
-                    .spawn();
+                    .status();
+                if cfg.effective_appearance().sync_system_gtk {
+                    crate::appearance_sync::sync_system_appearance_headless(&cfg);
+                }
                 break;
             }
         }

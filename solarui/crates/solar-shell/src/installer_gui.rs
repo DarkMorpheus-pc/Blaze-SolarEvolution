@@ -6,7 +6,7 @@ use gtk4::{
 };
 use gtk4::{gdk, glib};
 use serde::{Deserialize, Serialize};
-use solar_common::{t, ui_lang};
+use solar_common::{resolve_theme_tokens, t, ui_lang, BlazeAppearanceConfig};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -14,58 +14,78 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 
 use crate::living_flow::{
-    apply_living_flow_theme, build_living_flow_topbar, FluidCloud, FluidCloudTone,
+    apply_living_flow_theme_dynamic, build_living_flow_topbar, FluidCloud, FluidCloudTone,
 };
 
-const INSTALLER_EXTRA_CSS: &str = r#"
-    .installer-body {
+fn generate_installer_extra_css(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
+    let card_border = if tk.is_light && !tk.is_glass {
+        "transparent".to_string()
+    } else {
+        tk.border_subtle.clone()
+    };
+    format!(
+        r#"
+    .installer-body {{
         padding: 20px 24px 20px 24px;
-    }
+    }}
 
-    .installer-header {
+    .installer-header {{
         margin-bottom: 16px;
-    }
+    }}
 
-    .installer-hero-title {
+    .installer-hero-title {{
         font-size: 20px;
         font-weight: 600;
-        color: #ededed;
-        letter-spacing: 0px;
-    }
+        color: {tp};
+        letter-spacing: -0.25px;
+    }}
 
-    .installer-hero-sub {
+    .installer-hero-sub {{
         font-size: 13px;
         font-weight: 400;
-        color: #a1a1a6;
+        color: {ts};
         letter-spacing: 0px;
-    }
+    }}
 
-    .stepper-bar {
-        background-color: #19191b;
-        border: 1px solid rgba(237, 237, 237, 0.08);
-        border-radius: 12px;
+    .stepper-bar {{
+        background-color: {surface_bg};
+        border: 1px solid {card_border};
+        border-radius: {r_card}px;
         padding: 4px;
         margin-bottom: 16px;
-    }
+        box-shadow: {shadow_card};
+    }}
 
     .log-view,
-    .log-view text {
-        background-color: #0f0f10;
-        color: #a1a1a6;
-        font-family: monospace;
+    .log-view text {{
+        background-color: {canvas_bg};
+        color: {ts};
+        font-family: "JetBrains Mono", monospace;
         font-size: 12px;
         font-feature-settings: "tnum";
         padding: 12px;
-        border-radius: 8px;
-    }
+        border-radius: {r_ctrl}px;
+    }}
 
-    .log-frame {
-        background-color: #0f0f10;
-        border: 1px solid rgba(237, 237, 237, 0.08);
-        border-radius: 12px;
+    .log-frame {{
+        background-color: {canvas_bg};
+        border: 1px solid {border_subtle};
+        border-radius: {r_card}px;
         padding: 4px;
-    }
-"#;
+    }}
+"#,
+        tp = tk.text_primary,
+        ts = tk.text_secondary,
+        surface_bg = tk.surface_bg,
+        canvas_bg = tk.canvas_bg,
+        card_border = card_border,
+        border_subtle = tk.border_subtle,
+        shadow_card = tk.shadow_card,
+        r_card = tk.radius_card,
+        r_ctrl = tk.radius_control,
+    )
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProbedDisk {
@@ -271,7 +291,7 @@ pub fn launch_installer_window() {
         return;
     }
 
-    apply_living_flow_theme(INSTALLER_EXTRA_CSS);
+    let _live_theme = apply_living_flow_theme_dynamic(generate_installer_extra_css);
 
     let main_loop = glib::MainLoop::new(None, false);
     let window = Window::builder()

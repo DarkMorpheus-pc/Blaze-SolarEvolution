@@ -23,6 +23,12 @@ pub struct SolarConfig {
     #[serde(default)]
     pub oobe: OobeConfig,
     #[serde(default)]
+    pub appearance: crate::theme::BlazeAppearanceConfig,
+    #[serde(default)]
+    pub magic_pointer: MagicPointerConfig,
+    #[serde(default)]
+    pub solar_wallpaper: SolarWallpaperConfig,
+    #[serde(default)]
     pub ui_language: crate::i18n::UiLanguagePref,
 }
 
@@ -321,6 +327,39 @@ impl SolarConfig {
             tracing::error!("Cannot read SolarUI configuration: {e}");
             Self::default()
         })
+    }
+
+    /// Returns the effective system-wide BlazeOS appearance settings, automatically
+    /// migrating legacy `[omnibar.studio_theme]` configs when `[appearance]` has not
+    /// been explicitly saved yet, and forcing Niri blur OFF under `PerformanceProfile::Legacy`.
+    pub fn effective_appearance(&self) -> crate::theme::BlazeAppearanceConfig {
+        let mut app = if !self.appearance.configured
+            && self.omnibar.studio_theme != StudioThemeConfig::default()
+        {
+            crate::theme::BlazeAppearanceConfig::from_legacy_studio(&self.omnibar.studio_theme)
+        } else {
+            self.appearance.clone()
+        };
+        app.accent_hex = crate::theme::normalize_hex_color(&app.accent_hex);
+        app.glass_opacity_pct = app.clamped_opacity_pct();
+        app.glass_blur_passes = app.clamped_blur_passes();
+        app.border_contrast = app.clamped_border_contrast();
+        if self.performance.profile == PerformanceProfile::Legacy {
+            app.glass_blur_enabled = false;
+        }
+        app
+    }
+
+    /// Saves a new system-wide appearance configuration and mirrors compatible fields
+    /// into legacy `omnibar.studio_theme` for backward compatibility.
+    pub fn set_appearance(&mut self, mut app: crate::theme::BlazeAppearanceConfig) {
+        app.configured = true;
+        app.accent_hex = crate::theme::normalize_hex_color(&app.accent_hex);
+        app.glass_opacity_pct = app.clamped_opacity_pct();
+        app.glass_blur_passes = app.clamped_blur_passes();
+        app.border_contrast = app.clamped_border_contrast();
+        self.omnibar.studio_theme = app.to_legacy_studio();
+        self.appearance = app;
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -1363,6 +1402,222 @@ impl Default for StudioThemeConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiBrainMode {
+    #[default]
+    Auto,
+    Qwen,
+    DeepSeek,
+    MiMo,
+    Math,
+    Hybrid,
+}
+
+impl AiBrainMode {
+    pub const ALL: [AiBrainMode; 6] = [
+        AiBrainMode::Auto,
+        AiBrainMode::Qwen,
+        AiBrainMode::MiMo,
+        AiBrainMode::DeepSeek,
+        AiBrainMode::Math,
+        AiBrainMode::Hybrid,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AiBrainMode::Auto => "auto",
+            AiBrainMode::Qwen => "qwen",
+            AiBrainMode::DeepSeek => "deepseek",
+            AiBrainMode::MiMo => "mimo",
+            AiBrainMode::Math => "math",
+            AiBrainMode::Hybrid => "hybrid",
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            AiBrainMode::Auto => crate::t("Oto", "Auto"),
+            AiBrainMode::Qwen => "Qwen",
+            AiBrainMode::DeepSeek => "DeepSeek",
+            AiBrainMode::MiMo => "MiMo",
+            AiBrainMode::Math => crate::t("Matematik", "Math"),
+            AiBrainMode::Hybrid => crate::t("Hibrit", "Hybrid"),
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            AiBrainMode::Auto => crate::t("Otomatik Yönlendirici", "Auto Router"),
+            AiBrainMode::Qwen => crate::t("Qwen Kontrolcü", "Qwen Orchestrator"),
+            AiBrainMode::DeepSeek => crate::t("DeepSeek Eleştirmen", "DeepSeek Critic"),
+            AiBrainMode::MiMo => crate::t("Xiaomi MiMo Kodlayıcı", "Xiaomi MiMo Coder"),
+            AiBrainMode::Math => crate::t("DeepSeek Matematik", "DeepSeek Math"),
+            AiBrainMode::Hybrid => crate::t("Hibrit (MiMo + DeepSeek)", "Hybrid (MiMo + DeepSeek)"),
+        }
+    }
+}
+
+fn default_lora_scale_pct() -> u8 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubagentRoleBinding {
+    /// None -> uses the active session provider
+    #[serde(default)]
+    pub provider: Option<BlazeAiProvider>,
+    /// Empty -> automatically picks the best installed local model for this role, or falls back to active model
+    #[serde(default)]
+    pub model: String,
+    /// Optional llama-server LoRA adapter ID or path for OpenAI-compatible hot-swap endpoints
+    #[serde(default)]
+    pub lora_adapter: String,
+    /// Multi-LoRA weight percentage (0..=100 -> 0.0..=1.0)
+    #[serde(default = "default_lora_scale_pct")]
+    pub lora_scale_pct: u8,
+}
+
+impl Default for SubagentRoleBinding {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            model: String::new(),
+            lora_adapter: String::new(),
+            lora_scale_pct: default_lora_scale_pct(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubagentRouterConfig {
+    #[serde(default = "default_true")]
+    pub auto_subagents_enabled: bool,
+    #[serde(default)]
+    pub active_brain: AiBrainMode,
+    #[serde(default = "default_true")]
+    pub sequential_vram_guard: bool,
+    #[serde(default)]
+    pub orchestrator: SubagentRoleBinding,
+    #[serde(default)]
+    pub coder_mimo: SubagentRoleBinding,
+    #[serde(default)]
+    pub critic_deepseek: SubagentRoleBinding,
+    #[serde(default)]
+    pub math_deepseek: SubagentRoleBinding,
+}
+
+impl Default for SubagentRouterConfig {
+    fn default() -> Self {
+        Self {
+            auto_subagents_enabled: true,
+            active_brain: AiBrainMode::Auto,
+            sequential_vram_guard: true,
+            orchestrator: SubagentRoleBinding::default(),
+            coder_mimo: SubagentRoleBinding::default(),
+            critic_deepseek: SubagentRoleBinding::default(),
+            math_deepseek: SubagentRoleBinding::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatParticipant {
+    pub id: String,
+    pub character: CompanionCharacter,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub provider: Option<BlazeAiProvider>,
+    #[serde(default)]
+    pub model: String,
+}
+
+impl ChatParticipant {
+    pub fn display_name(&self) -> String {
+        let trimmed = self.custom_name.trim();
+        if trimmed.is_empty() {
+            self.character.display_name().to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageStylePreset {
+    #[default]
+    Cinematic,
+    Anime,
+    Render3D,
+    Photorealistic,
+    Cyberpunk,
+    PixelArt,
+}
+
+impl ImageStylePreset {
+    pub const ALL: [ImageStylePreset; 6] = [
+        ImageStylePreset::Cinematic,
+        ImageStylePreset::Anime,
+        ImageStylePreset::Render3D,
+        ImageStylePreset::Photorealistic,
+        ImageStylePreset::Cyberpunk,
+        ImageStylePreset::PixelArt,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ImageStylePreset::Cinematic => crate::t("Sinematik", "Cinematic"),
+            ImageStylePreset::Anime => "Anime",
+            ImageStylePreset::Render3D => "3D Render",
+            ImageStylePreset::Photorealistic => crate::t("Fotoğraf", "Photo"),
+            ImageStylePreset::Cyberpunk => crate::t("Siberpunk", "Cyberpunk"),
+            ImageStylePreset::PixelArt => crate::t("Piksel", "Pixel Art"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageBackendPref {
+    #[default]
+    AutoHybrid,
+    FreeFlux,
+    LocalDiffusion,
+    CloudApi,
+}
+
+impl ImageBackendPref {
+    pub const ALL: [ImageBackendPref; 4] = [
+        ImageBackendPref::AutoHybrid,
+        ImageBackendPref::FreeFlux,
+        ImageBackendPref::LocalDiffusion,
+        ImageBackendPref::CloudApi,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ImageBackendPref::AutoHybrid => crate::t(
+                "Otomatik Hibrit (Yerel -> Bulut -> FLUX)",
+                "Auto Hybrid (Local -> Cloud -> FLUX)",
+            ),
+            ImageBackendPref::FreeFlux => crate::t(
+                "Ücretsiz FLUX / Turbo (Anahtarsız)",
+                "Free FLUX / Turbo (Keyless)",
+            ),
+            ImageBackendPref::LocalDiffusion => crate::t(
+                "Yerel Difüzyon (127.0.0.1:7860/8080)",
+                "Local Diffusion (127.0.0.1:7860/8080)",
+            ),
+            ImageBackendPref::CloudApi => crate::t(
+                "Bulut API (OpenAI / Gemini Imagen)",
+                "Cloud API (OpenAI / Gemini Imagen)",
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OmnibarConfig {
     #[serde(default = "default_true")]
@@ -1429,6 +1684,14 @@ pub struct OmnibarConfig {
     pub ai_layout_engineering: bool,
     #[serde(default)]
     pub ai_send_with_ctrl_enter: bool,
+    #[serde(default)]
+    pub subagent_router: SubagentRouterConfig,
+    #[serde(default = "default_true")]
+    pub ai_prompt_enhancer_enabled: bool,
+    #[serde(default)]
+    pub ai_image_style: ImageStylePreset,
+    #[serde(default)]
+    pub ai_image_backend: ImageBackendPref,
 }
 
 fn default_search_engine() -> String {
@@ -1490,6 +1753,10 @@ impl Default for OmnibarConfig {
             studio_theme: StudioThemeConfig::default(),
             ai_layout_engineering: true,
             ai_send_with_ctrl_enter: false,
+            subagent_router: SubagentRouterConfig::default(),
+            ai_prompt_enhancer_enabled: true,
+            ai_image_style: ImageStylePreset::default(),
+            ai_image_backend: ImageBackendPref::default(),
         }
     }
 }
@@ -1672,6 +1939,8 @@ pub struct AcousticConfig {
     pub enabled: bool,
     #[serde(default = "default_volume")]
     pub volume: f64,
+    #[serde(default = "default_true")]
+    pub startup_chime_enabled: bool,
 }
 
 fn default_volume() -> f64 {
@@ -1683,6 +1952,72 @@ impl Default for AcousticConfig {
         Self {
             enabled: true,
             volume: 0.6,
+            startup_chime_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MagicPointerConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub shake_trigger_enabled: bool,
+    /// Shake trigger sensitivity: 1 (relaxed) .. 5 (high), default 3 (balanced)
+    #[serde(default = "default_magic_pointer_sensitivity")]
+    pub shake_sensitivity: u8,
+    /// Suppress mouse-shake activation while a fullscreen window or GameZone is active
+    #[serde(default = "default_true")]
+    pub ignore_fullscreen: bool,
+}
+
+fn default_magic_pointer_sensitivity() -> u8 {
+    3
+}
+
+impl Default for MagicPointerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            shake_trigger_enabled: true,
+            shake_sensitivity: 3,
+            ignore_fullscreen: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SolarWallpaperMode {
+    #[default]
+    Static,
+    Transition,
+    Loop,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SolarWallpaperConfig {
+    #[serde(default)]
+    pub mode: SolarWallpaperMode,
+    #[serde(default)]
+    pub video_path: String,
+    #[serde(default)]
+    pub cache_dir: String,
+    #[serde(default = "default_true")]
+    pub pause_on_fullscreen: bool,
+    #[serde(default = "default_true")]
+    pub sync_sddm_first_frame: bool,
+}
+
+impl Default for SolarWallpaperConfig {
+    fn default() -> Self {
+        Self {
+            mode: SolarWallpaperMode::Static,
+            video_path: "/usr/share/backgrounds/blazeos/solarwallpapers/solar_eclipse.webm"
+                .to_string(),
+            cache_dir: String::new(),
+            pause_on_fullscreen: true,
+            sync_sddm_first_frame: true,
         }
     }
 }

@@ -179,6 +179,7 @@
    "/etc/systemd/system-preset/00-blazeos.preset",
    "/etc/xdg/autostart/blaze-style-center-first-run.desktop",
    "/etc/xdg/mimeapps.list",
+   "/etc/udev/rules.d/70-blazeos-magic-pointer.rules",
    "/etc/skel/.config",
    "/etc/skel/.icons",
    "/etc/skel/.local",
@@ -210,6 +211,7 @@
    "/usr/share/backgrounds/blazeos/wallpapergreen.jpeg",
    "/usr/share/backgrounds/blazeos/wallpaperplant.jpeg",
    "/usr/share/backgrounds/blazeos/wallpaperyellow.jpeg",
+   "/usr/share/backgrounds/blazeos/solarwallpapers",
    "/usr/share/blazeos/ascii-logo.txt",
    "/usr/share/blazeos/fastfetch",
    "/usr/share/blazeos/gdm",
@@ -221,6 +223,7 @@
    "/usr/share/doc/blaze-style-center",
    "/usr/share/fonts/blazeos",
    "/usr/share/licenses/blazeos-control",
+   "/usr/share/glib-2.0/schemas/99_blazeos-appearance.gschema.override",
    "/usr/share/glib-2.0/schemas/99_blazeos-background.gschema.override",
    "/usr/share/glib-2.0/schemas/99_blazeos-cursor.gschema.override",
    "/usr/share/glib-2.0/schemas/99_blazeos-wm.gschema.override",
@@ -237,6 +240,7 @@
    "/usr/share/pixmaps/blaze-logo.png",
    "/usr/share/pixmaps/solar-logo.png",
    "/usr/share/plymouth/themes/blazeos",
+   "/usr/share/sounds/blazeos",
    "/usr/share/sddm/themes/pixie",
    "/usr/libexec/blazeos-sddm-compositor",
    "/usr/libexec/blazeos-sddm-customize",
@@ -357,6 +361,21 @@
    "/etc/systemd/system/blazeos-identity-guard.service",
    "/etc/anaconda/profile.d/blazeos-solarevolution.conf",
    "/etc/blazeos/update-channel.conf"
+  ],
+  "req": []
+ },
+ {
+  "name": "blaze-icon-theme",
+  "ver": "1.0.0",
+  "sum": "Neutral Colloid-Grey desktop icon theme pair for BlazeOS",
+  "desc": "Neutral graphite Colloid-Grey, Colloid-Grey-Light, and Colloid-Grey-Dark desktop icon themes packaged for BlazeOS SolarEvolution with Adwaita and hicolor fallback.",
+  "lic": "GPL-3.0-or-later",
+  "noarch": true,
+  "files": [
+   "/usr/share/icons/Colloid-Grey",
+   "/usr/share/icons/Colloid-Grey-Light",
+   "/usr/share/icons/Colloid-Grey-Dark",
+   "/usr/share/licenses/blaze-icon-theme"
   ],
   "req": []
  }

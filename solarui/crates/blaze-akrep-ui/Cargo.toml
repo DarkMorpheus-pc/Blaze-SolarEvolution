@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 blaze-sentinel-core = { workspace = true }
 blaze-akrep-common = { workspace = true }
+solar-common = { workspace = true }
 tokio = { workspace = true }
 zbus = { workspace = true }
 serde = { workspace = true }

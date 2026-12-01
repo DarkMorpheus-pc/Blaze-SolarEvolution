@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-oobe
 Version:        5.05.1
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        BlazeOS Out-Of-Box Experience first-boot wizard
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -35,6 +35,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %config(missingok) %attr(0440,root,root) /etc/sudoers.d/99-blaze-setup
 
 %changelog
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-3
+- Align post-install OOBE (blaze-setup) with unified BlazeOS appearance engine: stop exporting static GTK_THEME in .bashrc, write chosen Light/Dark preset into ~/.config/solarui/config.toml, preserve Moga-Cursor (32px) and DM Sans 10 with Colloid-Grey and adw-gtk3 defaults, and invoke solar-shell sync-appearance
 * Fri Nov 27 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-2
 - Use Adwaita icon theme fallback in OOBE GTK/dconf baseline when Papirus-Dark is not installed
 * Tue Nov 24 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-1

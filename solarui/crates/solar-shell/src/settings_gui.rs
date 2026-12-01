@@ -2,17 +2,22 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, CheckButton, DropDown, Entry, Image, Label, Orientation,
-    PasswordEntry, ScrolledWindow, Separator, Stack, StackTransitionType, StringList, Window,
+    Box as GtkBox, Button, CheckButton, DrawingArea, DropDown, Entry, Grid, Image, Label,
+    Orientation, PasswordEntry, Scale, ScrolledWindow, Separator, Stack, StackTransitionType,
+    StringList, Switch, Window,
 };
 use solar_common::{
-    save_ui_language_pref, set_active_ui_lang, t, ui_lang, BlazeAiProvider, CompanionCharacter,
-    CompanionExpression, CompanionShape, HardwareDetector, HardwareTuningProfile, OmnibarConfig,
-    PerformanceTier, ShellEngine, SolarConfig, SurfaceProvider, UiLang, UiLanguagePref,
+    hex_to_rgb, normalize_hex_color, resolve_theme_tokens, save_ui_language_pref,
+    set_active_ui_lang, t, ui_lang, BlazeAiProvider, BlazeAppearanceConfig, BlazeThemeCategory,
+    BlazeThemePreset, CompanionCharacter, CompanionExpression, CompanionShape, HardwareDetector,
+    HardwareTuningProfile, OmnibarConfig, PerformanceProfile, PerformanceTier, ShellEngine,
+    SolarConfig, StudioDensityMode, StudioRadiusScale, SurfaceProvider, UiLang, UiLanguagePref,
+    BLAZE_ACCENT_SWATCHES,
 };
 use std::cell::{Cell, RefCell};
 use crate::living_flow::{
-    apply_living_flow_theme, build_living_flow_topbar, load_png_emblem, FluidCloud, FluidCloudTone,
+    apply_living_flow_theme_dynamic, build_living_flow_topbar, load_png_emblem, FluidCloud,
+    FluidCloudTone, LiveLivingFlowTheme,
 };
 use crate::pixel_clock::{PixelClockConfig, PixelClockStyle};
 use std::path::PathBuf;
@@ -306,118 +311,133 @@ fn restart_taskbar_if_enabled() {
     }
 }
 
-fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
-    let extra_css = r#"
-        .settings-stage {
+fn generate_settings_extra_css(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
+    let r_card = tk.radius_card;
+    let r_ctrl = tk.radius_control;
+    let r_inner = tk.radius_inner;
+    let card_border = if tk.is_light && !tk.is_glass {
+        "transparent".to_string()
+    } else {
+        tk.border_subtle.clone()
+    };
+    format!(
+        r#"
+        .settings-stage {{
             padding: 24px;
-        }
+        }}
 
-        .settings-page-header {
+        .settings-page-header {{
             margin-bottom: 16px;
-        }
+        }}
 
-        .settings-page-title {
-            color: #ededed;
+        .settings-page-title {{
+            color: {tp};
             font-size: 20px;
             font-weight: 600;
-            letter-spacing: 0px;
-        }
+            letter-spacing: -0.25px;
+        }}
 
-        .settings-page-subtitle {
-            color: #a1a1a6;
+        .settings-page-subtitle {{
+            color: {ts};
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
-        }
+        }}
 
-        .settings-cat-header {
-            color: #85858b;
+        .settings-cat-header {{
+            color: {tm};
             font-size: 12px;
-            font-weight: 500;
+            font-weight: 600;
             letter-spacing: 0px;
             margin: 20px 12px 8px 12px;
-        }
+        }}
 
-        .settings-cat-header-first {
+        .settings-cat-header-first {{
             margin-top: 4px;
-        }
+        }}
 
-        .settings-nav-icon {
-            color: #85858b;
+        .settings-nav-icon {{
+            color: {tm};
             -gtk-icon-size: 16px;
             transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
+        }}
 
         .lf-nav-pill:hover .settings-nav-icon,
-        .lf-nav-pill.active .settings-nav-icon {
-            color: #ededed;
-        }
+        .lf-nav-pill.active .settings-nav-icon {{
+            color: {tp};
+        }}
 
-        .settings-row-icon {
-            color: #85858b;
+        .lf-nav-pill.active .settings-nav-icon {{
+            color: {accent};
+        }}
+
+        .settings-row-icon {{
+            color: {tm};
             -gtk-icon-size: 16px;
-        }
+        }}
 
-        .settings-mono {
+        .settings-mono {{
+            font-family: "JetBrains Mono", monospace;
             font-feature-settings: "tnum";
-        }
+        }}
 
-        .settings-meta {
-            color: #85858b;
+        .settings-meta {{
+            color: {tm};
             font-size: 12px;
             font-weight: 400;
             letter-spacing: 0px;
             font-feature-settings: "tnum";
-        }
+        }}
 
-        .settings-kv-row {
+        .settings-kv-row {{
             padding: 4px 0px;
-        }
+        }}
 
-        .kv-key {
-            color: #85858b;
+        .kv-key {{
+            color: {tm};
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
-        }
+        }}
 
-        .sddm-bg-preview-frame {
-            background-color: #101012;
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            border-radius: 12px;
-        }
+        .sddm-bg-preview-frame {{
+            background-color: {canvas_bg};
+            border: 1px solid {image_outline};
+            border-radius: {r_card}px;
+        }}
 
-        .sddm-avatar-preview-frame {
-            background-color: #18181c;
-            border: 1px solid rgba(56, 189, 248, 0.36);
+        .sddm-avatar-preview-frame {{
+            background-color: {surface_bg};
+            border: 1px solid {accent_border};
             border-radius: 9999px;
-        }
+        }}
 
-        .sddm-avatar-monogram {
-            color: #38bdf8;
+        .sddm-avatar-monogram {{
+            color: {accent};
             font-size: 30px;
             font-weight: 700;
-        }
+        }}
 
-        .lf-sidebar-footer {
-            border-top: 1px solid rgba(237, 237, 237, 0.08);
+        .lf-sidebar-footer {{
+            border-top: 1px solid {border_subtle};
             padding: 10px 8px 4px 8px;
             margin-top: 8px;
-        }
+        }}
 
-        .lang-seg-box {
-            background-color: #19191b;
-            border: 1px solid rgba(237, 237, 237, 0.08);
-            border-radius: 8px;
+        .lang-seg-box {{
+            background-color: {surface_bg};
+            border: 1px solid {border_subtle};
+            border-radius: {r_ctrl}px;
             padding: 2px;
-        }
+        }}
 
-        .lang-pill-btn {
+        .lang-pill-btn {{
             background-color: transparent;
             background-image: none;
-            color: #85858b;
+            color: {tm};
             border: 1px solid transparent;
-            border-radius: 6px;
+            border-radius: {r_inner}px;
             padding: 3px 10px;
             min-height: 24px;
             font-size: 12px;
@@ -427,89 +447,166 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
             transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
+        }}
 
-        .lang-pill-btn:hover {
-            color: #ededed;
-            background-color: #232325;
-        }
+        .lang-pill-btn:hover {{
+            color: {tp};
+            background-color: {hover_bg};
+        }}
 
-        .lang-pill-btn.active {
-            background-color: #232325;
-            color: #ededed;
-            border-color: rgba(224, 87, 60, 0.55);
-        }
+        .lang-pill-btn.active {{
+            background-color: {accent_soft};
+            color: {tp};
+            border-color: {accent_border};
+        }}
 
-        .kv-val {
-            color: #ededed;
+        .kv-val {{
+            color: {tp};
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
             font-feature-settings: "tnum";
-        }
+        }}
 
-        .monitor-card {
-            background-color: #141415;
-            border: 1px solid rgba(237, 237, 237, 0.08);
-            border-radius: 8px;
+        .monitor-card {{
+            background-color: {canvas_bg};
+            border: 1px solid {border_subtle};
+            border-radius: {r_ctrl}px;
             padding: 16px;
             transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
+        }}
 
-        .monitor-card:hover {
-            border-color: rgba(237, 237, 237, 0.12);
-        }
+        .monitor-card:hover {{
+            border-color: {border_default};
+        }}
 
-        .monitor-name {
-            color: #ededed;
+        .monitor-name {{
+            color: {tp};
             font-size: 14px;
             font-weight: 500;
             letter-spacing: 0px;
-        }
+        }}
 
-        .wp-card {
-            background-color: #141415;
-            border: 1px solid rgba(237, 237, 237, 0.08);
-            border-radius: 12px;
+        .wp-card {{
+            background-color: {surface_bg};
+            border: 1px solid {card_border};
+            border-radius: {r_card}px;
             padding: 0px;
+            box-shadow: {shadow_card};
             transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-                        border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
+                        border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                        box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        }}
 
-        .wp-card:hover {
-            background-color: #232325;
-            border-color: rgba(237, 237, 237, 0.16);
-        }
+        .wp-card:hover {{
+            background-color: {hover_bg};
+            border-color: {border_default};
+            box-shadow: {shadow_card_hover};
+        }}
 
-        .wp-card.wp-active {
-            border-color: rgba(224, 87, 60, 0.70);
-        }
+        .wp-card.wp-active {{
+            border-color: {accent};
+        }}
 
-        .wp-footer {
+        .wp-footer {{
             padding: 8px 12px 12px 12px;
-        }
+        }}
 
-        .wp-title {
-            color: #ededed;
+        .wp-title {{
+            color: {tp};
             font-size: 13px;
             font-weight: 500;
             letter-spacing: 0px;
-        }
+        }}
 
-        .wp-apply-btn {
+        .wp-apply-btn {{
             min-height: 28px;
             padding: 4px 12px;
-            border-radius: 6px;
+            border-radius: {r_inner}px;
             font-size: 12px;
             font-weight: 500;
-        }
+        }}
 
-        .swatch-chip {
-            background-color: #232325;
+        /* Appearance & Theme Picker Cards */
+        .theme-preview-frame {{
+            border: 1px solid {image_outline};
+            border-radius: {r_card}px;
+            background-color: transparent;
+        }}
+
+        .theme-group-label {{
+            color: {tm};
+            font-size: 11.5px;
+            font-weight: 600;
+            margin-top: 6px;
+        }}
+
+        .theme-preset-card {{
+            background-color: {input_bg};
             background-image: none;
-            color: #ededed;
-            border: 1px solid rgba(237, 237, 237, 0.12);
-            border-radius: 8px;
+            color: {tp};
+            border: 1px solid {border_subtle};
+            border-radius: {r_ctrl}px;
+            padding: 10px 12px;
+            box-shadow: none;
+            transition: background-color 150ms ease, border-color 150ms ease;
+        }}
+
+        .theme-preset-card:hover {{
+            background-color: {hover_bg};
+            border-color: {border_strong};
+        }}
+
+        .theme-preset-card.theme-preset-active {{
+            background-color: {accent_soft};
+            border-color: {accent_border};
+        }}
+
+        .theme-preset-name {{
+            color: {tp};
+            font-size: 13px;
+            font-weight: 600;
+        }}
+
+        .theme-preset-desc {{
+            color: {ts};
+            font-size: 11.5px;
+            font-weight: 400;
+        }}
+
+        .theme-opt-pill {{
+            background-color: {raised_bg};
+            background-image: none;
+            color: {ts};
+            border: 1px solid {border_default};
+            border-radius: {r_ctrl}px;
+            padding: 5px 12px;
+            min-height: 30px;
+            font-size: 12px;
+            font-weight: 500;
+            box-shadow: none;
+            transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+        }}
+
+        .theme-opt-pill:hover {{
+            background-color: {hover_bg};
+            border-color: {border_strong};
+            color: {tp};
+        }}
+
+        .theme-opt-pill.active {{
+            background-color: {accent_soft};
+            border-color: {accent_border};
+            color: {accent};
+            font-weight: 600;
+        }}
+
+        .swatch-chip {{
+            background-color: {raised_bg};
+            background-image: none;
+            color: {tp};
+            border: 1px solid {border_default};
+            border-radius: {r_ctrl}px;
             padding: 6px 12px;
             min-height: 32px;
             font-size: 13px;
@@ -519,109 +616,137 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
             transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
                         transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
+        }}
 
-        .swatch-chip:hover {
-            background-color: #2c2c2f;
-            border-color: rgba(237, 237, 237, 0.18);
-        }
+        .swatch-chip:hover {{
+            background-color: {hover_bg};
+            border-color: {border_strong};
+        }}
 
-        .swatch-chip:active {
+        .swatch-chip:active {{
             transform: scale(0.98);
-        }
+        }}
 
-        .swatch-chip.swatch-active {
-            background-color: #2c2c2f;
-            border-color: rgba(224, 87, 60, 0.70);
-        }
+        .swatch-chip.swatch-active {{
+            background-color: {accent_soft};
+            border-color: {accent_border};
+        }}
 
-        .swatch-dot {
+        .swatch-dot {{
             min-width: 12px;
             min-height: 12px;
             border-radius: 999px;
-            border: 1px solid rgba(237, 237, 237, 0.24);
-        }
+            border: 1px solid {border_strong};
+        }}
 
-        .swatch-dot-red    { background-color: #e81123; }
-        .swatch-dot-blue   { background-color: #0078d7; }
-        .swatch-dot-dark   { background-color: #2d2d30; }
-        .swatch-dot-green  { background-color: #107c10; }
-        .swatch-dot-purple { background-color: #881798; }
-        .swatch-dot-amber  { background-color: #ff6a00; }
-        .swatch-dot-teal   { background-color: #008272; }
+        .swatch-dot-red    {{ background-color: #e81123; }}
+        .swatch-dot-blue   {{ background-color: #0078d7; }}
+        .swatch-dot-dark   {{ background-color: #2d2d30; }}
+        .swatch-dot-green  {{ background-color: #107c10; }}
+        .swatch-dot-purple {{ background-color: #881798; }}
+        .swatch-dot-amber  {{ background-color: #ff6a00; }}
+        .swatch-dot-teal   {{ background-color: #008272; }}
 
-        .status-dot {
+        .status-dot {{
             min-width: 8px;
             min-height: 8px;
             border-radius: 999px;
-        }
+        }}
 
-        .status-dot-ok     { background-color: #4cc38a; }
-        .status-dot-warn   { background-color: #d9a03f; }
-        .status-dot-danger { background-color: #e5484d; }
-        .status-dot-muted  { background-color: #85858b; }
+        .status-dot-ok     {{ background-color: {pos}; }}
+        .status-dot-warn   {{ background-color: {warn}; }}
+        .status-dot-danger {{ background-color: {danger}; }}
+        .status-dot-muted  {{ background-color: {tm}; }}
 
-        .status-text {
-            color: #a1a1a6;
+        .status-text {{
+            color: {ts};
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
             font-feature-settings: "tnum";
-        }
+        }}
 
-        .status-text-ok {
-            color: #4cc38a;
+        .status-text-ok {{
+            color: {pos};
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
             font-feature-settings: "tnum";
-        }
+        }}
 
-        .status-text-warn {
-            color: #d9a03f;
+        .status-text-warn {{
+            color: {warn};
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
             font-feature-settings: "tnum";
-        }
+        }}
 
-        .status-text-danger {
-            color: #e5484d;
+        .status-text-danger {{
+            color: {danger};
             font-size: 13px;
             font-weight: 400;
             letter-spacing: 0px;
             font-feature-settings: "tnum";
-        }
+        }}
 
-        flowboxchild {
+        flowboxchild {{
             padding: 0px;
             background-color: transparent;
             border: none;
-        }
+        }}
 
         flowboxchild:hover,
-        flowboxchild:selected {
+        flowboxchild:selected {{
             background-color: transparent;
-        }
+        }}
 
         colorbutton > button,
-        button.color {
-            background-color: #232325;
+        button.color {{
+            background-color: {raised_bg};
             background-image: none;
-            border: 1px solid rgba(237, 237, 237, 0.12);
-            border-radius: 8px;
+            border: 1px solid {border_default};
+            border-radius: {r_ctrl}px;
             min-height: 36px;
             padding: 4px;
             box-shadow: none;
-        }
-    "#;
-    apply_living_flow_theme(extra_css);
+        }}
+    "#,
+        tp = tk.text_primary,
+        ts = tk.text_secondary,
+        tm = tk.text_muted,
+        canvas_bg = tk.canvas_bg,
+        surface_bg = tk.surface_bg,
+        raised_bg = tk.raised_bg,
+        hover_bg = tk.hover_bg,
+        input_bg = tk.input_bg,
+        border_subtle = tk.border_subtle,
+        border_default = tk.border_default,
+        border_strong = tk.border_strong,
+        card_border = card_border,
+        shadow_card = tk.shadow_card,
+        shadow_card_hover = tk.shadow_card_hover,
+        accent = tk.accent_hex,
+        accent_soft = tk.accent_soft_bg,
+        accent_border = tk.accent_border,
+        image_outline = tk.image_outline,
+        pos = tk.positive,
+        warn = tk.warning,
+        danger = tk.danger,
+        r_card = r_card,
+        r_ctrl = r_ctrl,
+        r_inner = r_inner,
+    )
+}
+
+fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
+    let live_theme = apply_living_flow_theme_dynamic(generate_settings_extra_css);
 
     let window = Window::builder()
         .title(t("SolarUI Ayarları", "SolarUI Settings"))
         .decorated(false)
-        .default_width(1040)
-        .default_height(660)
+        .default_width(1060)
+        .default_height(680)
         .resizable(true)
         .build();
 
@@ -645,7 +770,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     window.add_controller(key_ctrl);
 
     let default_page = resolve_settings_tab_id(initial_tab);
-    populate_settings_window(&window, &main_loop, default_page, None);
+    populate_settings_window(&window, &main_loop, default_page, None, live_theme);
     window.present();
 }
 
@@ -653,6 +778,7 @@ fn resolve_settings_tab_id(initial_tab: Option<&str>) -> &'static str {
     match initial_tab.map(|t| t.trim().to_ascii_lowercase()) {
         Some(ref t) if t == "display" || t == "resolution" || t == "ekran" => "display",
         Some(ref t) if t == "personalize" || t == "wallpaper" || t == "theme" || t == "we10x" => "personalize",
+        Some(ref t) if t == "solarwallpaper" || t == "video-wallpaper" || t == "superwallpaper" => "solarwallpaper",
         Some(ref t) if t == "sddm" || t == "login" || t == "giris" => "sddm",
         Some(ref t) if t == "shell" => "shell",
         Some(ref t) if t == "caelestia" => "caelestia",
@@ -673,6 +799,7 @@ fn apply_ui_language_change(
     window: &Window,
     main_loop: &glib::MainLoop,
     active_tab: String,
+    live_theme: LiveLivingFlowTheme,
 ) {
     let mut resolved = save_ui_language_pref(pref).unwrap_or_else(|_| ui_lang());
     match pref {
@@ -705,7 +832,7 @@ fn apply_ui_language_change(
             UiLanguagePref::En => "Interface language set to English",
         };
         let tab_id = resolve_settings_tab_id(Some(&active_tab));
-        populate_settings_window(&win_clone, &loop_clone, tab_id, Some(toast));
+        populate_settings_window(&win_clone, &loop_clone, tab_id, Some(toast), live_theme);
     });
 }
 
@@ -714,6 +841,7 @@ fn populate_settings_window(
     main_loop: &glib::MainLoop,
     default_page: &str,
     initial_toast: Option<&str>,
+    live_theme: LiveLivingFlowTheme,
 ) {
     let shell_box = GtkBox::new(Orientation::Vertical, 0);
     shell_box.add_css_class("lf-window-shell");
@@ -770,19 +898,22 @@ fn populate_settings_window(
         let win_lang = window.clone();
         let loop_lang = main_loop.clone();
         let active_page_lang = active_page.clone();
+        let theme_lang = live_theme.clone();
         Rc::new(move |pref: UiLanguagePref| {
             let current_tab = active_page_lang.borrow().clone();
-            apply_ui_language_change(pref, &win_lang, &loop_lang, current_tab);
+            apply_ui_language_change(pref, &win_lang, &loop_lang, current_tab, theme_lang.clone());
         })
     };
 
     // ── BUILD ALL PAGES ───────────────────────────────────────────────────────
-    let personalize_tab = build_personalize_tab(on_lang_change.clone());
+    let personalize_tab =
+        build_personalize_tab(on_lang_change.clone(), live_theme.clone(), fluid_cloud.clone());
+    let solarwallpaper_tab = build_solar_wallpaper_tab(fluid_cloud.clone());
     let clock_tab = build_pixel_clock_tab();
     let taskbar_tab = build_taskbar_tab();
     let display_tab = build_display_tab();
     let shell_tab = build_shell_tab();
-    let perf_tab = build_performance_tab();
+    let perf_tab = build_performance_tab(live_theme.clone());
     let health_tab = build_health_tab();
     let caelestia_tab = build_caelestia_tab();
     let sddm_tab = build_sddm_tab(fluid_cloud.clone());
@@ -918,6 +1049,37 @@ fn populate_settings_window(
         );
     });
     h_sec.append(&chk_startup);
+
+    let chime_row = GtkBox::new(Orientation::Horizontal, 10);
+    chime_row.set_margin_top(6);
+    let chk_chime = CheckButton::with_label(t(
+        "Oturum açılışında yumuşak açılış sesini çal",
+        "Play soft startup chime on login",
+    ));
+    chk_chime.set_active(cfg.acoustic.startup_chime_enabled);
+    chk_chime.set_hexpand(true);
+    let cloud_chime = fluid_cloud.clone();
+    chk_chime.connect_toggled(move |cb| {
+        let mut c = SolarConfig::load();
+        c.acoustic.startup_chime_enabled = cb.is_active();
+        let _ = c.save();
+        cloud_chime.pulse(
+            t("Açılış sesi tercihi kaydedildi", "Startup chime preference saved"),
+            FluidCloudTone::Success,
+            false,
+        );
+    });
+    let btn_chime_preview = Button::with_label(t("Önizle", "Preview"));
+    btn_chime_preview.add_css_class("action-btn");
+    btn_chime_preview.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["play-startup-chime", "--force"])
+            .spawn();
+    });
+    chime_row.append(&chk_chime);
+    chime_row.append(&btn_chime_preview);
+    h_sec.append(&chime_row);
+
     hud_tab.append(&h_sec);
 
     // About Page
@@ -981,6 +1143,13 @@ fn populate_settings_window(
             "preferences-desktop-wallpaper-symbolic",
             t("Kişiselleştirme", "Personalization"),
             personalize_tab,
+        ),
+        (
+            "",
+            "solarwallpaper",
+            "video-x-generic-symbolic",
+            "SolarWallpaper",
+            solarwallpaper_tab,
         ),
         (
             "",
@@ -1175,7 +1344,7 @@ fn populate_settings_window(
     window.set_child(Some(&shell_box));
 }
 
-fn build_performance_tab() -> GtkBox {
+fn build_performance_tab(live_theme: LiveLivingFlowTheme) -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
         t("Performans", "Performance"),
@@ -1287,14 +1456,21 @@ fn build_performance_tab() -> GtkBox {
         PerformanceTier::Ultra => tier_dropdown.set_selected(2),
     }
 
-    tier_dropdown.connect_selected_notify(|dd| {
-        let tier = match dd.selected() {
-            0 => PerformanceTier::Legacy,
-            1 => PerformanceTier::Balanced,
-            _ => PerformanceTier::Ultra,
+    let theme_perf = live_theme;
+    tier_dropdown.connect_selected_notify(move |dd| {
+        let (tier, prof) = match dd.selected() {
+            0 => (PerformanceTier::Legacy, PerformanceProfile::Legacy),
+            1 => (PerformanceTier::Balanced, PerformanceProfile::Balanced),
+            _ => (PerformanceTier::Ultra, PerformanceProfile::Ultra),
         };
         let p = HardwareTuningProfile::for_tier(tier);
         let _ = p.save();
+        let mut sc = SolarConfig::load();
+        sc.performance.profile = prof;
+        let _ = sc.save();
+        let eff = sc.effective_appearance();
+        theme_perf.apply(&eff);
+        crate::appearance_sync::sync_system_appearance(&sc);
         restart_taskbar_if_enabled();
     });
 
@@ -2794,15 +2970,851 @@ fn build_we10x_customization_card() -> GtkBox {
     we10x_sec
 }
 
-fn build_personalize_tab(on_lang_change: Rc<dyn Fn(UiLanguagePref)>) -> GtkBox {
+fn draw_rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - rad, y + rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(x + w - rad, y + h - rad, rad, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(x + rad, y + h - rad, rad, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+    cr.arc(x + rad, y + rad, rad, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+    cr.close_path();
+}
+
+fn color_dot_canvas(hex: &str, size: i32, circular: bool) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(size);
+    area.set_content_height(size);
+    area.set_size_request(size, size);
+    area.set_halign(gtk4::Align::Center);
+    area.set_valign(gtk4::Align::Center);
+    area.set_hexpand(false);
+    area.set_vexpand(false);
+    let (r, g, b) = hex_to_rgb(hex);
+    area.set_draw_func(move |_, cr, w, h| {
+        let wf = w as f64;
+        let hf = h as f64;
+        let rad = if circular { wf.min(hf) * 0.5 } else { 3.0 };
+        draw_rounded_rect_path(cr, 0.5, 0.5, wf - 1.0, hf - 1.0, rad);
+        cr.set_source_rgba(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, 1.0);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(0.5, 0.5, 0.55, 0.35);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    });
+    area
+}
+
+/// Live Cairo interactive miniature desktop & frosted-glass window preview card.
+/// Shows real-time theme surface layering, Better-UI light shadows / dark hairlines,
+/// concentric radii, accent CTA contrast, and translucent backdrop blur simulation.
+fn build_appearance_preview_canvas(state: Rc<RefCell<BlazeAppearanceConfig>>) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.add_css_class("theme-preview-frame");
+    area.set_content_width(520);
+    area.set_content_height(176);
+    area.set_size_request(-1, 176);
+    area.set_hexpand(true);
+
+    area.set_draw_func(move |_, cr, w, h| {
+        let wf = (w as f64).max(240.0);
+        let hf = (h as f64).max(120.0);
+        let cfg = state.borrow().clone();
+        let tk = resolve_theme_tokens(&cfg);
+
+        cr.save().ok();
+        draw_rounded_rect_path(cr, 0.0, 0.0, wf, hf, tk.radius_card as f64);
+        cr.clip();
+
+        // 1. Architectural Dusk/Daylight Desktop Wallpaper Backdrop
+        let bg = cairo::LinearGradient::new(0.0, 0.0, wf, hf);
+        if tk.is_light {
+            bg.add_color_stop_rgb(0.0, 0.78, 0.85, 0.93);
+            bg.add_color_stop_rgb(0.55, 0.87, 0.84, 0.81);
+            bg.add_color_stop_rgb(1.0, 0.72, 0.79, 0.88);
+        } else {
+            bg.add_color_stop_rgb(0.0, 0.07, 0.11, 0.17);
+            bg.add_color_stop_rgb(0.52, 0.13, 0.16, 0.23);
+            bg.add_color_stop_rgb(1.0, 0.19, 0.13, 0.15);
+        }
+        let _ = cr.set_source(&bg);
+        cr.rectangle(0.0, 0.0, wf, hf);
+        let _ = cr.fill();
+
+        // Soft geometric horizon contours + warm solar disc (reveals glass translucency!)
+        let orb_x = wf * 0.78;
+        let orb_y = hf * 0.30;
+        let orb = cairo::RadialGradient::new(orb_x, orb_y, 4.0, orb_x, orb_y, hf * 0.52);
+        let (ar, ag, ab) = tk.accent_rgb;
+        orb.add_color_stop_rgba(0.0, ar as f64 / 255.0, ag as f64 / 255.0, ab as f64 / 255.0, 0.50);
+        orb.add_color_stop_rgba(1.0, ar as f64 / 255.0, ag as f64 / 255.0, ab as f64 / 255.0, 0.0);
+        let _ = cr.set_source(&orb);
+        cr.rectangle(0.0, 0.0, wf, hf);
+        let _ = cr.fill();
+
+        // Architectural mountain ridge silhouette
+        cr.move_to(0.0, hf);
+        cr.line_to(0.0, hf * 0.68);
+        cr.curve_to(wf * 0.25, hf * 0.44, wf * 0.42, hf * 0.72, wf * 0.66, hf * 0.50);
+        cr.curve_to(wf * 0.82, hf * 0.38, wf * 0.92, hf * 0.58, wf, hf * 0.54);
+        cr.line_to(wf, hf);
+        cr.close_path();
+        if tk.is_light {
+            cr.set_source_rgba(0.24, 0.30, 0.40, 0.22);
+        } else {
+            cr.set_source_rgba(0.04, 0.05, 0.08, 0.45);
+        }
+        let _ = cr.fill();
+
+        // 2. Miniature Floating BlazeOS App Window
+        let wx = wf * 0.09;
+        let wy = 18.0;
+        let ww = wf * 0.82;
+        let wh = hf - 36.0;
+        let wr = (tk.radius_window as f64 * 0.78).clamp(6.0, 18.0);
+
+        // Multi-ring soft drop shadow (Better-UI elevation)
+        for (spread, dy, alpha) in [(6.0, 6.0, 0.14), (2.0, 2.0, 0.10)] {
+            draw_rounded_rect_path(cr, wx - spread * 0.3, wy + dy, ww + spread * 0.6, wh, wr + 1.0);
+            cr.set_source_rgba(0.0, 0.0, 0.0, if tk.is_light { alpha * 0.7 } else { alpha * 1.4 });
+            let _ = cr.fill();
+        }
+
+        // Window body fill (translucent glass alpha when is_glass, solid otherwise)
+        let (sr, sg, sb) = hex_to_rgb(tk.shell_hex);
+        let win_alpha = if tk.is_glass {
+            (tk.glass_opacity_pct as f64 / 100.0).clamp(0.58, 0.92)
+        } else {
+            1.0
+        };
+        draw_rounded_rect_path(cr, wx, wy, ww, wh, wr);
+        cr.set_source_rgba(sr as f64 / 255.0, sg as f64 / 255.0, sb as f64 / 255.0, win_alpha);
+        let _ = cr.fill_preserve();
+
+        // Crisp 1px window border
+        if tk.is_light {
+            cr.set_source_rgba(0.04, 0.04, 0.06, 0.12);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, if tk.is_glass { 0.18 } else { 0.11 });
+        }
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        // Top specular glass highlight inside window
+        if tk.is_glass {
+            cr.move_to(wx + wr, wy + 1.0);
+            cr.line_to(wx + ww - wr, wy + 1.0);
+            cr.set_source_rgba(1.0, 1.0, 1.0, if tk.is_light { 0.75 } else { 0.22 });
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        }
+
+        // Mini sidebar inside window
+        let sb_w = (ww * 0.27).clamp(84.0, 136.0);
+        let (cr_r, cr_g, cr_b) = hex_to_rgb(tk.canvas_hex);
+        let (sf_r, sf_g, sf_b) = hex_to_rgb(tk.surface_hex);
+        let (tp_r, tp_g, tp_b) = hex_to_rgb(tk.text_primary);
+        let (tm_r, tm_g, tm_b) = hex_to_rgb(tk.text_muted);
+
+        // Sidebar divider
+        cr.move_to(wx + sb_w, wy + 1.0);
+        cr.line_to(wx + sb_w, wy + wh - 1.0);
+        if tk.is_light {
+            cr.set_source_rgba(0.04, 0.04, 0.06, 0.08);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+        }
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        // Active nav pill + 2 inactive nav pills in mini sidebar
+        let pill_r = (tk.radius_control as f64 * 0.7).clamp(4.0, 10.0);
+        draw_rounded_rect_path(cr, wx + 10.0, wy + 28.0, sb_w - 20.0, 18.0, pill_r);
+        cr.set_source_rgba(ar as f64 / 255.0, ag as f64 / 255.0, ab as f64 / 255.0, 0.18);
+        let _ = cr.fill();
+        // Left accent bar on active nav item
+        draw_rounded_rect_path(cr, wx + 10.0, wy + 31.0, 2.5, 12.0, 1.5);
+        cr.set_source_rgba(ar as f64 / 255.0, ag as f64 / 255.0, ab as f64 / 255.0, 0.95);
+        let _ = cr.fill();
+
+        for (idx, bar_w) in [0.58, 0.44, 0.52].iter().enumerate() {
+            let py = wy + 35.0 + (idx as f64) * 22.0;
+            draw_rounded_rect_path(cr, wx + 18.0, py, (sb_w - 34.0) * bar_w, 5.0, 2.5);
+            if idx == 0 {
+                cr.set_source_rgba(tp_r as f64 / 255.0, tp_g as f64 / 255.0, tp_b as f64 / 255.0, 0.88);
+            } else {
+                cr.set_source_rgba(tm_r as f64 / 255.0, tm_g as f64 / 255.0, tm_b as f64 / 255.0, 0.55);
+            }
+            let _ = cr.fill();
+        }
+
+        // Main stage area inside mini window
+        let stage_x = wx + sb_w + 12.0;
+        let stage_w = ww - sb_w - 24.0;
+        let inner_r = (tk.radius_card as f64 * 0.72).clamp(4.0, 12.0);
+
+        // Window header title + 3 control dots
+        draw_rounded_rect_path(cr, stage_x, wy + 12.0, 74.0, 6.0, 3.0);
+        cr.set_source_rgba(tp_r as f64 / 255.0, tp_g as f64 / 255.0, tp_b as f64 / 255.0, 0.80);
+        let _ = cr.fill();
+        for d in 0..3 {
+            cr.arc(wx + ww - 14.0 - (d as f64) * 11.0, wy + 15.0, 3.0, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(tm_r as f64 / 255.0, tm_g as f64 / 255.0, tm_b as f64 / 255.0, 0.55);
+            let _ = cr.fill();
+        }
+
+        // Elevated content card inside mini stage
+        let card_y = wy + 28.0;
+        let card_h = wh - 40.0;
+        draw_rounded_rect_path(cr, stage_x, card_y, stage_w, card_h, inner_r);
+        let card_alpha = if tk.is_glass {
+            (win_alpha + 0.08).min(0.94)
+        } else {
+            1.0
+        };
+        cr.set_source_rgba(sf_r as f64 / 255.0, sf_g as f64 / 255.0, sf_b as f64 / 255.0, card_alpha);
+        let _ = cr.fill_preserve();
+        if tk.is_light {
+            cr.set_source_rgba(0.04, 0.04, 0.06, 0.07);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.09);
+        }
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        // Card text skeletons
+        draw_rounded_rect_path(cr, stage_x + 12.0, card_y + 14.0, stage_w * 0.45, 7.0, 3.5);
+        cr.set_source_rgba(tp_r as f64 / 255.0, tp_g as f64 / 255.0, tp_b as f64 / 255.0, 0.85);
+        let _ = cr.fill();
+
+        draw_rounded_rect_path(cr, stage_x + 12.0, card_y + 28.0, stage_w * 0.72, 5.0, 2.5);
+        cr.set_source_rgba(tm_r as f64 / 255.0, tm_g as f64 / 255.0, tm_b as f64 / 255.0, 0.55);
+        let _ = cr.fill();
+
+        // Concentric Primary CTA button in Accent Color
+        let btn_w = 78.0;
+        let btn_h = 22.0;
+        let btn_x = stage_x + 12.0;
+        let btn_y = card_y + card_h - btn_h - 12.0;
+        draw_rounded_rect_path(cr, btn_x, btn_y, btn_w, btn_h, pill_r);
+        cr.set_source_rgba(ar as f64 / 255.0, ag as f64 / 255.0, ab as f64 / 255.0, 1.0);
+        let _ = cr.fill();
+        let (af_r, af_g, af_b) = hex_to_rgb(tk.accent_fg);
+        draw_rounded_rect_path(cr, btn_x + 16.0, btn_y + 8.5, btn_w - 32.0, 5.0, 2.5);
+        cr.set_source_rgba(af_r as f64 / 255.0, af_g as f64 / 255.0, af_b as f64 / 255.0, 0.92);
+        let _ = cr.fill();
+
+        // Quiet Secondary button next to CTA
+        let sec_x = btn_x + btn_w + 8.0;
+        draw_rounded_rect_path(cr, sec_x, btn_y, 64.0, btn_h, pill_r);
+        cr.set_source_rgba(cr_r as f64 / 255.0, cr_g as f64 / 255.0, cr_b as f64 / 255.0, 0.85);
+        let _ = cr.fill_preserve();
+        if tk.is_light {
+            cr.set_source_rgba(0.04, 0.04, 0.06, 0.10);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+        }
+        let _ = cr.stroke();
+
+        // Bottom-right quiet mono readout badge
+        let badge_txt = if tk.blur_active {
+            format!(
+                "{} · {}x Blur · {}%",
+                cfg.preset.display_name(),
+                tk.blur_passes,
+                tk.glass_opacity_pct
+            )
+        } else {
+            format!(
+                "{} · {}px · {}",
+                cfg.preset.display_name(),
+                tk.radius_window,
+                tk.accent_hex
+            )
+        };
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        cr.set_font_size(10.5);
+        if let Ok(ext) = cr.text_extents(&badge_txt) {
+            let bw = ext.width() + 16.0;
+            let bh = 20.0;
+            let bx = stage_x + stage_w - bw - 10.0;
+            let by = card_y + card_h - bh - 12.0;
+            if bx > sec_x + 70.0 {
+                draw_rounded_rect_path(cr, bx, by, bw, bh, 6.0);
+                if tk.is_light {
+                    cr.set_source_rgba(0.04, 0.04, 0.06, 0.06);
+                } else {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+                }
+                let _ = cr.fill();
+                cr.set_source_rgba(tp_r as f64 / 255.0, tp_g as f64 / 255.0, tp_b as f64 / 255.0, 0.80);
+                cr.move_to(bx + 8.0, by + 13.5);
+                let _ = cr.show_text(&badge_txt);
+            }
+        }
+
+        cr.restore().ok();
+    });
+
+    area
+}
+
+fn build_appearance_section(
+    live_theme: LiveLivingFlowTheme,
+    fluid_cloud: FluidCloud,
+) -> GtkBox {
+    let sec = GtkBox::new(Orientation::Vertical, 12);
+    sec.add_css_class("section-box");
+
+    let initial_full = SolarConfig::load();
+    let state = Rc::new(RefCell::new(initial_full.effective_appearance()));
+    let is_legacy_perf = initial_full.performance.profile == PerformanceProfile::Legacy;
+
+    // Header + Reset button
+    let hdr = GtkBox::new(Orientation::Horizontal, 12);
+    let h_left = GtkBox::new(Orientation::Vertical, 4);
+    h_left.set_hexpand(true);
+
+    let title = Label::new(Some(t(
+        "Görünüm & Sistem Teması",
+        "Appearance & System Theme",
+    )));
+    title.add_css_class("section-title");
+    title.set_halign(gtk4::Align::Start);
+    h_left.append(&title);
+
+    let desc = Label::new(Some(t(
+        "Koyu, açık veya gerçek Niri GPU buzlu cam temasını seçin; değişiklik SolarUI Ayarları, Blaze AI Motion, Omnibar, Akrep, Welcome ve BERP'e eşzamanlı uygulanır.",
+        "Choose a dark, light, or real Niri GPU frosted glass theme; changes sync live across SolarUI Settings, Blaze AI Motion, Omnibar, Akrep, Welcome, and BERP.",
+    )));
+    desc.add_css_class("setting-subtext");
+    desc.set_wrap(true);
+    desc.set_xalign(0.0);
+    desc.set_halign(gtk4::Align::Start);
+    h_left.append(&desc);
+    hdr.append(&h_left);
+
+    let reset_btn = Button::with_label(t("Varsayılana Dön", "Reset Default"));
+    reset_btn.add_css_class("secondary-btn");
+    reset_btn.set_valign(gtk4::Align::Start);
+    hdr.append(&reset_btn);
+    sec.append(&hdr);
+
+    // Live Interactive Cairo Preview Card
+    let preview_canvas = build_appearance_preview_canvas(state.clone());
+    sec.append(&preview_canvas);
+
+    // Dynamic control holder rebuilt cleanly on change so active badges always stay in sync
+    let controls_box = GtkBox::new(Orientation::Vertical, 10);
+    sec.append(&controls_box);
+
+    let rebuild_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+    let commit_change: Rc<dyn Fn(BlazeAppearanceConfig, Option<&str>)> = {
+        let st_c = state.clone();
+        let prev_c = preview_canvas.clone();
+        let theme_c = live_theme.clone();
+        let cloud_c = fluid_cloud.clone();
+        let reb_c = rebuild_slot.clone();
+        Rc::new(move |next: BlazeAppearanceConfig, toast: Option<&str>| {
+            let mut full = SolarConfig::load();
+            full.set_appearance(next);
+            let _ = full.save();
+            let eff = full.effective_appearance();
+            *st_c.borrow_mut() = eff.clone();
+            theme_c.apply(&eff);
+            crate::appearance_sync::sync_system_appearance(&full);
+            prev_c.queue_draw();
+            if let Some(msg) = toast {
+                cloud_c.pulse(msg, FluidCloudTone::Success, false);
+            }
+            if let Some(ref f) = *reb_c.borrow() {
+                f();
+            }
+        })
+    };
+
+    {
+        let commit_r = commit_change.clone();
+        reset_btn.connect_clicked(move |_| {
+            commit_r(
+                BlazeAppearanceConfig::default(),
+                Some(t(
+                    "Varsayılan Obsidian tema yüklendi",
+                    "Default Obsidian theme restored",
+                )),
+            );
+        });
+    }
+
+    let rebuild_controls: Rc<dyn Fn()> = {
+        let holder = controls_box.clone();
+        let st_r = state.clone();
+        let commit_in = commit_change.clone();
+        let prev_in = preview_canvas.clone();
+        let theme_in = live_theme;
+        Rc::new(move || {
+            while let Some(ch) = holder.first_child() {
+                holder.remove(&ch);
+            }
+            let cur = st_r.borrow().clone();
+
+            // 1. Grouped Theme Presets (Dark / Light / Frosted Glass)
+            for (cat, presets) in [
+                (BlazeThemeCategory::Dark, BlazeThemePreset::DARK.as_slice()),
+                (BlazeThemeCategory::Light, BlazeThemePreset::LIGHT.as_slice()),
+                (
+                    BlazeThemeCategory::FrostedGlass,
+                    BlazeThemePreset::GLASS.as_slice(),
+                ),
+            ] {
+                let gl = Label::new(Some(cat.label()));
+                gl.add_css_class("theme-group-label");
+                gl.set_halign(gtk4::Align::Start);
+                holder.append(&gl);
+
+                let grid = Grid::new();
+                grid.set_row_spacing(8);
+                grid.set_column_spacing(8);
+                grid.set_column_homogeneous(true);
+                for (idx, preset) in presets.iter().enumerate() {
+                    let (sw1, sw2, sw3) = preset.preview_swatches();
+                    let btn = Button::new();
+                    btn.add_css_class("theme-preset-card");
+                    if cur.preset == *preset {
+                        btn.add_css_class("theme-preset-active");
+                    }
+                    let col = GtkBox::new(Orientation::Vertical, 4);
+                    let top = GtkBox::new(Orientation::Horizontal, 6);
+                    let nl = Label::new(Some(preset.display_name()));
+                    nl.add_css_class("theme-preset-name");
+                    nl.set_hexpand(true);
+                    nl.set_halign(gtk4::Align::Start);
+                    top.append(&nl);
+                    top.append(&color_dot_canvas(sw1, 12, false));
+                    top.append(&color_dot_canvas(sw2, 12, false));
+                    top.append(&color_dot_canvas(sw3, 12, false));
+
+                    let dl = Label::new(Some(preset.description()));
+                    dl.add_css_class("theme-preset-desc");
+                    dl.set_halign(gtk4::Align::Start);
+                    dl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    col.append(&top);
+                    col.append(&dl);
+                    btn.set_child(Some(&col));
+
+                    let chosen = *preset;
+                    let c_btn = commit_in.clone();
+                    btn.connect_clicked(move |_| {
+                        let mut next = SolarConfig::load().effective_appearance();
+                        next.preset = chosen;
+                        c_btn(next, Some(chosen.display_name()));
+                    });
+                    grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                }
+                holder.append(&grid);
+            }
+
+            holder.append(&Separator::new(Orientation::Horizontal));
+
+            // 2. Accent Swatches
+            let acc_lbl = Label::new(Some(t("Vurgu rengi", "Accent color")));
+            acc_lbl.add_css_class("theme-group-label");
+            acc_lbl.set_halign(gtk4::Align::Start);
+            holder.append(&acc_lbl);
+
+            let acc_row = gtk4::FlowBox::builder()
+                .selection_mode(gtk4::SelectionMode::None)
+                .max_children_per_line(6)
+                .min_children_per_line(3)
+                .column_spacing(6)
+                .row_spacing(6)
+                .build();
+            let active_hex = normalize_hex_color(&cur.accent_hex);
+            for sw in BLAZE_ACCENT_SWATCHES {
+                let b = Button::new();
+                b.add_css_class("theme-opt-pill");
+                if active_hex == sw.hex {
+                    b.add_css_class("active");
+                }
+                let inner = GtkBox::new(Orientation::Horizontal, 6);
+                inner.append(&color_dot_canvas(sw.hex, 12, true));
+                inner.append(&Label::new(Some(sw.display_name())));
+                b.set_child(Some(&inner));
+                let hex_owned = sw.hex.to_string();
+                let sw_name = sw.display_name();
+                let c_acc = commit_in.clone();
+                b.connect_clicked(move |_| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    next.accent_hex = hex_owned.clone();
+                    c_acc(next, Some(sw_name));
+                });
+                acc_row.insert(&b, -1);
+            }
+            holder.append(&acc_row);
+
+            holder.append(&Separator::new(Orientation::Horizontal));
+
+            // 3. Niri GPU Frosted Glass Controls
+            let blur_row = GtkBox::new(Orientation::Horizontal, 12);
+            let blur_txt = GtkBox::new(Orientation::Vertical, 2);
+            blur_txt.set_hexpand(true);
+            let blur_t = Label::new(Some(t(
+                "Niri GPU buzlu cam bulanıklığı",
+                "Niri GPU frosted glass blur",
+            )));
+            blur_t.add_css_class("setting-label");
+            blur_t.set_halign(gtk4::Align::Start);
+            let blur_d = Label::new(Some(if is_legacy_perf {
+                t(
+                    "Hafif (Legacy) performans profilinde otomatik devre dışıdır",
+                    "Automatically disabled under Lightweight (Legacy) performance profile",
+                )
+            } else {
+                t(
+                    "Buzlu Cam temalarında pencere arkası gerçek zamanlı GPU Kawase bulanıklığı",
+                    "Real-time GPU Kawase backdrop blur when using Frosted Glass themes",
+                )
+            }));
+            blur_d.add_css_class("settings-meta");
+            blur_d.set_halign(gtk4::Align::Start);
+            blur_d.set_wrap(true);
+            blur_d.set_xalign(0.0);
+            blur_txt.append(&blur_t);
+            blur_txt.append(&blur_d);
+            blur_row.append(&blur_txt);
+
+            let blur_sw = Switch::new();
+            blur_sw.set_active(cur.glass_blur_enabled && !is_legacy_perf);
+            blur_sw.set_sensitive(!is_legacy_perf);
+            blur_sw.set_valign(gtk4::Align::Center);
+            {
+                let c_bl = commit_in.clone();
+                blur_sw.connect_active_notify(move |sw| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    if next.glass_blur_enabled != sw.is_active() {
+                        next.glass_blur_enabled = sw.is_active();
+                        c_bl(
+                            next,
+                            Some(if sw.is_active() {
+                                t("Niri GPU bulanıklığı etkinleştirildi", "Niri GPU blur enabled")
+                            } else {
+                                t("Niri GPU bulanıklığı kapatıldı", "Niri GPU blur disabled")
+                            }),
+                        );
+                    }
+                });
+            }
+            blur_row.append(&blur_sw);
+            holder.append(&blur_row);
+
+            let glass_tune_row = GtkBox::new(Orientation::Horizontal, 12);
+            let pass_lbl = Label::new(Some(t("Bulanıklık gücü", "Blur passes")));
+            pass_lbl.add_css_class("settings-meta");
+            pass_lbl.set_valign(gtk4::Align::Center);
+            glass_tune_row.append(&pass_lbl);
+            for p_val in 1u8..=5u8 {
+                let pb = Button::with_label(&format!("{}x", p_val));
+                pb.add_css_class("theme-opt-pill");
+                if cur.clamped_blur_passes() == p_val {
+                    pb.add_css_class("active");
+                }
+                pb.set_sensitive(!is_legacy_perf);
+                let c_ps = commit_in.clone();
+                pb.connect_clicked(move |_| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    next.glass_blur_passes = p_val;
+                    c_ps(next, None);
+                });
+                glass_tune_row.append(&pb);
+            }
+
+            let op_lbl = Label::new(Some(&if ui_lang().is_tr() {
+                format!("Opaklık: %{}", cur.clamped_opacity_pct())
+            } else {
+                format!("Opacity: {}%", cur.clamped_opacity_pct())
+            }));
+            op_lbl.add_css_class("settings-meta");
+            op_lbl.set_margin_start(8);
+            op_lbl.set_valign(gtk4::Align::Center);
+            glass_tune_row.append(&op_lbl);
+
+            let op_scale = Scale::with_range(Orientation::Horizontal, 62.0, 92.0, 2.0);
+            op_scale.set_value(cur.clamped_opacity_pct() as f64);
+            op_scale.set_draw_value(false);
+            op_scale.set_hexpand(true);
+            {
+                let st_op = st_r.clone();
+                let prev_op = prev_in.clone();
+                let theme_op = theme_in.clone();
+                let ol = op_lbl.clone();
+                op_scale.connect_value_changed(move |sc| {
+                    let v = sc.value().round().clamp(62.0, 92.0) as u8;
+                    ol.set_text(&if ui_lang().is_tr() {
+                        format!("Opaklık: %{}", v)
+                    } else {
+                        format!("Opacity: {}%", v)
+                    });
+                    let mut full = SolarConfig::load();
+                    let mut next = full.effective_appearance();
+                    if next.glass_opacity_pct != v {
+                        next.glass_opacity_pct = v;
+                        full.set_appearance(next);
+                        let _ = full.save();
+                        crate::appearance_sync::sync_system_appearance(&full);
+                        let eff = full.effective_appearance();
+                        *st_op.borrow_mut() = eff.clone();
+                        theme_op.apply(&eff);
+                        prev_op.queue_draw();
+                    }
+                });
+            }
+            glass_tune_row.append(&op_scale);
+            holder.append(&glass_tune_row);
+
+            // 4. Concentric Corner Radius & Density Row
+            let geom_row = GtkBox::new(Orientation::Horizontal, 16);
+            let rad_box = GtkBox::new(Orientation::Horizontal, 6);
+            let rad_l = Label::new(Some(t("Köşe:", "Radius:")));
+            rad_l.add_css_class("settings-meta");
+            rad_box.append(&rad_l);
+            for rs in StudioRadiusScale::ALL {
+                let lbl = match rs {
+                    StudioRadiusScale::Sharp => t("Keskin", "Sharp"),
+                    StudioRadiusScale::Balanced => t("Dengeli", "Balanced"),
+                    StudioRadiusScale::Soft => t("Yumuşak", "Soft"),
+                };
+                let b = Button::with_label(lbl);
+                b.add_css_class("theme-opt-pill");
+                if cur.radius_scale == rs {
+                    b.add_css_class("active");
+                }
+                let c_rd = commit_in.clone();
+                b.connect_clicked(move |_| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    next.radius_scale = rs;
+                    c_rd(next, None);
+                });
+                rad_box.append(&b);
+            }
+
+            let den_box = GtkBox::new(Orientation::Horizontal, 6);
+            let den_l = Label::new(Some(t("Yoğunluk:", "Density:")));
+            den_l.add_css_class("settings-meta");
+            den_box.append(&den_l);
+            for dm in StudioDensityMode::ALL {
+                let lbl = match dm {
+                    StudioDensityMode::Comfortable => t("Rahat", "Comfortable"),
+                    StudioDensityMode::Compact => t("Kompakt", "Compact"),
+                };
+                let b = Button::with_label(lbl);
+                b.add_css_class("theme-opt-pill");
+                if cur.density == dm {
+                    b.add_css_class("active");
+                }
+                let c_dn = commit_in.clone();
+                b.connect_clicked(move |_| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    next.density = dm;
+                    c_dn(next, None);
+                });
+                den_box.append(&b);
+            }
+            geom_row.append(&rad_box);
+            geom_row.append(&den_box);
+            holder.append(&geom_row);
+
+            // 5. System Apps (GTK4/Libadwaita, GTK3, Flatpak) & Icon Theme Sub-Section
+            let sys_hdr = Label::new(Some(t(
+                "Sistem Uygulamaları & İkonlar",
+                "System Apps & Icons",
+            )));
+            sys_hdr.add_css_class("settings-meta");
+            sys_hdr.set_halign(gtk4::Align::Start);
+            sys_hdr.set_margin_top(6);
+            holder.append(&sys_hdr);
+
+            let sys_toggle_row = GtkBox::new(Orientation::Horizontal, 12);
+            sys_toggle_row.set_valign(gtk4::Align::Center);
+            let sys_txt = GtkBox::new(Orientation::Vertical, 2);
+            sys_txt.set_hexpand(true);
+            let sys_title = Label::new(Some(t(
+                "Sistem ve Flatpak uygulamalarına uygula",
+                "Apply to system & Flatpak apps",
+            )));
+            sys_title.add_css_class("settings-row-title");
+            sys_title.set_halign(gtk4::Align::Start);
+            let sys_sub = Label::new(Some(t(
+                "Dosyalar, Hava Durumu ve diğer GTK4/GTK3/Flatpak pencerelerini eşzamanlı temalandırır. Açık GTK4/Flatpak pencereleri yeni CSS tokenlarını yeniden açılışta uygular.",
+                "Themes Files, Weather, and other GTK4/GTK3/Flatpak windows together. Already-open GTK4/Flatpak windows apply updated CSS tokens on reopen.",
+            )));
+            sys_sub.add_css_class("settings-meta");
+            sys_sub.set_halign(gtk4::Align::Start);
+            sys_sub.set_wrap(true);
+            sys_txt.append(&sys_title);
+            sys_txt.append(&sys_sub);
+
+            let sys_sw = Switch::new();
+            sys_sw.set_active(cur.sync_system_gtk);
+            sys_sw.set_valign(gtk4::Align::Center);
+            {
+                let c_sys = commit_in.clone();
+                sys_sw.connect_state_set(move |_, active| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    if next.sync_system_gtk != active {
+                        next.sync_system_gtk = active;
+                        c_sys(
+                            next,
+                            Some(if active {
+                                t(
+                                    "Sistem ve Flatpak tema senkronizasyonu açıldı",
+                                    "System & Flatpak theme sync enabled",
+                                )
+                            } else {
+                                t(
+                                    "Sistem ve Flatpak tema senkronizasyonu kapatıldı",
+                                    "System & Flatpak theme sync disabled",
+                                )
+                            }),
+                        );
+                    }
+                    gtk4::glib::Propagation::Proceed
+                });
+            }
+            sys_toggle_row.append(&sys_txt);
+            sys_toggle_row.append(&sys_sw);
+            holder.append(&sys_toggle_row);
+
+            let icon_row = GtkBox::new(Orientation::Horizontal, 12);
+            icon_row.set_valign(gtk4::Align::Center);
+            let icon_lbl = Label::new(Some(t("İkon Paketi:", "Icon Theme:")));
+            icon_lbl.add_css_class("settings-meta");
+            icon_lbl.set_valign(gtk4::Align::Center);
+            icon_row.append(&icon_lbl);
+
+            let installed_icons = installed_system_icon_themes();
+            let auto_label = t("Otomatik (Colloid-Grey)", "Auto (Colloid-Grey)").to_string();
+            let mut option_values: Vec<String> = vec![String::new()];
+            let mut option_labels: Vec<String> = vec![auto_label];
+            for name in installed_icons {
+                option_values.push(name.clone());
+                option_labels.push(name);
+            }
+            let cur_icon_override = cur.icon_theme_override.trim();
+            let selected_idx = if cur_icon_override.is_empty()
+                || cur_icon_override.eq_ignore_ascii_case("auto")
+            {
+                0u32
+            } else {
+                option_values
+                    .iter()
+                    .position(|v| v == cur_icon_override)
+                    .unwrap_or(0) as u32
+            };
+            let label_refs: Vec<&str> = option_labels.iter().map(|s| s.as_str()).collect();
+            let icon_dd = DropDown::from_strings(&label_refs);
+            icon_dd.set_selected(selected_idx);
+            icon_dd.set_valign(gtk4::Align::Center);
+            {
+                let c_ic = commit_in.clone();
+                let vals = option_values.clone();
+                icon_dd.connect_selected_notify(move |dd| {
+                    let idx = dd.selected() as usize;
+                    let chosen = vals.get(idx).cloned().unwrap_or_default();
+                    let mut next = SolarConfig::load().effective_appearance();
+                    if next.icon_theme_override != chosen {
+                        next.icon_theme_override = chosen;
+                        c_ic(
+                            next,
+                            Some(t("Sistem ikon paketi güncellendi", "System icon theme updated")),
+                        );
+                    }
+                });
+            }
+            icon_row.append(&icon_dd);
+            holder.append(&icon_row);
+        })
+    };
+
+    *rebuild_slot.borrow_mut() = Some(rebuild_controls.clone());
+    rebuild_controls();
+
+    sec
+}
+
+/// Scans icon theme search directories and returns sorted desktop icon themes,
+/// excluding cursor-only packages (`Moga-Cursor`), fallback meta-themes (`default`,
+/// `hicolor`, `locolor`), and shell-private icon sets (`We10X`).
+pub fn list_installed_icon_themes_in_dirs(dirs: &[std::path::PathBuf]) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if matches!(
+                name,
+                "default" | "hicolor" | "locolor" | "We10X" | "Moga-Cursor"
+            ) {
+                continue;
+            }
+            let index = path.join("index.theme");
+            let Ok(content) = std::fs::read_to_string(&index) else {
+                continue;
+            };
+            let has_icon_dirs = content.lines().any(|line| {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("Directories=") {
+                    rest.split(',')
+                        .map(|s| s.trim())
+                        .any(|s| !s.is_empty() && !s.eq_ignore_ascii_case("cursors"))
+                } else {
+                    false
+                }
+            });
+            if has_icon_dirs {
+                seen.insert(name.to_string());
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+fn installed_system_icon_themes() -> Vec<String> {
+    let mut dirs = vec![
+        std::path::PathBuf::from("/usr/share/icons"),
+        std::path::PathBuf::from("/usr/local/share/icons"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let hp = std::path::PathBuf::from(home);
+        dirs.push(hp.join(".local/share/icons"));
+        dirs.push(hp.join(".icons"));
+    }
+    list_installed_icon_themes_in_dirs(&dirs)
+}
+
+fn build_personalize_tab(
+    on_lang_change: Rc<dyn Fn(UiLanguagePref)>,
+    live_theme: LiveLivingFlowTheme,
+    fluid_cloud: FluidCloud,
+) -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
         t("Kişiselleştirme", "Personalization"),
         t(
-            "Arayüz dilini, masaüstü duvar kağıdını ve We10X görünüm tercihlerini yönetin",
-            "Manage interface language, desktop wallpaper, and We10X appearance preferences",
+            "Sistem temasını, buzlu cam efektini, arayüz dilini ve masaüstü duvar kağıdını yönetin",
+            "Manage system theme, frosted glass effects, interface language, and desktop wallpaper",
         ),
     ));
+
+    // Focal-Point Section: System Appearance & Live Frosted Glass Preview
+    tab.append(&build_appearance_section(live_theme, fluid_cloud.clone()));
 
     // Section 0: Interface Language Selector (Auto / Türkçe / English)
     let lang_sec = GtkBox::new(Orientation::Vertical, 10);
@@ -3127,6 +4139,296 @@ fn build_personalize_tab(on_lang_change: Rc<dyn Fn(UiLanguagePref)>) -> GtkBox {
     tab.append(&build_we10x_customization_card());
 
     tab
+}
+
+fn build_solar_wallpaper_tab(fluid_cloud: FluidCloud) -> GtkBox {
+    let tab = GtkBox::new(Orientation::Vertical, 8);
+    tab.append(&build_page_header(
+        "SolarWallpaper",
+        t(
+            "SDDM giriş ekranından masaüstüne sinematik video geçişi, geri sarma ve canlı video duvar kağıdı",
+            "Cinematic SDDM-to-desktop video transition, logout rewind, and continuous live video wallpaper",
+        ),
+    ));
+    tab.append(&build_solar_wallpaper_card(fluid_cloud));
+    tab
+}
+
+fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
+    use solar_common::config::SolarWallpaperMode;
+
+    let sec = GtkBox::new(Orientation::Vertical, 12);
+    sec.add_css_class("section-box");
+
+    let hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let title = Label::new(Some(t(
+        "SolarWallpaper (Sinematik Video Duvar Kağıdı)",
+        "SolarWallpaper (Cinematic Video Wallpaper)",
+    )));
+    title.add_css_class("section-title");
+    title.set_hexpand(true);
+    title.set_halign(gtk4::Align::Start);
+    hdr.append(&title);
+
+    let choose_btn = Button::with_label(t("Video seç...", "Choose video..."));
+    choose_btn.add_css_class("secondary-btn");
+    hdr.append(&choose_btn);
+    sec.append(&hdr);
+
+    let desc = Label::new(Some(t(
+        "Sinematik Geçiş modunda SDDM videonun 0. karesinde duraklatılır, girişte video akıcı biçimde ilerleyip son karede 0% kaynakla sabitlenir; SDDM'e dönerken geri sarılır. Sürekli Döngü modunda video masaüstünde aralıksız oynar.",
+        "In Cinematic Transition mode, SDDM pauses on Frame 0, login glides smoothly to the final resting frame at 0% idle usage, and logout rewinds back to SDDM. Continuous Loop plays live video seamlessly behind your windows.",
+    )));
+    desc.add_css_class("setting-subtext");
+    desc.set_wrap(true);
+    desc.set_xalign(0.0);
+    desc.set_halign(gtk4::Align::Start);
+    sec.append(&desc);
+
+    let swp_cfg = SolarConfig::load().solar_wallpaper;
+    let status_lbl = Label::new(Some(&format!(
+        "{}: {}",
+        t("Seçili video", "Selected video"),
+        std::path::Path::new(&swp_cfg.video_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("solar_eclipse.webm")
+    )));
+    status_lbl.add_css_class("kv-val");
+    status_lbl.set_halign(gtk4::Align::Start);
+
+    // 3 Mode selector buttons
+    let mode_row = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_static = Button::with_label(t("Stok Sabit", "Static Stock"));
+    let btn_trans = Button::with_label(t("Sinematik Geçiş", "Cinematic Transition"));
+    let btn_loop = Button::with_label(t("Sürekli Döngü", "Continuous Loop"));
+
+    let update_mode_styles = {
+        let bs = btn_static.clone();
+        let bt = btn_trans.clone();
+        let bl = btn_loop.clone();
+        move |active: SolarWallpaperMode| {
+            for (btn, mode) in [
+                (&bs, SolarWallpaperMode::Static),
+                (&bt, SolarWallpaperMode::Transition),
+                (&bl, SolarWallpaperMode::Loop),
+            ] {
+                btn.remove_css_class("action-btn");
+                btn.remove_css_class("secondary-btn");
+                if mode == active {
+                    btn.add_css_class("action-btn");
+                } else {
+                    btn.add_css_class("secondary-btn");
+                }
+            }
+        }
+    };
+    update_mode_styles(swp_cfg.mode);
+
+    let apply_mode_async = {
+        let upd = update_mode_styles.clone();
+        let cloud = fluid_cloud.clone();
+        let st_lbl = status_lbl.clone();
+        move |mode: SolarWallpaperMode, custom_video: Option<String>| {
+            upd(mode);
+            let mode_arg = match mode {
+                SolarWallpaperMode::Static => "static",
+                SolarWallpaperMode::Transition => "transition",
+                SolarWallpaperMode::Loop => "loop",
+            };
+            cloud.pulse(
+                t(
+                    "SolarWallpaper hazırlanıyor...",
+                    "Preparing SolarWallpaper...",
+                ),
+                FluidCloudTone::Info,
+                false,
+            );
+            let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+            let vid_clone = custom_video.clone();
+            std::thread::spawn(move || {
+                let mut cmd = Command::new("solar-shell");
+                cmd.args(["solar-wallpaper", "apply", mode_arg]);
+                if let Some(ref vp) = vid_clone {
+                    cmd.arg(vp);
+                }
+                let res = cmd
+                    .status()
+                    .map_err(|e| e.to_string())
+                    .and_then(|s| {
+                        if s.success() {
+                            Ok(vid_clone.unwrap_or_else(|| SolarConfig::load().solar_wallpaper.video_path))
+                        } else {
+                            Err(format!("exit {:?}", s.code()))
+                        }
+                    });
+                let _ = tx.send_blocking(res);
+            });
+            let cloud_done = cloud.clone();
+            let lbl_done = st_lbl.clone();
+            glib::MainContext::default().spawn_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    match res {
+                        Ok(vp) => {
+                            let fname = std::path::Path::new(&vp)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&vp);
+                            lbl_done.set_text(&format!(
+                                "{}: {}",
+                                t("Seçili video", "Selected video"),
+                                fname
+                            ));
+                            cloud_done.pulse(
+                                t("SolarWallpaper uygulandı", "SolarWallpaper applied"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            cloud_done.pulse(
+                                &format!("{}: {}", t("SolarWallpaper hatası", "SolarWallpaper error"), e),
+                                FluidCloudTone::Danger,
+                                false,
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    };
+
+    for (btn, mode) in [
+        (&btn_static, SolarWallpaperMode::Static),
+        (&btn_trans, SolarWallpaperMode::Transition),
+        (&btn_loop, SolarWallpaperMode::Loop),
+    ] {
+        let apply = apply_mode_async.clone();
+        btn.connect_clicked(move |_| apply(mode, None));
+        mode_row.append(btn);
+    }
+    sec.append(&mode_row);
+
+    // Built-in SolarWallpaper thumbnail gallery
+    let builtin_row = GtkBox::new(Orientation::Horizontal, 10);
+    for item in crate::solar_wallpaper::list_builtin_solarwallpapers() {
+        let card_btn = Button::new();
+        card_btn.add_css_class("secondary-btn");
+        let inner = GtkBox::new(Orientation::Vertical, 4);
+        if std::path::Path::new(&item.thumb_path).is_file() {
+            let pic = gtk4::Picture::for_filename(&item.thumb_path);
+            pic.set_size_request(152, 86);
+            pic.set_content_fit(gtk4::ContentFit::Cover);
+            inner.append(&pic);
+        }
+        let lbl = Label::new(Some(t(item.title_tr, item.title_en)));
+        lbl.add_css_class("kv-val");
+        inner.append(&lbl);
+        card_btn.set_child(Some(&inner));
+
+        let vp = item.video_path.clone();
+        let apply = apply_mode_async.clone();
+        card_btn.connect_clicked(move |_| {
+            let cur_mode = SolarConfig::load().solar_wallpaper.mode;
+            let next_mode = if cur_mode == SolarWallpaperMode::Static {
+                SolarWallpaperMode::Transition
+            } else {
+                cur_mode
+            };
+            apply(next_mode, Some(vp.clone()));
+        });
+        builtin_row.append(&card_btn);
+    }
+    sec.append(&builtin_row);
+    sec.append(&status_lbl);
+
+    // Custom video picker (.mp4 / .webm / .mkv / .mov)
+    {
+        let apply = apply_mode_async.clone();
+        choose_btn.connect_clicked(move |btn| {
+            let dialog = gtk4::FileDialog::builder()
+                .title(t("SolarWallpaper Videosu Seç", "Choose SolarWallpaper Video"))
+                .build();
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some(t("Video dosyaları", "Video files")));
+            for pat in ["*.mp4", "*.webm", "*.mkv", "*.mov", "*.m4v"] {
+                filter.add_pattern(pat);
+            }
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            dialog.set_filters(Some(&filters));
+            let win = btn
+                .root()
+                .and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let apply_cb = apply.clone();
+            dialog.open(win.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(p) = file.path() {
+                        let cur_mode = SolarConfig::load().solar_wallpaper.mode;
+                        let target_mode = if cur_mode == SolarWallpaperMode::Static {
+                            SolarWallpaperMode::Transition
+                        } else {
+                            cur_mode
+                        };
+                        apply_cb(target_mode, Some(p.to_string_lossy().into_owned()));
+                    }
+                }
+            });
+        });
+    }
+
+    // Pause on fullscreen toggle
+    let chk_pause_fs = CheckButton::with_label(t(
+        "Tam ekran uygulama ve oyunlarda videoyu duraklat",
+        "Pause video in fullscreen apps and games",
+    ));
+    chk_pause_fs.set_active(swp_cfg.pause_on_fullscreen);
+    chk_pause_fs.connect_toggled(|cb| {
+        let mut c = SolarConfig::load();
+        c.solar_wallpaper.pause_on_fullscreen = cb.is_active();
+        let _ = c.save();
+    });
+    sec.append(&chk_pause_fs);
+
+    // SDDM sync + Live Forward/Reverse Preview buttons
+    let actions = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_sync_sddm = Button::with_label(t("SDDM 0. Kareyi Eşitle", "Sync SDDM Frame 0"));
+    btn_sync_sddm.add_css_class("secondary-btn");
+    {
+        let cloud = fluid_cloud.clone();
+        btn_sync_sddm.connect_clicked(move |_| {
+            cloud.pulse(
+                t("SDDM giriş karesi eşitleniyor...", "Syncing SDDM Frame 0..."),
+                FluidCloudTone::Info,
+                false,
+            );
+            let _ = Command::new("solar-shell")
+                .args(["solar-wallpaper", "sync-sddm"])
+                .spawn();
+        });
+    }
+    let btn_prev_in = Button::with_label(t("Giriş Geçişini Önizle", "Preview Login Glide"));
+    btn_prev_in.add_css_class("secondary-btn");
+    btn_prev_in.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["solar-wallpaper", "transition-in"])
+            .spawn();
+    });
+
+    let btn_prev_out = Button::with_label(t("Geri Sarmayı Önizle", "Preview SDDM Rewind"));
+    btn_prev_out.add_css_class("secondary-btn");
+    btn_prev_out.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["solar-wallpaper", "transition-out", "--action", "preview"])
+            .spawn();
+    });
+
+    actions.append(&btn_sync_sddm);
+    actions.append(&btn_prev_in);
+    actions.append(&btn_prev_out);
+    sec.append(&actions);
+
+    sec
 }
 
 fn build_caelestia_tab() -> GtkBox {
@@ -5153,6 +6455,106 @@ fn build_omnibar_tab() -> GtkBox {
     ai_sec.append(&clear_row);
 
     tab.append(&ai_sec);
+
+    // ── Blaze Magic Pointer (Circle / Box to Ask Blaze AI Motion) ────────
+    let mp_sec = GtkBox::new(Orientation::Vertical, 10);
+    mp_sec.add_css_class("section-box");
+
+    let mp_hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let mp_title = Label::new(Some("Blaze Magic Pointer"));
+    mp_title.add_css_class("section-title");
+    mp_title.set_hexpand(true);
+    mp_title.set_halign(gtk4::Align::Start);
+    mp_hdr.append(&mp_title);
+
+    let mp_try_btn = Button::with_label(t("Şimdi Dene", "Try Magic Pointer"));
+    mp_try_btn.add_css_class("action-btn");
+    mp_try_btn.connect_clicked(|_| {
+        let _ = Command::new("solar-shell").arg("magic-pointer").spawn();
+    });
+    mp_hdr.append(&mp_try_btn);
+    mp_sec.append(&mp_hdr);
+
+    let mp_desc = Label::new(Some(t(
+        "İmleci hızlıca sallayarak veya Super+Shift+M ile ekranın istediğiniz bir ya da birden çok bölgesini seçip doğrudan Blaze AI Motion'a sorun.",
+        "Shake your pointer rapidly or press Super+Shift+M to circle one or multiple regions on screen and ask Blaze AI Motion directly.",
+    )));
+    mp_desc.add_css_class("setting-subtext");
+    mp_desc.set_wrap(true);
+    mp_desc.set_xalign(0.0);
+    mp_desc.set_halign(gtk4::Align::Start);
+    mp_sec.append(&mp_desc);
+
+    let mp_cfg = SolarConfig::load().magic_pointer;
+
+    let chk_mp_enabled = CheckButton::with_label(t(
+        "Blaze Magic Pointer etkin",
+        "Enable Blaze Magic Pointer",
+    ));
+    chk_mp_enabled.set_active(mp_cfg.enabled);
+    chk_mp_enabled.connect_toggled(|cb| {
+        let mut c = SolarConfig::load();
+        c.magic_pointer.enabled = cb.is_active();
+        let _ = c.save();
+    });
+    mp_sec.append(&chk_mp_enabled);
+
+    let chk_mp_shake = CheckButton::with_label(t(
+        "İmleci hızlıca sallayınca otomatik başlat",
+        "Activate automatically when shaking the pointer",
+    ));
+    chk_mp_shake.set_active(mp_cfg.shake_trigger_enabled);
+    chk_mp_shake.connect_toggled(|cb| {
+        let mut c = SolarConfig::load();
+        c.magic_pointer.shake_trigger_enabled = cb.is_active();
+        let _ = c.save();
+        if cb.is_active() {
+            let _ = Command::new("solar-shell").arg("magic-pointer-daemon").spawn();
+        }
+    });
+    mp_sec.append(&chk_mp_shake);
+
+    let chk_mp_fs = CheckButton::with_label(t(
+        "Tam ekran uygulama ve oyunlarda sallama tetiğini kapat",
+        "Disable shake trigger in fullscreen apps and games",
+    ));
+    chk_mp_fs.set_active(mp_cfg.ignore_fullscreen);
+    chk_mp_fs.connect_toggled(|cb| {
+        let mut c = SolarConfig::load();
+        c.magic_pointer.ignore_fullscreen = cb.is_active();
+        let _ = c.save();
+    });
+    mp_sec.append(&chk_mp_fs);
+
+    let sens_row = GtkBox::new(Orientation::Horizontal, 12);
+    let sens_lbl = Label::new(Some(t(
+        "Sallama hassasiyeti",
+        "Shake sensitivity",
+    )));
+    sens_lbl.add_css_class("setting-label");
+    sens_lbl.set_hexpand(true);
+    sens_lbl.set_halign(gtk4::Align::Start);
+    sens_row.append(&sens_lbl);
+
+    let sens_opts = [
+        t("1 · Rahat", "1 · Relaxed"),
+        t("2 · Düşük", "2 · Low"),
+        t("3 · Dengeli (Önerilen)", "3 · Balanced (Recommended)"),
+        t("4 · Yüksek", "4 · High"),
+        t("5 · Çok Hassas", "5 · Very sensitive"),
+    ];
+    let sens_drop = gtk4::DropDown::from_strings(&sens_opts);
+    sens_drop.set_selected((mp_cfg.shake_sensitivity.clamp(1, 5) - 1) as u32);
+    sens_drop.connect_selected_notify(|dd| {
+        let level = (dd.selected() as u8 + 1).clamp(1, 5);
+        let mut c = SolarConfig::load();
+        c.magic_pointer.shake_sensitivity = level;
+        let _ = c.save();
+    });
+    sens_row.append(&sens_drop);
+    mp_sec.append(&sens_row);
+
+    tab.append(&mp_sec);
     tab
 }
 
@@ -6144,6 +7546,45 @@ mod tests {
         assert_eq!(kv.get("use24HourClock").map(String::as_str), Some("true"));
         assert_eq!(kv.get("autoColor").map(String::as_str), Some("false"));
         assert_eq!(kv.get("accentColor").map(String::as_str), Some("#38BDF8"));
+    }
+
+    #[test]
+    fn icon_theme_scanner_excludes_cursor_only_and_hicolor_themes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // Valid desktop icon theme
+        std::fs::create_dir_all(root.join("Colloid-Grey-Dark")).unwrap();
+        std::fs::write(
+            root.join("Colloid-Grey-Dark/index.theme"),
+            "[Icon Theme]\nName=Colloid-Grey-Dark\nDirectories=apps/scalable,places/scalable\n",
+        )
+        .unwrap();
+
+        // Cursor-only theme (no Directories= icon folders)
+        std::fs::create_dir_all(root.join("Moga-Cursor/cursors")).unwrap();
+        std::fs::write(
+            root.join("Moga-Cursor/index.theme"),
+            "[Icon Theme]\nName=Moga-Cursor\nComment=Cursor theme\n",
+        )
+        .unwrap();
+
+        // System meta/fallback dirs that must be excluded
+        std::fs::create_dir_all(root.join("default")).unwrap();
+        std::fs::write(
+            root.join("default/index.theme"),
+            "[Icon Theme]\nInherits=Moga-Cursor\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("hicolor")).unwrap();
+        std::fs::write(
+            root.join("hicolor/index.theme"),
+            "[Icon Theme]\nName=Hicolor\nDirectories=48x48/apps\n",
+        )
+        .unwrap();
+
+        let themes = list_installed_icon_themes_in_dirs(&[root.to_path_buf()]);
+        assert_eq!(themes, vec!["Colloid-Grey-Dark".to_string()]);
     }
 }
 

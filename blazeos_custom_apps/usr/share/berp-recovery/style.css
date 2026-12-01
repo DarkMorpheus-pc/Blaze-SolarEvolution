@@ -27,9 +27,156 @@
     --radius-sm: 8px;
     --radius-md: 12px;
     --radius-lg: 16px;
+    --card-border: var(--border-subtle);
+    --card-shadow: none;
+    --card-shadow-hover: none;
+    --glass-blur: none;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
-    --font-stack: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --font-mono: ui-monospace, "JetBrains Mono", "Fira Code", monospace;
+    --font-stack: "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "Fira Code", monospace;
+}
+
+/* Unified BlazeOS Theme Presets (Dark / Light / Frosted Glass) */
+:root[data-theme="warm-carbon"] {
+    color-scheme: dark;
+    --bg-deepest: #0c0b0a;
+    --bg-base: #12110f;
+    --bg-surface: #181614;
+    --bg-elevated: #221f1c;
+    --bg-elevated-hover: #2c2824;
+    --text-primary: #f5f3ef;
+    --text-secondary: #a8a29e;
+    --text-muted: #78716c;
+}
+
+:root[data-theme="midnight-slate"] {
+    color-scheme: dark;
+    --bg-deepest: #070a0f;
+    --bg-base: #0c1119;
+    --bg-surface: #121a26;
+    --bg-elevated: #1a2434;
+    --bg-elevated-hover: #223045;
+    --text-primary: #edf2f7;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+}
+
+:root[data-theme="pure-oled"] {
+    color-scheme: dark;
+    --bg-deepest: #000000;
+    --bg-base: #040406;
+    --bg-surface: #0b0b0e;
+    --bg-elevated: #141418;
+    --bg-elevated-hover: #1e1e24;
+}
+
+:root[data-theme="porcelain-light"] {
+    color-scheme: light;
+    --bg-deepest: #f1f2f5;
+    --bg-base: #f8f9fb;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f1f2f5;
+    --bg-elevated-hover: #e5e7ec;
+    --border-subtle: rgba(9, 9, 11, 0.08);
+    --border-strong: rgba(9, 9, 11, 0.14);
+    --accent-fill: #0284c7;
+    --accent-ember: #0284c7;
+    --accent-dim: rgba(2, 132, 199, 0.12);
+    --text-primary: #09090b;
+    --text-secondary: #52525b;
+    --text-muted: #71717a;
+    --positive: #15803d;
+    --warning: #b45309;
+    --danger: #b91c1c;
+    --danger-solid: #b91c1c;
+    --danger-border: rgba(185, 28, 28, 0.30);
+    --danger-dim: rgba(185, 28, 28, 0.10);
+    --focus-ring: rgba(2, 132, 199, 0.55);
+    --card-border: transparent;
+    --card-shadow: 0 0 0 1px rgba(9, 9, 11, 0.06), 0 1px 2px -1px rgba(9, 9, 11, 0.06), 0 2px 4px 0 rgba(9, 9, 11, 0.04);
+    --card-shadow-hover: 0 0 0 1px rgba(9, 9, 11, 0.09), 0 2px 4px -1px rgba(9, 9, 11, 0.08), 0 4px 8px 0 rgba(9, 9, 11, 0.05);
+}
+
+:root[data-theme="warm-paper-light"] {
+    color-scheme: light;
+    --bg-deepest: #efeae0;
+    --bg-base: #f7f4ee;
+    --bg-surface: #fdfbf7;
+    --bg-elevated: #ece6da;
+    --bg-elevated-hover: #e2dacb;
+    --border-subtle: rgba(28, 25, 23, 0.09);
+    --border-strong: rgba(28, 25, 23, 0.15);
+    --accent-fill: #c83b22;
+    --accent-ember: #c83b22;
+    --accent-dim: rgba(200, 59, 34, 0.12);
+    --text-primary: #1c1917;
+    --text-secondary: #57534e;
+    --text-muted: #78716c;
+    --positive: #15803d;
+    --warning: #b45309;
+    --danger: #b91c1c;
+    --danger-solid: #b91c1c;
+    --danger-border: rgba(185, 28, 28, 0.30);
+    --danger-dim: rgba(185, 28, 28, 0.10);
+    --focus-ring: rgba(200, 59, 34, 0.55);
+    --card-border: transparent;
+    --card-shadow: 0 0 0 1px rgba(28, 25, 23, 0.07), 0 1px 2px -1px rgba(28, 25, 23, 0.06), 0 2px 4px 0 rgba(28, 25, 23, 0.04);
+    --card-shadow-hover: 0 0 0 1px rgba(28, 25, 23, 0.10), 0 2px 4px -1px rgba(28, 25, 23, 0.08), 0 4px 8px 0 rgba(28, 25, 23, 0.05);
+}
+
+:root[data-theme="frosted-dark"] {
+    color-scheme: dark;
+    --bg-deepest: rgba(12, 14, 19, 0.80);
+    --bg-base: #0c0e14;
+    --bg-surface: rgba(23, 26, 35, 0.78);
+    --bg-elevated: rgba(35, 40, 54, 0.84);
+    --bg-elevated-hover: rgba(44, 51, 68, 0.90);
+    --border-subtle: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --text-primary: #f1f3f7;
+    --text-secondary: #a6aebc;
+    --text-muted: #7c8596;
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    --glass-blur: blur(18px) saturate(1.18);
+}
+
+:root[data-theme="frosted-light"] {
+    color-scheme: light;
+    --bg-deepest: rgba(233, 237, 245, 0.82);
+    --bg-base: #e9eef7;
+    --bg-surface: rgba(255, 255, 255, 0.78);
+    --bg-elevated: rgba(229, 234, 242, 0.86);
+    --bg-elevated-hover: rgba(220, 227, 239, 0.92);
+    --border-subtle: rgba(20, 23, 31, 0.10);
+    --border-strong: rgba(20, 23, 31, 0.16);
+    --accent-fill: #0284c7;
+    --accent-ember: #0284c7;
+    --accent-dim: rgba(2, 132, 199, 0.12);
+    --text-primary: #14171f;
+    --text-secondary: #475163;
+    --text-muted: #647085;
+    --positive: #15803d;
+    --warning: #b45309;
+    --danger: #b91c1c;
+    --danger-solid: #b91c1c;
+    --danger-border: rgba(185, 28, 28, 0.30);
+    --danger-dim: rgba(185, 28, 28, 0.10);
+    --focus-ring: rgba(2, 132, 199, 0.55);
+    --card-border: rgba(255, 255, 255, 0.65);
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 0 0 1px rgba(20, 23, 31, 0.06), 0 2px 6px rgba(20, 23, 31, 0.05);
+    --glass-blur: blur(18px) saturate(1.12);
+}
+
+:root[data-theme="frosted-dark"] body {
+    background: radial-gradient(circle at 82% 16%, rgba(56, 189, 248, 0.14), transparent 44%),
+                radial-gradient(circle at 18% 82%, rgba(224, 87, 60, 0.10), transparent 46%),
+                #0c0e14;
+}
+
+:root[data-theme="frosted-light"] body {
+    background: radial-gradient(circle at 82% 16%, rgba(2, 132, 199, 0.14), transparent 46%),
+                radial-gradient(circle at 16% 84%, rgba(200, 59, 34, 0.08), transparent 48%),
+                #e6ecf6;
 }
 
 * {
@@ -326,10 +473,18 @@ select:focus-visible,
 /* Cards */
 .fox-card {
     background-color: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--card-border);
     border-radius: var(--radius-md);
     padding: 20px;
     margin-bottom: 16px;
+    box-shadow: var(--card-shadow);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    transition: box-shadow 150ms var(--ease), border-color 150ms var(--ease);
+}
+
+.fox-card:hover {
+    box-shadow: var(--card-shadow-hover, var(--card-shadow));
 }
 
 .vault-banner-card {

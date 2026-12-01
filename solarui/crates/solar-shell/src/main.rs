@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod agent_tools;
+pub mod appearance_sync;
 pub mod apps;
 pub mod bar;
 pub mod blazeai;
@@ -11,19 +12,26 @@ pub mod workspace_agent;
 pub mod engine;
 pub mod gui;
 pub mod ipc;
+pub mod image_gen;
 pub mod local_ai;
+pub mod magic_pointer_evdev;
+pub mod magic_pointer_gui;
 pub mod noctalia_config;
 pub mod pixel_clock;
+pub mod prompt_enhancer;
 pub mod providers;
 pub mod router;
 pub mod settings_gui;
 pub mod shelf;
 pub mod snap_gui;
+pub mod solar_wallpaper;
 pub mod studio_theme;
 pub mod studio_views;
+pub mod subagent_router;
 pub mod supervisor;
 pub mod switcher;
 pub mod voice_pipeline;
+pub mod voice_stage;
 pub mod welcome_gui;
 pub mod delight;
 pub mod omnibar;
@@ -151,6 +159,11 @@ async fn main() -> Result<()> {
     };
 
     match command {
+        "sync-appearance" => {
+            let cfg = SolarConfig::load();
+            appearance_sync::sync_system_appearance_headless(&cfg);
+            Ok(())
+        }
         "apps" => {
             println!("=== SolarUI Installed Applications ===");
             let apps = scan_desktop_applications();
@@ -671,6 +684,93 @@ async fn main() -> Result<()> {
             delight::play_acoustic_feedback(snd)?;
             Ok(())
         }
+        "play-startup-chime" => {
+            let force = args.iter().skip(2).any(|a| a == "--force");
+            let _ = delight::play_startup_chime(force)?;
+            Ok(())
+        }
+        "magic-pointer" => {
+            let demo_select = args.iter().skip(2).any(|a| a == "--demo-select");
+            tokio::task::block_in_place(|| {
+                magic_pointer_gui::launch_magic_pointer_overlay(demo_select);
+            });
+            Ok(())
+        }
+        "magic-pointer-daemon" => {
+            tokio::task::block_in_place(|| magic_pointer_evdev::run_magic_pointer_daemon())
+        }
+        "solar-wallpaper" => {
+            let sub = args.get(2).map(|s| s.as_str()).unwrap_or("session-start");
+            match sub {
+                "session-start" => {
+                    tokio::task::block_in_place(|| solar_wallpaper::handle_session_start())
+                }
+                "transition-in" => {
+                    tokio::task::block_in_place(|| {
+                        solar_wallpaper::run_transition_player(
+                            solar_wallpaper::TransitionDirection::Forward,
+                            solar_wallpaper::PostTransitionAction::None,
+                        );
+                    });
+                    Ok(())
+                }
+                "transition-out" => {
+                    let mut action = solar_wallpaper::PostTransitionAction::None;
+                    let mut i = 3;
+                    while i < args.len() {
+                        if args[i] == "--action" && i + 1 < args.len() {
+                            action = match args[i + 1].as_str() {
+                                "logout" => solar_wallpaper::PostTransitionAction::LogoutToSddm,
+                                "lock" => solar_wallpaper::PostTransitionAction::Lock,
+                                _ => solar_wallpaper::PostTransitionAction::None,
+                            };
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    tokio::task::block_in_place(|| {
+                        solar_wallpaper::run_transition_player(
+                            solar_wallpaper::TransitionDirection::Reverse,
+                            action,
+                        );
+                    });
+                    Ok(())
+                }
+                "loop-daemon" => {
+                    tokio::task::block_in_place(|| solar_wallpaper::run_loop_daemon())
+                }
+                "stop-loop" => {
+                    solar_wallpaper::stop_loop_daemon();
+                    Ok(())
+                }
+                "apply" => {
+                    let mode_str = args.get(3).map(|s| s.as_str()).unwrap_or("static");
+                    let mode = match mode_str {
+                        "transition" => solar_common::config::SolarWallpaperMode::Transition,
+                        "loop" => solar_common::config::SolarWallpaperMode::Loop,
+                        _ => solar_common::config::SolarWallpaperMode::Static,
+                    };
+                    let vp = args.get(4).map(|s| s.as_str());
+                    tokio::task::block_in_place(|| {
+                        solar_wallpaper::apply_solar_wallpaper_mode(mode, vp).map(|_| ())
+                    })
+                }
+                "sync-sddm" => {
+                    tokio::task::block_in_place(|| {
+                        let pack = solar_wallpaper::load_active_pack()
+                            .ok_or_else(|| anyhow::anyhow!("No active SolarWallpaper video pack"))?;
+                        solar_wallpaper::sync_first_frame_to_sddm(std::path::Path::new(
+                            &pack.first_frame,
+                        ))
+                    })
+                }
+                other => anyhow::bail!(
+                    "Unknown solar-wallpaper subcommand '{}'. Valid: session-start, transition-in, transition-out, loop-daemon, stop-loop, apply, sync-sddm",
+                    other
+                ),
+            }
+        }
         "atmosphere" | "season" => {
             let (name, color) = delight::get_seasonal_atmosphere();
             println!("Aktif Mevsimsel Atmosfer: {} (Vurgu Rengi: {})", name, color);
@@ -865,7 +965,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         other => {
-            anyhow::bail!("Unknown command: '{}'. Valid: omnibar, gamezone, route, switch, sync-noctalia, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
+            anyhow::bail!("Unknown command: '{}'. Valid: omnibar, magic-pointer, magic-pointer-daemon, solar-wallpaper, gamezone, route, switch, sync-noctalia, sync-appearance, play-startup-chime, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
         }
     }
 }

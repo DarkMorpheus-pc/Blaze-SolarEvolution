@@ -155,6 +155,224 @@ pub const LOCAL_MODEL_TIERS: &[LocalModelTier] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalModelFamily {
+    Qwen,
+    Gemma,
+    DeepSeek,
+    XiaomiMiMo,
+}
+
+impl LocalModelFamily {
+    pub fn filter_id(&self) -> &'static str {
+        match self {
+            LocalModelFamily::Qwen => "qwen",
+            LocalModelFamily::Gemma => "gemma",
+            LocalModelFamily::DeepSeek => "deepseek",
+            LocalModelFamily::XiaomiMiMo => "mimo",
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            LocalModelFamily::Qwen => "Qwen",
+            LocalModelFamily::Gemma => "Gemma",
+            LocalModelFamily::DeepSeek => "DeepSeek",
+            LocalModelFamily::XiaomiMiMo => "Xiaomi MiMo",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalExpertModel {
+    pub id: &'static str,
+    pub family: LocalModelFamily,
+    pub title_tr: &'static str,
+    pub title_en: &'static str,
+    pub tag: &'static str,
+    pub size_hint: &'static str,
+    pub min_ram_gb: u32,
+    pub supports_vision: bool,
+    pub supports_thinking: bool,
+    pub is_coding: bool,
+    pub is_math: bool,
+    pub role_tr: &'static str,
+    pub role_en: &'static str,
+    pub desc_tr: &'static str,
+    pub desc_en: &'static str,
+}
+
+impl LocalExpertModel {
+    pub fn title(&self) -> &'static str {
+        t(self.title_tr, self.title_en)
+    }
+
+    pub fn role_badge(&self) -> &'static str {
+        t(self.role_tr, self.role_en)
+    }
+
+    pub fn description(&self) -> &'static str {
+        t(self.desc_tr, self.desc_en)
+    }
+
+    pub fn capability_badges(&self) -> Vec<&'static str> {
+        let mut badges = vec![self.family.display_name()];
+        if self.is_coding {
+            badges.push(t("Kodlama", "Coding"));
+        }
+        if self.is_math {
+            badges.push(t("Matematik", "Math"));
+        }
+        if self.supports_thinking {
+            badges.push(t("Düşünme", "Thinking"));
+        }
+        if self.supports_vision {
+            badges.push(t("Görsel", "Vision"));
+        }
+        badges
+    }
+}
+
+pub const LOCAL_EXPERT_MODELS: &[LocalExpertModel] = &[
+    LocalExpertModel {
+        id: "deepseek-r1-7b",
+        family: LocalModelFamily::DeepSeek,
+        title_tr: "DeepSeek-R1-Distill-Qwen 7B",
+        title_en: "DeepSeek-R1-Distill-Qwen 7B",
+        tag: "deepseek-r1:7b",
+        size_hint: "~4.7 GB",
+        min_ram_gb: 8,
+        supports_vision: false,
+        supports_thinking: true,
+        is_coding: true,
+        is_math: true,
+        role_tr: "Eleştirmen & Mantık",
+        role_en: "Critic & Reasoning",
+        desc_tr: "Qwen tabanlı resmi 7B DeepSeek-R1 damıtması: adım adım düşünme (<think>), kod eleştirisi ve hata yakalama.",
+        desc_en: "Official Qwen-based 7B DeepSeek-R1 distill: step-by-step <think> reasoning, code critique, and bug hunting.",
+    },
+    LocalExpertModel {
+        id: "mimo-7b-rl",
+        family: LocalModelFamily::XiaomiMiMo,
+        title_tr: "Xiaomi MiMo-7B-RL",
+        title_en: "Xiaomi MiMo-7B-RL",
+        tag: "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M",
+        size_hint: "~4.7 GB",
+        min_ram_gb: 8,
+        supports_vision: false,
+        supports_thinking: true,
+        is_coding: true,
+        is_math: true,
+        role_tr: "MiMo Kod & Mantık",
+        role_en: "MiMo Code & Logic",
+        desc_tr: "Xiaomi'nin RL ile eğitilmiş 7B akıl yürütme modeli: hafif boyutta yüksek algoritma, kod üretimi ve matematik başarısı.",
+        desc_en: "Xiaomi's RL-trained 7B reasoning model: strong algorithmic coding and math reasoning in a compact footprint.",
+    },
+    LocalExpertModel {
+        id: "deepseek-coder-6.7b",
+        family: LocalModelFamily::DeepSeek,
+        title_tr: "DeepSeek-Coder 6.7B (7B Sınıfı)",
+        title_en: "DeepSeek-Coder 6.7B (7B Class)",
+        tag: "deepseek-coder:6.7b",
+        size_hint: "~3.8 GB",
+        min_ram_gb: 8,
+        supports_vision: false,
+        supports_thinking: false,
+        is_coding: true,
+        is_math: false,
+        role_tr: "Hızlı Kod Yazıcı",
+        role_en: "Fast Coder",
+        desc_tr: "2 trilyon kod tokenıyla eğitilmiş 6.7B uzman kodlama modeli: hızlı tamamlama, refactor ve düşük bellek kullanımı.",
+        desc_en: "6.7B specialist trained on 2T code tokens: fast code generation, refactoring, and low RAM footprint.",
+    },
+    LocalExpertModel {
+        id: "deepseek-math-7b",
+        family: LocalModelFamily::DeepSeek,
+        title_tr: "DeepSeek-Math 7B-RL",
+        title_en: "DeepSeek-Math 7B-RL",
+        tag: "hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M",
+        size_hint: "~4.4 GB",
+        min_ram_gb: 8,
+        supports_vision: false,
+        supports_thinking: true,
+        is_coding: false,
+        is_math: true,
+        role_tr: "Matematik & İspat",
+        role_en: "Math & Proofs",
+        desc_tr: "GRPO pekiştirmeli öğrenmeyle eğitilmiş 7B matematik uzmanı: adım adım problem çözümü ve sembolik mantık.",
+        desc_en: "7B GRPO-trained math specialist: step-by-step mathematical problem solving and symbolic proofs.",
+    },
+    LocalExpertModel {
+        id: "mimo-vl-7b-rl",
+        family: LocalModelFamily::XiaomiMiMo,
+        title_tr: "Xiaomi MiMo-VL-7B-RL",
+        title_en: "Xiaomi MiMo-VL-7B-RL",
+        tag: "hf.co/unsloth/MiMo-VL-7B-RL-GGUF:UD-Q4_K_XL",
+        size_hint: "~5.4 GB",
+        min_ram_gb: 12,
+        supports_vision: true,
+        supports_thinking: true,
+        is_coding: true,
+        is_math: true,
+        role_tr: "MiMo Görsel + Mantık",
+        role_en: "MiMo Vision + Logic",
+        desc_tr: "Xiaomi MiMo'nun ekran görüntüsü ve arayüz analizi yapabilen çok modlu RL akıl yürütme sürümü.",
+        desc_en: "Xiaomi MiMo's multimodal RL reasoning variant capable of screenshot, diagram, and UI inspection.",
+    },
+    LocalExpertModel {
+        id: "deepseek-r1-1.5b",
+        family: LocalModelFamily::DeepSeek,
+        title_tr: "DeepSeek-R1-Distill-Qwen 1.5B",
+        title_en: "DeepSeek-R1-Distill-Qwen 1.5B",
+        tag: "deepseek-r1:1.5b",
+        size_hint: "~1.1 GB",
+        min_ram_gb: 4,
+        supports_vision: false,
+        supports_thinking: true,
+        is_coding: true,
+        is_math: true,
+        role_tr: "Ultra Hafif Mantık",
+        role_en: "Ultra-Light Logic",
+        desc_tr: "Düşük RAM'li dizüstüler için en hafif DeepSeek-R1 akıl yürütme modeli (hızlı CPU çıkarımı).",
+        desc_en: "Lightest DeepSeek-R1 reasoning model for low-RAM laptops and quick CPU inference.",
+    },
+    LocalExpertModel {
+        id: "deepseek-r1-8b",
+        family: LocalModelFamily::DeepSeek,
+        title_tr: "DeepSeek-R1-Distill-Llama 8B",
+        title_en: "DeepSeek-R1-Distill-Llama 8B",
+        tag: "deepseek-r1:8b",
+        size_hint: "~4.9 GB",
+        min_ram_gb: 8,
+        supports_vision: false,
+        supports_thinking: true,
+        is_coding: true,
+        is_math: true,
+        role_tr: "Derin Analiz 8B",
+        role_en: "Deep Analysis 8B",
+        desc_tr: "Llama-3.1-8B tabanlı DeepSeek-R1 damıtması: kapsamlı teknik analiz, mimari eleştiri ve güçlü muhakeme.",
+        desc_en: "Llama-3.1-8B-based DeepSeek-R1 distill: thorough technical analysis, architecture critique, and strong reasoning.",
+    },
+];
+
+pub fn expert_model_by_id(id: &str) -> Option<&'static LocalExpertModel> {
+    LOCAL_EXPERT_MODELS.iter().find(|m| m.id == id)
+}
+
+pub fn is_catalog_tag_installed(installed_models: &[String], tag: &str) -> bool {
+    let target = tag.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return false;
+    }
+    installed_models.iter().any(|m| {
+        let lower = m.trim().to_ascii_lowercase();
+        lower == target
+            || lower.starts_with(&format!("{}:", target))
+            || lower.strip_suffix(":latest") == Some(target.as_str())
+            || target.strip_suffix(":latest") == Some(lower.as_str())
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HardwareProfile {
     pub ram_mb: u64,
@@ -186,6 +404,7 @@ pub fn model_supports_vision(model_name: &str) -> bool {
     lower.contains("qwen3.5")
         || lower.contains("gemma4")
         || lower.contains("gemma3")
+        || lower.contains("mimo-vl")
         || lower.contains("vl")
         || lower.contains("vision")
         || lower.contains("llava")
@@ -202,6 +421,8 @@ pub fn model_supports_thinking(model_name: &str) -> bool {
     lower.contains("qwen3")
         || lower.contains("gemma4")
         || lower.contains("deepseek-r1")
+        || lower.contains("deepseek-math")
+        || lower.contains("mimo")
         || lower.contains("qwq")
         || lower.contains("thinking")
 }
@@ -646,7 +867,7 @@ pub struct PullProgress {
 
 pub fn validate_ollama_model_tag(tag: &str) -> Result<String, String> {
     let trimmed = tag.trim();
-    if trimmed.is_empty() || trimmed.len() > 96 {
+    if trimmed.is_empty() || trimmed.len() > 160 || trimmed.starts_with('-') || trimmed.contains("..") {
         return Err(t("Geçersiz yerel model etiketi", "Invalid local model tag").to_string());
     }
     if !trimmed
@@ -660,6 +881,129 @@ pub fn validate_ollama_model_tag(tag: &str) -> Result<String, String> {
         .to_string());
     }
     Ok(trimmed.to_string())
+}
+
+pub fn validate_custom_gguf_model_name(raw_name: &str) -> Result<String, String> {
+    let cleaned = raw_name.trim().to_ascii_lowercase();
+    if cleaned.is_empty()
+        || cleaned.len() > 64
+        || cleaned.starts_with('-')
+        || cleaned.contains("..")
+        || cleaned.contains('/')
+    {
+        return Err(t(
+            "Geçersiz özel model adı (sadece harf, rakam, '-', '_', '.', ':')",
+            "Invalid custom model name (only letters, digits, '-', '_', '.', ':')",
+        )
+        .to_string());
+    }
+    if !cleaned
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return Err(t(
+            "Model adında izin verilmeyen karakter var",
+            "Model name contains disallowed characters",
+        )
+        .to_string());
+    }
+    Ok(cleaned)
+}
+
+pub fn build_gguf_modelfile(gguf_path: &Path, system_prompt_hint: Option<&str>) -> Result<String, String> {
+    let path_str = gguf_path.to_str().ok_or_else(|| {
+        t(
+            "GGUF dosya yolu geçerli UTF-8 değil",
+            "GGUF file path is not valid UTF-8",
+        )
+        .to_string()
+    })?;
+    if path_str.contains('\n') || path_str.contains('\r') {
+        return Err(t("Geçersiz GGUF dosya yolu", "Invalid GGUF file path").to_string());
+    }
+    let mut out = format!("FROM \"{}\"\n", path_str.replace('"', "\\\""));
+    out.push_str("PARAMETER temperature 0.6\n");
+    if let Some(sys) = system_prompt_hint {
+        let trimmed = sys.trim();
+        if !trimmed.is_empty() {
+            let safe_sys = trimmed.replace("\"\"\"", "'''");
+            out.push_str(&format!("SYSTEM \"\"\"{}\"\"\"\n", safe_sys));
+        }
+    }
+    Ok(out)
+}
+
+/// Registers a user-provided local `.gguf` file (for example a self-trained Qwen/MiMo/DeepSeek
+/// fine-tune) into user-space Ollama via `ollama create <name> -f <Modelfile>`.
+pub fn import_local_gguf_model(
+    model_name: &str,
+    gguf_path: &Path,
+    system_prompt_hint: Option<&str>,
+) -> Result<String, String> {
+    let safe_name = validate_custom_gguf_model_name(model_name)?;
+    if !gguf_path.is_file() {
+        return Err(t("Seçilen GGUF dosyası bulunamadı", "Selected GGUF file was not found").to_string());
+    }
+    let is_gguf = gguf_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"));
+    if !is_gguf {
+        return Err(t(
+            "Yalnızca .gguf uzantılı model dosyaları içe aktarılabilir",
+            "Only .gguf model files can be imported",
+        )
+        .to_string());
+    }
+    let canonical = fs::canonicalize(gguf_path).unwrap_or_else(|_| gguf_path.to_path_buf());
+    let modelfile_body = build_gguf_modelfile(&canonical, system_prompt_hint)?;
+
+    let mf_dir = LocalMemoryStore::default_data_dir().join("modelfiles");
+    let _ = fs::create_dir_all(&mf_dir);
+    let _ = fs::set_permissions(&mf_dir, fs::Permissions::from_mode(0o700));
+    let safe_file_stem = safe_name.replace(':', "_");
+    let mf_path = mf_dir.join(format!("{}.Modelfile", safe_file_stem));
+    fs::write(&mf_path, modelfile_body).map_err(|e| {
+        format!(
+            "{}: {}",
+            t("Modelfile yazılamadı", "Could not write Modelfile"),
+            e
+        )
+    })?;
+    let _ = fs::set_permissions(&mf_path, fs::Permissions::from_mode(0o600));
+
+    let bin = find_ollama_binary().ok_or_else(|| {
+        t("Ollama motoru kurulu değil", "Ollama engine is not installed").to_string()
+    })?;
+    ensure_ollama_serving("http://127.0.0.1:11434")?;
+
+    let models_dir = LocalMemoryStore::default_data_dir().join("ollama-models");
+    let out = Command::new(&bin)
+        .args(["create", &safe_name, "-f"])
+        .arg(&mf_path)
+        .env("OLLAMA_HOST", "127.0.0.1:11434")
+        .env("OLLAMA_MODELS", &models_dir)
+        .output()
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                t("ollama create çalıştırılamadı", "Could not run ollama create"),
+                e
+            )
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            t(
+                "GGUF modeli Ollama'ya aktarılamadı",
+                "Could not import GGUF model into Ollama",
+            )
+            .to_string()
+        } else {
+            stderr
+        });
+    }
+    Ok(safe_name)
 }
 
 pub fn parse_ollama_pull_line(line: &str) -> Option<PullProgress> {
@@ -903,5 +1247,37 @@ mod tests {
 
         let pull_err = parse_ollama_pull_line(r#"{"error":"model not found"}"#).unwrap();
         assert_eq!(pull_err.status, "Error");
+    }
+
+    #[test]
+    fn expert_catalog_covers_deepseek_mimo_hf_tags_and_gguf_modelfile() {
+        assert!(LOCAL_EXPERT_MODELS.len() >= 7);
+        assert_eq!(expert_model_by_id("deepseek-r1-7b").unwrap().tag, "deepseek-r1:7b");
+        assert_eq!(expert_model_by_id("deepseek-coder-6.7b").unwrap().tag, "deepseek-coder:6.7b");
+        assert!(expert_model_by_id("deepseek-math-7b").unwrap().tag.starts_with("hf.co/"));
+        assert!(expert_model_by_id("mimo-7b-rl").unwrap().tag.contains("MiMo-7B-RL"));
+        assert!(expert_model_by_id("mimo-vl-7b-rl").unwrap().supports_vision);
+
+        for m in LOCAL_EXPERT_MODELS {
+            assert!(
+                validate_ollama_model_tag(m.tag).is_ok(),
+                "expert model tag must pass validator: {}",
+                m.tag
+            );
+        }
+        assert!(model_supports_thinking("hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M"));
+        assert!(model_supports_thinking("hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M"));
+        assert!(model_supports_vision("hf.co/unsloth/MiMo-VL-7B-RL-GGUF:UD-Q4_K_XL"));
+
+        assert!(is_catalog_tag_installed(
+            &["deepseek-r1:7b".to_string(), "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M".to_string()],
+            "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M"
+        ));
+        assert!(validate_custom_gguf_model_name("blaze-qwen35-hybrid:q4").is_ok());
+        assert!(validate_custom_gguf_model_name("../escape").is_err());
+
+        let mf = build_gguf_modelfile(Path::new("/tmp/my-model.gguf"), Some("Test prompt")).unwrap();
+        assert!(mf.contains("FROM \"/tmp/my-model.gguf\""));
+        assert!(mf.contains("SYSTEM \"\"\"Test prompt\"\"\""));
     }
 }

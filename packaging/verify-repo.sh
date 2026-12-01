@@ -15,7 +15,7 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///repo/RPM-GPG-KEY-blaze
 REPO
-  dnf -y -q install blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house solarui solarui-config blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep 2>&1 | tail -8
+  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house solarui solarui-config blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep 2>&1 | tail -8
   echo "--- installed:"
   rpm -q blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house solarui solarui-config blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui
   echo "--- sentinel & akrep smoke test:"
@@ -48,7 +48,7 @@ REPO
   rpm -V blaze-akrep blaze-akrep-daemon blaze-akrep-ui
   echo "--- akrep RPM install/remove/reinstall + rpm -V OK!"
   echo "--- blaze-scap-compat offline XML & datastream smoke test:"
-  dnf -y -q install scap-security-guide openscap-scanner >/dev/null
+  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install scap-security-guide openscap-scanner >/dev/null
   test -s /usr/share/blazeos/scap/ssg-blazeos-fedora45-ds.xml
   oscap info /usr/share/blazeos/scap/ssg-blazeos-fedora45-ds.xml | head -n 12
   oscap xccdf eval --verbose INFO --profile xccdf_org.ssgproject.content_profile_standard --rule xccdf_org.ssgproject.content_rule_rpm_verify_hashes /usr/share/blazeos/scap/ssg-blazeos-fedora45-ds.xml >/tmp/scap_test.log 2>&1 || true

@@ -1,0 +1,948 @@
+// ==============================================================================
+// Blaze AI Studio — Multi-Brain Router & Subagent Orchestrator
+// - Supports manual brain switching: /usemimobrain, /usedeepseekbrain,
+//   /usehybridbrain, /useqwenbrain, /usemathbrain, /useautobrain, /agentloop
+// - Auto-routes complex coding/debugging/math tasks through a sequential,
+//   VRAM-safe subagent pipeline: Orchestrator -> Coder (MiMo) -> Critic (DeepSeek)
+// - Automatically resolves installed Ollama models per role, gracefully falls
+//   back to specialized prompts on single-model or cloud setups, and supports
+//   per-request Multi-LoRA hot-swap payloads for llama-server OpenAI endpoints.
+// ==============================================================================
+
+use crate::blazeai::{
+    build_system_prompt_with_brain, execute_single_model_call, probe_ollama_models,
+    BlazeAiSecrets, ChatMessage, ChatRole, MemoryFact,
+};
+use crate::brain_store::normalize_turkish;
+use crate::voice_pipeline::VisionAttachment;
+use serde::{Deserialize, Serialize};
+use solar_common::{
+    t, ui_lang, AiBrainMode, BlazeAiProvider, OmnibarConfig, SubagentRoleBinding,
+};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentRole {
+    Orchestrator,
+    Coder,
+    Critic,
+    Math,
+    Synthesizer,
+}
+
+impl SubagentRole {
+    pub fn localized_label(&self) -> &'static str {
+        match self {
+            SubagentRole::Orchestrator => t("Kontrolcü", "Orchestrator"),
+            SubagentRole::Coder => t("Kod Yazıcı", "Coder"),
+            SubagentRole::Critic => t("Eleştirmen", "Critic"),
+            SubagentRole::Math => t("Matematikçi", "Mathematician"),
+            SubagentRole::Synthesizer => t("Sentezleyici", "Synthesizer"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubagentStepLog {
+    pub role: String,
+    pub brain_label: String,
+    pub model_used: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub output: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoraRequestSpec {
+    pub id: String,
+    pub scale: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedRoleTarget {
+    pub provider: BlazeAiProvider,
+    pub model: String,
+    pub brain_label: &'static str,
+    pub loras: Vec<LoraRequestSpec>,
+    pub keep_alive_override: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentRoutePlan {
+    /// Standard fast single-turn completion (no extra overhead)
+    Direct,
+    /// Single specialized brain (e.g. /usemimobrain, /usedeepseekbrain, /usemathbrain)
+    SingleBrain {
+        brain: AiBrainMode,
+        role: SubagentRole,
+    },
+    /// Multi-step Orchestrator -> Coder (MiMo) -> Critic (DeepSeek) -> (optional revision)
+    CoderCriticLoop { include_math: bool },
+    /// Hybrid MiMo + DeepSeek: single-pass Multi-LoRA if both LoRAs configured on llama-server,
+    /// otherwise 2-stage MiMo Draft -> DeepSeek Critique & Final Synthesis
+    HybridBrain,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubagentPipelineResult {
+    pub final_text: String,
+    pub thinking_text: String,
+    pub steps: Vec<SubagentStepLog>,
+    pub brain_badge: String,
+}
+
+/// Parses a leading brain/subagent slash command. Returns `(mode, force_loop, remaining_prompt)`.
+pub fn parse_brain_slash_command(prompt: &str) -> Option<(AiBrainMode, bool, String)> {
+    let trimmed = prompt.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let (head, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((h, r)) => (h.trim(), r.trim().to_string()),
+        None => (trimmed, String::new()),
+    };
+    let norm = normalize_turkish(head);
+    match norm.as_str() {
+        "/usemimobrain" | "/mimo" => Some((AiBrainMode::MiMo, false, rest)),
+        "/usedeepseekbrain" | "/deepseek" => Some((AiBrainMode::DeepSeek, false, rest)),
+        "/usehybridbrain" | "/hybrid" | "/hibrit" => Some((AiBrainMode::Hybrid, false, rest)),
+        "/useqwenbrain" | "/qwen" => Some((AiBrainMode::Qwen, false, rest)),
+        "/usemathbrain" | "/math" | "/matematik" => Some((AiBrainMode::Math, false, rest)),
+        "/useautobrain" | "/auto" | "/oto" => Some((AiBrainMode::Auto, false, rest)),
+        "/agentloop" | "/altajan" | "/subagents" => Some((AiBrainMode::Auto, true, rest)),
+        _ => None,
+    }
+}
+
+/// Fast local heuristic classifier that decides whether a user prompt benefits from
+/// multi-step Coder -> Critic orchestration or pure Math reasoning vs direct fast reply.
+pub fn prompt_needs_coding_loop(prompt: &str) -> bool {
+    let lower = normalize_turkish(prompt);
+    let word_count = lower.split_whitespace().count();
+    if word_count < 4 && !lower.contains("```") {
+        return false;
+    }
+    let code_signals = [
+        "```",
+        "rust",
+        "cargo",
+        "python",
+        "javascript",
+        "typescript",
+        "c++",
+        "kotlin",
+        "bash",
+        "gtk4",
+        "qml",
+        "refactor",
+        "debug",
+        "hata ayikla",
+        "bug",
+        "duzelt",
+        "fix",
+        "optimize",
+        "mimari",
+        "architecture",
+        "algoritma",
+        "algorithm",
+        "deadlock",
+        "memory leak",
+        "bellek sizintisi",
+        "async",
+        "sql",
+        "regex",
+        "kod yaz",
+        "kodu duzelt",
+        "kodu incele",
+        "write code",
+        "fix code",
+        "review code",
+        "implement",
+        "fonksiyon",
+        "struct",
+        "compile",
+        "derleme",
+    ];
+    code_signals.iter().any(|sig| lower.contains(sig))
+}
+
+pub fn prompt_needs_math_brain(prompt: &str) -> bool {
+    let lower = normalize_turkish(prompt);
+    let math_signals = [
+        "integral",
+        "turev",
+        "derivative",
+        "matris",
+        "matrix",
+        "denklem",
+        "equation",
+        "ispat",
+        "proof",
+        "teorem",
+        "theorem",
+        "olasilik",
+        "probability",
+        "kombinasyon",
+        "permutasyon",
+        "limit ",
+        "logaritma",
+        "trigonometri",
+        "lineer cebir",
+        "diferansiyel",
+        "eigenvalue",
+        "\\boxed",
+    ];
+    math_signals.iter().any(|sig| lower.contains(sig))
+}
+
+/// Computes the execution plan given the active `AiBrainMode`, auto-subagent flag, and prompt.
+pub fn decide_subagent_route(
+    prompt: &str,
+    active_mode: AiBrainMode,
+    auto_subagents_enabled: bool,
+    force_agent_loop: bool,
+) -> SubagentRoutePlan {
+    if force_agent_loop {
+        return SubagentRoutePlan::CoderCriticLoop {
+            include_math: prompt_needs_math_brain(prompt),
+        };
+    }
+    match active_mode {
+        AiBrainMode::Hybrid => SubagentRoutePlan::HybridBrain,
+        AiBrainMode::MiMo => SubagentRoutePlan::SingleBrain {
+            brain: AiBrainMode::MiMo,
+            role: SubagentRole::Coder,
+        },
+        AiBrainMode::DeepSeek => SubagentRoutePlan::SingleBrain {
+            brain: AiBrainMode::DeepSeek,
+            role: SubagentRole::Critic,
+        },
+        AiBrainMode::Math => SubagentRoutePlan::SingleBrain {
+            brain: AiBrainMode::Math,
+            role: SubagentRole::Math,
+        },
+        AiBrainMode::Qwen => SubagentRoutePlan::SingleBrain {
+            brain: AiBrainMode::Qwen,
+            role: SubagentRole::Orchestrator,
+        },
+        AiBrainMode::Auto => {
+            if !auto_subagents_enabled {
+                return SubagentRoutePlan::Direct;
+            }
+            if prompt_needs_coding_loop(prompt) {
+                SubagentRoutePlan::CoderCriticLoop {
+                    include_math: prompt_needs_math_brain(prompt),
+                }
+            } else if prompt_needs_math_brain(prompt) {
+                SubagentRoutePlan::SingleBrain {
+                    brain: AiBrainMode::Math,
+                    role: SubagentRole::Math,
+                }
+            } else {
+                SubagentRoutePlan::Direct
+            }
+        }
+    }
+}
+
+fn pick_best_installed_ollama_model(installed: &[String], patterns: &[&str]) -> Option<String> {
+    for pat in patterns {
+        let p_low = pat.to_ascii_lowercase();
+        if let Some(found) = installed
+            .iter()
+            .find(|m| m.to_ascii_lowercase().contains(&p_low))
+        {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+fn binding_for_role(cfg: &OmnibarConfig, role: SubagentRole) -> &SubagentRoleBinding {
+    match role {
+        SubagentRole::Orchestrator | SubagentRole::Synthesizer => &cfg.subagent_router.orchestrator,
+        SubagentRole::Coder => &cfg.subagent_router.coder_mimo,
+        SubagentRole::Critic => &cfg.subagent_router.critic_deepseek,
+        SubagentRole::Math => &cfg.subagent_router.math_deepseek,
+    }
+}
+
+fn lora_from_binding(binding: &SubagentRoleBinding, fallback_scale_pct: u8) -> Option<LoraRequestSpec> {
+    let id = binding.lora_adapter.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let pct = if binding.lora_scale_pct == 0 {
+        fallback_scale_pct
+    } else {
+        binding.lora_scale_pct.min(100)
+    };
+    Some(LoraRequestSpec {
+        id: id.to_string(),
+        scale: (pct as f64) / 100.0,
+    })
+}
+
+/// Resolves the concrete provider, model tag, optional llama-server LoRAs, and VRAM-safe
+/// `keep_alive` override for a given subagent role.
+pub fn resolve_target_for_role(
+    cfg: &OmnibarConfig,
+    role: SubagentRole,
+    installed_ollama: &[String],
+    switching_between_local_models: bool,
+) -> ResolvedRoleTarget {
+    let binding = binding_for_role(cfg, role);
+    let provider = binding.provider.unwrap_or(cfg.ai_provider);
+
+    let (brain_label, ollama_priority): (&'static str, &[&str]) = match role {
+        SubagentRole::Orchestrator | SubagentRole::Synthesizer => (
+            "Qwen",
+            &["qwen3.5:4b", "qwen3.5:9b", "qwen3.5", "gemma4", "qwen3"],
+        ),
+        SubagentRole::Coder => (
+            "Xiaomi MiMo",
+            &[
+                "mimo-7b",
+                "mimo-vl",
+                "mimo",
+                "deepseek-coder",
+                "qwen3.5",
+                "qwen3",
+            ],
+        ),
+        SubagentRole::Critic => (
+            "DeepSeek",
+            &[
+                "deepseek-r1:7b",
+                "deepseek-r1:8b",
+                "deepseek-r1:14b",
+                "deepseek-r1",
+                "mimo",
+                "qwen3",
+            ],
+        ),
+        SubagentRole::Math => (
+            "DeepSeek Math",
+            &["deepseek-math", "deepseek-r1", "mimo", "qwen3"],
+        ),
+    };
+
+    let explicit_model = binding.model.trim();
+    let model = if !explicit_model.is_empty() {
+        explicit_model.to_string()
+    } else if provider == BlazeAiProvider::Ollama {
+        pick_best_installed_ollama_model(installed_ollama, ollama_priority)
+            .unwrap_or_else(|| cfg.effective_ai_model())
+    } else {
+        cfg.effective_ai_model()
+    };
+
+    let mut loras = Vec::new();
+    if provider == BlazeAiProvider::OpenAiCompatible {
+        if let Some(spec) = lora_from_binding(binding, 100) {
+            loras.push(spec);
+        }
+    }
+
+    let keep_alive_override = if provider == BlazeAiProvider::Ollama
+        && cfg.subagent_router.sequential_vram_guard
+        && switching_between_local_models
+    {
+        Some("30s".to_string())
+    } else {
+        None
+    };
+
+    ResolvedRoleTarget {
+        provider,
+        model,
+        brain_label,
+        loras,
+        keep_alive_override,
+    }
+}
+
+/// Resolves combined Multi-LoRA specs for `/usehybridbrain` when running against an
+/// OpenAI-compatible `llama-server` that exposes both MiMo and DeepSeek LoRA adapters.
+pub fn resolve_hybrid_multi_lora(cfg: &OmnibarConfig) -> Vec<LoraRequestSpec> {
+    if cfg.ai_provider != BlazeAiProvider::OpenAiCompatible {
+        return Vec::new();
+    }
+    let mut specs = Vec::new();
+    if let Some(mut mimo) = lora_from_binding(&cfg.subagent_router.coder_mimo, 50) {
+        if cfg.subagent_router.coder_mimo.lora_scale_pct == 100 {
+            mimo.scale = 0.5;
+        }
+        specs.push(mimo);
+    }
+    if let Some(mut ds) = lora_from_binding(&cfg.subagent_router.critic_deepseek, 50) {
+        if cfg.subagent_router.critic_deepseek.lora_scale_pct == 100 {
+            ds.scale = 0.5;
+        }
+        specs.push(ds);
+    }
+    if specs.len() >= 2 {
+        specs
+    } else {
+        Vec::new()
+    }
+}
+
+/// Returns the specialized TR/EN system directive for a subagent role or brain mode.
+pub fn role_brain_directive(role: SubagentRole) -> &'static str {
+    match role {
+        SubagentRole::Orchestrator => t(
+            "ALT AJAN ROLÜ — Kontrolcü (Qwen): Görevi net parçalara ayır, gereksiz uzatma yapmadan yüksek kaliteli ve doğrudan çözüm koordine et.",
+            "SUBAGENT ROLE — Orchestrator (Qwen): Decompose the task crisply and coordinate a direct, high-quality solution without filler.",
+        ),
+        SubagentRole::Coder => t(
+            "ALT AJAN ROLÜ — Kod Yazıcı (Xiaomi MiMo): Temiz, derlenebilir, modern ve kenar durumlarını hesaba katan somut kod/algoritma üret. Açıklamaları kısa ve net tut.",
+            "SUBAGENT ROLE — Coder (Xiaomi MiMo): Produce clean, compilable, idiomatic code and algorithms handling edge cases. Keep explanations crisp and focused.",
+        ),
+        SubagentRole::Critic => t(
+            "ALT AJAN ROLÜ — Eleştirmen (DeepSeek): Önerilen çözümü veya kodu acımasız bir mühendislik denetimiyle incele; mantık hatalarını, bellek/güvenlik açıklarını ve kenar durumlarını yakala. Eğer sorun yoksa ilk satıra 'ONAYLANDI' yaz; kritik hata varsa ilk satıra 'REVIZYON:' yazıp somut düzeltmeleri maddeler hâlinde ver.",
+            "SUBAGENT ROLE — Critic (DeepSeek): Audit the proposed code/solution rigorously for logic bugs, memory/security flaws, and edge cases. If sound, start line 1 with 'APPROVED'; if flawed, start line 1 with 'REVISION:' and list concrete fixes.",
+        ),
+        SubagentRole::Math => t(
+            "ALT AJAN ROLÜ — Matematikçi (DeepSeek-Math): Adım adım sembolik ve sayısal mantık yürüt, her ara adımı doğrula ve nihai sonucu netçe vurgula.",
+            "SUBAGENT ROLE — Mathematician (DeepSeek-Math): Reason step by step symbolically and numerically, verify intermediate steps, and highlight the final result clearly.",
+        ),
+        SubagentRole::Synthesizer => t(
+            "ALT AJAN ROLÜ — Sentezleyici: Kod Yazıcı taslağını ve Eleştirmen bulgularını birleştirerek kullanıcıya tek, kusursuz, hemen uygulanabilir nihai yanıtı sun.",
+            "SUBAGENT ROLE — Synthesizer: Merge the Coder draft and Critic findings into one clean, verified, immediately actionable final answer for the user.",
+        ),
+    }
+}
+
+fn clone_cfg_for_target(base: &OmnibarConfig, target: &ResolvedRoleTarget) -> OmnibarConfig {
+    let mut c = base.clone();
+    c.ai_provider = target.provider;
+    c.ai_model = target.model.clone();
+    if let Some(ref ka) = target.keep_alive_override {
+        c.ai_local_keep_alive = ka.clone();
+    }
+    c
+}
+
+fn compact_step_summary(text: &str, max_chars: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut it = clean.chars();
+    let head: String = it.by_ref().take(max_chars).collect();
+    if it.next().is_some() {
+        format!("{}...", head.trim_end())
+    } else {
+        head
+    }
+}
+
+fn critic_requested_revision(critic_reply: &str) -> bool {
+    let first_line = normalize_turkish(critic_reply.lines().next().unwrap_or(""));
+    if first_line.starts_with("onaylandi") || first_line.starts_with("approved") {
+        return false;
+    }
+    first_line.starts_with("revizyon")
+        || first_line.starts_with("revision")
+        || first_line.contains("kritik hata")
+        || first_line.contains("critical bug")
+}
+
+/// Executes the chosen subagent / multi-brain route off the GTK main thread.
+/// Returns `Ok(None)` when `route == Direct` so `blazeai.rs` runs its standard single-turn tool loop.
+pub fn execute_subagent_route(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    memory_facts: &[MemoryFact],
+    extra_context: &str,
+    history: &[ChatMessage],
+    latest_prompt: &str,
+    visions: &[VisionAttachment],
+    route: &SubagentRoutePlan,
+) -> Result<Option<SubagentPipelineResult>, String> {
+    if matches!(route, SubagentRoutePlan::Direct) {
+        return Ok(None);
+    }
+
+    let installed_ollama = if cfg.ai_provider == BlazeAiProvider::Ollama
+        || cfg.subagent_router.coder_mimo.provider == Some(BlazeAiProvider::Ollama)
+        || cfg.subagent_router.critic_deepseek.provider == Some(BlazeAiProvider::Ollama)
+        || cfg.subagent_router.math_deepseek.provider == Some(BlazeAiProvider::Ollama)
+    {
+        probe_ollama_models(&cfg.effective_ai_base_url()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    match route {
+        SubagentRoutePlan::Direct => Ok(None),
+
+        SubagentRoutePlan::SingleBrain { brain, role } => {
+            let target = resolve_target_for_role(cfg, *role, &installed_ollama, false);
+            let step_cfg = clone_cfg_for_target(cfg, &target);
+            let ctx = if extra_context.trim().is_empty() {
+                role_brain_directive(*role).to_string()
+            } else {
+                format!("{}\n\n{}", extra_context, role_brain_directive(*role))
+            };
+            let sys = build_system_prompt_with_brain(&step_cfg, memory_facts, &ctx);
+            let t0 = Instant::now();
+            let (reply, thinking) = execute_single_model_call(
+                &step_cfg,
+                secrets,
+                &sys,
+                history,
+                visions,
+                &target.loras,
+            )?;
+            let elapsed = t0.elapsed().as_millis() as u64;
+            let step = SubagentStepLog {
+                role: role.localized_label().to_string(),
+                brain_label: target.brain_label.to_string(),
+                model_used: target.model.clone(),
+                duration_ms: elapsed,
+                verdict: t("Aktif Beyin", "Active Brain").to_string(),
+                summary: compact_step_summary(&reply, 140),
+                output: reply.chars().take(1200).collect(),
+            };
+            Ok(Some(SubagentPipelineResult {
+                final_text: reply,
+                thinking_text: thinking,
+                steps: vec![step],
+                brain_badge: format!("{} · {}", brain.short_label(), target.model),
+            }))
+        }
+
+        SubagentRoutePlan::HybridBrain => {
+            // Fast path: llama-server Multi-LoRA single-pass blending (50% MiMo + 50% DeepSeek)
+            let hybrid_loras = resolve_hybrid_multi_lora(cfg);
+            if !hybrid_loras.is_empty() {
+                let directive = t(
+                    "HİBRİT BEYİN (Multi-LoRA: %50 MiMo + %50 DeepSeek): Hem temiz/hızlı kod üret hem de kenar durumlarını ve mantık tutarlılığını tek geçişte doğrula.",
+                    "HYBRID BRAIN (Multi-LoRA: 50% MiMo + 50% DeepSeek): Generate clean code while verifying edge cases and logical soundness in a single pass.",
+                );
+                let ctx = if extra_context.trim().is_empty() {
+                    directive.to_string()
+                } else {
+                    format!("{}\n\n{}", extra_context, directive)
+                };
+                let sys = build_system_prompt_with_brain(cfg, memory_facts, &ctx);
+                let t0 = Instant::now();
+                let (reply, thinking) = execute_single_model_call(
+                    cfg,
+                    secrets,
+                    &sys,
+                    history,
+                    visions,
+                    &hybrid_loras,
+                )?;
+                let elapsed = t0.elapsed().as_millis() as u64;
+                let step = SubagentStepLog {
+                    role: t("Hibrit Multi-LoRA", "Hybrid Multi-LoRA").to_string(),
+                    brain_label: "MiMo + DeepSeek".to_string(),
+                    model_used: cfg.effective_ai_model(),
+                    duration_ms: elapsed,
+                    verdict: t("Çoklu LoRA", "Multi-LoRA").to_string(),
+                    summary: compact_step_summary(&reply, 140),
+                    output: reply.chars().take(1200).collect(),
+                };
+                return Ok(Some(SubagentPipelineResult {
+                    final_text: reply,
+                    thinking_text: thinking,
+                    steps: vec![step],
+                    brain_badge: format!(
+                        "{} · Multi-LoRA",
+                        AiBrainMode::Hybrid.short_label()
+                    ),
+                }));
+            }
+
+            // Standard 2-stage Hybrid: MiMo Coder draft -> DeepSeek Critic & Final Synthesis
+            run_coder_critic_stages(
+                cfg,
+                secrets,
+                memory_facts,
+                extra_context,
+                history,
+                latest_prompt,
+                visions,
+                &installed_ollama,
+                false,
+                true,
+            )
+            .map(Some)
+        }
+
+        SubagentRoutePlan::CoderCriticLoop { include_math } => run_coder_critic_stages(
+            cfg,
+            secrets,
+            memory_facts,
+            extra_context,
+            history,
+            latest_prompt,
+            visions,
+            &installed_ollama,
+            *include_math,
+            false,
+        )
+        .map(Some),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_coder_critic_stages(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    memory_facts: &[MemoryFact],
+    extra_context: &str,
+    history: &[ChatMessage],
+    latest_prompt: &str,
+    visions: &[VisionAttachment],
+    installed_ollama: &[String],
+    include_math: bool,
+    is_hybrid_mode: bool,
+) -> Result<SubagentPipelineResult, String> {
+    let mut steps: Vec<SubagentStepLog> = Vec::new();
+    let mut combined_thinking = String::new();
+
+    // Determine whether local Ollama will swap between distinct models (enables VRAM guard)
+    let coder_probe = resolve_target_for_role(cfg, SubagentRole::Coder, installed_ollama, false);
+    let critic_role = if include_math {
+        SubagentRole::Math
+    } else {
+        SubagentRole::Critic
+    };
+    let critic_probe = resolve_target_for_role(cfg, critic_role, installed_ollama, false);
+    let swaps_local = coder_probe.provider == BlazeAiProvider::Ollama
+        && critic_probe.provider == BlazeAiProvider::Ollama
+        && coder_probe.model != critic_probe.model;
+
+    let coder_target =
+        resolve_target_for_role(cfg, SubagentRole::Coder, installed_ollama, swaps_local);
+    let critic_target =
+        resolve_target_for_role(cfg, critic_role, installed_ollama, swaps_local);
+
+    // Step 1: Coder (Xiaomi MiMo / DeepSeek-Coder) produces concrete solution draft
+    let coder_cfg = clone_cfg_for_target(cfg, &coder_target);
+    let coder_ctx = if extra_context.trim().is_empty() {
+        role_brain_directive(SubagentRole::Coder).to_string()
+    } else {
+        format!(
+            "{}\n\n{}",
+            extra_context,
+            role_brain_directive(SubagentRole::Coder)
+        )
+    };
+    let coder_sys = build_system_prompt_with_brain(&coder_cfg, memory_facts, &coder_ctx);
+    let t_coder = Instant::now();
+    let (draft_reply, draft_think) = execute_single_model_call(
+        &coder_cfg,
+        secrets,
+        &coder_sys,
+        history,
+        visions,
+        &coder_target.loras,
+    )?;
+    if !draft_think.trim().is_empty() {
+        combined_thinking.push_str(&format!(
+            "[{} · {}]\n{}\n",
+            SubagentRole::Coder.localized_label(),
+            coder_target.model,
+            draft_think.trim()
+        ));
+    }
+    steps.push(SubagentStepLog {
+        role: SubagentRole::Coder.localized_label().to_string(),
+        brain_label: coder_target.brain_label.to_string(),
+        model_used: coder_target.model.clone(),
+        duration_ms: t_coder.elapsed().as_millis() as u64,
+        verdict: t("Taslak Üretildi", "Draft Produced").to_string(),
+        summary: compact_step_summary(&draft_reply, 140),
+        output: draft_reply.chars().take(1600).collect(),
+    });
+
+    // Step 2: Critic (DeepSeek-R1 / DeepSeek-Math) audits draft for bugs, security & edge cases
+    let critic_cfg = clone_cfg_for_target(cfg, &critic_target);
+    let critic_directive = if is_hybrid_mode {
+        t(
+            "HİBRİT ELEŞTİRMEN & SENTEZ (DeepSeek): Aşağıdaki MiMo taslağını denetle; hata veya eksikleri doğrudan düzelterek kullanıcıya sunulacak temiz, doğrulanmış nihai çözümü yaz. Eğer taslak zaten kusursuzsa ilk satıra 'ONAYLANDI' yazıp temizleştirilmiş nihai cevabı ver.",
+            "HYBRID CRITIC & SYNTHESIS (DeepSeek): Audit the MiMo draft below; fix any defects directly and output the clean, verified final answer for the user. If the draft is already sound, start line 1 with 'APPROVED' followed by the polished answer.",
+        )
+    } else {
+        role_brain_directive(critic_role)
+    };
+    let critic_sys = build_system_prompt_with_brain(&critic_cfg, memory_facts, critic_directive);
+    let critic_prompt = if ui_lang().is_tr() {
+        format!(
+            "Kullanıcı isteği:\n{}\n\nKod Yazıcı ({}) taslağı:\n{}\n\nLütfen bu çözümü denetle.",
+            latest_prompt, coder_target.model, draft_reply
+        )
+    } else {
+        format!(
+            "User request:\n{}\n\nCoder ({}) draft:\n{}\n\nPlease audit this solution.",
+            latest_prompt, coder_target.model, draft_reply
+        )
+    };
+    let critic_hist = vec![ChatMessage {
+        role: ChatRole::User,
+        content: critic_prompt,
+        timestamp: chrono::Local::now().to_rfc3339(),
+        speaker_name: t("Kontrolcü", "Orchestrator").to_string(),
+        character_id: None,
+        model_tag: String::new(),
+        suggested_actions: Vec::new(),
+        thinking_text: String::new(),
+        file_proposals: Vec::new(),
+        web_links: Vec::new(),
+        command_proposals: Vec::new(),
+        tool_steps: Vec::new(),
+        plan_cards: Vec::new(),
+        subagent_steps: Vec::new(),
+        generated_images: Vec::new(),
+        attached_image_count: 0,
+    }];
+    let t_critic = Instant::now();
+    let (critic_reply, critic_think) = execute_single_model_call(
+        &critic_cfg,
+        secrets,
+        &critic_sys,
+        &critic_hist,
+        &[],
+        &critic_target.loras,
+    )?;
+    if !critic_think.trim().is_empty() {
+        combined_thinking.push_str(&format!(
+            "\n[{} · {}]\n{}\n",
+            critic_role.localized_label(),
+            critic_target.model,
+            critic_think.trim()
+        ));
+    }
+
+    let needs_revision = !is_hybrid_mode && critic_requested_revision(&critic_reply);
+    steps.push(SubagentStepLog {
+        role: critic_role.localized_label().to_string(),
+        brain_label: critic_target.brain_label.to_string(),
+        model_used: critic_target.model.clone(),
+        duration_ms: t_critic.elapsed().as_millis() as u64,
+        verdict: if needs_revision {
+            t("Revizyon İstendi", "Revision Requested").to_string()
+        } else {
+            t("Onaylandı", "Approved").to_string()
+        },
+        summary: compact_step_summary(&critic_reply, 140),
+        output: critic_reply.chars().take(1600).collect(),
+    });
+
+    // Step 3 (only if Critic flagged concrete defects in non-hybrid loop): Coder applies fixes
+    let final_text = if needs_revision {
+        let rev_prompt = if ui_lang().is_tr() {
+            format!(
+                "Orijinal istek:\n{}\n\nÖnceki taslağın:\n{}\n\nEleştirmen ({}) bulguları:\n{}\n\nTüm eleştirmen bulgularını giderip kullanıcıya tek, eksiksiz ve temiz nihai cevabı ver.",
+                latest_prompt, draft_reply, critic_target.model, critic_reply
+            )
+        } else {
+            format!(
+                "Original request:\n{}\n\nYour previous draft:\n{}\n\nCritic ({}) findings:\n{}\n\nFix every issue raised by the critic and present one clean, complete final answer.",
+                latest_prompt, draft_reply, critic_target.model, critic_reply
+            )
+        };
+        let rev_hist = vec![ChatMessage {
+            role: ChatRole::User,
+            content: rev_prompt,
+            timestamp: chrono::Local::now().to_rfc3339(),
+            speaker_name: t("Kontrolcü", "Orchestrator").to_string(),
+            character_id: None,
+            model_tag: String::new(),
+            suggested_actions: Vec::new(),
+            thinking_text: String::new(),
+            file_proposals: Vec::new(),
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 0,
+        }];
+        let synth_sys = build_system_prompt_with_brain(
+            &coder_cfg,
+            memory_facts,
+            role_brain_directive(SubagentRole::Synthesizer),
+        );
+        let t_rev = Instant::now();
+        let (fixed_reply, rev_think) = execute_single_model_call(
+            &coder_cfg,
+            secrets,
+            &synth_sys,
+            &rev_hist,
+            &[],
+            &coder_target.loras,
+        )?;
+        if !rev_think.trim().is_empty() {
+            combined_thinking.push_str(&format!(
+                "\n[{} · {}]\n{}\n",
+                SubagentRole::Synthesizer.localized_label(),
+                coder_target.model,
+                rev_think.trim()
+            ));
+        }
+        steps.push(SubagentStepLog {
+            role: SubagentRole::Synthesizer.localized_label().to_string(),
+            brain_label: coder_target.brain_label.to_string(),
+            model_used: coder_target.model.clone(),
+            duration_ms: t_rev.elapsed().as_millis() as u64,
+            verdict: t("Düzeltildi & Onaylandı", "Fixed & Verified").to_string(),
+            summary: compact_step_summary(&fixed_reply, 140),
+            output: fixed_reply.chars().take(1600).collect(),
+        });
+        fixed_reply
+    } else if is_hybrid_mode {
+        // Strip leading APPROVED / ONAYLANDI line if present in hybrid synthesis output
+        let trimmed = critic_reply.trim();
+        let first_norm = normalize_turkish(trimmed.lines().next().unwrap_or(""));
+        if first_norm == "onaylandi" || first_norm == "approved" {
+            let rest = trimmed
+                .split_once('\n')
+                .map(|(_, r)| r.trim())
+                .unwrap_or("");
+            if rest.is_empty() {
+                draft_reply
+            } else {
+                rest.to_string()
+            }
+        } else {
+            critic_reply
+        }
+    } else {
+        draft_reply
+    };
+
+    let badge = format!("{} -> {}", coder_target.brain_label, critic_target.brain_label);
+    Ok(SubagentPipelineResult {
+        final_text,
+        thinking_text: combined_thinking.trim().to_string(),
+        steps,
+        brain_badge: badge,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_brain_and_agentloop_slash_commands() {
+        assert_eq!(
+            parse_brain_slash_command("/usemimobrain Rust async kodu yaz"),
+            Some((AiBrainMode::MiMo, false, "Rust async kodu yaz".to_string()))
+        );
+        assert_eq!(
+            parse_brain_slash_command("/usedeepseekbrain"),
+            Some((AiBrainMode::DeepSeek, false, String::new()))
+        );
+        assert_eq!(
+            parse_brain_slash_command("/usehybridbrain deadlock çöz"),
+            Some((AiBrainMode::Hybrid, false, "deadlock çöz".to_string()))
+        );
+        assert_eq!(
+            parse_brain_slash_command("/useqwenbrain"),
+            Some((AiBrainMode::Qwen, false, String::new()))
+        );
+        assert_eq!(
+            parse_brain_slash_command("/usemathbrain integral x^2 dx"),
+            Some((AiBrainMode::Math, false, "integral x^2 dx".to_string()))
+        );
+        assert_eq!(
+            parse_brain_slash_command("/agentloop refactor config.rs"),
+            Some((AiBrainMode::Auto, true, "refactor config.rs".to_string()))
+        );
+        assert_eq!(parse_brain_slash_command("merhaba nasılsın"), None);
+    }
+
+    #[test]
+    fn route_classifier_keeps_trivial_chat_direct_and_routes_coding_and_math() {
+        assert_eq!(
+            decide_subagent_route("Selam naber?", AiBrainMode::Auto, true, false),
+            SubagentRoutePlan::Direct
+        );
+        assert_eq!(
+            decide_subagent_route(
+                "Rust kodumdaki async deadlock hatasını düzelt",
+                AiBrainMode::Auto,
+                true,
+                false
+            ),
+            SubagentRoutePlan::CoderCriticLoop {
+                include_math: false
+            }
+        );
+        assert_eq!(
+            decide_subagent_route(
+                "Bu integral ve diferansiyel denklemin ispatını adım adım çöz",
+                AiBrainMode::Auto,
+                true,
+                false
+            ),
+            SubagentRoutePlan::SingleBrain {
+                brain: AiBrainMode::Math,
+                role: SubagentRole::Math
+            }
+        );
+        assert_eq!(
+            decide_subagent_route("Merhaba", AiBrainMode::Hybrid, false, false),
+            SubagentRoutePlan::HybridBrain
+        );
+        assert_eq!(
+            decide_subagent_route(
+                "Rust kodumdaki async deadlock hatasını düzelt",
+                AiBrainMode::Auto,
+                false,
+                false
+            ),
+            SubagentRoutePlan::Direct
+        );
+    }
+
+    #[test]
+    fn role_resolver_picks_installed_mimo_deepseek_qwen_and_multi_lora() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.ai_provider = BlazeAiProvider::Ollama;
+        cfg.ai_model = "qwen3.5:4b".to_string();
+        let installed = vec![
+            "qwen3.5:4b".to_string(),
+            "deepseek-r1:7b".to_string(),
+            "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M".to_string(),
+            "hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M".to_string(),
+        ];
+
+        let coder = resolve_target_for_role(&cfg, SubagentRole::Coder, &installed, true);
+        assert_eq!(coder.model, "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M");
+        assert_eq!(coder.keep_alive_override.as_deref(), Some("30s"));
+
+        let critic = resolve_target_for_role(&cfg, SubagentRole::Critic, &installed, true);
+        assert_eq!(critic.model, "deepseek-r1:7b");
+
+        let math = resolve_target_for_role(&cfg, SubagentRole::Math, &installed, false);
+        assert_eq!(math.model, "hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M");
+        assert_eq!(math.keep_alive_override, None);
+
+        // Single-model fallback when only one model exists
+        let solo = resolve_target_for_role(&cfg, SubagentRole::Critic, &["llama3.2".to_string()], false);
+        assert_eq!(solo.model, "qwen3.5:4b");
+
+        // Multi-LoRA blending on OpenAI-compatible llama-server
+        cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg.subagent_router.coder_mimo.lora_adapter = "mimo_brain.gguf".to_string();
+        cfg.subagent_router.critic_deepseek.lora_adapter = "deepseek_brain.gguf".to_string();
+        let hybrid = resolve_hybrid_multi_lora(&cfg);
+        assert_eq!(hybrid.len(), 2);
+        assert_eq!(hybrid[0].id, "mimo_brain.gguf");
+        assert_eq!(hybrid[0].scale, 0.5);
+        assert_eq!(hybrid[1].id, "deepseek_brain.gguf");
+        assert_eq!(hybrid[1].scale, 0.5);
+    }
+}

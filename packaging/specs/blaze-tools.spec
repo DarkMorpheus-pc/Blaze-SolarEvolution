@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -54,6 +54,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions
 
 %changelog
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5
+- Raise blazeos-control GTK4/Libadwaita CssProvider priority to STYLE_PROVIDER_PRIORITY_USER + 10 so user-level ~/.config/gtk-4.0/gtk.css Light/Frosted theming never clashes with Blaze Control Center
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4
 - Add automatic locale detection (SOLARUI_LANG, SolarConfig ui_language, system locale) and live TR/EN toggle across blazeos-welcome first-boot wizard
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-3

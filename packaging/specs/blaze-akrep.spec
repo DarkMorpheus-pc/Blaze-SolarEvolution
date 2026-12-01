@@ -4,7 +4,7 @@
 
 Name:           blaze-akrep
 Version:        1.0.0
-Release:        3.blaze
+Release:        5.blaze
 Summary:        BlazeOS Akrep Security Center
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -98,6 +98,10 @@ fi
 %attr(0644,root,root) /usr/share/applications/tr.com.blazeos.Akrep.desktop
 
 %changelog
+* Mon Nov 30 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-5.blaze
+- Raise akrep-ui GTK4 CssProvider priority to STYLE_PROVIDER_PRIORITY_USER + 10 so user-level ~/.config/gtk-4.0/gtk.css system theming never collides with Akrep surfaces
+* Mon Nov 30 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-4.blaze
+- Connect akrep-ui to the unified solar-common appearance engine (4 Dark, 2 Light with Better-UI 3-layer shadows, 2 Real Niri Frosted Glass themes) with 600ms live hot-reload and add a theme-aware Cairo Security Posture Ring plus live defense status strip on the Overview page
 * Fri Nov 27 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-3.blaze
 - Guard GTK4 icon theme resolution in akrep-ui so symbolic navigation icons fall back to Adwaita when configured theme is not installed
 * Thu Nov 26 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-2.blaze

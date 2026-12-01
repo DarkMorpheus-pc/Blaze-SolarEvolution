@@ -118,18 +118,11 @@ animations {
     }
 }
 
-// Window Geometries & Glassmorphism Blur (KDE Plasma Style Floating Windows)
+// Window Geometries (KDE Plasma Style Floating Windows; GPU blur managed by SolarUI)
 window-rule {
     geometry-corner-radius 20
     clip-to-geometry true
     open-floating true
-}
-
-window-rule {
-    background-effect {
-        blur true
-        xray false
-    }
 }
 
 // Installer & Dialog window rules: Center Anaconda and prevent full-screen corner trapping
@@ -320,6 +313,32 @@ window-rule {
     clip-to-geometry true
 }
 
+// Blaze Magic Pointer (Fullscreen Visual Selection & Blaze AI Motion Overlay)
+window-rule {
+    match app-id="^tr\\.com\\.blazeos\\.MagicPointer$"
+    open-fullscreen true
+    open-floating false
+    border {
+        off
+    }
+    shadow {
+        off
+    }
+}
+
+// SolarWallpaper Cinematic SDDM <-> Desktop Transition Player
+window-rule {
+    match app-id="^tr\\.com\\.blazeos\\.SolarWallpaperTransition$"
+    open-fullscreen true
+    open-floating false
+    border {
+        off
+    }
+    shadow {
+        off
+    }
+}
+
 // Blaze GameZone Fullscreen Gaming Shell & Native/Proton Games (Zero Blur / Zero Corner Clipping)
 window-rule {
     match app-id="^solar-gamezone$"
@@ -418,6 +437,8 @@ binds {
     // ── SolarUI Panels & Settings (Routed via SolarSurfaceRouter) ──
     Mod+Space           { spawn "solar-shell" "omnibar"; }
     Mod+Shift+Space     { spawn "solar-shell" "omnibar" "--force"; }
+    Mod+Shift+M         { spawn "solar-shell" "magic-pointer"; }
+    Mod+Shift+L         { spawn "solar-shell" "solar-wallpaper" "transition-out" "--action" "logout"; }
     Mod+R               { spawn "solar-shell" "route" "launcher"; }
     Mod+Alt+Space       { spawn "solar-shell" "route" "launcher"; }
     Mod+G               { spawn "solar-shell" "gamezone"; }

@@ -51,7 +51,7 @@ podman run --rm \
   -v "$GNUPGHOME_HOST:/gnupg:Z" \
   -e KEYID="$KEYID" \
   "$FEDORA_IMAGE" bash -euo pipefail -c '
-    dnf -y -q install rpm-build rpm-sign createrepo_c gnupg2 rpmlint >/dev/null
+    dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install rpm-build rpm-sign createrepo_c gnupg2 rpmlint systemd-rpm-macros >/dev/null
     export GNUPGHOME=/tmp/gnupg; cp -a /gnupg /tmp/gnupg; chmod 700 /tmp/gnupg
     cat > ~/.rpmmacros <<EOF
 %dist .blaze
@@ -70,6 +70,10 @@ EOF
       sig="$(rpm -qp --qf "%{OPENPGP:pgpsig}|%{SIGPGP:pgpsig}|%{RSAHEADER:pgpsig}|%{DSAHEADER:pgpsig}" "$rpm_file")"
       if [[ "$sig" == "(none)|(none)|(none)|(none)" ]]; then
         echo "FATAL: unsigned RPM detected after rpmsign: $rpm_file" >&2
+        exit 1
+      fi
+      if rpm -qp --scripts "$rpm_file" 2>/dev/null | grep -Eq "^[[:space:]]*%[a-zA-Z_]+"; then
+        echo "FATAL: unexpanded RPM macro in scriptlet of $rpm_file" >&2
         exit 1
       fi
     done

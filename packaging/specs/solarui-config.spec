@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        7%{?dist}
+Release:        13%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -13,6 +13,8 @@ Source0:        %{name}-%{version}.tar
 BuildArch:      noarch
 Requires:       solarui
 Requires:       blaze-tools
+Requires:       blaze-icon-theme
+Recommends:     adw-gtk3-theme
 
 %description
 Blaze-authored system, Niri compositor, NetworkManager, sysctl, systemd unit,
@@ -90,6 +92,7 @@ PY
 /etc/systemd/system-preset/00-blazeos.preset
 /etc/xdg/autostart/blaze-style-center-first-run.desktop
 %config(noreplace) /etc/xdg/mimeapps.list
+/etc/udev/rules.d/70-blazeos-magic-pointer.rules
 /etc/skel/.config
 /etc/skel/.icons
 /etc/skel/.local
@@ -121,6 +124,7 @@ PY
 /usr/share/backgrounds/blazeos/wallpapergreen.jpeg
 /usr/share/backgrounds/blazeos/wallpaperplant.jpeg
 /usr/share/backgrounds/blazeos/wallpaperyellow.jpeg
+/usr/share/backgrounds/blazeos/solarwallpapers
 /usr/share/blazeos/ascii-logo.txt
 /usr/share/blazeos/fastfetch
 /usr/share/blazeos/gdm
@@ -132,6 +136,7 @@ PY
 /usr/share/doc/blaze-style-center
 /usr/share/fonts/blazeos
 /usr/share/licenses/blazeos-control
+/usr/share/glib-2.0/schemas/99_blazeos-appearance.gschema.override
 /usr/share/glib-2.0/schemas/99_blazeos-background.gschema.override
 /usr/share/glib-2.0/schemas/99_blazeos-cursor.gschema.override
 /usr/share/glib-2.0/schemas/99_blazeos-wm.gschema.override
@@ -148,6 +153,7 @@ PY
 /usr/share/pixmaps/blaze-logo.png
 /usr/share/pixmaps/solar-logo.png
 /usr/share/plymouth/themes/blazeos
+/usr/share/sounds/blazeos
 /usr/share/sddm/themes/pixie
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-compositor
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-customize
@@ -183,6 +189,22 @@ if [ -f /etc/sddm.conf.d/10-blaze-theme.conf ] && grep -q '^CompositorCommand=we
 fi
 
 %changelog
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-13
+- Lazy-load Plymouth 84-frame boot animation frames on demand in blazeos.script for instant <20ms Frame 0 presentation and 4 MB startup memory footprint on Legacy BIOS and UEFI
+
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-12
+- Bundle flagship built-in SolarWallpaper VP8 videos (solar_eclipse.webm, alpine_aurora.webm + thumbnails), add SolarWallpaperTransition fullscreen Niri window-rule and Mod+Shift+L rewind-to-SDDM shortcut, smooth Pixie SDDM login unblur/zoom handoff, and trigger solar-wallpaper session-start on login
+
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-11
+- Add Blaze Magic Pointer fullscreen Niri window-rule and Mod+Shift+M keybind across niri.kdl configs, seat-scoped non-keyboard pointer udev rule (70-blazeos-magic-pointer.rules), and auto-start solar-shell magic-pointer-daemon in blazeos-wayland-session-ready
+
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10
+- Replace static Plymouth boot splash with 84-frame luminous 3D halftone wave BlazeOS animation and tagline, bundle soft PipeWire startup chime at /usr/share/sounds/blazeos/startup-chime.ogg, and trigger once-per-session playback from blazeos-wayland-session-ready
+
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-9
+- Ship default BlazeOS GTK4/Libadwaita and GTK3 managed CSS, Flatpak read-only config bridge in /etc/skel, 99_blazeos-appearance.gschema.override (Colloid-Grey-Dark, adw-gtk3-dark, DM Sans 10), remove unconditional global Niri blur rule in favor of SolarUI managed 4-rule blur/exclusion sync, and depend on standalone blaze-icon-theme
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-8
+- Upgrade default Niri window-rule backdrop blur in /etc/solarui/niri.kdl and /etc/skel/.config/solarui/niri.kdl from xray false to animation-safe xray true for smooth Frosted Glass transitions
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
 - Add automatic Turkish and English (TR/EN) locale support across Pixie SDDM login greeter (Main.qml prompts/errors/tooltips, Clock.qml locale-aware date formatting, and PowerBar.qml tooltips)
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6

@@ -815,10 +815,12 @@ mod tests {
             5,
             "All 5 AkrepSeverity variants must have visually distinct CSS classes"
         );
+        let default_css =
+            themes::solarui::generate_akrep_css(&solar_common::BlazeAppearanceConfig::default());
         for cls in &classes {
             assert!(
-                themes::solarui::SOLARUI_CSS.contains(cls),
-                "SOLARUI_CSS missing rule for .{}",
+                default_css.contains(cls),
+                "generate_akrep_css missing rule for .{}",
                 cls
             );
         }

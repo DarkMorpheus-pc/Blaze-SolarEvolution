@@ -6,7 +6,7 @@
 
 Name:           blaze-firehub
 Version:        5.05.1
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        FireHub unified application store and update companion for BlazeOS
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -42,6 +42,9 @@ chmod 4755 %{buildroot}/opt/FireHub/chrome-sandbox 2>/dev/null || :
 /usr/share/icons/hicolor/512x512/apps/firehub.png
 
 %changelog
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-3
+- Fix 64KB stdout pipe deadlock on Steam and large Flatpak/DNF5 installs via unified streaming process helper, add live progress percentage streaming, Fedora-to-Flathub fallback, and local RPM Fedora version compatibility warnings
+
 * Fri Nov 27 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-2
 - Eliminate all synchronous spawnSync calls in FireHub Electron main process, add single-flight Flatpak cache and batch checkInstalled IPC, and use fast esbuild production minification
 

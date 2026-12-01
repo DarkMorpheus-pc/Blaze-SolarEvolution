@@ -293,6 +293,74 @@ function setLanguage(lang) {
     });
 }
 
+const RECOVERY_THEME_CYCLE = [
+    "antigravity-obsidian",
+    "porcelain-light",
+    "frosted-dark",
+    "frosted-light",
+];
+let currentRecoveryTheme = "antigravity-obsidian";
+
+function recoveryThemeLabel(preset, lang) {
+    const isEn = lang === "en";
+    if (preset === "porcelain-light" || preset === "warm-paper-light") {
+        return isEn ? "Light" : "Açık";
+    }
+    if (preset === "frosted-dark") {
+        return isEn ? "Glass Dark" : "Cam Koyu";
+    }
+    if (preset === "frosted-light") {
+        return isEn ? "Glass Light" : "Cam Açık";
+    }
+    return isEn ? "Dark" : "Koyu";
+}
+
+function applyRecoveryTheme(preset, accentHex) {
+    const cleanPreset = preset || "antigravity-obsidian";
+    currentRecoveryTheme = cleanPreset;
+    document.documentElement.setAttribute("data-theme", cleanPreset);
+    if (accentHex && /^#[0-9a-fA-F]{6}$/.test(accentHex)) {
+        document.documentElement.style.setProperty("--accent-fill", accentHex);
+        document.documentElement.style.setProperty("--accent-ember", accentHex);
+    } else {
+        document.documentElement.style.removeProperty("--accent-fill");
+        document.documentElement.style.removeProperty("--accent-ember");
+    }
+    const lbl = document.getElementById("theme-current");
+    if (lbl) {
+        lbl.textContent = recoveryThemeLabel(cleanPreset, currentLang);
+    }
+}
+
+async function initRecoveryTheme() {
+    const saved = localStorage.getItem("berp_theme");
+    if (saved) {
+        applyRecoveryTheme(saved, null);
+    } else {
+        try {
+            const res = await fetch("/api/theme", { method: "GET", cache: "no-store" });
+            if (res.ok) {
+                const payload = await res.json();
+                if (payload && payload.preset) {
+                    applyRecoveryTheme(payload.preset, payload.accent_hex || null);
+                }
+            }
+        } catch (e) {
+            applyRecoveryTheme("antigravity-obsidian", null);
+        }
+    }
+
+    const themeBtn = document.getElementById("btn-theme-toggle");
+    if (themeBtn) {
+        themeBtn.addEventListener("click", () => {
+            const idx = RECOVERY_THEME_CYCLE.indexOf(currentRecoveryTheme);
+            const nextPreset = RECOVERY_THEME_CYCLE[(idx + 1) % RECOVERY_THEME_CYCLE.length];
+            localStorage.setItem("berp_theme", nextPreset);
+            applyRecoveryTheme(nextPreset, null);
+        });
+    }
+}
+
 function initLanguage() {
     const saved = localStorage.getItem("berp_lang");
     if (saved && TRANSLATIONS[saved]) {
@@ -305,6 +373,10 @@ function initLanguage() {
         toggleBtn.addEventListener("click", () => {
             const nextLang = currentLang === "tr" ? "en" : "tr";
             setLanguage(nextLang);
+            const lbl = document.getElementById("theme-current");
+            if (lbl) {
+                lbl.textContent = recoveryThemeLabel(currentRecoveryTheme, nextLang);
+            }
         });
     }
 }
@@ -1837,5 +1909,6 @@ async function initStartupSecurityLock() {
 
 document.addEventListener("DOMContentLoaded", () => {
     initLanguage();
+    void initRecoveryTheme();
     void initStartupSecurityLock();
 });

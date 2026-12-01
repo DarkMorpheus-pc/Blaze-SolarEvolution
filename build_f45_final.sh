@@ -465,6 +465,12 @@ echo "${DBUSMENU_GTK_SHA256}  ${DBUSMENU_GTK_RPM}" | sha256sum --check --status
 rpm --root "$ROOTFS" -Uvh --replacepkgs --noscripts \
     "$DBUSMENU_RPM" "$DBUSMENU_GTK_RPM" "$APPINDICATOR_RPM" "$MATE_POLKIT_RPM"
 
+echo "  -> Installing Fedora adw-gtk3-theme for unified GTK3/Libadwaita parity..."
+ADW_GTK3_RPM="'"${BLAZEOS_ROOT:-$(pwd)}"'/packages/adw-gtk3-theme-6.5-1.fc45.noarch.rpm"
+ADW_GTK3_SHA256="6dc6285d59bc0d6368adea60a7859910299ee33edbf5094efb2e3e8a129221e3"
+echo "${ADW_GTK3_SHA256}  ${ADW_GTK3_RPM}" | sha256sum --check --status
+rpm --root "$ROOTFS" -Uvh --replacepkgs --noscripts "$ADW_GTK3_RPM"
+
 echo "  -> Restoring SUID/SGID permissions stripped by chown..."
 chmod 4755 "$ROOTFS/usr/bin/sudo" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/su" 2>/dev/null || true
@@ -652,8 +658,8 @@ test -z "$(ls -A "$ROOTFS/proc")"
 echo "  -> Updating dynamic linker cache (ldconfig)..."
 chroot "$ROOTFS" ldconfig 2>/dev/null || ldconfig -r "$ROOTFS" -f /etc/ld.so.conf -C /etc/ld.so.cache 2>/dev/null || true
 
-echo "  -> Setting SELinux contexts with setfiles..."
-LD_LIBRARY_PATH="$ROOTFS/usr/lib64" "$ROOTFS/usr/sbin/setfiles" -r "$ROOTFS" "$ROOTFS/etc/selinux/targeted/contexts/files/file_contexts" "$ROOTFS" 2>&1 | tail -10
+echo "  -> Setting SELinux contexts with setfiles -F..."
+LD_LIBRARY_PATH="$ROOTFS/usr/lib64" "$ROOTFS/usr/sbin/setfiles" -F -r "$ROOTFS" "$ROOTFS/etc/selinux/targeted/contexts/files/file_contexts" "$ROOTFS" 2>&1 | tail -10
 chroot "$ROOTFS" semanage permissive -a virt_qemu_ga_t 2>/dev/null || true
 
 echo "  -> Explicitly ensuring systemd and custom apps have correct labels..."
@@ -769,6 +775,7 @@ setfattr -n security.selinux -v "system_u:object_r:shadow_t:s0" "$ROOTFS/etc/sha
 setfattr -n security.selinux -v "system_u:object_r:shadow_t:s0" "$ROOTFS/etc/gshadow" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:user_home_dir_t:s0" "$ROOTFS/var/lib/blaze-setup" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/udev/rules.d/99-blaze-recovery-vault.rules" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/udev/rules.d/70-blazeos-magic-pointer.rules" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm.conf.d/00-blaze-oobe.conf" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm.conf.d/10-blaze-theme.conf" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm/niri.kdl" 2>/dev/null || true
@@ -777,6 +784,11 @@ setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/libexe
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/libexec/blazeos-sddm-customize" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy" 2>/dev/null || true
 find "$ROOTFS/usr/share/sddm/themes/pixie" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/plymouth/themes/blazeos" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/sounds/blazeos" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/backgrounds/blazeos/solarwallpapers" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/solarui/solarwallpaper-bg" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/icons/Colloid-Grey" "$ROOTFS/usr/share/icons/Colloid-Grey-Light" "$ROOTFS/usr/share/icons/Colloid-Grey-Dark" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/icons/Moga-Cursor" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/fonts/blazeos" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/lib64/qt6/qml/M3Shapes" -exec setfattr -n security.selinux -v "system_u:object_r:lib_t:s0" {} + 2>/dev/null || true
@@ -821,8 +833,8 @@ for ws in "$ROOTFS/usr/share/wayland-sessions/"*.desktop; do
         /*) test -x "$ROOTFS$ws_exec" ;;
     esac
 done
-getfattr -d -m - "$ROOTFS/usr/lib/systemd/systemd"
-getfattr -d -m - "$ROOTFS/usr/bin/sudo"
+getfattr -d -m - "$ROOTFS/usr/lib/systemd/systemd" | tee /dev/stderr | grep -q 'init_exec_t' || { echo "FATAL: systemd lost init_exec_t SELinux label" >&2; exit 1; }
+getfattr -d -m - "$ROOTFS/usr/bin/sudo" | tee /dev/stderr | grep -q 'sudo_exec_t' || { echo "FATAL: /usr/bin/sudo lost sudo_exec_t SELinux label (podman :Z contamination?)" >&2; exit 1; }
 getfattr -d -m - "$ROOTFS/usr/bin/blazeos-welcome"
 getfattr -d -m - "$ROOTFS/usr/bin/blazeos-control"
 getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"

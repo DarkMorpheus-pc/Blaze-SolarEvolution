@@ -568,7 +568,11 @@ fn is_icon_theme_installed(theme_name: &str) -> bool {
 }
 
 pub fn default_installed_icon_theme() -> &'static str {
-    if is_icon_theme_installed("Papirus-Dark") {
+    if is_icon_theme_installed("Colloid-Grey-Dark") {
+        "Colloid-Grey-Dark"
+    } else if is_icon_theme_installed("Colloid-Dark") {
+        "Colloid-Dark"
+    } else if is_icon_theme_installed("Papirus-Dark") {
         "Papirus-Dark"
     } else {
         "Adwaita"

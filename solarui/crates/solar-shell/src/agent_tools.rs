@@ -223,6 +223,92 @@ fn extract_software_search_term(raw: &str) -> String {
     }
 }
 
+/// Extracts clean, high-signal search keywords from a verbose conversational prompt so initial
+/// DuckDuckGo searches target the actual subject (e.g. "BlazeOS Linux") instead of meta-words
+/// like "şimdi web'de araştırma yapıp kullanıcı yorumlarını toplayıp analiz eder misin".
+pub fn extract_focused_web_query(raw_prompt: &str) -> String {
+    let trimmed = raw_prompt.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    const META_STOP_WORDS: &[&str] = &[
+        "simdi",
+        "şimdi",
+        "webde",
+        "web'de",
+        "web",
+        "internette",
+        "internetten",
+        "internet",
+        "arastirma",
+        "araştırma",
+        "arastir",
+        "araştır",
+        "arastirip",
+        "araştırıp",
+        "yapip",
+        "yapıp",
+        "yap",
+        "kullanici",
+        "kullanıcı",
+        "yorumlarini",
+        "yorumlarını",
+        "toplayip",
+        "toplayıp",
+        "topla",
+        "analiz",
+        "edermisin",
+        "eder",
+        "misin",
+        "mısın",
+        "musun",
+        "müsün",
+        "nasil",
+        "nasıl",
+        "taniniyor",
+        "tanınıyor",
+        "hakkinda",
+        "hakkında",
+        "bilgi",
+        "ver",
+        "verirmisin",
+        "bana",
+        "lutfen",
+        "lütfen",
+        "acaba",
+        "bak",
+        "bakarmisin",
+        "bul",
+        "bulurmusun",
+        "nedir",
+        "search",
+        "online",
+        "please",
+        "can",
+        "you",
+        "research",
+        "analyze",
+        "collect",
+        "tell",
+        "about",
+    ];
+    let tokens: Vec<&str> = trimmed
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '+' | '-' | '.' | '_'))
+        .filter(|w| w.len() >= 2)
+        .filter(|w| {
+            let low = w.to_lowercase();
+            !META_STOP_WORDS.iter().any(|sw| *sw == low)
+        })
+        .take(7)
+        .collect();
+
+    if tokens.is_empty() {
+        trimmed.chars().take(90).collect()
+    } else {
+        tokens.join(" ")
+    }
+}
+
 /// Executes a free, keyless DuckDuckGo HTML search (plus Flathub API v2 when searching
 /// for Linux apps) via `/usr/bin/curl` and extracts clean snippets + verified URLs.
 pub fn execute_web_research(query: &str, max_results: usize) -> Result<Vec<WebSearchResult>, String> {
@@ -240,6 +326,8 @@ pub fn execute_web_research(query: &str, max_results: usize) -> Result<Vec<WebSe
 
     let ddg_query = if looks_like_app_install_query(trimmed) {
         format!("{} linux official download", extract_software_search_term(trimmed))
+    } else if trimmed.split_whitespace().count() > 6 {
+        extract_focused_web_query(trimmed)
     } else {
         trimmed.to_string()
     };

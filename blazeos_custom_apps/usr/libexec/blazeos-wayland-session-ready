@@ -32,4 +32,14 @@ fi
 
 systemctl --user reset-failed xdg-desktop-portal-gtk.service xdg-desktop-portal-gnome.service 2>/dev/null || :
 systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gnome.service xdg-desktop-portal-gtk.service 2>/dev/null || :
+
+# Play gentle BlazeOS startup chime once per graphical session (controlled by SolarUI Settings)
+if [ -x /usr/bin/solar-shell ]; then
+    /usr/bin/solar-shell play-startup-chime >/dev/null 2>&1 &
+    /usr/bin/solar-shell solar-wallpaper session-start >/dev/null 2>&1 &
+    if ! pgrep -u "$(id -u)" -f 'solar-shell magic-pointer-daemon' >/dev/null 2>&1; then
+        /usr/bin/solar-shell magic-pointer-daemon >/dev/null 2>&1 &
+    fi
+fi
+
 echo "Wayland session environment published: ${WAYLAND_DISPLAY}"

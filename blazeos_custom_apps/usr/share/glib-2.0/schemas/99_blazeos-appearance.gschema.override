@@ -1,0 +1,5 @@
+[org.gnome.desktop.interface]
+color-scheme='prefer-dark'
+icon-theme='Colloid-Grey-Dark'
+gtk-theme='adw-gtk3-dark'
+font-name='DM Sans 10'

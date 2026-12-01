@@ -1,10 +1,10 @@
 // ==============================================================================
-// Blaze AI Motion — Native GTK4 Dynamic Dark Theme Engine & Real Usage Analytics
-// - Exact dark palettes, accent swatches, geometry radii, border contrast & density
-//   tokens matching the Blaze AI Motion Studio design language
-// - Live CSS hot-swapping via a single display CssProvider (zero restart needed)
+// Blaze AI Motion — Unified GTK4 Dynamic Theme Engine & Real Usage Analytics
+// - Powered by solar_common::theme (4 Dark, 2 Light, 2 Real Niri Frosted Glass)
+// - Implements Unslop quiet chrome, Better-UI concentric radii & 3-layer Light
+//   elevation shadows, 1px pure black/white image outlines, and DM Sans opsz pin
+// - Live CSS hot-swapping + cross-app watcher (zero restart needed)
 // - Native Cairo Blaze AI Motion geometric brand mark + 52-week real usage heatmap
-// - Real local session/message/token computation from ~/.local/share/solarui/blazeai
 // ==============================================================================
 
 use crate::blazeai::{BlazeAiSecrets, ChatMessage, ChatRole, LocalMemoryStore};
@@ -13,101 +13,22 @@ use gtk4::gdk;
 use gtk4::prelude::*;
 use gtk4::{CssProvider, DrawingArea};
 use solar_common::{
-    t, ui_lang, BlazeAiProvider, OmnibarConfig, StudioDensityMode, StudioRadiusScale,
-    StudioThemeConfig, StudioThemePreset,
+    accent_fg_for_hex, hex_to_rgb, resolve_theme_tokens, t, ui_lang, BlazeAiProvider,
+    BlazeAppearanceConfig, OmnibarConfig, StudioDensityMode, StudioRadiusScale,
 };
 use std::collections::HashMap;
 use std::fs;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Debug, Clone, Copy)]
-pub struct StudioPalette {
-    pub shell: &'static str,
-    pub canvas: &'static str,
-    pub elevated: &'static str,
-    pub hover: &'static str,
-    pub input: &'static str,
-    pub text_primary: &'static str,
-    pub text_secondary: &'static str,
-    pub text_muted: &'static str,
+static STUDIO_IS_LIGHT_FLAG: AtomicBool = AtomicBool::new(false);
+
+pub fn studio_is_light_active() -> bool {
+    STUDIO_IS_LIGHT_FLAG.load(Ordering::Relaxed)
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct StudioAccentSwatch {
-    pub id: &'static str,
-    pub name_tr: &'static str,
-    pub name_en: &'static str,
-    pub hex: &'static str,
-}
-
-impl StudioAccentSwatch {
-    pub fn display_name(&self) -> &'static str {
-        t(self.name_tr, self.name_en)
-    }
-}
-
-pub const STUDIO_ACCENT_SWATCHES: &[StudioAccentSwatch] = &[
-    StudioAccentSwatch {
-        id: "ice-blue",
-        name_tr: "Buz Mavi",
-        name_en: "Ice Blue",
-        hex: "#38bdf8",
-    },
-    StudioAccentSwatch {
-        id: "silver-frost",
-        name_tr: "Gümüş Beyaz",
-        name_en: "Silver Frost",
-        hex: "#e4e4e7",
-    },
-    StudioAccentSwatch {
-        id: "amber-forge",
-        name_tr: "Kehribar",
-        name_en: "Amber Forge",
-        hex: "#f59e0b",
-    },
-    StudioAccentSwatch {
-        id: "emerald-pulse",
-        name_tr: "Zümrüt",
-        name_en: "Emerald Pulse",
-        hex: "#10b981",
-    },
-    StudioAccentSwatch {
-        id: "rust-ember",
-        name_tr: "Rust Mercan",
-        name_en: "Rust Ember",
-        hex: "#f97316",
-    },
-    StudioAccentSwatch {
-        id: "cobalt-iris",
-        name_tr: "Kobalt",
-        name_en: "Cobalt Iris",
-        hex: "#6366f1",
-    },
-];
-
-pub fn studio_preset_description(preset: StudioThemePreset) -> &'static str {
-    match preset {
-        StudioThemePreset::AntigravityObsidian => t(
-            "Saf koyu tuval ve nötr grafit kenar çubuğu dengesi",
-            "Pure dark canvas balanced with a neutral graphite sidebar",
-        ),
-        StudioThemePreset::GlassCodeGraphite => t(
-            "İnce yarı saydam katmanlar ve yumuşak grafit kontrast",
-            "Subtle translucent layers with soft graphite contrast",
-        ),
-        StudioThemePreset::MidnightSlate => t(
-            "Soğuk arduvaz alt tonlu yüksek okunabilirlikli gece teması",
-            "High-readability night palette with cool slate undertones",
-        ),
-        StudioThemePreset::PureOled => t(
-            "AMOLED ekranlar için sıfır ışık sızıntılı derin siyah yüzey",
-            "Zero-glow true black surfaces crafted for OLED displays",
-        ),
-        StudioThemePreset::WarmCarbon => t(
-            "Göz yorgunluğunu azaltan sıcak antrasit ve kömür dokusu",
-            "Warm anthracite and charcoal surfaces to reduce eye strain",
-        ),
-    }
+pub fn set_studio_is_light_active(is_light: bool) {
+    STUDIO_IS_LIGHT_FLAG.store(is_light, Ordering::Relaxed);
 }
 
 pub fn studio_radius_label(scale: StudioRadiusScale) -> &'static str {
@@ -125,126 +46,73 @@ pub fn studio_density_label(mode: StudioDensityMode) -> &'static str {
     }
 }
 
-pub fn palette_for_preset(preset: StudioThemePreset) -> StudioPalette {
-    match preset {
-        StudioThemePreset::AntigravityObsidian => StudioPalette {
-            shell: "#101012",
-            canvas: "#08080a",
-            elevated: "#141417",
-            hover: "#1c1c21",
-            input: "#111114",
-            text_primary: "#f4f4f5",
-            text_secondary: "#a1a1aa",
-            text_muted: "#71717a",
-        },
-        StudioThemePreset::GlassCodeGraphite => StudioPalette {
-            shell: "#141519",
-            canvas: "#0d0e11",
-            elevated: "#191b20",
-            hover: "#22252c",
-            input: "#15171c",
-            text_primary: "#f1f3f7",
-            text_secondary: "#9ea4b0",
-            text_muted: "#6c7280",
-        },
-        StudioThemePreset::MidnightSlate => StudioPalette {
-            shell: "#0d1117",
-            canvas: "#070a0f",
-            elevated: "#131923",
-            hover: "#1b2432",
-            input: "#10151e",
-            text_primary: "#edf2f7",
-            text_secondary: "#94a3b8",
-            text_muted: "#64748b",
-        },
-        StudioThemePreset::PureOled => StudioPalette {
-            shell: "#050506",
-            canvas: "#000000",
-            elevated: "#0c0c0e",
-            hover: "#16161a",
-            input: "#09090b",
-            text_primary: "#fafafa",
-            text_secondary: "#a1a1aa",
-            text_muted: "#6b6b73",
-        },
-        StudioThemePreset::WarmCarbon => StudioPalette {
-            shell: "#131211",
-            canvas: "#0b0a09",
-            elevated: "#191715",
-            hover: "#23201d",
-            input: "#151311",
-            text_primary: "#f5f3ef",
-            text_secondary: "#a8a29e",
-            text_muted: "#78716c",
-        },
-    }
-}
-
-pub fn normalize_hex_color(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches('#');
-    if trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return format!("#{}", trimmed.to_ascii_lowercase());
-    }
-    if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut out = String::from("#");
-        for ch in trimmed.chars() {
-            out.push(ch.to_ascii_lowercase());
-            out.push(ch.to_ascii_lowercase());
-        }
-        return out;
-    }
-    "#38bdf8".to_string()
-}
-
 pub fn parse_hex_u8(hex: &str) -> (u8, u8, u8) {
-    let norm = normalize_hex_color(hex);
-    let r = u8::from_str_radix(&norm[1..3], 16).unwrap_or(56);
-    let g = u8::from_str_radix(&norm[3..5], 16).unwrap_or(189);
-    let b = u8::from_str_radix(&norm[5..7], 16).unwrap_or(248);
-    (r, g, b)
+    hex_to_rgb(hex)
 }
 
 pub fn contrasting_fg_for_hex(hex: &str) -> &'static str {
-    let (r, g, b) = parse_hex_u8(hex);
-    let lum = (0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64)) / 255.0;
-    if lum > 0.58 {
-        "#09090b"
-    } else {
-        "#fafafa"
-    }
+    accent_fg_for_hex(hex)
 }
 
-/// Generates complete live GTK4 CSS for the Blaze AI Motion Full AI Studio shell, views,
-/// double-shell composer deck, settings modal, and command palette.
-pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
-    let p = palette_for_preset(cfg.preset);
-    let accent = normalize_hex_color(&cfg.accent_hex);
-    let (ar, ag, ab) = parse_hex_u8(&accent);
-    let accent_fg = contrasting_fg_for_hex(&accent);
-    let (r_win, r_card, r_ctrl) = cfg.radius_scale.radii_px();
+/// Generates complete live GTK4 CSS for Blaze AI Motion Full AI Studio shell, views,
+/// double-shell composer deck, Voice Chat Stage, settings modal, and command palette.
+pub fn generate_studio_gtk4_css(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
+    let r_win = tk.radius_window;
+    let r_card = tk.radius_card;
+    let r_ctrl = tk.radius_control;
+    let r_inner = tk.radius_inner;
     let r_tray = r_card + 6;
-    let r_inner = r_card + 2;
-
-    let contrast = cfg.border_contrast.clamp(10, 100) as f64;
-    let subtle_alpha = 0.04 + (contrast / 100.0) * 0.09;
-    let strong_alpha = 0.09 + (contrast / 100.0) * 0.16;
-    let border_subtle = format!("rgba(255, 255, 255, {:.3})", subtle_alpha);
-    let border_strong = format!("rgba(255, 255, 255, {:.3})", strong_alpha);
-    let accent_soft = format!("rgba({}, {}, {}, 0.14)", ar, ag, ab);
-    let accent_border = format!("rgba({}, {}, {}, 0.38)", ar, ag, ab);
+    let r_composer_inner = r_card;
 
     let (pad_card, pad_inner, base_font) = match cfg.density {
         StudioDensityMode::Compact => ("12px 14px", "10px 12px", "13px"),
         StudioDensityMode::Comfortable => ("16px 18px", "12px 14px", "14px"),
     };
 
+    let shell_shadow = if tk.is_glass {
+        tk.glass_top_highlight.clone()
+    } else if tk.is_light {
+        tk.shadow_card.clone()
+    } else {
+        "none".to_string()
+    };
+    let chrome_bar_bg = if tk.is_glass {
+        "transparent".to_string()
+    } else {
+        tk.shell_bg.clone()
+    };
+    let card_border = if tk.is_light && !tk.is_glass {
+        "transparent".to_string()
+    } else {
+        tk.border_subtle.clone()
+    };
+    let card_hover_border = if tk.is_light && !tk.is_glass {
+        "transparent".to_string()
+    } else {
+        tk.border_strong.clone()
+    };
+    let canvas_shadow = if tk.is_glass {
+        tk.glass_top_highlight.clone()
+    } else if tk.is_light {
+        tk.shadow_card.clone()
+    } else {
+        "none".to_string()
+    };
+    let pad_icon = tk.pad_control_icon_side;
+    let danger_border = if tk.is_light {
+        "rgba(185, 28, 28, 0.34)"
+    } else {
+        "rgba(239, 68, 68, 0.38)"
+    };
+
     format!(
-        r#"/* Blaze AI Motion — Live GTK4 Dark Theme ({preset}) */
-@define-color studio_shell {shell};
-@define-color studio_canvas {canvas};
-@define-color studio_elevated {elevated};
-@define-color studio_hover {hover};
-@define-color studio_input {input};
+        r#"/* Blaze AI Motion — Live GTK4 Theme ({preset}) */
+@define-color studio_shell {shell_hex};
+@define-color studio_canvas {canvas_hex};
+@define-color studio_elevated {surface_hex};
+@define-color studio_hover {raised_hex};
+@define-color studio_input {surface_hex};
 @define-color studio_accent {accent};
 @define-color studio_accent_fg {accent_fg};
 @define-color studio_text_primary {tp};
@@ -252,16 +120,17 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 @define-color studio_text_muted {tm};
 
 .studio-shell-window {{
-    background-color: {shell};
+    background-color: {shell_bg};
     background-image: none;
     color: {tp};
-    border: 1px solid {border_subtle};
+    border: 1px solid {border_default};
     border-radius: {r_win}px;
+    box-shadow: {shell_shadow};
     padding: 0px;
     font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
     font-variation-settings: "opsz" 14;
     font-size: {base_font};
-    letter-spacing: 0.08px;
+    letter-spacing: 0.04px;
 }}
 
 .studio-shell-window popover,
@@ -273,7 +142,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-topbar {{
-    background-color: {shell};
+    background-color: {chrome_bar_bg};
     background-image: none;
     padding: 8px 14px;
     min-height: 48px;
@@ -299,7 +168,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     color: {ts};
     border: 1px solid transparent;
     border-radius: {r_ctrl}px;
-    padding: 5px 7px;
+    padding: 5px 8px;
     min-width: 28px;
     min-height: 28px;
     box-shadow: none;
@@ -307,7 +176,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-topbar-btn:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     color: {tp};
 }}
 
@@ -321,7 +190,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     color: {ts};
     border: 1px solid transparent;
     border-radius: {r_ctrl}px;
-    padding: 4px 10px;
+    padding: 4px 10px 4px {pad_icon}px;
     min-height: 30px;
     font-size: 12.5px;
     font-weight: 500;
@@ -330,7 +199,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-persona-pill:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     border-color: {border_subtle};
     color: {tp};
 }}
@@ -344,29 +213,30 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-motion-sidebar {{
-    background-color: {shell};
+    background-color: {chrome_bar_bg};
     background-image: none;
     padding: 6px 12px 12px 12px;
     border-right: none;
 }}
 
 .studio-new-session-btn {{
-    background-color: {elevated};
+    background-color: {surface_bg};
     background-image: none;
     color: {tp};
-    border: 1px solid {border_subtle};
+    border: 1px solid {card_border};
     border-radius: {r_ctrl}px;
-    padding: 7px 12px;
+    padding: 7px 12px 7px {pad_icon}px;
     min-height: 36px;
     font-size: 13px;
     font-weight: 500;
-    box-shadow: none;
-    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease;
+    box-shadow: {shadow_card};
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, box-shadow 160ms ease;
 }}
 
 .studio-new-session-btn:hover {{
-    background-color: {hover};
-    border-color: {border_strong};
+    background-color: {hover_bg};
+    border-color: {card_hover_border};
+    box-shadow: {shadow_card_hover};
 }}
 
 .studio-nav-item {{
@@ -375,7 +245,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     color: {ts};
     border: 1px solid transparent;
     border-radius: {r_ctrl}px;
-    padding: 7px 11px;
+    padding: 7px 11px 7px {pad_icon}px;
     min-height: 34px;
     font-size: 13.5px;
     font-weight: 500;
@@ -384,13 +254,13 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-nav-item:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     color: {tp};
 }}
 
 .studio-nav-item.studio-nav-item-active {{
-    background-color: {hover};
-    border-color: {border_subtle};
+    background-color: {accent_soft};
+    border-color: {accent_border};
     color: {tp};
 }}
 
@@ -419,21 +289,22 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-sidebar-row-btn:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     color: {tp};
 }}
 
 .studio-sidebar-row-btn.studio-sidebar-row-active {{
-    background-color: {hover};
+    background-color: {hover_bg};
     border-color: {accent_border};
     color: {tp};
 }}
 
 .studio-main-canvas {{
-    background-color: {canvas};
+    background-color: {canvas_bg};
     background-image: none;
     border: 1px solid {border_subtle};
     border-radius: {r_win}px;
+    box-shadow: {canvas_shadow};
     margin: 0px 10px 10px 0px;
     padding: 14px 20px 16px 20px;
 }}
@@ -461,7 +332,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-docked-avatar-btn:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     border-color: {accent_border};
 }}
 
@@ -473,22 +344,24 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-shell-window .blazeai-msg-user {{
-    background-color: {elevated};
+    background-color: {raised_bg};
     background-image: none;
     border: 1px solid {border_subtle};
     border-radius: {r_card}px;
-    padding: 12px 16px;
+    padding: 10px 14px;
     margin-top: 6px;
     margin-bottom: 4px;
+    box-shadow: none;
 }}
 
 .studio-shell-window .blazeai-msg-assistant {{
-    background-color: transparent;
+    background-color: {surface_bg};
     background-image: none;
-    border: none;
-    border-radius: 0px;
-    padding: 8px 4px 16px 4px;
+    border: 1px solid {card_border};
+    border-radius: {r_card}px;
+    padding: 12px 14px;
     margin-bottom: 4px;
+    box-shadow: {shadow_card};
 }}
 
 .studio-shell-window .blazeai-msg-speaker {{
@@ -508,24 +381,30 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 .studio-shell-window .blazeai-step-row,
 .studio-shell-window .blazeai-proposal-card,
 .studio-shell-window .blazeai-plan-card {{
-    background-color: {elevated};
+    background-color: {surface_bg};
     border: 1px solid {border_subtle};
     border-radius: {r_ctrl}px;
     padding: 10px 12px;
+    box-shadow: {shadow_card};
+}}
+
+.studio-shell-window .blazeai-plan-card {{
+    border-color: {accent_border};
+    border-radius: {r_card}px;
 }}
 
 .studio-shell-window .blazeai-proposal-code {{
     font-family: "JetBrains Mono", "CaskaydiaCove Nerd Font Mono", "Adwaita Mono", monospace;
     font-size: 12px;
-    background-color: {input};
+    background-color: {input_bg};
     border: 1px solid {border_subtle};
-    border-radius: {r_ctrl}px;
+    border-radius: {r_inner}px;
     padding: 8px 10px;
     color: {tp};
 }}
 
 .studio-shell-window .blazeai-web-link-btn {{
-    background-color: {elevated};
+    background-color: {surface_bg};
     border: 1px solid {border_subtle};
     border-radius: {r_ctrl}px;
     color: {ts};
@@ -534,17 +413,24 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-shell-window .blazeai-web-link-btn:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     border-color: {accent_border};
     color: {tp};
+}}
+
+/* Better-UI 1px pure black/white content image outline */
+.studio-shell-window picture,
+.studio-gen-image-frame {{
+    border: 1px solid {image_outline};
+    border-radius: {r_ctrl}px;
 }}
 
 .studio-hero-title-motion {{
     color: {tp};
     font-family: "Plus Jakarta Sans", "DM Sans", "Adwaita Sans", sans-serif;
     font-size: 28px;
-    font-weight: 500;
-    letter-spacing: -0.5px;
+    font-weight: 600;
+    letter-spacing: -0.55px;
 }}
 
 .studio-hero-sub-motion {{
@@ -554,37 +440,39 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-starter-card {{
-    background-color: transparent;
+    background-color: {surface_bg};
     background-image: none;
     color: {ts};
-    border: 1px solid {border_subtle};
+    border: 1px solid {card_border};
     border-radius: {r_ctrl}px;
     padding: 10px 14px;
     font-size: 13.5px;
-    box-shadow: none;
-    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, color 160ms ease;
+    box-shadow: {shadow_card};
+    transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
 }}
 
 .studio-starter-card:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     border-color: {accent_border};
     color: {tp};
+    box-shadow: {shadow_card_hover};
 }}
 
 .studio-composer-tray {{
-    background-color: {elevated};
+    background-color: {surface_bg};
     background-image: none;
-    border: 1px solid {border_subtle};
+    border: 1px solid {card_border};
     border-radius: {r_tray}px;
     padding: 6px;
-    transition: border-color 160ms ease;
+    box-shadow: {shadow_card};
+    transition: border-color 160ms ease, box-shadow 160ms ease;
 }}
 
 .studio-composer-inner {{
-    background-color: {input};
+    background-color: {input_bg};
     background-image: none;
-    border: 1px solid {border_strong};
-    border-radius: {r_inner}px;
+    border: 1px solid {border_default};
+    border-radius: {r_composer_inner}px;
     padding: {pad_inner};
     transition: border-color 160ms ease;
 }}
@@ -610,6 +498,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     padding: 4px 2px;
     min-height: 30px;
     color: {tp};
+    caret-color: {tp};
     font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
     font-variation-settings: "opsz" 14;
     font-size: 14px;
@@ -635,7 +524,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-composer-pill:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     color: {tp};
 }}
 
@@ -650,7 +539,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-shell-window .blazeai-chip-toggle:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     color: {tp};
 }}
 
@@ -674,7 +563,8 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-send-circle:hover {{
-    opacity: 0.92;
+    background-color: {accent_hover};
+    border-color: {accent_hover};
 }}
 
 .studio-send-circle image {{
@@ -695,11 +585,12 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-card {{
-    background-color: {elevated};
+    background-color: {surface_bg};
     background-image: none;
-    border: 1px solid {border_subtle};
+    border: 1px solid {card_border};
     border-radius: {r_card}px;
     padding: {pad_card};
+    box-shadow: {shadow_card};
 }}
 
 .studio-card-title {{
@@ -710,17 +601,18 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-card-selectable {{
-    background-color: {input};
+    background-color: {input_bg};
     background-image: none;
     color: {tp};
     border: 1px solid {border_subtle};
     border-radius: {r_ctrl}px;
     padding: 10px 12px;
     box-shadow: none;
+    transition: background-color 150ms ease, border-color 150ms ease;
 }}
 
 .studio-card-selectable:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     border-color: {border_strong};
 }}
 
@@ -743,14 +635,15 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-accent-btn:hover {{
-    opacity: 0.92;
+    background-color: {accent_hover};
+    border-color: {accent_hover};
 }}
 
 .studio-secondary-btn {{
-    background-color: {input};
+    background-color: {raised_bg};
     background-image: none;
     color: {ts};
-    border: 1px solid {border_subtle};
+    border: 1px solid {border_default};
     border-radius: {r_ctrl}px;
     padding: 6px 12px;
     min-height: 30px;
@@ -760,7 +653,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-secondary-btn:hover {{
-    background-color: {hover};
+    background-color: {hover_bg};
     border-color: {border_strong};
     color: {tp};
 }}
@@ -788,7 +681,7 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-code-box {{
-    background-color: {input};
+    background-color: {input_bg};
     border: 1px solid {border_subtle};
     border-radius: {r_ctrl}px;
     padding: 10px 12px;
@@ -806,22 +699,23 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
 }}
 
 .studio-modal-window {{
-    background-color: {canvas};
+    background-color: {popover_bg};
     color: {tp};
     font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
     font-variation-settings: "opsz" 14;
     border: 1px solid {border_strong};
     border-radius: {r_win}px;
+    box-shadow: {shadow_modal};
 }}
 
 .studio-modal-rail {{
-    background-color: {shell};
+    background-color: {shell_bg};
     border-right: 1px solid {border_subtle};
     padding: 12px;
 }}
 
 .studio-shell-window progressbar trough {{
-    background-color: {input};
+    background-color: {input_bg};
     border-radius: 999px;
     min-height: 8px;
 }}
@@ -832,71 +726,271 @@ pub fn generate_studio_gtk4_css(cfg: &StudioThemeConfig) -> String {
     min-height: 8px;
 }}
 
-.studio-shell-window .blazeai-msg-user {{
-    background-color: {hover};
+.studio-participant-chip {{
+    background-color: {surface_bg};
     border: 1px solid {border_subtle};
-    border-radius: {r_card}px;
-    padding: 10px 14px;
+    border-radius: 999px;
+    padding: 2px 6px 2px 6px;
+    min-height: 26px;
 }}
 
-.studio-shell-window .blazeai-msg-assistant {{
-    background-color: {elevated};
-    border: 1px solid {border_subtle};
-    border-radius: {r_card}px;
-    padding: 12px 14px;
+.studio-participant-chip.studio-participant-speaking {{
+    background-color: {accent_soft};
+    border-color: {accent_border};
 }}
 
-.studio-shell-window .blazeai-plan-card {{
-    background-color: {elevated};
+.studio-participant-name {{
+    color: {tp};
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.studio-participant-model {{
+    color: {tm};
+    font-size: 11px;
+    font-family: "JetBrains Mono", "Adwaita Mono", monospace;
+}}
+
+.studio-participant-remove-btn {{
+    background: transparent;
+    border: none;
+    color: {tm};
+    padding: 0 4px;
+    min-width: 18px;
+    min-height: 18px;
+    border-radius: 999px;
+}}
+
+.studio-participant-remove-btn:hover {{
+    background-color: {hover_bg};
+    color: {tp};
+}}
+
+.studio-subagent-step {{
+    background-color: {input_bg};
+    border: 1px solid {border_subtle};
+    border-left: 2px solid {accent};
+    border-radius: {r_ctrl}px;
+    padding: 6px 10px;
+}}
+
+.studio-subagent-badge {{
+    background-color: {accent_soft};
+    color: {accent};
     border: 1px solid {accent_border};
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.studio-debate-btn {{
+    background-color: {surface_bg};
+    color: {tp};
+    border: 1px solid {accent_border};
+    border-radius: {r_ctrl}px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.studio-debate-btn:hover {{
+    background-color: {accent_soft};
+    color: {accent};
+}}
+
+/* Dedicated Voice Chat Stage (VoiceStage) */
+.voice-stage-root {{
+    background-color: transparent;
+    padding: 8px 18px 12px 18px;
+}}
+
+.voice-stage-topbar {{
+    padding: 2px 4px 8px 4px;
+    border-bottom: 1px solid {border_subtle};
+}}
+
+.voice-status-badge {{
+    background-color: {surface_bg};
+    color: {ts};
+    border: 1px solid {border_subtle};
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    font-feature-settings: "tnum";
+}}
+
+.voice-caption-card {{
+    background-color: {surface_bg};
+    border: 1px solid {card_border};
     border-radius: {r_card}px;
+    padding: 10px 18px;
+    box-shadow: {shadow_card};
+}}
+
+.voice-caption-user {{
+    color: {tm};
+    font-size: 13px;
+    font-weight: 500;
+}}
+
+.voice-caption-assistant {{
+    color: {tp};
+    font-family: "DM Sans", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-variation-settings: "opsz" 14;
+    font-size: 15px;
+    font-weight: 400;
+}}
+
+.voice-handoff-pill {{
+    background-color: {accent_soft};
+    color: {accent};
+    border: 1px solid {accent_border};
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: none;
+}}
+
+.voice-handoff-pill:hover {{
+    background-color: {hover_bg};
+    color: {tp};
+}}
+
+.voice-dock {{
+    background-color: {surface_bg};
+    border: 1px solid {card_border};
+    border-radius: 999px;
+    padding: 8px 14px;
+    box-shadow: {shadow_card};
+}}
+
+.voice-primary-btn {{
+    background-color: {accent};
+    background-image: none;
+    color: {accent_fg};
+    border: 1px solid {accent};
+    border-radius: 999px;
+    min-width: 50px;
+    min-height: 50px;
+    padding: 0px 18px;
+    font-size: 13.5px;
+    font-weight: 600;
+    box-shadow: none;
+    transition: background-color 160ms ease, border-color 160ms ease, transform 150ms ease;
+}}
+
+.voice-primary-btn:hover {{
+    background-color: {accent_hover};
+    border-color: {accent_hover};
+}}
+
+.voice-primary-btn.voice-recording {{
+    background-color: {danger_solid};
+    border-color: {danger_border};
+    color: #ffffff;
+}}
+
+.voice-primary-btn.voice-speaking {{
+    background-color: {raised_bg};
+    border-color: {accent_border};
+    color: {tp};
+}}
+
+.voice-dock-btn {{
+    background-color: transparent;
+    background-image: none;
+    color: {ts};
+    border: 1px solid transparent;
+    border-radius: 999px;
+    min-height: 38px;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: none;
+}}
+
+.voice-dock-btn:hover {{
+    background-color: {hover_bg};
+    color: {tp};
+}}
+
+.voice-dock-btn.voice-dock-active {{
+    background-color: {accent_soft};
+    border-color: {accent_border};
+    color: {accent};
 }}
 "#,
-        preset = cfg.preset.name(),
-        shell = p.shell,
-        canvas = p.canvas,
-        elevated = p.elevated,
-        hover = p.hover,
-        input = p.input,
-        accent = accent,
-        accent_fg = accent_fg,
-        tp = p.text_primary,
-        ts = p.text_secondary,
-        tm = p.text_muted,
-        border_subtle = border_subtle,
-        border_strong = border_strong,
-        accent_soft = accent_soft,
-        accent_border = accent_border,
+        preset = cfg.preset.id(),
+        shell_hex = tk.shell_hex,
+        canvas_hex = tk.canvas_hex,
+        surface_hex = tk.surface_hex,
+        raised_hex = tk.raised_hex,
+        shell_bg = tk.shell_bg,
+        chrome_bar_bg = chrome_bar_bg,
+        canvas_bg = tk.canvas_bg,
+        surface_bg = tk.surface_bg,
+        raised_bg = tk.raised_bg,
+        hover_bg = tk.hover_bg,
+        input_bg = tk.input_bg,
+        popover_bg = tk.popover_bg,
+        accent = tk.accent_hex,
+        accent_hover = tk.accent_hover_hex,
+        accent_fg = tk.accent_fg,
+        tp = tk.text_primary,
+        ts = tk.text_secondary,
+        tm = tk.text_muted,
+        border_subtle = tk.border_subtle,
+        border_default = tk.border_default,
+        border_strong = tk.border_strong,
+        card_border = card_border,
+        card_hover_border = card_hover_border,
+        shell_shadow = shell_shadow,
+        canvas_shadow = canvas_shadow,
+        shadow_card = tk.shadow_card,
+        shadow_card_hover = tk.shadow_card_hover,
+        shadow_modal = tk.shadow_modal,
+        accent_soft = tk.accent_soft_bg,
+        accent_border = tk.accent_border,
+        image_outline = tk.image_outline,
+        danger_solid = tk.danger_solid,
+        danger_border = danger_border,
         r_win = r_win,
         r_card = r_card,
         r_ctrl = r_ctrl,
-        r_tray = r_tray,
         r_inner = r_inner,
+        r_tray = r_tray,
+        r_composer_inner = r_composer_inner,
         pad_card = pad_card,
         pad_inner = pad_inner,
+        pad_icon = pad_icon,
         base_font = base_font,
     )
 }
 
 /// Generates a clean copyable Rust `ThemeTokens` struct preview for the Theme Studio export tab.
-pub fn generate_rust_theme_struct(cfg: &StudioThemeConfig) -> String {
-    let p = palette_for_preset(cfg.preset);
-    let accent = normalize_hex_color(&cfg.accent_hex);
-    let (r_win, r_card, r_ctrl) = cfg.radius_scale.radii_px();
+pub fn generate_rust_theme_struct(cfg: &BlazeAppearanceConfig) -> String {
+    let tk = resolve_theme_tokens(cfg);
     let header_comment = t(
-        "Blaze AI Motion — Rust Tema Tokenları (GTK4)",
-        "Blaze AI Motion — Rust Theme Tokens (GTK4)",
+        "BlazeOS Birleşik Tema Tokenları (GTK4 + Niri GPU Blur)",
+        "BlazeOS Unified Theme Tokens (GTK4 + Niri GPU Blur)",
     );
     format!(
         r#"// {header_comment}
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {{
-    pub preset_name: &'static str,
+    pub preset_id: &'static str,
+    pub is_light: bool,
+    pub is_glass: bool,
+    pub blur_passes: u8,
+    pub glass_opacity_pct: u8,
     pub surface_shell: &'static str,
     pub surface_canvas: &'static str,
     pub surface_elevated: &'static str,
-    pub surface_input: &'static str,
     pub accent_hex: &'static str,
+    pub accent_fg: &'static str,
     pub text_primary: &'static str,
     pub text_secondary: &'static str,
     pub radius_window: u16,
@@ -906,12 +1000,16 @@ pub struct ThemeTokens {{
 }}
 
 pub const ACTIVE_THEME: ThemeTokens = ThemeTokens {{
-    preset_name: "{preset}",
+    preset_id: "{preset}",
+    is_light: {is_light},
+    is_glass: {is_glass},
+    blur_passes: {blur_passes},
+    glass_opacity_pct: {opacity},
     surface_shell: "{shell}",
     surface_canvas: "{canvas}",
     surface_elevated: "{elevated}",
-    surface_input: "{input}",
     accent_hex: "{accent}",
+    accent_fg: "{accent_fg}",
     text_primary: "{tp}",
     text_secondary: "{ts}",
     radius_window: {r_win},
@@ -920,30 +1018,39 @@ pub const ACTIVE_THEME: ThemeTokens = ThemeTokens {{
     border_contrast: {bc},
 }};"#,
         header_comment = header_comment,
-        preset = cfg.preset.name(),
-        shell = p.shell,
-        canvas = p.canvas,
-        elevated = p.elevated,
-        input = p.input,
-        accent = accent,
-        tp = p.text_primary,
-        ts = p.text_secondary,
-        r_win = r_win,
-        r_card = r_card,
-        r_ctrl = r_ctrl,
-        bc = cfg.border_contrast,
+        preset = cfg.preset.id(),
+        is_light = tk.is_light,
+        is_glass = tk.is_glass,
+        blur_passes = tk.blur_passes,
+        opacity = tk.glass_opacity_pct,
+        shell = tk.shell_bg,
+        canvas = tk.canvas_bg,
+        elevated = tk.surface_bg,
+        accent = tk.accent_hex,
+        accent_fg = tk.accent_fg,
+        tp = tk.text_primary,
+        ts = tk.text_secondary,
+        r_win = tk.radius_window,
+        r_card = tk.radius_card,
+        r_ctrl = tk.radius_control,
+        bc = cfg.clamped_border_contrast(),
     )
 }
 
-/// Manages a live GTK4 `CssProvider` on the default display so Studio theme edits apply immediately.
+/// Manages a live GTK4 `CssProvider` on the default display so Studio theme edits
+/// (and external SolarUI Settings theme changes) apply immediately with zero restart.
 #[derive(Clone)]
 pub struct LiveStudioCssManager {
     provider: CssProvider,
 }
 
 impl LiveStudioCssManager {
-    pub fn attach(initial: &StudioThemeConfig) -> Self {
+    pub fn attach(initial: &BlazeAppearanceConfig) -> Self {
         let provider = CssProvider::new();
+        set_studio_is_light_active(initial.preset.is_light());
+        if let Some(settings) = gtk4::Settings::default() {
+            settings.set_gtk_application_prefer_dark_theme(!initial.preset.is_light());
+        }
         provider.load_from_string(&generate_studio_gtk4_css(initial));
         if let Some(display) = gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
@@ -952,15 +1059,25 @@ impl LiveStudioCssManager {
                 gtk4::STYLE_PROVIDER_PRIORITY_USER + 10,
             );
         }
-        Self { provider }
+        let mgr = Self { provider };
+        let mgr_watch = mgr.clone();
+        crate::appearance_sync::install_live_theme_watcher(move |next_cfg| {
+            mgr_watch.apply(next_cfg);
+        });
+        mgr
     }
 
-    pub fn apply(&self, cfg: &StudioThemeConfig) {
+    pub fn apply(&self, cfg: &BlazeAppearanceConfig) {
+        set_studio_is_light_active(cfg.preset.is_light());
+        if let Some(settings) = gtk4::Settings::default() {
+            settings.set_gtk_application_prefer_dark_theme(!cfg.preset.is_light());
+        }
         self.provider.load_from_string(&generate_studio_gtk4_css(cfg));
     }
 }
 
-/// Draws the minimalist Blaze AI Motion geometric prism mark (matching BrandMark.tsx) using Cairo.
+/// Draws the minimalist Blaze AI Motion geometric prism mark using Cairo,
+/// automatically adapting contrast between Dark and Light themes.
 pub fn build_studio_brand_mark(size: i32) -> DrawingArea {
     let area = DrawingArea::new();
     area.set_content_width(size);
@@ -979,11 +1096,16 @@ pub fn build_studio_brand_mark(size: i32) -> DrawingArea {
         cr.scale(s / 48.0, s / 48.0);
 
         let grad = cairo::LinearGradient::new(24.0, 6.0, 24.0, 42.0);
-        grad.add_color_stop_rgba(0.0, 0.96, 0.96, 0.97, 0.95);
-        grad.add_color_stop_rgba(0.58, 0.72, 0.74, 0.78, 0.88);
-        grad.add_color_stop_rgba(1.0, 0.42, 0.44, 0.50, 0.55);
+        if studio_is_light_active() {
+            grad.add_color_stop_rgba(0.0, 0.08, 0.09, 0.11, 0.96);
+            grad.add_color_stop_rgba(0.58, 0.24, 0.26, 0.30, 0.90);
+            grad.add_color_stop_rgba(1.0, 0.42, 0.44, 0.50, 0.65);
+        } else {
+            grad.add_color_stop_rgba(0.0, 0.96, 0.96, 0.97, 0.95);
+            grad.add_color_stop_rgba(0.58, 0.72, 0.74, 0.78, 0.88);
+            grad.add_color_stop_rgba(1.0, 0.42, 0.44, 0.50, 0.55);
+        }
 
-        // Exact BrandMark.tsx 48x48 centered arch path
         cr.move_to(24.0, 7.0);
         cr.curve_to(17.8, 7.0, 15.2, 21.8, 9.2, 38.2);
         cr.curve_to(8.6, 39.8, 10.3, 41.2, 11.8, 40.3);
@@ -1207,7 +1329,12 @@ pub fn build_usage_heatmap_canvas(
         let cell_sz = (pitch_x.min(pitch_y) - 2.4).clamp(5.0, 12.0);
 
         // Day axis labels (Pzt / Per / Paz or Mon / Thu / Sun)
-        cr.set_source_rgba(0.55, 0.56, 0.62, 0.9);
+        let is_light = studio_is_light_active();
+        if is_light {
+            cr.set_source_rgba(0.32, 0.34, 0.40, 0.90);
+        } else {
+            cr.set_source_rgba(0.55, 0.56, 0.62, 0.90);
+        }
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
         cr.set_font_size(9.5);
         for (row, label) in [
@@ -1250,7 +1377,13 @@ pub fn build_usage_heatmap_canvas(
             let x = left_margin + (cell.week as f64) * pitch_x;
             let y = top_margin + (cell.day_of_week as f64) * pitch_y;
             match cell.level {
-                0 => cr.set_source_rgba(1.0, 1.0, 1.0, 0.065),
+                0 => {
+                    if is_light {
+                        cr.set_source_rgba(0.04, 0.04, 0.06, 0.075);
+                    } else {
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.065);
+                    }
+                }
                 1 => cr.set_source_rgba(r_f, g_f, b_f, 0.30),
                 2 => cr.set_source_rgba(r_f, g_f, b_f, 0.52),
                 3 => cr.set_source_rgba(r_f, g_f, b_f, 0.76),
@@ -1321,38 +1454,56 @@ pub fn build_usage_heatmap_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use solar_common::{normalize_hex_color, BlazeThemePreset, BLAZE_ACCENT_SWATCHES};
 
     #[test]
     fn studio_theme_css_and_rust_export_generate_valid_tokens() {
-        let mut cfg = StudioThemeConfig::default();
+        let mut cfg = BlazeAppearanceConfig::default();
         let css = generate_studio_gtk4_css(&cfg);
-        assert!(css.contains("#101012"));
-        assert!(css.contains("#08080a"));
+        assert!(css.contains("#0f0f11"));
         assert!(css.contains("#38bdf8"));
         assert!(css.contains(".studio-composer-tray"));
         assert!(css.contains(".studio-composer-inner"));
+        assert!(css.contains(".voice-stage-root"));
         assert!(css.contains("font-variation-settings: \"opsz\" 14;"));
 
-        cfg.preset = StudioThemePreset::PureOled;
-        cfg.accent_hex = "#f97316".to_string();
+        cfg.preset = BlazeThemePreset::PorcelainLight;
+        let css_light = generate_studio_gtk4_css(&cfg);
+        assert!(css_light.contains("#09090b"));
+        assert!(css_light.contains("border: 1px solid transparent;"));
+
+        cfg.preset = BlazeThemePreset::FrostedDark;
+        cfg.glass_opacity_pct = 74;
+        let css_glass = generate_studio_gtk4_css(&cfg);
+        assert!(css_glass.contains("rgba(16, 18, 24, 0.780)"));
+        assert!(css_glass.contains("inset 0 1px 0 rgba("));
+        assert!(!css_glass.contains("inset 0 1px 0 inset"));
+
+        cfg.preset = BlazeThemePreset::FrostedLight;
+        let css_glass_light = generate_studio_gtk4_css(&cfg);
+        assert!(css_glass_light.contains("inset 0 1px 0 rgba("));
+        assert!(!css_glass_light.contains("inset 0 1px 0 inset"));
+
+        cfg.preset = BlazeThemePreset::PureOled;
+        cfg.accent_hex = "#e0573c".to_string();
         cfg.radius_scale = StudioRadiusScale::Soft;
         let css2 = generate_studio_gtk4_css(&cfg);
         assert!(css2.contains("#000000"));
-        assert!(css2.contains("#f97316"));
-        assert!(css2.contains("22px"));
+        assert!(css2.contains("#e0573c"));
+        assert!(css2.contains("20px"));
         assert!(css2.contains("font-variation-settings: \"opsz\" 14;"));
 
         let rust_code = generate_rust_theme_struct(&cfg);
-        assert!(rust_code.contains("Pure OLED Pitch"));
-        assert!(rust_code.contains("#f97316"));
+        assert!(rust_code.contains("pure-oled"));
+        assert!(rust_code.contains("#e0573c"));
         assert_eq!(contrasting_fg_for_hex("#e4e4e7"), "#09090b");
-        assert_eq!(contrasting_fg_for_hex("#6366f1"), "#fafafa");
+        assert_eq!(contrasting_fg_for_hex("#2563eb"), "#ffffff");
         assert_eq!(normalize_hex_color("f97"), "#ff9977");
         assert_eq!(normalize_hex_color("invalid"), "#38bdf8");
-        assert!(!studio_preset_description(StudioThemePreset::AntigravityObsidian).is_empty());
+        assert!(!BlazeThemePreset::AntigravityObsidian.description().is_empty());
         assert!(!studio_radius_label(StudioRadiusScale::Balanced).is_empty());
         assert!(!studio_density_label(StudioDensityMode::Comfortable).is_empty());
-        assert!(!STUDIO_ACCENT_SWATCHES[0].display_name().is_empty());
+        assert!(!BLAZE_ACCENT_SWATCHES[0].display_name().is_empty());
     }
 
     #[test]
@@ -1367,6 +1518,8 @@ mod tests {
                     content: "Merhaba Rust GTK4 mimarisini analiz edelim lütfen.".to_string(),
                     timestamp: now_iso.clone(),
                     speaker_name: "Sen".to_string(),
+                    character_id: None,
+                    model_tag: String::new(),
                     suggested_actions: Vec::new(),
                     thinking_text: String::new(),
                     file_proposals: Vec::new(),
@@ -1374,6 +1527,8 @@ mod tests {
                     command_proposals: Vec::new(),
                     tool_steps: Vec::new(),
                     plan_cards: Vec::new(),
+                    subagent_steps: Vec::new(),
+                    generated_images: Vec::new(),
                     attached_image_count: 0,
                 },
                 true,
@@ -1386,6 +1541,8 @@ mod tests {
                     content: "Elbette, Cargo workspace yapısını adım adım inceleyelim.".to_string(),
                     timestamp: now_iso,
                     speaker_name: "Stolas".to_string(),
+                    character_id: Some(solar_common::CompanionCharacter::Stolas),
+                    model_tag: String::new(),
                     suggested_actions: Vec::new(),
                     thinking_text: String::new(),
                     file_proposals: Vec::new(),
@@ -1393,6 +1550,8 @@ mod tests {
                     command_proposals: Vec::new(),
                     tool_steps: Vec::new(),
                     plan_cards: Vec::new(),
+                    subagent_steps: Vec::new(),
+                    generated_images: Vec::new(),
                     attached_image_count: 0,
                 },
                 true,

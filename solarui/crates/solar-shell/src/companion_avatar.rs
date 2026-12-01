@@ -849,6 +849,35 @@ pub fn render_companion(
     );
 }
 
+/// Builds a lightweight, timer-free mini Cairo vector avatar for group-chat message headers
+/// and top-bar participant chips (preserves each character's shape, color, expression & Stolas glasses).
+pub fn build_static_mini_avatar(ch: CompanionCharacter, size_px: i32) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(size_px);
+    area.set_content_height(size_px);
+    area.set_valign(gtk4::Align::Center);
+    area.set_halign(gtk4::Align::Center);
+    let shape = ch.default_shape();
+    let expr = ch.default_expression();
+    let color = ch.default_color().to_string();
+    let glasses = ch.wears_round_glasses();
+    area.set_draw_func(move |_, cr, w, h| {
+        render_companion_with_accessories(
+            cr,
+            w as f64,
+            h as f64,
+            shape,
+            expr,
+            &color,
+            0.0,
+            0.0,
+            false,
+            glasses,
+        );
+    });
+    area
+}
+
 #[derive(Debug)]
 struct CompanionAvatarState {
     shape: CompanionShape,

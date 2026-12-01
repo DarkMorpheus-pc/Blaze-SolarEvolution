@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        13%{?dist}
+Release:        19%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,21 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-19
+- Implement Phase 3 SolarWallpaper in pure Rust: Xiaomi SuperWallpaper-inspired SDDM Frame-0 -> Forward Login Glide -> 0%-idle Final Frame desktop wallpaper -> Pre-reversed Desktop-to-SDDM Rewind, Continuous Loop mode via Quickshell WlrLayer.Background (mask: Region {}, auto-pause on fullscreen/GameZone), stock static wallpaper preservation, and SolarUI Settings gallery and preview controls
+
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-18
+- Implement Phase 2 Blaze Magic Pointer in pure Rust: zero-idle-CPU evdev pointer-shake daemon (strict non-keyboard EVIOCGBIT filter + fullscreen/GameZone guard), 60 FPS Cairo fullscreen Wayland overlay with glowing white prismatic halo cursor and 4-point neon sparkle burst, multi-region freehand lasso/box selection (up to 4 crops), compact frosted-glass Blaze AI Motion multimodal prompt pill wired to blazeai vision pipeline, and SolarUI Settings controls
+
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-17
+- Add solar-shell play-startup-chime (--force) PipeWire/PulseAudio startup chime engine with per-session stamp guard, AcousticConfig startup_chime_enabled toggle, and SolarUI Settings toggle plus Preview button
+
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-16
+- Phase 1 system apps modernization: pure-Rust solar-common Libadwaita GTK4 and adw-gtk3 GTK3 CSS synthesis (scoped strictly to Libadwaita tokens/containers with opaque media guard and safe opaque fallback), 4-rule Niri GPU blur manager (desktop system apps + terminal carve-out + mandatory last-rule blur-false exclusion shield for games/browsers/media viewers), non-destructive Flatpak global override merger, We10X snapshot isolation and Caelestia/end4-pC wallpaper hook re-sync, solar-shell sync-appearance CLI invoked on login by solar-session, SolarUI Settings System Apps & Icons controls, and USER+10 CSS provider priority hardening across first-party Rust GTK4 surfaces
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-15
+- Introduce unified system-wide solar-common BlazeAppearanceConfig & WCAG-verified token engine (4 Dark, 2 Light with Better-UI 3-layer shadows, 2 Real Niri GPU Frosted Glass themes, 6 accents, concentric radii, 4px rhythm), live 600ms mtime hot-reload across SolarUI Settings (+ Live Interactive Appearance & Frosted Glass Preview Card), Blaze AI Motion Theme Studio, Classic Omnibar, Solar Welcome, Solar Snap, and Solar Installer; add Niri GPU Kawase blur synchronizer (animation-safe xray true, explicit blur false override when off or Legacy, We10X 0px corner & snapshot sync, non-destructive GTK4/GSettings sync); and add dedicated Voice Chat Stage (VoiceStage, Ctrl+Shift+V) with 240x240 Cairo reactive voice ring, real-time 16 kHz PipeWire PCM RMS metering, adaptive 1.4s silence VAD Hands-Free loop, Spacebar barge-in, and non-blocking chat handoff pill
+* Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-14
+- Expand Blaze AI Studio Local Models catalog with DeepSeek-R1 (1.5B/7B Distill-Qwen/8B), DeepSeek-Coder 6.7B, DeepSeek-Math 7B-RL, and Xiaomi MiMo-7B-RL / MiMo-VL-7B-RL via native Ollama hf.co/ tags, family/capability filters, and custom Ollama tag / local .gguf Modelfile import; add Multi-Brain & Subagent Orchestrator (Orchestrator -> MiMo Coder -> DeepSeek Critic, /usemimobrain /usedeepseekbrain /usehybridbrain /useqwenbrain /usemathbrain /agentloop, sequential VRAM guard, optional llama-server Multi-LoRA hot-swap, collapsible Subagent Flow cards, and Studio Settings Subagents tab); add Multi-Character & Multi-Model Group Chat rooms (Stolas + Persephone with per-participant provider/model binding, live dynamic add/remove, @mention targeting, mini Cairo avatars, live speaking focus, and 1-round cross-critique Debate); fix autonomous project folder comprehension (auto-detected folder paths, pre-loaded smart project bundle, multi-file [DOSYA_OKU: a | b], multi-turn tool history, and dangling-tag synthesis) and focused [WEB_ARA] synthesis; add semantic-preserving prompt enhancement across 1.5B-9B local models and cloud APIs plus 1-click composer Enhance; and add Perchance-style Art-Director hybrid image generation (/gorsel, 6 style presets, hidden negative filter, local 127.0.0.1 diffusion / cloud API / keyless FLUX backends, Save As, Set Wallpaper, Open, and Regenerate)
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-13
 - Fix top glyph clipping of DM Sans 14px in Blaze AI Motion under GTK4 VulkanRenderer by pinning font-variation-settings "opsz" 14 across Studio CSS and popovers, add shared solar-common UiLang/UiLanguagePref (Auto/Tr/En) bilingual core, and localize SolarUI Settings, Blaze AI Motion, Classic Omnibar, BlazeAI personas/agent/voice/local AI hub, Solar Welcome, Solar Snap, Solar Installer, and Living Flow with instant in-place TR/EN switching
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-12

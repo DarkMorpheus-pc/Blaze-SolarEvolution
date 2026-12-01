@@ -23,6 +23,7 @@ GPL/LGPL bileşenler için kaynak kodu teklifi: upstream bağlantısı ve sürü
 | `noctalia`, `quickshell.bin`, `qs` | https://github.com/noctalia-dev/noctalia ve Quickshell | GPL-3.0 / LGPL-3.0 | Doğrulanacak (derleme kaynağı) |
 | `caelestia` ve QML/C++ eklentileri | https://github.com/caelestia-dots/shell | GPL-3.0 | Yerel Türkçe yama ve yeniden derleme; yamalar `solarui/vendor/caelestia-shell` içinde |
 | `we10x-shell` (`We10X` görsel varlıkları, duvar kâğıtları ve ikon teması; `sddm/` hariç) | https://github.com/yeyushengfan258/We10XOS-kde (`270f0d7`) ve https://github.com/yeyushengfan258/We10X-icon-theme (`0f52ff2`) | GPL-3.0 | Quickshell QML portu `solarui/vendor/we10x-shell`, ikonlar `usr/share/icons/We10X` içinde |
+| `blaze-icon-theme` (`Colloid-Grey`, `Colloid-Grey-Light`, `Colloid-Grey-Dark`) | https://github.com/vinceliuice/Colloid-icon-theme (`ceac6608ecd0e40025cbc2ebbd32bf0e0f4ebc6a`, `-t grey`) | GPL-3.0 | Bağımsız `blaze-icon-theme` noarch RPM'i olarak paketlenmektedir |
 | `sddm`, `sddm-greeter-qt6` | https://github.com/sddm/sddm (0.21) | GPL-2.0+ | Doğrulanacak |
 | `seatd`, `weston*` | https://sr.ht/~kennylevinsen/seatd, https://gitlab.freedesktop.org/wayland/weston | MIT | Doğrulanacak |
 | `limine` | https://github.com/limine-bootloader/limine (12.9.0) | BSD-2-Clause | Resmi sürüm |

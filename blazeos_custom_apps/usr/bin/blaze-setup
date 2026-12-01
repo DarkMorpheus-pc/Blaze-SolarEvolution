@@ -416,7 +416,19 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
 
             theme_mode = "auto" if appearance == "auto" else ("light" if appearance == "light" else "dark")
             we10x_mode = "light" if appearance == "light" else "dark"
-            gtk_theme = "Adwaita" if appearance == "light" else "Adwaita-dark"
+            has_adw_gtk3 = os.path.isdir("/usr/share/themes/adw-gtk3-dark")
+            if appearance == "light":
+                gtk_theme = "adw-gtk3" if has_adw_gtk3 else "Adwaita"
+                appearance_preset = "porcelain_light"
+                icon_candidates = ["Colloid-Grey", "Colloid", "Papirus-Light", "Papirus", "Adwaita"]
+            else:
+                gtk_theme = "adw-gtk3-dark" if has_adw_gtk3 else "Adwaita-dark"
+                appearance_preset = "antigravity_obsidian"
+                icon_candidates = ["Colloid-Grey-Dark", "Colloid-Dark", "Papirus-Dark", "Adwaita"]
+            default_icon_theme = next(
+                (name for name in icon_candidates if os.path.isfile(f"/usr/share/icons/{name}/index.theme")),
+                "Adwaita",
+            )
             color_scheme = "prefer-light" if appearance == "light" else "prefer-dark"
 
             user_home = f"/home/{username}"
@@ -429,6 +441,11 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
 [shell]
 engine = "{layout}"
 we10x_theme_mode = "{we10x_mode}"
+
+[appearance]
+preset = "{appearance_preset}"
+configured = true
+sync_system_gtk = true
 
 [taskbar]
 enabled = false
@@ -512,8 +529,13 @@ volume = 0.6
                 privileged_run(["mkdir", "-p", noctalia_state, noctalia_cfg])
                 privileged_run(["touch", os.path.join(noctalia_state, ".setup-complete")])
                 if os.path.exists("/etc/skel/.config/noctalia/settings.toml"):
-                    privileged_run(["cp", "-a", "/etc/skel/.config/noctalia/settings.toml", noctalia_cfg])
-                    privileged_run(["cp", "-a", "/etc/skel/.config/noctalia/settings.toml", noctalia_state])
+                    noctalia_raw = open("/etc/skel/.config/noctalia/settings.toml", encoding="utf-8").read()
+                    if appearance == "light":
+                        noctalia_raw = re.sub(r'(?m)^\s*mode\s*=\s*"dark"', 'mode = "light"', noctalia_raw)
+                    else:
+                        noctalia_raw = re.sub(r'(?m)^\s*mode\s*=\s*"light"', 'mode = "dark"', noctalia_raw)
+                    privileged_write(os.path.join(noctalia_cfg, "settings.toml"), noctalia_raw)
+                    privileged_write(os.path.join(noctalia_state, "settings.toml"), noctalia_raw)
 
                 # Ensure Caelestia skeleton if missing
                 caelestia_cfg = os.path.join(user_home, ".config/quickshell/caelestia")
@@ -524,48 +546,56 @@ volume = 0.6
 
 
                 # 2. GTK 3 & GTK 4 Configuration + We10X Initial Profile Provisioning
-                default_icon_theme = (
-                    "Papirus-Dark"
-                    if os.path.isfile("/usr/share/icons/Papirus-Dark/index.theme")
-                    else "Adwaita"
-                )
                 if layout == "we10x":
                     # Provision clean stock PreWe10xSnapshot + We10X niri.kdl + sharp GTK CSS + We10X settings.ini
                     # so first login boots straight into We10X AND switching later restores stock icon theme/SolarUI!
                     privileged_run(["/usr/bin/solar-shell", "we10x-config", "provision-user", user_home, we10x_mode])
                 else:
+                    prefer_dark_val = "0" if appearance == "light" else "1"
                     for gtk_ver in ["gtk-3.0", "gtk-4.0"]:
                         gtk_dir = os.path.join(user_home, f".config/{gtk_ver}")
                         privileged_run(["mkdir", "-p", gtk_dir])
-                        gtk_ini = f"""[Settings]
-gtk-theme-name={gtk_theme}
-gtk-application-prefer-dark-theme={'false' if appearance == 'light' else 'true'}
-gtk-icon-theme-name={default_icon_theme}
-gtk-font-name=Inter 10
-"""
+                        theme_line = f"gtk-theme-name={gtk_theme}\n" if gtk_ver == "gtk-3.0" else ""
+                        gtk_ini = (
+                            "[Settings]\n"
+                            f"{theme_line}"
+                            f"gtk-application-prefer-dark-theme={prefer_dark_val}\n"
+                            f"gtk-icon-theme-name={default_icon_theme}\n"
+                            "gtk-cursor-theme-name=Moga-Cursor\n"
+                            "gtk-cursor-theme-size=32\n"
+                            "gtk-font-name=DM Sans 10\n"
+                        )
                         privileged_write(os.path.join(gtk_dir, "settings.ini"), gtk_ini)
 
-                # 3. User profile env
+                # 3. Ensure stale static GTK_THEME exports are not present in .bashrc
+                # (static GTK_THEME breaks dynamic Libadwaita color-scheme & frosted glass switching)
                 bashrc_path = os.path.join(user_home, ".bashrc")
                 existing_bashrc = privileged_read(bashrc_path) or ""
-                if "GTK_THEME" not in existing_bashrc:
-                    privileged_write(bashrc_path, existing_bashrc + f"\nexport GTK_THEME={gtk_theme}\n")
+                if "export GTK_THEME=" in existing_bashrc:
+                    cleaned_lines = [
+                        ln for ln in existing_bashrc.splitlines()
+                        if not ln.strip().startswith("export GTK_THEME=")
+                    ]
+                    privileged_write(bashrc_path, "\n".join(cleaned_lines) + "\n")
 
-                # Set user ownership
+                # Set user ownership and materialize managed GTK4/GTK3 CSS, Flatpak bridge & Niri rules
                 privileged_run(["chown", "-R", f"{username}:{username}", user_home])
+                if os.path.isfile("/usr/bin/solar-shell"):
+                    privileged_run([
+                        "runuser", "-u", username, "--",
+                        "env", f"HOME={user_home}", "/usr/bin/solar-shell", "sync-appearance"
+                    ])
 
             # 4. System-wide dconf stock baseline (per-user We10X overrides are managed & reverted by SolarUI)
-            dconf_icon_theme = (
-                "Papirus-Dark"
-                if os.path.isfile("/usr/share/icons/Papirus-Dark/index.theme")
-                else "Adwaita"
-            )
             dconf_dir = "/etc/dconf/db/local.d"
             privileged_run(["mkdir", "-p", dconf_dir])
             dconf_content = f"""[org/gnome/desktop/interface]
 color-scheme='{color_scheme}'
 gtk-theme='{gtk_theme}'
-icon-theme='{dconf_icon_theme}'
+icon-theme='{default_icon_theme}'
+cursor-theme='Moga-Cursor'
+cursor-size=32
+font-name='DM Sans 10'
 """
             privileged_write(os.path.join(dconf_dir, "00-blaze-theme"), dconf_content)
             privileged_run(["dconf", "update"])

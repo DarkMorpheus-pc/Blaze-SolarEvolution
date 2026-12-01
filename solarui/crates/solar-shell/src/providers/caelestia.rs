@@ -7,6 +7,27 @@ use std::time::Duration;
 use tokio::time::sleep;
 use tracing::{info, warn};
 
+pub fn resolve_caelestia_icon_theme(
+    cfg: &solar_common::BlazeAppearanceConfig,
+    is_installed: impl Fn(&str) -> bool,
+) -> String {
+    solar_common::resolve_system_icon_theme_name(cfg, is_installed)
+}
+
+fn is_icon_theme_installed_system(name: &str) -> bool {
+    let mut dirs = vec![
+        PathBuf::from("/usr/share/icons"),
+        PathBuf::from("/usr/local/share/icons"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let hp = PathBuf::from(home);
+        dirs.push(hp.join(".local/share/icons"));
+        dirs.push(hp.join(".icons"));
+    }
+    dirs.into_iter()
+        .any(|base| base.join(name).join("index.theme").is_file())
+}
+
 /// Native Fedora Qt 6.11.2 Quickshell provider for Caelestia Shell.
 ///
 /// Launches `/usr/bin/quickshell-fedora` directly with `/usr/lib64` first in
@@ -159,7 +180,10 @@ impl CaelestiaProvider {
         let icon_theme = std::env::var("QS_ICON_THEME")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "Adwaita".to_string());
+            .unwrap_or_else(|| {
+                let app = solar_common::SolarConfig::load().effective_appearance();
+                resolve_caelestia_icon_theme(&app, is_icon_theme_installed_system)
+            });
         cmd.env("QS_ICON_THEME", icon_theme);
 
         super::apply_cursor_env(&mut cmd);
@@ -488,6 +512,25 @@ mod tests {
             envs.iter()
                 .any(|(k, v)| *k == std::ffi::OsStr::new("XCURSOR_THEME") && v.is_some()),
             "XCURSOR_THEME must be explicitly set"
+        );
+    }
+
+    #[test]
+    fn resolve_caelestia_icon_theme_uses_solar_config_before_adwaita() {
+        let mut cfg = solar_common::BlazeAppearanceConfig::default();
+        assert_eq!(
+            resolve_caelestia_icon_theme(&cfg, |n| n == "Colloid-Grey-Dark" || n == "Adwaita"),
+            "Colloid-Grey-Dark"
+        );
+        cfg.preset = solar_common::BlazeThemePreset::PorcelainLight;
+        assert_eq!(
+            resolve_caelestia_icon_theme(&cfg, |n| n == "Colloid-Grey" || n == "Adwaita"),
+            "Colloid-Grey"
+        );
+        cfg.icon_theme_override = "Papirus-Dark".to_string();
+        assert_eq!(
+            resolve_caelestia_icon_theme(&cfg, |n| n == "Papirus-Dark" || n == "Adwaita"),
+            "Papirus-Dark"
         );
     }
 }

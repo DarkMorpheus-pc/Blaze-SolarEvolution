@@ -17,35 +17,37 @@ use crate::browser_cdp::{
     blazeai_chrome_profile_dir, ensure_cdp_chrome_ready, find_chrome_binary, list_cdp_tabs,
     CDP_DEFAULT_PORT,
 };
-use crate::companion_avatar::CompanionAvatarWidget;
+use crate::companion_avatar::{build_static_mini_avatar, CompanionAvatarWidget};
 use crate::living_flow::{FluidCloud, FluidCloudTone};
 use crate::local_ai::{
-    delete_ollama_model, ensure_ollama_serving, find_ollama_binary, install_userspace_ollama,
-    is_ollama_serving, pull_ollama_model, tier_by_id, HardwareProfile, LocalModelTier,
-    PullProgress, LOCAL_MODEL_TIERS,
+    delete_ollama_model, ensure_ollama_serving, find_ollama_binary, import_local_gguf_model,
+    install_userspace_ollama, is_catalog_tag_installed, is_ollama_serving, pull_ollama_model,
+    tier_by_id, validate_ollama_model_tag, HardwareProfile, LocalModelFamily, LocalModelTier,
+    PullProgress, LOCAL_EXPERT_MODELS, LOCAL_MODEL_TIERS,
 };
 use crate::studio_theme::{
     build_usage_heatmap_canvas, compute_local_usage_snapshot, format_compact_tokens,
-    generate_rust_theme_struct, generate_studio_gtk4_css, normalize_hex_color, palette_for_preset,
-    studio_density_label, studio_preset_description, studio_radius_label, LiveStudioCssManager,
-    STUDIO_ACCENT_SWATCHES,
+    generate_rust_theme_struct, generate_studio_gtk4_css, studio_density_label,
+    studio_radius_label, LiveStudioCssManager,
 };
 use crate::voice_pipeline::{
     install_turkish_tts_pack, install_whisper_stt_model, launch_install_whisper_cpp_in_terminal,
     VoicePackStatus, VoiceProfile, VoiceSpeaker, VOICE_PROFILES,
 };
 use gtk4::gdk;
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, DropDown, Entry, EventControllerKey, Grid, IconTheme, Image, Label,
-    Orientation, PasswordEntry, Popover, ProgressBar, Scale, ScrolledWindow, Separator, Stack,
-    StringList, Switch, TextView, Window,
+    Box as GtkBox, Button, DropDown, Entry, EventControllerKey, FileDialog, FileFilter, Grid,
+    IconTheme, Image, Label, Orientation, PasswordEntry, Popover, ProgressBar, Scale,
+    ScrolledWindow, Separator, Stack, StringList, Switch, TextView, Window,
 };
 use solar_common::{
-    save_ui_language_pref, t, ui_lang, AgentPermissionMode, BlazeAiProvider, CompanionCharacter,
-    CompanionExpression, OmnibarConfig, SolarConfig, StudioDensityMode, StudioRadiusScale,
-    StudioThemeConfig, StudioThemePreset, UiLanguagePref,
+    normalize_hex_color, save_ui_language_pref, t, ui_lang, AgentPermissionMode, AiBrainMode,
+    BlazeAiProvider, BlazeAppearanceConfig, BlazeThemeCategory, BlazeThemePreset, ChatParticipant,
+    CompanionCharacter, CompanionExpression, ImageBackendPref, OmnibarConfig, PerformanceProfile,
+    SolarConfig, StudioDensityMode, StudioRadiusScale, UiLanguagePref, BLAZE_ACCENT_SWATCHES,
 };
 use std::cell::{Cell, RefCell};
 use std::process::Command;
@@ -321,6 +323,7 @@ pub fn voice_profile_tone(prof: &VoiceProfile) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StudioViewId {
     Workspace,
+    Voice,
     Models,
     Providers,
     Usage,
@@ -328,8 +331,9 @@ pub enum StudioViewId {
 }
 
 impl StudioViewId {
-    pub const ALL: [StudioViewId; 5] = [
+    pub const ALL: [StudioViewId; 6] = [
         StudioViewId::Workspace,
+        StudioViewId::Voice,
         StudioViewId::Models,
         StudioViewId::Providers,
         StudioViewId::Usage,
@@ -339,6 +343,7 @@ impl StudioViewId {
     pub fn as_str(&self) -> &'static str {
         match self {
             StudioViewId::Workspace => "workspace",
+            StudioViewId::Voice => "voice",
             StudioViewId::Models => "models",
             StudioViewId::Providers => "providers",
             StudioViewId::Usage => "usage",
@@ -349,6 +354,7 @@ impl StudioViewId {
     pub fn title(&self) -> &'static str {
         match self {
             StudioViewId::Workspace => t("Çalışma Alanı", "Workspace"),
+            StudioViewId::Voice => t("Sesli Sohbet", "Voice Chat"),
             StudioViewId::Models => t("Yerel Modeller", "Local Models"),
             StudioViewId::Providers => t("API & Sağlayıcılar", "API & Providers"),
             StudioViewId::Usage => t("Kullanım", "Usage"),
@@ -363,6 +369,11 @@ impl StudioViewId {
     pub fn icon_candidates(&self) -> &'static [&'static str] {
         match self {
             StudioViewId::Workspace => &["utilities-terminal-symbolic", "applications-system-symbolic"],
+            StudioViewId::Voice => &[
+                "audio-input-microphone-symbolic",
+                "microphone-sensitivity-high-symbolic",
+                "audio-headphones-symbolic",
+            ],
             StudioViewId::Models => &["computer-symbolic", "drive-harddisk-symbolic"],
             StudioViewId::Providers => &["dialog-password-symbolic", "network-server-symbolic"],
             StudioViewId::Usage => &["utilities-system-monitor-symbolic", "view-grid-symbolic"],
@@ -629,6 +640,229 @@ pub fn build_studio_character_popover(
 }
 
 // ==============================================================================
+// GROUP CHAT: ADD PARTICIPANT POPOVER (+ Katılımcı — Character + Dedicated Model)
+// ==============================================================================
+
+pub fn build_group_participant_popover(
+    on_add_participant: Rc<dyn Fn(ChatParticipant)>,
+) -> Popover {
+    let pop = Popover::new();
+    pop.set_has_arrow(false);
+
+    let root = GtkBox::new(Orientation::Vertical, 10);
+    root.set_margin_top(10);
+    root.set_margin_bottom(10);
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+    root.set_size_request(340, -1);
+
+    let hdr = Label::new(Some(t(
+        "Sohbete Karakter / Model Ekle",
+        "Add Character / Model to Chat",
+    )));
+    hdr.add_css_class("studio-sidebar-heading");
+    hdr.set_halign(gtk4::Align::Start);
+    root.append(&hdr);
+
+    let sub = Label::new(Some(t(
+        "Aynı sohbet odasında birden fazla karakter ve farklı modeller (ör. Stolas + Persephone) ile konuş.",
+        "Chat with multiple characters and distinct models (e.g. Stolas + Persephone) in the same room.",
+    )));
+    sub.add_css_class("studio-view-sub");
+    sub.set_wrap(true);
+    sub.set_xalign(0.0);
+    root.append(&sub);
+
+    // 1. Character grid (2x3 with live mini Cairo avatars)
+    let selected_char = Rc::new(Cell::new(CompanionCharacter::Stolas));
+    let char_grid = Grid::new();
+    char_grid.set_row_spacing(6);
+    char_grid.set_column_spacing(6);
+    char_grid.set_column_homogeneous(true);
+    let char_btns: Rc<RefCell<Vec<(CompanionCharacter, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    for (idx, ch) in CompanionCharacter::ALL.iter().copied().enumerate() {
+        let b = Button::new();
+        b.add_css_class("studio-secondary-btn");
+        if ch == CompanionCharacter::Stolas {
+            b.add_css_class("studio-pill-selected");
+        }
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        row.append(&build_static_mini_avatar(ch, 20));
+        let lbl = Label::new(Some(ch.display_name()));
+        lbl.add_css_class("studio-participant-name");
+        lbl.set_halign(gtk4::Align::Start);
+        row.append(&lbl);
+        b.set_child(Some(&row));
+        char_grid.attach(&b, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+        char_btns.borrow_mut().push((ch, b));
+    }
+    for (ch, btn) in char_btns.borrow().iter() {
+        let ch_c = *ch;
+        let sel = selected_char.clone();
+        let all_b = char_btns.clone();
+        btn.connect_clicked(move |_| {
+            sel.set(ch_c);
+            for (c_i, b_i) in all_b.borrow().iter() {
+                if *c_i == ch_c {
+                    b_i.add_css_class("studio-pill-selected");
+                } else {
+                    b_i.remove_css_class("studio-pill-selected");
+                }
+            }
+        });
+    }
+    root.append(&char_grid);
+
+    // 2. Provider selector (None = Session Default, or explicit provider)
+    let prov_lbl = Label::new(Some(t("Sağlayıcı", "Provider")));
+    prov_lbl.add_css_class("studio-kbd-hint");
+    prov_lbl.set_halign(gtk4::Align::Start);
+    root.append(&prov_lbl);
+
+    let prov_options: [(&str, Option<BlazeAiProvider>); 6] = [
+        (t("Oturum Varsayılanı", "Session Default"), None),
+        (t("Yerel Ollama", "Local Ollama"), Some(BlazeAiProvider::Ollama)),
+        ("Google Gemini", Some(BlazeAiProvider::Gemini)),
+        ("OpenAI", Some(BlazeAiProvider::OpenAi)),
+        ("Anthropic Claude", Some(BlazeAiProvider::Anthropic)),
+        (
+            t("OpenAI Uyumlu URL", "OpenAI-Compatible URL"),
+            Some(BlazeAiProvider::OpenAiCompatible),
+        ),
+    ];
+    let prov_names: Vec<&str> = prov_options.iter().map(|(l, _)| *l).collect();
+    let prov_dd = DropDown::new(Some(StringList::new(&prov_names)), gtk4::Expression::NONE);
+    prov_dd.set_selected(0);
+    root.append(&prov_dd);
+
+    // 3. Model entry + quick suggestion chips (populated on show from live Ollama + curated list)
+    let mod_lbl = Label::new(Some(t(
+        "Model (boş bırakılırsa oturum modeli kullanılır)",
+        "Model (leave empty to use session default)",
+    )));
+    mod_lbl.add_css_class("studio-kbd-hint");
+    mod_lbl.set_halign(gtk4::Align::Start);
+    root.append(&mod_lbl);
+
+    let model_entry = Entry::new();
+    model_entry.set_placeholder_text(Some(t(
+        "Örn: deepseek-r1:7b, qwen3.5:4b, gemini-3.8-flash",
+        "e.g. deepseek-r1:7b, qwen3.5:4b, gemini-3.8-flash",
+    )));
+    root.append(&model_entry);
+
+    let chips_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_width(false)
+        .propagate_natural_height(true)
+        .build();
+    let chips_row = GtkBox::new(Orientation::Horizontal, 6);
+    chips_scroll.set_child(Some(&chips_row));
+    root.append(&chips_scroll);
+
+    let refresh_chips: Rc<dyn Fn()> = {
+        let cr = chips_row.clone();
+        let me = model_entry.clone();
+        let pdd = prov_dd.clone();
+        Rc::new(move || {
+            while let Some(child) = cr.first_child() {
+                cr.remove(&child);
+            }
+            let sel_prov: Option<BlazeAiProvider> = match pdd.selected() {
+                1 => Some(BlazeAiProvider::Ollama),
+                2 => Some(BlazeAiProvider::Gemini),
+                3 => Some(BlazeAiProvider::OpenAi),
+                4 => Some(BlazeAiProvider::Anthropic),
+                5 => Some(BlazeAiProvider::OpenAiCompatible),
+                _ => None,
+            };
+            let mut suggestions: Vec<String> = Vec::new();
+            let eff_prov = sel_prov.unwrap_or_else(|| SolarConfig::load().omnibar.ai_provider);
+            if eff_prov == BlazeAiProvider::Ollama {
+                if let Ok(live) = probe_ollama_models("http://127.0.0.1:11434") {
+                    for m in live.into_iter().take(6) {
+                        if !suggestions.contains(&m) {
+                            suggestions.push(m);
+                        }
+                    }
+                }
+            }
+            for c in curated_models_for_provider(eff_prov).iter().take(5) {
+                let s = (*c).to_string();
+                if !suggestions.contains(&s) {
+                    suggestions.push(s);
+                }
+            }
+            for s in suggestions.into_iter().take(8) {
+                let short_lbl: String = if s.len() > 26 {
+                    format!("{}...", &s[..23])
+                } else {
+                    s.clone()
+                };
+                let cb = Button::with_label(&short_lbl);
+                cb.add_css_class("studio-secondary-btn");
+                cb.set_tooltip_text(Some(&s));
+                let me_c = me.clone();
+                cb.connect_clicked(move |_| {
+                    me_c.set_text(&s);
+                });
+                cr.append(&cb);
+            }
+        })
+    };
+    {
+        let rc = refresh_chips.clone();
+        prov_dd.connect_selected_notify(move |_| rc());
+    }
+    {
+        let rc = refresh_chips.clone();
+        pop.connect_show(move |_| rc());
+    }
+
+    // 4. Add button
+    let add_btn = Button::with_label(t("Sohbete Ekle", "Add to Chat"));
+    add_btn.add_css_class("studio-accent-btn");
+    {
+        let sel_c = selected_char.clone();
+        let pdd = prov_dd.clone();
+        let me = model_entry.clone();
+        let pop_w = pop.downgrade();
+        let on_add = on_add_participant.clone();
+        add_btn.connect_clicked(move |_| {
+            let ch = sel_c.get();
+            let prov: Option<BlazeAiProvider> = match pdd.selected() {
+                1 => Some(BlazeAiProvider::Ollama),
+                2 => Some(BlazeAiProvider::Gemini),
+                3 => Some(BlazeAiProvider::OpenAi),
+                4 => Some(BlazeAiProvider::Anthropic),
+                5 => Some(BlazeAiProvider::OpenAiCompatible),
+                _ => None,
+            };
+            let model = me.text().trim().to_string();
+            let ts_ms = chrono::Local::now().timestamp_millis();
+            let participant = ChatParticipant {
+                id: format!("p-{}-{}", ch.as_str(), ts_ms),
+                character: ch,
+                custom_name: String::new(),
+                provider: prov,
+                model,
+            };
+            if let Some(p) = pop_w.upgrade() {
+                p.popdown();
+            }
+            on_add(participant);
+        });
+    }
+    root.append(&add_btn);
+
+    pop.set_child(Some(&root));
+    pop
+}
+
+// ==============================================================================
 // VIEW 2: LOCAL MODELS VIEW (Yerel Modeller — Full Studio Page)
 // ==============================================================================
 
@@ -753,41 +987,121 @@ pub fn build_studio_models_view(
     pull_card.append(&pull_row);
     outer.append(&pull_card);
 
-    // Search + Filter pills
-    let filter_row = GtkBox::new(Orientation::Horizontal, 8);
+    // Custom Ollama / Hugging Face (hf.co/) Tag Pull + Local .gguf File Import Card
+    let custom_card = GtkBox::new(Orientation::Vertical, 8);
+    custom_card.add_css_class("studio-card");
+    let custom_hdr = Label::new(Some(t(
+        "Özel Model İndir (Ollama / hf.co GGUF) veya Yerel .gguf İçe Aktar",
+        "Pull Custom Model (Ollama / hf.co GGUF) or Import Local .gguf",
+    )));
+    custom_hdr.add_css_class("studio-sidebar-heading");
+    custom_hdr.set_halign(gtk4::Align::Start);
+    let custom_row = GtkBox::new(Orientation::Horizontal, 8);
+    let custom_tag_entry = Entry::new();
+    custom_tag_entry.set_placeholder_text(Some(t(
+        "Örn: hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M veya deepseek-r1:7b",
+        "e.g. hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M or deepseek-r1:7b",
+    )));
+    custom_tag_entry.set_hexpand(true);
+    let custom_pull_btn = Button::with_label(t("Etiketi İndir", "Pull Tag"));
+    custom_pull_btn.add_css_class("studio-accent-btn");
+    let import_gguf_btn = Button::with_label(t(".gguf İçe Aktar", "Import .gguf"));
+    import_gguf_btn.add_css_class("studio-secondary-btn");
+    custom_row.append(&custom_tag_entry);
+    custom_row.append(&custom_pull_btn);
+    custom_row.append(&import_gguf_btn);
+    custom_card.append(&custom_hdr);
+    custom_card.append(&custom_row);
+    outer.append(&custom_card);
+
+    // Search + Family/Capability Filter pills (2 compact rows so narrow windows never overflow)
+    let filter_box = GtkBox::new(Orientation::Vertical, 8);
     let search_entry = Entry::new();
     search_entry.set_placeholder_text(Some(t(
-        "Model adı veya yetenek ara (qwen, gemma, görsel)...",
-        "Search model name or capability (qwen, gemma, vision)...",
+        "Model adı, aile veya yetenek ara (qwen, deepseek, mimo, kod, matematik, görsel)...",
+        "Search model name, family, or capability (qwen, deepseek, mimo, code, math, vision)...",
     )));
     search_entry.set_hexpand(true);
-    filter_row.append(&search_entry);
+    filter_box.append(&search_entry);
 
+    let pill_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_width(false)
+        .propagate_natural_height(true)
+        .build();
+    let pill_row = GtkBox::new(Orientation::Horizontal, 6);
     let active_filter = Rc::new(RefCell::new(String::from("all")));
     let filter_btns: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     for (fid, flabel) in [
         ("all", t("Tümü", "All")),
         ("installed", t("İndirilenler", "Installed")),
+        ("qwen", "Qwen / Gemma"),
+        ("deepseek", "DeepSeek"),
+        ("mimo", "Xiaomi MiMo"),
+        ("coding", t("Kodlama", "Coding")),
+        ("math", t("Matematik", "Math")),
         ("vision", t("Görsel", "Vision")),
         ("thinking", t("Düşünme", "Thinking")),
-        ("turkish", t("Türkçe", "Turkish")),
     ] {
         let fb = Button::with_label(flabel);
         fb.add_css_class("studio-secondary-btn");
         if fid == "all" {
             fb.add_css_class("studio-pill-selected");
         }
-        filter_row.append(&fb);
+        pill_row.append(&fb);
         filter_btns.borrow_mut().push((fid, fb));
     }
-    outer.append(&filter_row);
+    pill_scroll.set_child(Some(&pill_row));
+    filter_box.append(&pill_scroll);
+    outer.append(&filter_box);
 
-    // 2-Column Model Cards Grid
+    // Section 1: Hardware-Recommended Core Tiers
+    let tiers_hdr = Label::new(Some(t(
+        "Donanımınıza Göre Önerilen Genel Modeller (Qwen 3.5 & Gemma 4)",
+        "Hardware-Recommended Core Models (Qwen 3.5 & Gemma 4)",
+    )));
+    tiers_hdr.add_css_class("studio-sidebar-heading");
+    tiers_hdr.set_halign(gtk4::Align::Start);
+    outer.append(&tiers_hdr);
+
     let cards_grid = Grid::new();
     cards_grid.set_row_spacing(12);
     cards_grid.set_column_spacing(12);
     cards_grid.set_column_homogeneous(true);
     outer.append(&cards_grid);
+
+    // Section 2: Specialist Reasoning, Coding & Math Catalog (DeepSeek & Xiaomi MiMo)
+    let experts_hdr = Label::new(Some(t(
+        "Uzman, Kodlama & Akıl Yürütme Modelleri (DeepSeek & Xiaomi MiMo)",
+        "Specialist, Coding & Reasoning Models (DeepSeek & Xiaomi MiMo)",
+    )));
+    experts_hdr.add_css_class("studio-sidebar-heading");
+    experts_hdr.set_halign(gtk4::Align::Start);
+    outer.append(&experts_hdr);
+
+    let experts_grid = Grid::new();
+    experts_grid.set_row_spacing(12);
+    experts_grid.set_column_spacing(12);
+    experts_grid.set_column_homogeneous(true);
+    outer.append(&experts_grid);
+
+    // Section 3: Other Installed Custom / User-Trained Models
+    let custom_installed_hdr = Label::new(Some(t(
+        "Diğer Kurulu Yerel & Özel Modeller",
+        "Other Installed Local & Custom Models",
+    )));
+    custom_installed_hdr.add_css_class("studio-sidebar-heading");
+    custom_installed_hdr.set_halign(gtk4::Align::Start);
+    custom_installed_hdr.set_visible(false);
+    outer.append(&custom_installed_hdr);
+
+    let custom_installed_grid = Grid::new();
+    custom_installed_grid.set_row_spacing(12);
+    custom_installed_grid.set_column_spacing(12);
+    custom_installed_grid.set_column_homogeneous(true);
+    custom_installed_grid.set_visible(false);
+    outer.append(&custom_installed_grid);
 
     scroll.set_child(Some(&outer));
 
@@ -799,6 +1113,258 @@ pub fn build_studio_models_view(
     }
 
     let refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+    // Shared pull launcher closure used by tier cards, expert cards, and custom hf.co/ tag bar
+    let trigger_pull: Rc<dyn Fn(String)> = {
+        let pc = pull_card.clone();
+        let pl = pull_lbl.clone();
+        let pb = pull_bar.clone();
+        let pcanc = local_pull_cancel.clone();
+        let cl_dl = fluid_cloud.clone();
+        let on_dl = on_state_changed.clone();
+        let rs_dl = refresh_slot.clone();
+        Rc::new(move |tag_dl: String| {
+            let safe_tag = match validate_ollama_model_tag(&tag_dl) {
+                Ok(t_ok) => t_ok,
+                Err(e) => {
+                    cl_dl.pulse(&e, FluidCloudTone::Warning, false);
+                    return;
+                }
+            };
+            pcanc.store(false, Ordering::Relaxed);
+            pc.set_visible(true);
+            pl.set_text(&if ui_lang().is_tr() {
+                format!("{} hazırlanıyor...", safe_tag)
+            } else {
+                format!("Preparing {}...", safe_tag)
+            });
+            pb.set_fraction(0.02);
+            let (tx, rx) = async_channel::unbounded::<Result<PullProgress, String>>();
+            let tag_bg = safe_tag.clone();
+            let canc_bg = pcanc.clone();
+            let ollama_inst_msg = t(
+                "Yerel Ollama motoru kuruluyor...",
+                "Installing local Ollama engine...",
+            )
+            .to_string();
+            std::thread::spawn(move || {
+                if find_ollama_binary().is_none() {
+                    let _ = tx.send_blocking(Ok(PullProgress {
+                        status: ollama_inst_msg,
+                        completed: 0,
+                        total: 0,
+                        fraction: Some(0.05),
+                        done: false,
+                        error: None,
+                    }));
+                    if let Err(e) = install_userspace_ollama(&canc_bg, |_| {}) {
+                        let _ = tx.send_blocking(Err(e));
+                        return;
+                    }
+                }
+                if let Err(e) = ensure_ollama_serving("http://127.0.0.1:11434") {
+                    let _ = tx.send_blocking(Err(e));
+                    return;
+                }
+                let tx_p = tx.clone();
+                let res = pull_ollama_model(
+                    "http://127.0.0.1:11434",
+                    &tag_bg,
+                    &canc_bg,
+                    |prog| {
+                        let _ = tx_p.send_blocking(Ok(prog));
+                    },
+                );
+                if let Err(e) = res {
+                    let _ = tx.send_blocking(Err(e));
+                }
+            });
+            let pc2 = pc.clone();
+            let pl2 = pl.clone();
+            let pb2 = pb.clone();
+            let cl2 = cl_dl.clone();
+            let on2 = on_dl.clone();
+            let rs2 = rs_dl.clone();
+            let tag_done = safe_tag;
+            glib::spawn_future_local(async move {
+                while let Ok(ev) = rx.recv().await {
+                    match ev {
+                        Ok(prog) => {
+                            pl2.set_text(&format!("{}: {}", tag_done, prog.status));
+                            let frac = prog.fraction.unwrap_or(0.1).clamp(0.0, 1.0);
+                            pb2.set_fraction(frac);
+                            let pct_num = (frac * 100.0).round() as i32;
+                            pb2.set_text(Some(&if ui_lang().is_tr() {
+                                format!("%{}", pct_num)
+                            } else {
+                                format!("{}%", pct_num)
+                            }));
+                            if prog.done {
+                                pc2.set_visible(false);
+                                let _ = SolarConfig::update(|c| {
+                                    c.omnibar.ai_provider = BlazeAiProvider::Ollama;
+                                    c.omnibar.ai_model = tag_done.clone();
+                                });
+                                cl2.pulse(
+                                    &if ui_lang().is_tr() {
+                                        format!("{} indirildi ve aktif edildi", tag_done)
+                                    } else {
+                                        format!("{} downloaded and activated", tag_done)
+                                    },
+                                    FluidCloudTone::Success,
+                                    false,
+                                );
+                                on2();
+                                if let Some(ref f) = *rs2.borrow() {
+                                    f();
+                                }
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            pc2.set_visible(false);
+                            cl2.pulse(&err, FluidCloudTone::Warning, false);
+                            break;
+                        }
+                    }
+                }
+            });
+        })
+    };
+
+    // Custom tag pull handler
+    {
+        let te = custom_tag_entry.clone();
+        let tp = trigger_pull.clone();
+        custom_pull_btn.connect_clicked(move |_| {
+            let tag = te.text().trim().to_string();
+            if !tag.is_empty() {
+                tp(tag);
+            }
+        });
+        let te2 = custom_tag_entry.clone();
+        let tp2 = trigger_pull.clone();
+        custom_tag_entry.connect_activate(move |_| {
+            let tag = te2.text().trim().to_string();
+            if !tag.is_empty() {
+                tp2(tag);
+            }
+        });
+    }
+
+    // Local .gguf file import handler
+    {
+        let cl_imp = fluid_cloud.clone();
+        let on_imp = on_state_changed.clone();
+        let rs_imp = refresh_slot.clone();
+        let te_imp = custom_tag_entry.clone();
+        let pc_imp = pull_card.clone();
+        let pl_imp = pull_lbl.clone();
+        let pb_imp = pull_bar.clone();
+        import_gguf_btn.connect_clicked(move |btn| {
+            let parent_win = btn.root().and_then(|r| r.downcast::<Window>().ok());
+            let filter = FileFilter::new();
+            filter.set_name(Some("GGUF Model (*.gguf)"));
+            filter.add_pattern("*.gguf");
+            filter.add_pattern("*.GGUF");
+            let filters = gio::ListStore::new::<FileFilter>();
+            filters.append(&filter);
+            let dialog = FileDialog::builder()
+                .title(t("Yerel .gguf Model Dosyası Seç", "Select Local .gguf Model File"))
+                .modal(true)
+                .filters(&filters)
+                .build();
+            let cl2 = cl_imp.clone();
+            let on2 = on_imp.clone();
+            let rs2 = rs_imp.clone();
+            let te2 = te_imp.clone();
+            let pc2 = pc_imp.clone();
+            let pl2 = pl_imp.clone();
+            let pb2 = pb_imp.clone();
+            dialog.open(parent_win.as_ref(), gio::Cancellable::NONE, move |res| {
+                let Ok(file) = res else {
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    return;
+                };
+                let typed_name = te2.text().trim().to_string();
+                let derived_name = if !typed_name.is_empty() && !typed_name.contains('/') {
+                    typed_name
+                } else {
+                    let raw_stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("blaze-custom");
+                    let clean: String = raw_stem
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                                c
+                            } else {
+                                '-'
+                            }
+                        })
+                        .take(48)
+                        .collect();
+                    let trimmed = clean.trim_matches('-').to_string();
+                    if trimmed.is_empty() {
+                        "blaze-custom".to_string()
+                    } else {
+                        trimmed
+                    }
+                };
+                pc2.set_visible(true);
+                pl2.set_text(&if ui_lang().is_tr() {
+                    format!("{} (.gguf) Ollama'ya aktarılıyor...", derived_name)
+                } else {
+                    format!("Importing {} (.gguf) into Ollama...", derived_name)
+                });
+                pb2.set_fraction(0.35);
+                pb2.set_text(Some("GGUF"));
+                let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+                let name_bg = derived_name.clone();
+                std::thread::spawn(move || {
+                    let r = import_local_gguf_model(&name_bg, &path, None);
+                    let _ = tx.send_blocking(r);
+                });
+                let cl3 = cl2.clone();
+                let on3 = on2.clone();
+                let rs3 = rs2.clone();
+                let pc3 = pc2.clone();
+                glib::spawn_future_local(async move {
+                    if let Ok(res) = rx.recv().await {
+                        pc3.set_visible(false);
+                        match res {
+                            Ok(created_name) => {
+                                let _ = SolarConfig::update(|c| {
+                                    c.omnibar.ai_provider = BlazeAiProvider::Ollama;
+                                    c.omnibar.ai_model = created_name.clone();
+                                });
+                                cl3.pulse(
+                                    &if ui_lang().is_tr() {
+                                        format!("{} başarıyla içe aktarıldı", created_name)
+                                    } else {
+                                        format!("{} imported successfully", created_name)
+                                    },
+                                    FluidCloudTone::Success,
+                                    false,
+                                );
+                                on3();
+                                if let Some(ref f) = *rs3.borrow() {
+                                    f();
+                                }
+                            }
+                            Err(e) => {
+                                cl3.pulse(&e, FluidCloudTone::Warning, false);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
 
     // Engine install / start button
     {
@@ -912,12 +1478,14 @@ pub fn build_studio_models_view(
         let e_desc = eng_desc.clone();
         let e_btn = eng_btn.clone();
         let grid = cards_grid.clone();
+        let t_hdr = tiers_hdr.clone();
+        let exp_grid = experts_grid.clone();
+        let exp_hdr = experts_hdr.clone();
+        let cust_grid = custom_installed_grid.clone();
+        let cust_hdr = custom_installed_hdr.clone();
         let search_e = search_entry.clone();
         let f_rc = active_filter.clone();
-        let p_card = pull_card.clone();
-        let p_lbl = pull_lbl.clone();
-        let p_bar = pull_bar.clone();
-        let p_cancel = local_pull_cancel.clone();
+        let tp_ref = trigger_pull.clone();
         let cl = fluid_cloud.clone();
         let on_ch = on_state_changed.clone();
         let rs_in = refresh_slot.clone();
@@ -960,22 +1528,24 @@ pub fn build_studio_models_view(
 
             let mut installed_cnt = 0usize;
             for tier in LOCAL_MODEL_TIERS {
-                if installed_models
-                    .iter()
-                    .any(|m| m == tier.primary_tag || m.starts_with(tier.primary_tag))
-                {
+                if is_catalog_tag_installed(&installed_models, tier.primary_tag) {
+                    installed_cnt += 1;
+                }
+            }
+            for exp in LOCAL_EXPERT_MODELS {
+                if is_catalog_tag_installed(&installed_models, exp.tag) {
                     installed_cnt += 1;
                 }
             }
             disk_l.set_text(&if ui_lang().is_tr() {
                 format!(
-                    "{} kurulu · {} toplam Ollama etiketi",
+                    "{} katalog kurulu · {} toplam Ollama etiketi",
                     installed_cnt,
                     installed_models.len()
                 )
             } else {
                 format!(
-                    "{} installed · {} total Ollama tags",
+                    "{} catalog installed · {} total Ollama tags",
                     installed_cnt,
                     installed_models.len()
                 )
@@ -984,21 +1554,113 @@ pub fn build_studio_models_view(
             while let Some(child) = grid.first_child() {
                 grid.remove(&child);
             }
+            while let Some(child) = exp_grid.first_child() {
+                exp_grid.remove(&child);
+            }
+            while let Some(child) = cust_grid.first_child() {
+                cust_grid.remove(&child);
+            }
 
             let q = search_e.text().to_string().to_lowercase();
             let flt = f_rc.borrow().clone();
+
+            // Helper to append Activate/Remove or Download action buttons for any Ollama tag
+            let append_model_actions = |act_row: &GtkBox,
+                                        tag_str: &str,
+                                        size_hint: &str,
+                                        is_installed: bool,
+                                        is_active: bool| {
+                if is_installed {
+                    let use_btn = Button::with_label(if is_active {
+                        t("Aktif Model", "Active Model")
+                    } else {
+                        t("Aktif Et", "Activate")
+                    });
+                    use_btn.add_css_class(if is_active {
+                        "studio-secondary-btn"
+                    } else {
+                        "studio-accent-btn"
+                    });
+                    use_btn.set_hexpand(true);
+                    let tag_u = tag_str.to_string();
+                    let on_u = on_ch.clone();
+                    let rs_u = rs_in.clone();
+                    let cl_u = cl.clone();
+                    use_btn.connect_clicked(move |_| {
+                        let _ = SolarConfig::update(|c| {
+                            c.omnibar.ai_provider = BlazeAiProvider::Ollama;
+                            c.omnibar.ai_model = tag_u.clone();
+                        });
+                        cl_u.pulse(
+                            &format!("{}: {}", t("Yerel model aktif", "Local model active"), tag_u),
+                            FluidCloudTone::Success,
+                            false,
+                        );
+                        on_u();
+                        if let Some(ref f) = *rs_u.borrow() {
+                            f();
+                        }
+                    });
+                    act_row.append(&use_btn);
+
+                    let del_btn = Button::with_label(t("Sil", "Remove"));
+                    del_btn.add_css_class("danger-btn");
+                    let tag_d = tag_str.to_string();
+                    let on_d = on_ch.clone();
+                    let rs_d = rs_in.clone();
+                    let cl_d = cl.clone();
+                    del_btn.connect_clicked(move |_| {
+                        match delete_ollama_model("http://127.0.0.1:11434", &tag_d) {
+                            Ok(()) => {
+                                cl_d.pulse(
+                                    t("Yerel model silindi", "Local model removed"),
+                                    FluidCloudTone::Info,
+                                    false,
+                                );
+                                on_d();
+                                if let Some(ref f) = *rs_d.borrow() {
+                                    f();
+                                }
+                            }
+                            Err(e) => cl_d.pulse(&e, FluidCloudTone::Warning, false),
+                        }
+                    });
+                    act_row.append(&del_btn);
+                } else {
+                    let dl_btn = Button::with_label(&format!(
+                        "{} ({})",
+                        t("İndir", "Download"),
+                        size_hint
+                    ));
+                    dl_btn.add_css_class("studio-secondary-btn");
+                    dl_btn.set_hexpand(true);
+                    let tag_dl = tag_str.to_string();
+                    let tp = tp_ref.clone();
+                    dl_btn.connect_clicked(move |_| {
+                        tp(tag_dl.clone());
+                    });
+                    act_row.append(&dl_btn);
+                }
+            };
+
+            // 1. Hardware-Recommended Core Tiers (Qwen 3.5 & Gemma 4)
             let mut col_idx = 0i32;
             let mut row_idx = 0i32;
-
+            let mut tier_shown = 0usize;
             for tier in LOCAL_MODEL_TIERS {
-                let is_installed = installed_models
-                    .iter()
-                    .any(|m| m == tier.primary_tag || m.starts_with(tier.primary_tag));
+                let is_installed = is_catalog_tag_installed(&installed_models, tier.primary_tag);
                 let is_active = active_is_ollama
-                    && (active_model == tier.primary_tag || active_model.starts_with(tier.primary_tag));
+                    && (active_model == tier.primary_tag
+                        || active_model.starts_with(tier.primary_tag));
                 let is_rec = hw.recommended_tier_id == tier.tier_id;
 
                 if flt == "installed" && !is_installed {
+                    continue;
+                }
+                if flt == "deepseek" || flt == "mimo" || flt == "math" {
+                    continue;
+                }
+                if flt == "coding" && tier.tier_id != "14b" && tier.tier_id != "8b" {
                     continue;
                 }
                 if flt == "vision" && !tier.supports_vision {
@@ -1047,6 +1709,7 @@ pub fn build_studio_models_view(
                 }));
                 tag_lbl.add_css_class("studio-kbd-hint");
                 tag_lbl.set_halign(gtk4::Align::Start);
+                tag_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                 title_col.append(&t_lbl);
                 title_col.append(&tag_lbl);
                 top_r.append(&title_col);
@@ -1092,189 +1755,203 @@ pub fn build_studio_models_view(
                 card.append(&caps_row);
 
                 let act_row = GtkBox::new(Orientation::Horizontal, 8);
-                if is_installed {
-                    let use_btn = Button::with_label(if is_active {
-                        t("Aktif Model", "Active Model")
-                    } else {
-                        t("Aktif Et", "Activate")
-                    });
-                    use_btn.add_css_class(if is_active {
-                        "studio-secondary-btn"
-                    } else {
-                        "studio-accent-btn"
-                    });
-                    use_btn.set_hexpand(true);
-                    let tag_u = tier.primary_tag.to_string();
-                    let on_u = on_ch.clone();
-                    let rs_u = rs_in.clone();
-                    let cl_u = cl.clone();
-                    use_btn.connect_clicked(move |_| {
-                        let _ = SolarConfig::update(|c| {
-                            c.omnibar.ai_provider = BlazeAiProvider::Ollama;
-                            c.omnibar.ai_model = tag_u.clone();
-                        });
-                        cl_u.pulse(
-                            &format!("{}: {}", t("Yerel model aktif", "Local model active"), tag_u),
-                            FluidCloudTone::Success,
-                            false,
-                        );
-                        on_u();
-                        if let Some(ref f) = *rs_u.borrow() {
-                            f();
-                        }
-                    });
-                    act_row.append(&use_btn);
-
-                    let del_btn = Button::with_label(t("Sil", "Remove"));
-                    del_btn.add_css_class("danger-btn");
-                    let tag_d = tier.primary_tag.to_string();
-                    let on_d = on_ch.clone();
-                    let rs_d = rs_in.clone();
-                    let cl_d = cl.clone();
-                    del_btn.connect_clicked(move |_| {
-                        match delete_ollama_model("http://127.0.0.1:11434", &tag_d) {
-                            Ok(()) => {
-                                cl_d.pulse(
-                                    t("Yerel model silindi", "Local model removed"),
-                                    FluidCloudTone::Info,
-                                    false,
-                                );
-                                on_d();
-                                if let Some(ref f) = *rs_d.borrow() {
-                                    f();
-                                }
-                            }
-                            Err(e) => cl_d.pulse(&e, FluidCloudTone::Warning, false),
-                        }
-                    });
-                    act_row.append(&del_btn);
-                } else {
-                    let dl_btn = Button::with_label(&format!(
-                        "{} ({})",
-                        t("İndir", "Download"),
-                        tier.size_hint
-                    ));
-                    dl_btn.add_css_class("studio-secondary-btn");
-                    dl_btn.set_hexpand(true);
-                    let tag_dl = tier.primary_tag.to_string();
-                    let pc = p_card.clone();
-                    let pl = p_lbl.clone();
-                    let pb = p_bar.clone();
-                    let pcanc = p_cancel.clone();
-                    let cl_dl = cl.clone();
-                    let on_dl = on_ch.clone();
-                    let rs_dl = rs_in.clone();
-                    dl_btn.connect_clicked(move |_| {
-                        pcanc.store(false, Ordering::Relaxed);
-                        pc.set_visible(true);
-                        pl.set_text(&if ui_lang().is_tr() {
-                            format!("{} hazırlanıyor...", tag_dl)
-                        } else {
-                            format!("Preparing {}...", tag_dl)
-                        });
-                        pb.set_fraction(0.02);
-                        let (tx, rx) = async_channel::unbounded::<Result<PullProgress, String>>();
-                        let tag_bg = tag_dl.clone();
-                        let canc_bg = pcanc.clone();
-                        let ollama_inst_msg = t(
-                            "Yerel Ollama motoru kuruluyor...",
-                            "Installing local Ollama engine...",
-                        )
-                        .to_string();
-                        std::thread::spawn(move || {
-                            if find_ollama_binary().is_none() {
-                                let _ = tx.send_blocking(Ok(PullProgress {
-                                    status: ollama_inst_msg,
-                                    completed: 0,
-                                    total: 0,
-                                    fraction: Some(0.05),
-                                    done: false,
-                                    error: None,
-                                }));
-                                if let Err(e) = install_userspace_ollama(&canc_bg, |_| {}) {
-                                    let _ = tx.send_blocking(Err(e));
-                                    return;
-                                }
-                            }
-                            if let Err(e) = ensure_ollama_serving("http://127.0.0.1:11434") {
-                                let _ = tx.send_blocking(Err(e));
-                                return;
-                            }
-                            let tx_p = tx.clone();
-                            let res = pull_ollama_model(
-                                "http://127.0.0.1:11434",
-                                &tag_bg,
-                                &canc_bg,
-                                |prog| {
-                                    let _ = tx_p.send_blocking(Ok(prog));
-                                },
-                            );
-                            if let Err(e) = res {
-                                let _ = tx.send_blocking(Err(e));
-                            }
-                        });
-                        let pc2 = pc.clone();
-                        let pl2 = pl.clone();
-                        let pb2 = pb.clone();
-                        let cl2 = cl_dl.clone();
-                        let on2 = on_dl.clone();
-                        let rs2 = rs_dl.clone();
-                        let tag_done = tag_dl.clone();
-                        glib::spawn_future_local(async move {
-                            while let Ok(ev) = rx.recv().await {
-                                match ev {
-                                    Ok(prog) => {
-                                        pl2.set_text(&format!("{}: {}", tag_done, prog.status));
-                                        let frac = prog.fraction.unwrap_or(0.1).clamp(0.0, 1.0);
-                                        pb2.set_fraction(frac);
-                                        let pct_num = (frac * 100.0).round() as i32;
-                                        pb2.set_text(Some(&if ui_lang().is_tr() {
-                                            format!("%{}", pct_num)
-                                        } else {
-                                            format!("{}%", pct_num)
-                                        }));
-                                        if prog.done {
-                                            pc2.set_visible(false);
-                                            let _ = SolarConfig::update(|c| {
-                                                c.omnibar.ai_provider = BlazeAiProvider::Ollama;
-                                                c.omnibar.ai_model = tag_done.clone();
-                                            });
-                                            cl2.pulse(
-                                                &if ui_lang().is_tr() {
-                                                    format!("{} indirildi ve aktif edildi", tag_done)
-                                                } else {
-                                                    format!("{} downloaded and activated", tag_done)
-                                                },
-                                                FluidCloudTone::Success,
-                                                false,
-                                            );
-                                            on2();
-                                            if let Some(ref f) = *rs2.borrow() {
-                                                f();
-                                            }
-                                            break;
-                                        }
-                                    }
-                                    Err(err) => {
-                                        pc2.set_visible(false);
-                                        cl2.pulse(&err, FluidCloudTone::Warning, false);
-                                        break;
-                                    }
-                                }
-                            }
-                        });
-                    });
-                    act_row.append(&dl_btn);
-                }
+                append_model_actions(&act_row, tier.primary_tag, tier.size_hint, is_installed, is_active);
                 card.append(&act_row);
 
                 grid.attach(&card, col_idx, row_idx, 1, 1);
+                tier_shown += 1;
                 col_idx += 1;
                 if col_idx >= 2 {
                     col_idx = 0;
                     row_idx += 1;
                 }
             }
+            t_hdr.set_visible(tier_shown > 0);
+            grid.set_visible(tier_shown > 0);
+
+            // 2. Specialist Reasoning, Coding & Math Catalog (DeepSeek & Xiaomi MiMo)
+            let mut ecol = 0i32;
+            let mut erow = 0i32;
+            let mut expert_shown = 0usize;
+            for exp in LOCAL_EXPERT_MODELS {
+                let is_installed = is_catalog_tag_installed(&installed_models, exp.tag);
+                let is_active = active_is_ollama
+                    && (active_model.eq_ignore_ascii_case(exp.tag)
+                        || active_model.starts_with(exp.tag));
+
+                if flt == "installed" && !is_installed {
+                    continue;
+                }
+                if flt == "qwen" {
+                    continue;
+                }
+                if flt == "deepseek" && exp.family != LocalModelFamily::DeepSeek {
+                    continue;
+                }
+                if flt == "mimo" && exp.family != LocalModelFamily::XiaomiMiMo {
+                    continue;
+                }
+                if flt == "coding" && !exp.is_coding {
+                    continue;
+                }
+                if flt == "math" && !exp.is_math {
+                    continue;
+                }
+                if flt == "vision" && !exp.supports_vision {
+                    continue;
+                }
+                if flt == "thinking" && !exp.supports_thinking {
+                    continue;
+                }
+                if !q.is_empty() {
+                    let hay = format!(
+                        "{} {} {} {} {} {} {} {} {} {}",
+                        exp.title_tr,
+                        exp.title_en,
+                        exp.tag,
+                        exp.family.display_name(),
+                        exp.role_tr,
+                        exp.role_en,
+                        exp.desc_tr,
+                        exp.desc_en,
+                        if exp.is_coding { "kod coding code" } else { "" },
+                        if exp.is_math { "matematik math" } else { "" }
+                    )
+                    .to_lowercase();
+                    if !hay.contains(&q) {
+                        continue;
+                    }
+                }
+
+                let card = GtkBox::new(Orientation::Vertical, 10);
+                card.add_css_class("studio-card");
+
+                let top_r = GtkBox::new(Orientation::Horizontal, 8);
+                let title_col = GtkBox::new(Orientation::Vertical, 2);
+                title_col.set_hexpand(true);
+                let t_lbl = Label::new(Some(exp.title()));
+                t_lbl.add_css_class("studio-card-title");
+                t_lbl.set_halign(gtk4::Align::Start);
+                let tag_lbl = Label::new(Some(&if ui_lang().is_tr() {
+                    format!("{} · {} · En az {} GB RAM", exp.tag, exp.size_hint, exp.min_ram_gb)
+                } else {
+                    format!("{} · {} · Min {} GB RAM", exp.tag, exp.size_hint, exp.min_ram_gb)
+                }));
+                tag_lbl.add_css_class("studio-kbd-hint");
+                tag_lbl.set_halign(gtk4::Align::Start);
+                tag_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                tag_lbl.set_tooltip_text(Some(exp.tag));
+                title_col.append(&t_lbl);
+                title_col.append(&tag_lbl);
+                top_r.append(&title_col);
+
+                let badge_txt = if is_active {
+                    t("Aktif", "Active")
+                } else {
+                    exp.role_badge()
+                };
+                let b = Label::new(Some(badge_txt));
+                b.add_css_class("blazeai-local-rec-badge");
+                b.set_valign(gtk4::Align::Start);
+                top_r.append(&b);
+                card.append(&top_r);
+
+                let desc = Label::new(Some(exp.description()));
+                desc.add_css_class("studio-view-sub");
+                desc.set_halign(gtk4::Align::Start);
+                desc.set_wrap(true);
+                desc.set_xalign(0.0);
+                desc.set_vexpand(true);
+                card.append(&desc);
+
+                let caps_row = GtkBox::new(Orientation::Horizontal, 6);
+                for badge in exp.capability_badges() {
+                    let c = Label::new(Some(badge));
+                    c.add_css_class("result-badge");
+                    caps_row.append(&c);
+                }
+                card.append(&caps_row);
+
+                let act_row = GtkBox::new(Orientation::Horizontal, 8);
+                append_model_actions(&act_row, exp.tag, exp.size_hint, is_installed, is_active);
+                card.append(&act_row);
+
+                exp_grid.attach(&card, ecol, erow, 1, 1);
+                expert_shown += 1;
+                ecol += 1;
+                if ecol >= 2 {
+                    ecol = 0;
+                    erow += 1;
+                }
+            }
+            exp_hdr.set_visible(expert_shown > 0);
+            exp_grid.set_visible(expert_shown > 0);
+
+            // 3. Other Installed Local / Custom / Self-Trained Models
+            let mut ccol = 0i32;
+            let mut crow = 0i32;
+            let mut custom_shown = 0usize;
+            for mtag in &installed_models {
+                let in_tiers = LOCAL_MODEL_TIERS
+                    .iter()
+                    .any(|t| is_catalog_tag_installed(std::slice::from_ref(mtag), t.primary_tag));
+                let in_experts = LOCAL_EXPERT_MODELS
+                    .iter()
+                    .any(|e| is_catalog_tag_installed(std::slice::from_ref(mtag), e.tag));
+                if in_tiers || in_experts {
+                    continue;
+                }
+                if !q.is_empty() && !mtag.to_lowercase().contains(&q) {
+                    continue;
+                }
+                if matches!(flt.as_str(), "qwen" | "deepseek" | "mimo" | "vision" | "math") {
+                    let ml = mtag.to_lowercase();
+                    let matches_flt = match flt.as_str() {
+                        "qwen" => ml.contains("qwen") || ml.contains("gemma"),
+                        "deepseek" => ml.contains("deepseek"),
+                        "mimo" => ml.contains("mimo"),
+                        "math" => ml.contains("math"),
+                        "vision" => crate::local_ai::model_supports_vision(&ml),
+                        _ => true,
+                    };
+                    if !matches_flt {
+                        continue;
+                    }
+                }
+
+                let is_active = active_is_ollama && active_model.eq_ignore_ascii_case(mtag);
+                let card = GtkBox::new(Orientation::Vertical, 10);
+                card.add_css_class("studio-card");
+                let top_r = GtkBox::new(Orientation::Horizontal, 8);
+                let t_lbl = Label::new(Some(mtag));
+                t_lbl.add_css_class("studio-card-title");
+                t_lbl.set_hexpand(true);
+                t_lbl.set_halign(gtk4::Align::Start);
+                t_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                top_r.append(&t_lbl);
+                let badge = Label::new(Some(if is_active {
+                    t("Aktif", "Active")
+                } else {
+                    t("Özel / Yerel", "Custom / Local")
+                }));
+                badge.add_css_class("blazeai-local-rec-badge");
+                top_r.append(&badge);
+                card.append(&top_r);
+
+                let act_row = GtkBox::new(Orientation::Horizontal, 8);
+                append_model_actions(&act_row, mtag, "", true, is_active);
+                card.append(&act_row);
+
+                cust_grid.attach(&card, ccol, crow, 1, 1);
+                custom_shown += 1;
+                ccol += 1;
+                if ccol >= 2 {
+                    ccol = 0;
+                    crow += 1;
+                }
+            }
+            cust_hdr.set_visible(custom_shown > 0);
+            cust_grid.set_visible(custom_shown > 0);
         })
     };
 
@@ -1914,7 +2591,7 @@ pub fn build_studio_usage_view(
 
             let canvas = build_usage_heatmap_canvas(
                 Rc::new(snap.heatmap),
-                cfg.omnibar.studio_theme.accent_hex.clone(),
+                cfg.effective_appearance().accent_hex,
                 hover_lbl.clone(),
             );
             heat_card.append(&canvas);
@@ -1966,21 +2643,37 @@ pub fn build_studio_theme_view(
             while let Some(ch) = out_c.first_child() {
                 out_c.remove(&ch);
             }
-            let theme_cfg = SolarConfig::load().omnibar.studio_theme;
+            let full_cfg = SolarConfig::load();
+            let theme_cfg = full_cfg.effective_appearance();
+            let is_legacy_perf = full_cfg.performance.profile == PerformanceProfile::Legacy;
+
+            let commit_appearance: Rc<dyn Fn(BlazeAppearanceConfig)> = {
+                let css_commit = css_c.clone();
+                let on_commit = on_th.clone();
+                Rc::new(move |next: BlazeAppearanceConfig| {
+                    let mut saved = SolarConfig::load();
+                    saved.set_appearance(next);
+                    let _ = saved.save();
+                    let effective = saved.effective_appearance();
+                    css_commit.apply(&effective);
+                    crate::appearance_sync::sync_system_appearance(&saved);
+                    on_commit();
+                })
+            };
 
             // Header + Reset button
             let hdr = GtkBox::new(Orientation::Horizontal, 12);
             let hcol = GtkBox::new(Orientation::Vertical, 4);
             hcol.set_hexpand(true);
             let t_lbl = Label::new(Some(t(
-                "Tema Stüdyosu & Rust Dışa Aktarım",
-                "Theme Studio & Rust Export",
+                "Tema Stüdyosu & Sistem Görünümü",
+                "Theme Studio & System Appearance",
             )));
             t_lbl.add_css_class("studio-view-title");
             t_lbl.set_halign(gtk4::Align::Start);
             let s = Label::new(Some(t(
-                "Karanlık yüzey paletini, vurgu rengini, köşe yuvarlaklığını ve kenarlık kontrastını canlı özelleştirin.",
-                "Customize dark surface palettes, accent color, corner radius, and border contrast live.",
+                "Koyu, açık ve gerçek Niri GPU buzlu cam temaları tüm BlazeOS uygulamalarına (SolarUI Ayarları, Akrep, Welcome, BERP) eşzamanlı uygulanır.",
+                "Dark, light, and real Niri GPU frosted glass themes apply simultaneously across all BlazeOS apps (SolarUI Settings, Akrep, Welcome, BERP).",
             )));
             s.add_css_class("studio-view-sub");
             s.set_halign(gtk4::Align::Start);
@@ -1994,17 +2687,11 @@ pub fn build_studio_theme_view(
             reset_btn.add_css_class("studio-secondary-btn");
             reset_btn.set_valign(gtk4::Align::End);
             {
-                let css_r = css_c.clone();
-                let on_r = on_th.clone();
+                let commit_r = commit_appearance.clone();
                 let rs_r = rs_in.clone();
                 let cl_r = cl.clone();
                 reset_btn.connect_clicked(move |_| {
-                    let def = StudioThemeConfig::default();
-                    let _ = SolarConfig::update(|c| {
-                        c.omnibar.studio_theme = def.clone();
-                    });
-                    css_r.apply(&def);
-                    on_r();
+                    commit_r(BlazeAppearanceConfig::default());
                     cl_r.pulse(
                         t(
                             "Varsayılan Obsidian tema yüklendi",
@@ -2025,62 +2712,198 @@ pub fn build_studio_theme_view(
             let left_col = GtkBox::new(Orientation::Vertical, 14);
             left_col.set_hexpand(true);
 
-            // 1. Dark Surface Presets Card
+            // 1. Unified Surface Presets Card (Grouped: Dark / Light / Frosted Glass)
             let pal_card = GtkBox::new(Orientation::Vertical, 10);
             pal_card.add_css_class("studio-card");
-            let pal_t = Label::new(Some(t("Karanlık Yüzey Paleti", "Dark Surface Palette")));
+            let pal_t = Label::new(Some(t(
+                "Sistem Yüzey Paletleri",
+                "System Surface Palettes",
+            )));
             pal_t.add_css_class("studio-card-title");
             pal_t.set_halign(gtk4::Align::Start);
             pal_card.append(&pal_t);
 
-            let pal_grid = Grid::new();
-            pal_grid.set_row_spacing(8);
-            pal_grid.set_column_spacing(8);
-            pal_grid.set_column_homogeneous(true);
-            for (idx, preset) in StudioThemePreset::ALL.iter().enumerate() {
-                let p = palette_for_preset(*preset);
-                let active = theme_cfg.preset == *preset;
-                let btn = Button::new();
-                btn.add_css_class("studio-card-selectable");
-                if active {
-                    btn.add_css_class("studio-card-active");
-                }
-                let bcol = GtkBox::new(Orientation::Vertical, 4);
-                let top = GtkBox::new(Orientation::Horizontal, 6);
-                let nl = Label::new(Some(preset.name()));
-                nl.add_css_class("blazeai-msg-speaker");
-                nl.set_hexpand(true);
-                nl.set_halign(gtk4::Align::Start);
-                top.append(&nl);
-                top.append(&color_swatch_chip(p.canvas, 13, false));
-                top.append(&color_swatch_chip(p.shell, 13, false));
-                top.append(&color_swatch_chip(p.elevated, 13, false));
-                let dl = Label::new(Some(studio_preset_description(*preset)));
-                dl.add_css_class("companion-opt-lbl");
-                dl.set_halign(gtk4::Align::Start);
-                dl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                bcol.append(&top);
-                bcol.append(&dl);
-                btn.set_child(Some(&bcol));
+            for (cat, presets) in [
+                (BlazeThemeCategory::Dark, BlazeThemePreset::DARK.as_slice()),
+                (BlazeThemeCategory::Light, BlazeThemePreset::LIGHT.as_slice()),
+                (
+                    BlazeThemeCategory::FrostedGlass,
+                    BlazeThemePreset::GLASS.as_slice(),
+                ),
+            ] {
+                let cat_lbl = Label::new(Some(cat.label()));
+                cat_lbl.add_css_class("studio-sidebar-heading");
+                cat_lbl.set_halign(gtk4::Align::Start);
+                cat_lbl.set_margin_top(4);
+                pal_card.append(&cat_lbl);
 
-                let chosen = *preset;
-                let css_p = css_c.clone();
-                let on_p = on_th.clone();
-                let rs_p = rs_in.clone();
-                btn.connect_clicked(move |_| {
-                    let mut next = SolarConfig::load().omnibar.studio_theme;
-                    next.preset = chosen;
-                    let _ = SolarConfig::update(|c| c.omnibar.studio_theme = next.clone());
-                    css_p.apply(&next);
-                    on_p();
-                    if let Some(ref f) = *rs_p.borrow() {
+                let pal_grid = Grid::new();
+                pal_grid.set_row_spacing(8);
+                pal_grid.set_column_spacing(8);
+                pal_grid.set_column_homogeneous(true);
+                for (idx, preset) in presets.iter().enumerate() {
+                    let (sw_shell, sw_canvas, sw_surface) = preset.preview_swatches();
+                    let active = theme_cfg.preset == *preset;
+                    let btn = Button::new();
+                    btn.add_css_class("studio-card-selectable");
+                    if active {
+                        btn.add_css_class("studio-card-active");
+                    }
+                    let bcol = GtkBox::new(Orientation::Vertical, 4);
+                    let top = GtkBox::new(Orientation::Horizontal, 6);
+                    let nl = Label::new(Some(preset.display_name()));
+                    nl.add_css_class("blazeai-msg-speaker");
+                    nl.set_hexpand(true);
+                    nl.set_halign(gtk4::Align::Start);
+                    top.append(&nl);
+                    top.append(&color_swatch_chip(sw_shell, 13, false));
+                    top.append(&color_swatch_chip(sw_canvas, 13, false));
+                    top.append(&color_swatch_chip(sw_surface, 13, false));
+                    let dl = Label::new(Some(preset.description()));
+                    dl.add_css_class("companion-opt-lbl");
+                    dl.set_halign(gtk4::Align::Start);
+                    dl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    bcol.append(&top);
+                    bcol.append(&dl);
+                    btn.set_child(Some(&bcol));
+
+                    let chosen = *preset;
+                    let commit_p = commit_appearance.clone();
+                    let rs_p = rs_in.clone();
+                    btn.connect_clicked(move |_| {
+                        let mut next = SolarConfig::load().effective_appearance();
+                        next.preset = chosen;
+                        commit_p(next);
+                        if let Some(ref f) = *rs_p.borrow() {
+                            f();
+                        }
+                    });
+                    pal_grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                }
+                pal_card.append(&pal_grid);
+            }
+            left_col.append(&pal_card);
+
+            // 1b. Niri GPU Frosted Glass Blur Controls Card
+            let glass_card = GtkBox::new(Orientation::Vertical, 10);
+            glass_card.add_css_class("studio-card");
+
+            let glass_hdr = GtkBox::new(Orientation::Horizontal, 8);
+            let glass_t = Label::new(Some(t(
+                "Buzlu Cam & Niri GPU Bulanıklığı",
+                "Frosted Glass & Niri GPU Blur",
+            )));
+            glass_t.add_css_class("studio-card-title");
+            glass_t.set_hexpand(true);
+            glass_t.set_halign(gtk4::Align::Start);
+            let blur_sw = Switch::new();
+            blur_sw.set_active(theme_cfg.glass_blur_enabled && !is_legacy_perf);
+            blur_sw.set_sensitive(!is_legacy_perf);
+            blur_sw.set_valign(gtk4::Align::Center);
+            {
+                let commit_gl = commit_appearance.clone();
+                let rs_gl = rs_in.clone();
+                blur_sw.connect_active_notify(move |sw| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    if next.glass_blur_enabled != sw.is_active() {
+                        next.glass_blur_enabled = sw.is_active();
+                        commit_gl(next);
+                        if let Some(ref f) = *rs_gl.borrow() {
+                            f();
+                        }
+                    }
+                });
+            }
+            glass_hdr.append(&glass_t);
+            glass_hdr.append(&blur_sw);
+            glass_card.append(&glass_hdr);
+
+            let glass_sub = Label::new(Some(if is_legacy_perf {
+                t(
+                    "Performans profili Hafif (Legacy) seçili olduğu için Niri GPU bulanıklığı otomatik kapalıdır.",
+                    "Niri GPU blur is automatically disabled while the Lightweight (Legacy) performance profile is active.",
+                )
+            } else if theme_cfg.preset.is_glass() {
+                t(
+                    "Niri Kawase GPU bulanıklığı aktif; pencere arkası gerçek zamanlı buzlu cam olarak işlenir.",
+                    "Niri Kawase GPU blur is active; window backdrops render with real-time frosted glass.",
+                )
+            } else {
+                t(
+                    "Gerçek arka plan bulanıklığını etkinleştirmek için yukarıdan Koyu veya Açık Buzlu Cam temasını seçin.",
+                    "Select Frosted Glass Dark or Light above to enable real-time backdrop blur.",
+                )
+            }));
+            glass_sub.add_css_class("studio-view-sub");
+            glass_sub.set_halign(gtk4::Align::Start);
+            glass_sub.set_wrap(true);
+            glass_sub.set_xalign(0.0);
+            glass_card.append(&glass_sub);
+
+            let passes_row = GtkBox::new(Orientation::Horizontal, 8);
+            let passes_lbl = Label::new(Some(t("Bulanıklık Gücü", "Blur Passes")));
+            passes_lbl.add_css_class("studio-sidebar-heading");
+            passes_lbl.set_hexpand(true);
+            passes_lbl.set_halign(gtk4::Align::Start);
+            passes_row.append(&passes_lbl);
+            for p_val in 1u8..=5u8 {
+                let pb = Button::with_label(&format!("{}x", p_val));
+                pb.add_css_class("studio-secondary-btn");
+                if theme_cfg.clamped_blur_passes() == p_val {
+                    pb.add_css_class("studio-pill-selected");
+                }
+                pb.set_sensitive(!is_legacy_perf);
+                let commit_ps = commit_appearance.clone();
+                let rs_ps = rs_in.clone();
+                pb.connect_clicked(move |_| {
+                    let mut next = SolarConfig::load().effective_appearance();
+                    next.glass_blur_passes = p_val;
+                    commit_ps(next);
+                    if let Some(ref f) = *rs_ps.borrow() {
                         f();
                     }
                 });
-                pal_grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                passes_row.append(&pb);
             }
-            pal_card.append(&pal_grid);
-            left_col.append(&pal_card);
+            glass_card.append(&passes_row);
+
+            let op_hdr = GtkBox::new(Orientation::Horizontal, 8);
+            let op_l = Label::new(Some(t("Cam Yüzey Opaklığı", "Glass Surface Opacity")));
+            op_l.add_css_class("studio-sidebar-heading");
+            op_l.set_hexpand(true);
+            op_l.set_halign(gtk4::Align::Start);
+            let op_val_l = Label::new(Some(&if ui_lang().is_tr() {
+                format!("%{}", theme_cfg.clamped_opacity_pct())
+            } else {
+                format!("{}%", theme_cfg.clamped_opacity_pct())
+            }));
+            op_val_l.add_css_class("studio-model-readout");
+            op_hdr.append(&op_l);
+            op_hdr.append(&op_val_l);
+            glass_card.append(&op_hdr);
+
+            let op_scale = Scale::with_range(Orientation::Horizontal, 62.0, 92.0, 2.0);
+            op_scale.set_value(theme_cfg.clamped_opacity_pct() as f64);
+            op_scale.set_draw_value(false);
+            {
+                let commit_op = commit_appearance.clone();
+                let vl = op_val_l.clone();
+                op_scale.connect_value_changed(move |sc| {
+                    let v = sc.value().round().clamp(62.0, 92.0) as u8;
+                    vl.set_text(&if ui_lang().is_tr() {
+                        format!("%{}", v)
+                    } else {
+                        format!("{}%", v)
+                    });
+                    let mut next = SolarConfig::load().effective_appearance();
+                    if next.glass_opacity_pct != v {
+                        next.glass_opacity_pct = v;
+                        commit_op(next);
+                    }
+                });
+            }
+            glass_card.append(&op_scale);
+            left_col.append(&glass_card);
 
             // 2. Accent & Geometry Card
             let acc_card = GtkBox::new(Orientation::Vertical, 12);
@@ -2100,7 +2923,7 @@ pub fn build_studio_theme_view(
             let acc_grid = Grid::new();
             acc_grid.set_row_spacing(6);
             acc_grid.set_column_spacing(6);
-            for (idx, sw) in STUDIO_ACCENT_SWATCHES.iter().enumerate() {
+            for (idx, sw) in BLAZE_ACCENT_SWATCHES.iter().enumerate() {
                 let is_sel = normalize_hex_color(&theme_cfg.accent_hex) == sw.hex;
                 let btn = Button::new();
                 btn.add_css_class("studio-secondary-btn");
@@ -2112,15 +2935,12 @@ pub fn build_studio_theme_view(
                 r.append(&Label::new(Some(sw.display_name())));
                 btn.set_child(Some(&r));
                 let hex_s = sw.hex.to_string();
-                let css_a = css_c.clone();
-                let on_a = on_th.clone();
+                let commit_a = commit_appearance.clone();
                 let rs_a = rs_in.clone();
                 btn.connect_clicked(move |_| {
-                    let mut next = SolarConfig::load().omnibar.studio_theme;
+                    let mut next = SolarConfig::load().effective_appearance();
                     next.accent_hex = hex_s.clone();
-                    let _ = SolarConfig::update(|c| c.omnibar.studio_theme = next.clone());
-                    css_a.apply(&next);
-                    on_a();
+                    commit_a(next);
                     if let Some(ref f) = *rs_a.borrow() {
                         f();
                     }
@@ -2138,16 +2958,13 @@ pub fn build_studio_theme_view(
             hex_apply.add_css_class("studio-secondary-btn");
             {
                 let he = hex_entry.clone();
-                let css_h = css_c.clone();
-                let on_h = on_th.clone();
+                let commit_h = commit_appearance.clone();
                 let rs_h = rs_in.clone();
                 hex_apply.connect_clicked(move |_| {
                     let norm = normalize_hex_color(&he.text());
-                    let mut next = SolarConfig::load().omnibar.studio_theme;
+                    let mut next = SolarConfig::load().effective_appearance();
                     next.accent_hex = norm;
-                    let _ = SolarConfig::update(|c| c.omnibar.studio_theme = next.clone());
-                    css_h.apply(&next);
-                    on_h();
+                    commit_h(next);
                     if let Some(ref f) = *rs_h.borrow() {
                         f();
                     }
@@ -2172,15 +2989,12 @@ pub fn build_studio_theme_view(
                 if theme_cfg.radius_scale == rs {
                     b.add_css_class("studio-pill-selected");
                 }
-                let css_r = css_c.clone();
-                let on_r = on_th.clone();
+                let commit_r = commit_appearance.clone();
                 let rs_r = rs_in.clone();
                 b.connect_clicked(move |_| {
-                    let mut next = SolarConfig::load().omnibar.studio_theme;
+                    let mut next = SolarConfig::load().effective_appearance();
                     next.radius_scale = rs;
-                    let _ = SolarConfig::update(|c| c.omnibar.studio_theme = next.clone());
-                    css_r.apply(&next);
-                    on_r();
+                    commit_r(next);
                     if let Some(ref f) = *rs_r.borrow() {
                         f();
                     }
@@ -2201,15 +3015,12 @@ pub fn build_studio_theme_view(
                 if theme_cfg.density == dm {
                     b.add_css_class("studio-pill-selected");
                 }
-                let css_d = css_c.clone();
-                let on_d = on_th.clone();
+                let commit_d = commit_appearance.clone();
                 let rs_d = rs_in.clone();
                 b.connect_clicked(move |_| {
-                    let mut next = SolarConfig::load().omnibar.studio_theme;
+                    let mut next = SolarConfig::load().effective_appearance();
                     next.density = dm;
-                    let _ = SolarConfig::update(|c| c.omnibar.studio_theme = next.clone());
-                    css_d.apply(&next);
-                    on_d();
+                    commit_d(next);
                     if let Some(ref f) = *rs_d.borrow() {
                         f();
                     }
@@ -2229,33 +3040,32 @@ pub fn build_studio_theme_view(
             bc_l.set_hexpand(true);
             bc_l.set_halign(gtk4::Align::Start);
             let bc_val_l = Label::new(Some(&if ui_lang().is_tr() {
-                format!("%{}", theme_cfg.border_contrast)
+                format!("%{}", theme_cfg.clamped_border_contrast())
             } else {
-                format!("{}%", theme_cfg.border_contrast)
+                format!("{}%", theme_cfg.clamped_border_contrast())
             }));
             bc_val_l.add_css_class("studio-model-readout");
             bc_hdr.append(&bc_l);
             bc_hdr.append(&bc_val_l);
             acc_card.append(&bc_hdr);
 
-            let bc_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 2.0);
-            bc_scale.set_value(theme_cfg.border_contrast as f64);
+            let bc_scale = Scale::with_range(Orientation::Horizontal, 20.0, 100.0, 2.0);
+            bc_scale.set_value(theme_cfg.clamped_border_contrast() as f64);
             bc_scale.set_draw_value(false);
             {
-                let css_b = css_c.clone();
+                let commit_b = commit_appearance.clone();
                 let vl = bc_val_l.clone();
                 bc_scale.connect_value_changed(move |sc| {
-                    let v = sc.value().round().clamp(10.0, 100.0) as u8;
+                    let v = sc.value().round().clamp(20.0, 100.0) as u8;
                     vl.set_text(&if ui_lang().is_tr() {
                         format!("%{}", v)
                     } else {
                         format!("{}%", v)
                     });
-                    let mut next = SolarConfig::load().omnibar.studio_theme;
+                    let mut next = SolarConfig::load().effective_appearance();
                     if next.border_contrast != v {
                         next.border_contrast = v;
-                        let _ = SolarConfig::update(|c| c.omnibar.studio_theme = next.clone());
-                        css_b.apply(&next);
+                        commit_b(next);
                     }
                 });
             }
@@ -2721,6 +3531,49 @@ pub fn open_studio_settings_modal(
     send_row.append(&s_col);
     send_row.append(&send_dd);
     perm_card.append(&send_row);
+
+    perm_card.append(&Separator::new(Orientation::Horizontal));
+
+    let img_backend_row = GtkBox::new(Orientation::Horizontal, 12);
+    let ib_col = GtkBox::new(Orientation::Vertical, 2);
+    ib_col.set_hexpand(true);
+    let ib1 = Label::new(Some(t(
+        "Görsel üretim motoru (/gorsel · Sanat Yönetmeni)",
+        "Image generation backend (/imagine · Art Director)",
+    )));
+    ib1.add_css_class("blazeai-msg-speaker");
+    ib1.set_halign(gtk4::Align::Start);
+    let ib2 = Label::new(Some(t(
+        "Yerel Forge/sd.cpp (127.0.0.1), bulut API veya anahtarsız ücretsiz FLUX motorunu seçer.",
+        "Selects local Forge/sd.cpp (127.0.0.1), cloud API, or keyless free FLUX synthesis.",
+    )));
+    ib2.add_css_class("companion-opt-lbl");
+    ib2.set_halign(gtk4::Align::Start);
+    ib2.set_wrap(true);
+    ib2.set_xalign(0.0);
+    ib_col.append(&ib1);
+    ib_col.append(&ib2);
+    let ib_titles: Vec<&str> = ImageBackendPref::ALL.iter().map(|b| b.label()).collect();
+    let ib_dd = DropDown::new(Some(StringList::new(&ib_titles)), None::<gtk4::Expression>);
+    let cur_ib = ImageBackendPref::ALL
+        .iter()
+        .position(|b| *b == cfg0.omnibar.ai_image_backend)
+        .unwrap_or(0) as u32;
+    ib_dd.set_selected(cur_ib);
+    {
+        let oc = on_state_changed.clone();
+        ib_dd.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(&pref) = ImageBackendPref::ALL.get(idx) {
+                let _ = SolarConfig::update(|c| c.omnibar.ai_image_backend = pref);
+                oc();
+            }
+        });
+    }
+    img_backend_row.append(&ib_col);
+    img_backend_row.append(&ib_dd);
+    perm_card.append(&img_backend_row);
+
     gen_box.append(&perm_card);
 
     // Behavior switches card
@@ -2838,6 +3691,26 @@ pub fn open_studio_settings_modal(
             cfg0.omnibar.ai_slang_enabled,
             Box::new(move |v| {
                 let _ = SolarConfig::update(|c| c.omnibar.ai_slang_enabled = v);
+                oc();
+            }),
+        );
+    }
+    beh_card.append(&Separator::new(Orientation::Horizontal));
+    {
+        let oc = on_state_changed.clone();
+        add_switch_row(
+            &beh_card,
+            t(
+                "Anlam koruyucu istem zenginleştirme (1.5B–9B & Bulut)",
+                "Semantic-preserving prompt enhancement (1.5B–9B & Cloud)",
+            ),
+            t(
+                "Kullanıcının cümlesinin anlamını hiç bozmadan model ölçeğine göre yapısal kalite kilidi uygular.",
+                "Applies model-scale structural quality rails while strictly locking the user's exact meaning.",
+            ),
+            cfg0.omnibar.ai_prompt_enhancer_enabled,
+            Box::new(move |v| {
+                let _ = SolarConfig::update(|c| c.omnibar.ai_prompt_enhancer_enabled = v);
                 oc();
             }),
         );
@@ -3399,6 +4272,27 @@ pub fn open_studio_settings_modal(
                 "Attach a file from the active project directly into context",
             ),
         ),
+        (
+            "/usemimobrain · /usedeepseekbrain · /usehybridbrain",
+            t(
+                "Xiaomi MiMo, DeepSeek veya Hibrit beyne anında geç",
+                "Switch immediately to Xiaomi MiMo, DeepSeek, or Hybrid brain",
+            ),
+        ),
+        (
+            "/agentloop",
+            t(
+                "Kod Yazıcı (MiMo) -> Eleştirmen (DeepSeek) alt ajan döngüsünü zorla",
+                "Force Coder (MiMo) -> Critic (DeepSeek) subagent loop",
+            ),
+        ),
+        (
+            "@Stolas · @Persephone",
+            t(
+                "Çoklu grup sohbetinde yalnızca belirli bir katılımcıyı hedefle",
+                "Target a specific participant in multi-character group chat",
+            ),
+        ),
     ] {
         let r = GtkBox::new(Orientation::Horizontal, 12);
         let dl = Label::new(Some(d));
@@ -3414,9 +4308,293 @@ pub fn open_studio_settings_modal(
     sc_box.append(&sc_card);
     stack.add_named(&sc_box, Some("shortcuts"));
 
+    // --- TAB 6: ALT AJANLAR & BEYİNLER / SUBAGENTS & BRAINS ---
+    let sub_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .vexpand(true)
+        .build();
+    let sub_box = GtkBox::new(Orientation::Vertical, 14);
+    sub_box.set_margin_start(22);
+    sub_box.set_margin_end(22);
+    sub_box.set_margin_bottom(22);
+
+    let sub_intro = Label::new(Some(t(
+        "Karmaşık kodlama, hata ayıklama ve matematik görevlerini Kontrolcü (Qwen) -> Kod Yazıcı (Xiaomi MiMo) -> Eleştirmen (DeepSeek) alt ajanları arasında dağıtın. Her rolü ayrı yerel/bulut modele veya llama-server LoRA adaptörüne bağlayabilirsiniz.",
+        "Distribute complex coding, debugging, and math tasks across Orchestrator (Qwen) -> Coder (Xiaomi MiMo) -> Critic (DeepSeek) subagents. Bind each role to a local/cloud model or optional llama-server LoRA adapter.",
+    )));
+    sub_intro.add_css_class("studio-view-sub");
+    sub_intro.set_wrap(true);
+    sub_intro.set_xalign(0.0);
+    sub_box.append(&sub_intro);
+
+    // Master switches card
+    let master_card = GtkBox::new(Orientation::Vertical, 10);
+    master_card.add_css_class("studio-card");
+
+    let auto_row = GtkBox::new(Orientation::Horizontal, 12);
+    let auto_col = GtkBox::new(Orientation::Vertical, 2);
+    auto_col.set_hexpand(true);
+    let auto_t = Label::new(Some(t(
+        "Otomatik Alt Ajan Yönlendiricisi",
+        "Automatic Subagent Router",
+    )));
+    auto_t.add_css_class("studio-card-title");
+    auto_t.set_halign(gtk4::Align::Start);
+    let auto_d = Label::new(Some(t(
+        "Basit sorularda doğrudan hızlı yanıt verir; kodlama/hata ayıklama ve matematikte MiMo -> DeepSeek döngüsünü otomatik başlatır.",
+        "Answers simple prompts directly; automatically triggers the MiMo -> DeepSeek loop for coding, debugging, and math.",
+    )));
+    auto_d.add_css_class("studio-view-sub");
+    auto_d.set_wrap(true);
+    auto_d.set_xalign(0.0);
+    auto_col.append(&auto_t);
+    auto_col.append(&auto_d);
+    let auto_sw = Switch::new();
+    auto_sw.set_active(cfg0.omnibar.subagent_router.auto_subagents_enabled);
+    auto_sw.set_valign(gtk4::Align::Center);
+    {
+        let on_ch = on_state_changed.clone();
+        auto_sw.connect_state_set(move |_, active| {
+            let _ = SolarConfig::update(|c| {
+                c.omnibar.subagent_router.auto_subagents_enabled = active;
+            });
+            on_ch();
+            glib::Propagation::Proceed
+        });
+    }
+    auto_row.append(&auto_col);
+    auto_row.append(&auto_sw);
+    master_card.append(&auto_row);
+
+    master_card.append(&Separator::new(Orientation::Horizontal));
+
+    let vram_row = GtkBox::new(Orientation::Horizontal, 12);
+    let vram_col = GtkBox::new(Orientation::Vertical, 2);
+    vram_col.set_hexpand(true);
+    let vram_t = Label::new(Some(t(
+        "Sıralı VRAM / RAM Koruması (8–16 GB Donanım)",
+        "Sequential VRAM / RAM Guard (8–16 GB Hardware)",
+    )));
+    vram_t.add_css_class("studio-card-title");
+    vram_t.set_halign(gtk4::Align::Start);
+    let vram_d = Label::new(Some(t(
+        "Farklı yerel Ollama modelleri arasında geçerken kısa keep_alive (30s) kullanarak bellek taşmasını önler.",
+        "Uses short keep_alive (30s) when swapping between local Ollama models to prevent out-of-memory spikes.",
+    )));
+    vram_d.add_css_class("studio-view-sub");
+    vram_d.set_wrap(true);
+    vram_d.set_xalign(0.0);
+    vram_col.append(&vram_t);
+    vram_col.append(&vram_d);
+    let vram_sw = Switch::new();
+    vram_sw.set_active(cfg0.omnibar.subagent_router.sequential_vram_guard);
+    vram_sw.set_valign(gtk4::Align::Center);
+    {
+        let on_ch = on_state_changed.clone();
+        vram_sw.connect_state_set(move |_, active| {
+            let _ = SolarConfig::update(|c| {
+                c.omnibar.subagent_router.sequential_vram_guard = active;
+            });
+            on_ch();
+            glib::Propagation::Proceed
+        });
+    }
+    vram_row.append(&vram_col);
+    vram_row.append(&vram_sw);
+    master_card.append(&vram_row);
+
+    master_card.append(&Separator::new(Orientation::Horizontal));
+
+    let brain_row = GtkBox::new(Orientation::Horizontal, 12);
+    let brain_lbl = Label::new(Some(t("Aktif Beyin Modu", "Active Brain Mode")));
+    brain_lbl.add_css_class("studio-card-title");
+    brain_lbl.set_hexpand(true);
+    brain_lbl.set_halign(gtk4::Align::Start);
+    let brain_titles: Vec<&str> = AiBrainMode::ALL.iter().map(|b| b.title()).collect();
+    let brain_dd = DropDown::new(Some(StringList::new(&brain_titles)), gtk4::Expression::NONE);
+    let cur_brain_idx = AiBrainMode::ALL
+        .iter()
+        .position(|b| *b == cfg0.omnibar.subagent_router.active_brain)
+        .unwrap_or(0) as u32;
+    brain_dd.set_selected(cur_brain_idx);
+    {
+        let on_ch = on_state_changed.clone();
+        brain_dd.connect_selected_notify(move |dd| {
+            if let Some(b) = AiBrainMode::ALL.get(dd.selected() as usize).copied() {
+                let _ = SolarConfig::update(|c| {
+                    c.omnibar.subagent_router.active_brain = b;
+                });
+                on_ch();
+            }
+        });
+    }
+    brain_row.append(&brain_lbl);
+    brain_row.append(&brain_dd);
+    master_card.append(&brain_row);
+    sub_box.append(&master_card);
+
+    // Per-role model + LoRA binding cards
+    let live_ollama_tags = probe_ollama_models("http://127.0.0.1:11434").unwrap_or_default();
+    let role_specs: [(&'static str, &'static str, &'static str); 4] = [
+        (
+            "orchestrator",
+            t("Kontrolcü (Qwen / Genel Koordinatör)", "Orchestrator (Qwen / Coordinator)"),
+            t("Örn: qwen3.5:4b (boş = otomatik en uygun)", "e.g. qwen3.5:4b (empty = auto)"),
+        ),
+        (
+            "coder_mimo",
+            t("Kod Yazıcı (Xiaomi MiMo / DeepSeek-Coder)", "Coder (Xiaomi MiMo / DeepSeek-Coder)"),
+            t(
+                "Örn: hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M veya deepseek-coder:6.7b",
+                "e.g. hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M or deepseek-coder:6.7b",
+            ),
+        ),
+        (
+            "critic_deepseek",
+            t("Eleştirmen (DeepSeek-R1 Akıl Yürütme)", "Critic (DeepSeek-R1 Reasoning)"),
+            t("Örn: deepseek-r1:7b veya deepseek-r1:8b", "e.g. deepseek-r1:7b or deepseek-r1:8b"),
+        ),
+        (
+            "math_deepseek",
+            t("Matematikçi (DeepSeek-Math)", "Mathematician (DeepSeek-Math)"),
+            t(
+                "Örn: hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M",
+                "e.g. hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M",
+            ),
+        ),
+    ];
+
+    for (role_key, role_title, model_ph) in role_specs {
+        let cur_b = match role_key {
+            "orchestrator" => cfg0.omnibar.subagent_router.orchestrator.clone(),
+            "coder_mimo" => cfg0.omnibar.subagent_router.coder_mimo.clone(),
+            "critic_deepseek" => cfg0.omnibar.subagent_router.critic_deepseek.clone(),
+            _ => cfg0.omnibar.subagent_router.math_deepseek.clone(),
+        };
+        let r_card = GtkBox::new(Orientation::Vertical, 8);
+        r_card.add_css_class("studio-card");
+        let r_hdr = Label::new(Some(role_title));
+        r_hdr.add_css_class("studio-card-title");
+        r_hdr.set_halign(gtk4::Align::Start);
+        r_card.append(&r_hdr);
+
+        let r_row1 = GtkBox::new(Orientation::Horizontal, 8);
+        let p_labels = [
+            t("Aktif Sağlayıcı", "Active Provider"),
+            "Ollama",
+            "Gemini",
+            "OpenAI",
+            "Claude",
+            "OpenAI-URL / llama-server",
+        ];
+        let p_dd = DropDown::new(Some(StringList::new(&p_labels)), gtk4::Expression::NONE);
+        let p_idx: u32 = match cur_b.provider {
+            None => 0,
+            Some(BlazeAiProvider::Ollama) => 1,
+            Some(BlazeAiProvider::Gemini) => 2,
+            Some(BlazeAiProvider::OpenAi) => 3,
+            Some(BlazeAiProvider::Anthropic) => 4,
+            Some(BlazeAiProvider::OpenAiCompatible) => 5,
+        };
+        p_dd.set_selected(p_idx);
+
+        let m_entry = Entry::new();
+        m_entry.set_hexpand(true);
+        m_entry.set_placeholder_text(Some(model_ph));
+        m_entry.set_text(&cur_b.model);
+        r_row1.append(&p_dd);
+        r_row1.append(&m_entry);
+        r_card.append(&r_row1);
+
+        let r_row2 = GtkBox::new(Orientation::Horizontal, 8);
+        let lora_entry = Entry::new();
+        lora_entry.set_hexpand(true);
+        lora_entry.set_placeholder_text(Some(t(
+            "İsteğe bağlı llama-server LoRA adaptörü (ör. mimo_brain.gguf)",
+            "Optional llama-server LoRA adapter (e.g. mimo_brain.gguf)",
+        )));
+        lora_entry.set_text(&cur_b.lora_adapter);
+        let save_role_btn = Button::with_label(t("Kaydet", "Save"));
+        save_role_btn.add_css_class("studio-secondary-btn");
+        r_row2.append(&lora_entry);
+        r_row2.append(&save_role_btn);
+        r_card.append(&r_row2);
+
+        if !live_ollama_tags.is_empty() {
+            let quick_row = GtkBox::new(Orientation::Horizontal, 6);
+            for tag in live_ollama_tags.iter().take(4) {
+                let short_t: String = if tag.len() > 24 {
+                    format!("{}...", &tag[..21])
+                } else {
+                    tag.clone()
+                };
+                let qb = Button::with_label(&short_t);
+                qb.add_css_class("studio-secondary-btn");
+                qb.set_tooltip_text(Some(tag));
+                let me_q = m_entry.clone();
+                let pd_q = p_dd.clone();
+                let tag_c = tag.clone();
+                qb.connect_clicked(move |_| {
+                    pd_q.set_selected(1);
+                    me_q.set_text(&tag_c);
+                });
+                quick_row.append(&qb);
+            }
+            r_card.append(&quick_row);
+        }
+
+        let rk = role_key;
+        let pd_s = p_dd.clone();
+        let me_s = m_entry.clone();
+        let le_s = lora_entry.clone();
+        let cl_s = fluid_cloud.clone();
+        let on_s = on_state_changed.clone();
+        save_role_btn.connect_clicked(move |_| {
+            let prov = match pd_s.selected() {
+                1 => Some(BlazeAiProvider::Ollama),
+                2 => Some(BlazeAiProvider::Gemini),
+                3 => Some(BlazeAiProvider::OpenAi),
+                4 => Some(BlazeAiProvider::Anthropic),
+                5 => Some(BlazeAiProvider::OpenAiCompatible),
+                _ => None,
+            };
+            let model_v = me_s.text().trim().to_string();
+            let lora_v = le_s.text().trim().to_string();
+            let _ = SolarConfig::update(|c| {
+                let target = match rk {
+                    "orchestrator" => &mut c.omnibar.subagent_router.orchestrator,
+                    "coder_mimo" => &mut c.omnibar.subagent_router.coder_mimo,
+                    "critic_deepseek" => &mut c.omnibar.subagent_router.critic_deepseek,
+                    _ => &mut c.omnibar.subagent_router.math_deepseek,
+                };
+                target.provider = prov;
+                target.model = model_v.clone();
+                target.lora_adapter = lora_v.clone();
+            });
+            on_s();
+            cl_s.pulse(
+                t("Alt ajan rolü kaydedildi", "Subagent role saved"),
+                FluidCloudTone::Success,
+                false,
+            );
+        });
+        sub_box.append(&r_card);
+    }
+
+    sub_scroll.set_child(Some(&sub_box));
+    stack.add_named(&sub_scroll, Some("subagents"));
+
     // Wire left rail buttons
-    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 5] = [
+    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 6] = [
         ("general", t("Genel", "General"), &["emblem-system-symbolic"]),
+        (
+            "subagents",
+            t("Alt Ajanlar & Beyinler", "Subagents & Brains"),
+            &["network-workgroup-symbolic", "system-run-symbolic"],
+        ),
         ("voice", t("Ses & Beyin", "Voice & Brain"), &["audio-speakers-symbolic"]),
         ("memory", t("Hafıza & Kurallar", "Memory & Rules"), &["document-edit-symbolic"]),
         ("browser", t("Tarayıcı", "Browser"), &["web-browser-symbolic"]),
@@ -3471,7 +4649,7 @@ pub fn open_studio_settings_modal(
 pub struct CommandPaletteCallbacks {
     pub on_navigate: Rc<dyn Fn(StudioViewId)>,
     pub on_open_settings: Rc<dyn Fn(&'static str)>,
-    pub on_select_theme: Rc<dyn Fn(StudioThemePreset)>,
+    pub on_select_theme: Rc<dyn Fn(BlazeThemePreset)>,
     pub on_select_character: Rc<dyn Fn(CompanionCharacter)>,
     pub on_new_session: Rc<dyn Fn()>,
     pub on_return_classic: Rc<dyn Fn()>,
@@ -3518,8 +4696,8 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
     ));
     let query_entry = Entry::new();
     query_entry.set_placeholder_text(Some(t(
-        "Görünüm, karakter, ayar veya karanlık tema ara...",
-        "Search views, characters, settings, or dark themes...",
+        "Görünüm, karakter, ayar veya koyu/açık/buzlu cam tema ara...",
+        "Search views, characters, settings, or dark/light/frosted themes...",
     )));
     query_entry.set_hexpand(true);
     let esc_lbl = Label::new(Some("ESC"));
@@ -3570,10 +4748,10 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
             action: Rc::new(move || cb(ch)),
         });
     }
-    for preset in StudioThemePreset::ALL {
+    for preset in BlazeThemePreset::ALL {
         let cb = cbs.on_select_theme.clone();
         items.push(PaletteEntry {
-            label: format!("{}: {}", t("Tema", "Theme"), preset.name()),
+            label: format!("{}: {}", t("Tema", "Theme"), preset.display_name()),
             category: t("Hızlı Tema", "Quick Theme"),
             action: Rc::new(move || cb(preset)),
         });
@@ -3584,6 +4762,13 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
             t(
                 "Genel Ayarlar, Dil ve İzinler",
                 "General Settings, Language & Permissions",
+            ),
+        ),
+        (
+            "subagents",
+            t(
+                "Alt Ajanlar, Beyin Yönlendirici ve Multi-LoRA",
+                "Subagents, Brain Router & Multi-LoRA",
             ),
         ),
         (

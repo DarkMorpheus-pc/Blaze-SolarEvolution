@@ -2106,6 +2106,8 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn(sym, cfg_rs)
 
         theme_rs = (ROOT / 'solarui/crates/solar-shell/src/studio_theme.rs').read_text(encoding='utf-8')
+        common_theme_rs = (ROOT / 'solarui/crates/solar-common/src/theme.rs').read_text(encoding='utf-8')
+        combined_theme_rs = theme_rs + "\n" + common_theme_rs
         for sym in (
             'LiveStudioCssManager',
             'generate_studio_gtk4_css',
@@ -2119,7 +2121,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             'PureOled',
             'WarmCarbon',
         ):
-            self.assertIn(sym, theme_rs)
+            self.assertIn(sym, combined_theme_rs)
 
         views_rs = (ROOT / 'solarui/crates/solar-shell/src/studio_views.rs').read_text(encoding='utf-8')
         for sym in (
@@ -2303,6 +2305,242 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         self.assertIn('dateStr', pixie_clock)
         pixie_power = (ROOT / 'blazeos_custom_apps/usr/share/sddm/themes/pixie/components/PowerBar.qml').read_text(encoding='utf-8')
         self.assertIn('Shut Down', pixie_power)
+
+    def test_deepseek_mimo_catalog_subagent_router_and_group_chat(self) -> None:
+        # 1. DeepSeek & Xiaomi MiMo expert catalog + custom hf.co / local .gguf import
+        local_ai = (ROOT / 'solarui/crates/solar-shell/src/local_ai.rs').read_text(encoding='utf-8')
+        for token in (
+            'LOCAL_EXPERT_MODELS',
+            'deepseek-r1:7b',
+            'deepseek-coder:6.7b',
+            'deepseek-math-7b-rl-GGUF',
+            'MiMo-7B-RL-GGUF',
+            'MiMo-VL-7B-RL-GGUF',
+            'pub fn import_local_gguf_model',
+        ):
+            self.assertIn(token, local_ai)
+
+        # 2. Multi-brain & subagent orchestrator + slash commands + llama-server LoRA
+        sub_rs = (ROOT / 'solarui/crates/solar-shell/src/subagent_router.rs').read_text(encoding='utf-8')
+        for token in (
+            '/usemimobrain',
+            '/usedeepseekbrain',
+            '/usehybridbrain',
+            '/useqwenbrain',
+            '/usemathbrain',
+            '/agentloop',
+            'resolve_hybrid_multi_lora',
+            'sequential_vram_guard',
+            'execute_subagent_route',
+        ):
+            self.assertIn(token, sub_rs)
+
+        cfg_rs = (ROOT / 'solarui/crates/solar-common/src/config.rs').read_text(encoding='utf-8')
+        for token in ('enum AiBrainMode', 'struct SubagentRouterConfig', 'struct ChatParticipant'):
+            self.assertIn(token, cfg_rs)
+
+        # 3. Multi-character / multi-model group chat & UI controls
+        blazeai_rs = (ROOT / 'solarui/crates/solar-shell/src/blazeai.rs').read_text(encoding='utf-8')
+        for token in (
+            'resolve_group_turn_targets',
+            'build_group_participant_history',
+            'send_group_participant_turn',
+            'build_provider_request_payload_with_loras',
+        ):
+            self.assertIn(token, blazeai_rs)
+
+        omnibar_rs = (ROOT / 'solarui/crates/solar-shell/src/omnibar.rs').read_text(encoding='utf-8')
+        for token in (
+            'build_group_participant_popover',
+            'build_static_mini_avatar',
+            '__BLAZE_GROUP_DEBATE__',
+            'Alt Ajan Akışı',
+            'Subagent Flow',
+            '+ Katılımcı',
+        ):
+            self.assertIn(token, omnibar_rs)
+
+        views_rs = (ROOT / 'solarui/crates/solar-shell/src/studio_views.rs').read_text(encoding='utf-8')
+        for token in (
+            'build_group_participant_popover',
+            'Alt Ajanlar & Beyinler',
+            'Subagents & Brains',
+            'import_local_gguf_model',
+            'ai_prompt_enhancer_enabled',
+            'ai_image_backend',
+        ):
+            self.assertIn(token, views_rs)
+
+        # 4. Project comprehension / web-search fixes + Semantic Prompt Enhancer + Hybrid Image Gen
+        agent_tools_rs = (ROOT / 'solarui/crates/solar-shell/src/agent_tools.rs').read_text(encoding='utf-8')
+        self.assertIn('extract_focused_web_query', agent_tools_rs)
+
+        ws_agent_rs = (ROOT / 'solarui/crates/solar-shell/src/workspace_agent.rs').read_text(encoding='utf-8')
+        for token in (
+            'detect_folder_path_in_text',
+            'build_smart_project_bundle',
+            'reply_ended_with_stripped_tool_tag',
+            'AgentToolCall::WebSearch',
+        ):
+            self.assertIn(token, ws_agent_rs)
+
+        enh_rs = (ROOT / 'solarui/crates/solar-shell/src/prompt_enhancer.rs').read_text(encoding='utf-8')
+        for token in (
+            'build_semantic_preserving_enhancement',
+            'expand_user_draft_visibly',
+            'ModelScaleClass',
+        ):
+            self.assertIn(token, enh_rs)
+
+        img_rs = (ROOT / 'solarui/crates/solar-shell/src/image_gen.rs').read_text(encoding='utf-8')
+        for token in (
+            'generate_studio_image',
+            'expand_image_prompt_art_director',
+            'DEFAULT_NEGATIVE_PROMPT',
+        ):
+            self.assertIn(token, img_rs)
+
+    def test_unified_appearance_niri_blur_akrep_berp_and_voice_stage(self):
+        # 1. Shared solar-common theme engine (8 presets, WCAG contrast, concentric radii)
+        theme_rs = (ROOT / 'solarui/crates/solar-common/src/theme.rs').read_text(encoding='utf-8')
+        for token in (
+            'enum BlazeThemePreset',
+            'PorcelainLight',
+            'WarmPaperLight',
+            'FrostedDark',
+            'FrostedLight',
+            'glass_code_graphite',
+            'resolve_theme_tokens',
+            'wcag_contrast_ratio',
+        ):
+            self.assertIn(token, theme_rs)
+
+        # 2. Native Niri GPU blur sync & animation-safe xray true in shipped niri.kdl
+        sync_rs = (ROOT / 'solarui/crates/solar-shell/src/appearance_sync.rs').read_text(encoding='utf-8')
+        for token in (
+            'BLUR_BLOCK_START',
+            'apply_managed_blur_block',
+            'sync_system_appearance',
+            'install_live_theme_watcher',
+            'tr\\.com\\.blazeos\\.Akrep',
+            'xray true',
+            'blur false',
+        ):
+            self.assertIn(token, sync_rs)
+
+        for kdl_rel in ('etc/solarui/niri.kdl', 'etc/skel/.config/solarui/niri.kdl'):
+            kdl = (OVERLAY / kdl_rel).read_text(encoding='utf-8')
+            self.assertNotIn('window-rule {\n    background-effect {\n        blur true', kdl)
+
+        # 3. Settings live preview + Living Flow + Akrep Cairo Security Posture Ring
+        settings_rs = (ROOT / 'solarui/crates/solar-shell/src/settings_gui.rs').read_text(encoding='utf-8')
+        self.assertIn('build_appearance_preview_canvas', settings_rs)
+        self.assertIn('build_appearance_section', settings_rs)
+
+        akrep_theme = (ROOT / 'solarui/crates/blaze-akrep-ui/src/themes/solarui.rs').read_text(encoding='utf-8')
+        self.assertIn('generate_akrep_css', akrep_theme)
+        self.assertIn('register_theme_redraw_widget', akrep_theme)
+
+        akrep_ov = (ROOT / 'solarui/crates/blaze-akrep-ui/src/pages/overview.rs').read_text(encoding='utf-8')
+        self.assertIn('build_security_posture_ring', akrep_ov)
+        self.assertIn('akrep-defense-pill', akrep_ov)
+
+        # 4. BERP recovery theme sync & CSS presets
+        berp_py = (OVERLAY / 'usr/bin/berp-recovery-gui').read_text(encoding='utf-8')
+        self.assertIn('def resolve_recovery_theme(', berp_py)
+        self.assertIn('/api/theme', berp_py)
+        berp_css = (OVERLAY / 'usr/share/berp-recovery/style.css').read_text(encoding='utf-8')
+        for theme_sel in ('porcelain-light', 'warm-paper-light', 'frosted-dark', 'frosted-light'):
+            self.assertIn(f'[data-theme="{theme_sel}"]', berp_css)
+
+        # 5. VoiceStage + real-time 16 kHz PCM RMS/VAD pipeline
+        vp_rs = (ROOT / 'solarui/crates/solar-shell/src/voice_pipeline.rs').read_text(encoding='utf-8')
+        for token in ('compute_pcm16_rms', 'VadTracker', 'start_streaming_with_vad', 'write_pcm16_mono_wav'):
+            self.assertIn(token, vp_rs)
+
+        vs_rs = (ROOT / 'solarui/crates/solar-shell/src/voice_stage.rs').read_text(encoding='utf-8')
+        for token in ('VoiceStageHandle', 'should_auto_rearm_after_tts', 'voice-handoff-pill'):
+            self.assertIn(token, vs_rs)
+
+    def test_phase1_system_apps_gtk_libadwaita_colloid_and_oobe(self):
+        # 1. Pure-Rust solar-common Libadwaita GTK4 & GTK3 generators + safe scoping
+        theme_rs = (ROOT / 'solarui/crates/solar-common/src/theme.rs').read_text(encoding='utf-8')
+        for token in (
+            'SYSTEM_GTK_CSS_START',
+            'SYSTEM_GTK_CSS_END',
+            'pub fn generate_system_gtk4_libadwaita_css(',
+            'pub fn generate_system_gtk3_css(',
+            'pub fn upsert_managed_css_block(',
+            'pub fn resolve_system_icon_theme_name(',
+            'Colloid-Grey-Dark',
+            'Colloid-Grey',
+        ):
+            self.assertIn(token, theme_rs)
+
+        # 2. 4-rule Niri blur expansion, terminal carve-out, explicit exclusion guard, Flatpak merger & sync-appearance CLI
+        sync_rs = (ROOT / 'solarui/crates/solar-shell/src/appearance_sync.rs').read_text(encoding='utf-8')
+        for token in (
+            'TERMINAL_BLUR_APP_ID_REGEX',
+            'EXCLUDED_BLUR_APP_ID_REGEX',
+            'org\\.gnome\\.Loupe',
+            'org\\.gnome\\.Showtime',
+            'pub fn upsert_flatpak_global_overrides(',
+            'pub fn sync_system_appearance_in_home(',
+            'pub fn sync_system_appearance_headless(',
+        ):
+            self.assertIn(token, sync_rs)
+
+        shell_main = (ROOT / 'solarui/crates/solar-shell/src/main.rs').read_text(encoding='utf-8')
+        self.assertIn('"sync-appearance"', shell_main)
+
+        # 3. First-party Rust GTK4 CSS provider priority hardened above USER (800)
+        for rel in (
+            'solarui/crates/solar-shell/src/living_flow.rs',
+            'solarui/crates/solar-shell/src/snap_gui.rs',
+            'solarui/crates/solar-shell/src/gamezone_gui.rs',
+            'solarui/crates/solar-shell/src/gui.rs',
+            'solarui/crates/solar-shell/src/pixel_clock.rs',
+            'solarui/crates/blaze-akrep-ui/src/themes/solarui.rs',
+        ):
+            src = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertIn('STYLE_PROVIDER_PRIORITY_USER + 10', src, f'Missing USER+10 priority in {rel}')
+
+        # 4. OOBE blaze-setup drops static GTK_THEME export and writes [appearance] + Colloid-Grey + Noctalia light/dark mode
+        oobe = (OVERLAY / 'usr/bin/blaze-setup').read_text(encoding='utf-8')
+        self.assertNotIn('export GTK_THEME={gtk_theme}', oobe)
+        self.assertIn('[appearance]', oobe)
+        self.assertIn('Colloid-Grey-Dark', oobe)
+        self.assertIn('sync-appearance', oobe)
+        self.assertIn('mode = "light"', oobe)
+
+        # 4b. Python GTK4 flagship apps hardened to USER + 10, usr/share/solarui/niri.kdl clean,
+        # Caelestia theme.py guards BlazeOS sync_system_gtk, and appearance_sync waits on gsettings
+        for py_rel in ('usr/bin/blazeos-control', 'usr/bin/blaze-style-center'):
+            py_src = (OVERLAY / py_rel).read_text(encoding='utf-8')
+            self.assertIn('STYLE_PROVIDER_PRIORITY_USER + 10', py_src, f'Missing USER+10 in {py_rel}')
+        share_kdl = (OVERLAY / 'usr/share/solarui/niri.kdl').read_text(encoding='utf-8')
+        self.assertNotIn('window-rule {\n    background-effect {\n        blur true', share_kdl)
+        cael_theme = (OVERLAY / 'usr/lib/python3.15/site-packages/caelestia/utils/theme.py').read_text(encoding='utf-8')
+        self.assertIn('sync_system_gtk', cael_theme)
+        self.assertNotIn('.args(["set", "org.gnome.desktop.interface", "color-scheme", scheme])\n        .spawn();', sync_rs)
+
+        # 5. /etc/skel, GSettings, standalone Colloid-Grey triad, and offline adw-gtk3-theme RPM
+        for rel in (
+            'etc/skel/.config/gtk-4.0/gtk.css',
+            'etc/skel/.config/gtk-3.0/gtk.css',
+            'etc/skel/.local/share/flatpak/overrides/global',
+            'usr/share/glib-2.0/schemas/99_blazeos-appearance.gschema.override',
+            'usr/share/icons/Colloid-Grey/index.theme',
+            'usr/share/icons/Colloid-Grey-Light/index.theme',
+            'usr/share/icons/Colloid-Grey-Dark/index.theme',
+            'usr/share/licenses/blaze-icon-theme/LICENSE',
+        ):
+            self.assertTrue((OVERLAY / rel).is_file(), f'Missing Phase 1 overlay asset: {rel}')
+        self.assertTrue((ROOT / 'packaging/specs/blaze-icon-theme.spec').is_file())
+        self.assertTrue(
+            any((ROOT / 'packages').glob('adw-gtk3-theme-*.fc45.noarch.rpm')),
+            'Missing vendored Fedora 45 adw-gtk3-theme RPM in packages/',
+        )
 
 
 if __name__ == '__main__':

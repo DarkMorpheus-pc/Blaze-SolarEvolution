@@ -3,18 +3,108 @@ use crate::components::nav_rail::map_card_id_to_tab;
 use crate::components::status_card::build_status_card;
 use crate::components::{
     build_admin_note, build_severity_indicator, build_status_dot, build_status_indicator,
-    format_override_status_text, override_subsystem_label,
+    format_override_status_text, override_subsystem_label, severity_css_class,
 };
 use crate::dbus_client::{dispatch_cmd, UiCommand};
 use crate::i18n::Lang;
 use crate::state::AppUiState;
+use crate::themes::solarui::{current_akrep_appearance, register_theme_redraw_widget};
 use blaze_akrep_common::{ActionRequest, OverrideDuration, SelinuxDesiredMode};
 use blaze_sentinel_core::AkrepSeverity;
+use gtk4::cairo;
 use gtk4::pango::WrapMode;
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, Grid, Label, Orientation};
+use gtk4::{Align, Box as GtkBox, Button, DrawingArea, Grid, Label, Orientation};
+use solar_common::{hex_to_rgb, resolve_theme_tokens};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+/// Theme-aware Cairo Security Posture Ring (`X/Y` core controls, calm Unslop arc, zero glow).
+fn build_security_posture_ring(
+    passed: usize,
+    total: usize,
+    overall: AkrepSeverity,
+    lang: Lang,
+) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(112);
+    area.set_content_height(112);
+    area.set_size_request(112, 112);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+    area.set_hexpand(false);
+    area.set_vexpand(false);
+
+    register_theme_redraw_widget(&area);
+
+    let sub_lbl = lang.pick("KONTROL", "CHECKS");
+    area.set_draw_func(move |_, cr, w, h| {
+        let wf = (w as f64).max(64.0);
+        let hf = (h as f64).max(64.0);
+        let cx = wf * 0.5;
+        let cy = hf * 0.5;
+        let stroke = 7.5;
+        let radius = (wf.min(hf) * 0.5) - stroke - 4.0;
+
+        let app = current_akrep_appearance();
+        let tk = resolve_theme_tokens(&app);
+
+        // Background track ring
+        cr.set_line_width(stroke);
+        cr.set_line_cap(cairo::LineCap::Round);
+        if tk.is_light {
+            cr.set_source_rgba(0.04, 0.04, 0.06, 0.09);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.09);
+        }
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+
+        // Semantic progress arc
+        let ratio = if total == 0 {
+            0.0
+        } else {
+            (passed as f64 / total as f64).clamp(0.0, 1.0)
+        };
+        let arc_hex = match overall {
+            AkrepSeverity::Protected => tk.positive,
+            AkrepSeverity::Attention => tk.warning,
+            AkrepSeverity::Critical => tk.danger,
+            AkrepSeverity::Unavailable | AkrepSeverity::Unknown => tk.accent_hex.as_str(),
+        };
+        let (ar, ag, ab) = hex_to_rgb(arc_hex);
+        if ratio > 0.001 {
+            let start = -std::f64::consts::FRAC_PI_2;
+            let end = start + ratio * std::f64::consts::TAU;
+            cr.set_source_rgba(ar as f64 / 255.0, ag as f64 / 255.0, ab as f64 / 255.0, 0.96);
+            cr.arc(cx, cy, radius, start, end);
+            let _ = cr.stroke();
+        }
+
+        // Center tabular numeral ratio (`X/Y`)
+        let ratio_txt = format!("{}/{}", passed, total);
+        let (tp_r, tp_g, tp_b) = hex_to_rgb(tk.text_primary);
+        let (tm_r, tm_g, tm_b) = hex_to_rgb(tk.text_muted);
+
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(20.0);
+        if let Ok(ext) = cr.text_extents(&ratio_txt) {
+            cr.set_source_rgba(tp_r as f64 / 255.0, tp_g as f64 / 255.0, tp_b as f64 / 255.0, 0.96);
+            cr.move_to(cx - (ext.width() * 0.5 + ext.x_bearing()), cy + 3.0);
+            let _ = cr.show_text(&ratio_txt);
+        }
+
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        cr.set_font_size(9.5);
+        if let Ok(ext) = cr.text_extents(sub_lbl) {
+            cr.set_source_rgba(tm_r as f64 / 255.0, tm_g as f64 / 255.0, tm_b as f64 / 255.0, 0.90);
+            cr.move_to(cx - (ext.width() * 0.5 + ext.x_bearing()), cy + 19.0);
+            let _ = cr.show_text(sub_lbl);
+        }
+    });
+
+    area
+}
 
 fn reenable_request_for_subsystem(subsystem: &str) -> Option<ActionRequest> {
     match subsystem {
@@ -98,10 +188,18 @@ pub fn build_overview_page(
         return root;
     };
 
-    // Overall security status block (single visual moment)
-    let hero = GtkBox::new(Orientation::Horizontal, 24);
+    // Overall security status block (single Unslop visual focal point: Cairo Posture Ring + Defense Strip)
+    let hero = GtkBox::new(Orientation::Horizontal, 20);
     hero.add_css_class("akrep-hero-card");
     hero.set_valign(Align::Start);
+
+    let ring = build_security_posture_ring(
+        s.posture.passed as usize,
+        s.posture.total as usize,
+        s.overall_status,
+        lang,
+    );
+    hero.append(&ring);
 
     let hero_left = GtkBox::new(Orientation::Vertical, 8);
     hero_left.set_hexpand(true);
@@ -145,6 +243,33 @@ pub fn build_overview_page(
     sub_lbl.set_wrap(true);
     sub_lbl.set_wrap_mode(WrapMode::WordChar);
     hero_left.append(&sub_lbl);
+
+    // Compact live defense status strip (SELinux · Firewall · Flatpak · ClamAV/Threat)
+    let defense_strip = GtkBox::new(Orientation::Horizontal, 8);
+    for (card_ids, label_tr, label_en) in [
+        (&["system_protection", "selinux"][..], "SELinux", "SELinux"),
+        (&["firewall"][..], "Güvenlik Duvarı", "Firewall"),
+        (&["applications", "flatpak"][..], "Flatpak", "Flatpak"),
+        (
+            &["threat_protection", "threat_integrity"][..],
+            "ClamAV / Tehdit",
+            "ClamAV / Threat",
+        ),
+    ] {
+        if let Some(c) = s.cards.iter().find(|c| card_ids.contains(&c.id.as_str())) {
+            let pill = GtkBox::new(Orientation::Horizontal, 6);
+            pill.add_css_class("akrep-defense-pill");
+            pill.set_valign(Align::Center);
+            pill.append(&build_status_dot(severity_css_class(c.status)));
+            let lbl = Label::new(Some(lang.pick(label_tr, label_en)));
+            lbl.add_css_class("akrep-defense-pill-label");
+            pill.append(&lbl);
+            defense_strip.append(&pill);
+        }
+    }
+    if defense_strip.first_child().is_some() {
+        hero_left.append(&defense_strip);
+    }
 
     let meta_lbl = Label::new(Some(&format!(
         "{} {}/{} · Sentinel v{} · {} {}",

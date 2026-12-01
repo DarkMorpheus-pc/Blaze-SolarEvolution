@@ -327,7 +327,7 @@ def install_css() -> None:
         provider.load_from_string(CSS.decode("utf-8"))
     else:
         provider.load_from_data(CSS)
-    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
 
 
 class Preview(Gtk.DrawingArea):

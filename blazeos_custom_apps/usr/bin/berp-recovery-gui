@@ -131,6 +131,174 @@ def tr_en(tr_text, en_text, lang=None):
     return en_text if active == "en" else tr_text
 
 
+_THEME_PRESET_MAP = {
+    "antigravity_obsidian": "antigravity-obsidian",
+    "antigravity-obsidian": "antigravity-obsidian",
+    "obsidian": "antigravity-obsidian",
+    "warm_carbon": "warm-carbon",
+    "warm-carbon": "warm-carbon",
+    "midnight_slate": "midnight-slate",
+    "midnight-slate": "midnight-slate",
+    "pure_oled": "pure-oled",
+    "pure-oled": "pure-oled",
+    "porcelain_light": "porcelain-light",
+    "porcelain-light": "porcelain-light",
+    "warm_paper_light": "warm-paper-light",
+    "warm-paper-light": "warm-paper-light",
+    "frosted_dark": "frosted-dark",
+    "frosted-dark": "frosted-dark",
+    "glass_code_graphite": "frosted-dark",
+    "glasscode_graphite": "frosted-dark",
+    "frosted_light": "frosted-light",
+    "frosted-light": "frosted-light",
+}
+
+_LIGHT_PRESETS = {"porcelain-light", "warm-paper-light", "frosted-light"}
+_GLASS_PRESETS = {"frosted-dark", "frosted-light"}
+
+
+def _normalize_hex_accent(raw, is_light=False):
+    val = str(raw or "").strip().lstrip("#").lower()
+    if len(val) == 3 and all(c in "0123456789abcdef" for c in val):
+        val = "".join(c * 2 for c in val)
+    if len(val) != 6 or not all(c in "0123456789abcdef" for c in val):
+        hex_col = "#38bdf8"
+    else:
+        hex_col = "#" + val
+    if is_light:
+        light_remap = {
+            "#e4e4e7": "#171717",
+            "#38bdf8": "#0284c7",
+            "#10b981": "#059669",
+            "#f59e0b": "#d97706",
+            "#e0573c": "#c83b22",
+        }
+        hex_col = light_remap.get(hex_col, hex_col)
+    return hex_col
+
+
+def _parse_solarui_theme_toml(path):
+    """Parse `[appearance]` or legacy `[omnibar.studio_theme]` from a SolarUI config.toml."""
+    try:
+        with open(path, "rb") as fh:
+            raw_bytes = fh.read()
+    except Exception:
+        return None
+
+    data = None
+    try:
+        import tomllib
+        data = tomllib.loads(raw_bytes.decode("utf-8", errors="ignore"))
+    except Exception:
+        data = None
+
+    preset_raw = None
+    accent_raw = None
+    opacity_raw = 74
+
+    if isinstance(data, dict):
+        app = data.get("appearance")
+        if isinstance(app, dict) and (app.get("configured") or app.get("preset")):
+            preset_raw = app.get("preset")
+            accent_raw = app.get("accent_hex")
+            opacity_raw = app.get("glass_opacity_pct", 74)
+        else:
+            omn = data.get("omnibar")
+            if isinstance(omn, dict):
+                st = omn.get("studio_theme")
+                if isinstance(st, dict) and st.get("preset"):
+                    preset_raw = st.get("preset")
+                    accent_raw = st.get("accent_hex")
+    else:
+        text = raw_bytes.decode("utf-8", errors="ignore")
+        m_p = re.search(r'^\s*preset\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+        if m_p:
+            preset_raw = m_p.group(1)
+        m_a = re.search(r'^\s*accent_hex\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+        if m_a:
+            accent_raw = m_a.group(1)
+        m_o = re.search(r'^\s*glass_opacity_pct\s*=\s*(\d+)', text, re.MULTILINE)
+        if m_o:
+            try:
+                opacity_raw = int(m_o.group(1))
+            except Exception:
+                opacity_raw = 74
+
+    if not preset_raw and not accent_raw:
+        return None
+
+    norm_preset = _THEME_PRESET_MAP.get(str(preset_raw or "").strip().lower(), "antigravity-obsidian")
+    is_light = norm_preset in _LIGHT_PRESETS
+    is_glass = norm_preset in _GLASS_PRESETS
+    try:
+        opacity_pct = max(62, min(92, int(opacity_raw)))
+    except Exception:
+        opacity_pct = 74
+
+    return {
+        "preset": norm_preset,
+        "is_light": is_light,
+        "is_glass": is_glass,
+        "accent_hex": _normalize_hex_accent(accent_raw or "#38bdf8", is_light=is_light),
+        "glass_opacity_pct": opacity_pct,
+    }
+
+
+def resolve_recovery_theme(search_roots=None):
+    """Resolve user SolarUI appearance theme safely even when running as root in BERE kiosk.
+    Scans `{target_root}/home/*/.config/solarui/config.toml` -> `/home/*` -> `/root` -> Obsidian Dark.
+    """
+    candidates = []
+    if search_roots is not None:
+        roots = [r for r in search_roots if r]
+        for root in roots:
+            candidates.extend(sorted(glob.glob(os.path.join(root, "home", "*", ".config", "solarui", "config.toml"))))
+            candidates.append(os.path.join(root, "root", ".config", "solarui", "config.toml"))
+            candidates.append(os.path.join(root, ".config", "solarui", "config.toml"))
+    else:
+        roots = []
+        try:
+            tr, _, _, _, _, _ = resolve_target_context(auto_mount=False)
+            if tr and tr != "/":
+                roots.append(tr)
+        except Exception:
+            pass
+        if "/mnt/bere_target" not in roots and os.path.isdir("/mnt/bere_target"):
+            roots.append("/mnt/bere_target")
+        roots.append("/")
+        for root in roots:
+            candidates.extend(sorted(glob.glob(os.path.join(root, "home", "*", ".config", "solarui", "config.toml"))))
+        candidates.append("/root/.config/solarui/config.toml")
+
+    seen = set()
+    valid_paths = []
+    for p in candidates:
+        real = os.path.abspath(p)
+        if real in seen:
+            continue
+        seen.add(real)
+        if os.path.isfile(real):
+            try:
+                mtime = os.path.getmtime(real)
+            except Exception:
+                mtime = 0.0
+            valid_paths.append((mtime, real))
+
+    # Prefer the most recently modified valid config across mounted target user homes
+    for _, path in sorted(valid_paths, key=lambda item: item[0], reverse=True):
+        parsed = _parse_solarui_theme_toml(path)
+        if parsed:
+            return parsed
+
+    return {
+        "preset": "antigravity-obsidian",
+        "is_light": False,
+        "is_glass": False,
+        "accent_hex": "#38bdf8",
+        "glass_opacity_pct": 74,
+    }
+
+
 def get_runtime_tmpdir():
     """Create and return a mode-0700 temporary directory for this session."""
     global RUNTIME_TMPDIR
@@ -2570,7 +2738,21 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/bootstrap"):
             # Localhost-only bootstrap token endpoint so API_TOKEN is never leaked on /proc/<pid>/cmdline
             if self.client_address[0] in ("127.0.0.1", "::1"):
-                self._send_json({"status": "ok", "token": API_TOKEN, "lang": get_active_lang()})
+                self._send_json({
+                    "status": "ok",
+                    "token": API_TOKEN,
+                    "lang": get_active_lang(),
+                    "theme": resolve_recovery_theme(),
+                })
+            else:
+                self.send_error(403, "Forbidden")
+            return
+
+        if self.path.split("?", 1)[0] == "/api/theme":
+            if self.client_address[0] in ("127.0.0.1", "::1"):
+                payload = resolve_recovery_theme()
+                payload["status"] = "ok"
+                self._send_json(payload)
             else:
                 self.send_error(403, "Forbidden")
             return
@@ -2658,6 +2840,11 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
         return res
 
     def _dispatch_api(self, endpoint, data):
+        if endpoint == "theme":
+            payload = resolve_recovery_theme()
+            payload["status"] = "ok"
+            return payload
+
         if endpoint == "lang":
             req_lang = data.get("lang") if isinstance(data, dict) else None
             if req_lang:

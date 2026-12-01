@@ -5,7 +5,106 @@
 
 use anyhow::Result;
 use chrono::{Datelike, Local};
-use std::process::Command;
+use solar_common::config::SolarConfig;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const STARTUP_CHIME_PATH: &str = "/usr/share/sounds/blazeos/startup-chime.ogg";
+
+/// Decides whether the session startup chime should play.
+pub fn should_play_startup_chime(enabled: bool, force: bool, stamp_path: &Path) -> bool {
+    if force {
+        return true;
+    }
+    if !enabled {
+        return false;
+    }
+    !stamp_path.exists()
+}
+
+fn startup_chime_stamp_path() -> PathBuf {
+    solar_common::get_solar_runtime_dir().join("startup-chime.played")
+}
+
+fn wait_for_audio_server(max_wait: Duration) {
+    let deadline = Instant::now() + max_wait;
+    while Instant::now() < deadline {
+        let pw_ready = Command::new("pw-cli")
+            .args(["info", "0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if pw_ready {
+            // Brief settle cushion so the default PipeWire sink finishes binding
+            std::thread::sleep(Duration::from_millis(220));
+            return;
+        }
+        let pa_ready = Command::new("pactl")
+            .arg("info")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if pa_ready {
+            std::thread::sleep(Duration::from_millis(180));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Plays the gentle BlazeOS startup chime via PipeWire (with PulseAudio fallback).
+/// Plays at most once per graphical session unless `force` is true (e.g. Settings Preview).
+pub fn play_startup_chime(force: bool) -> Result<bool> {
+    let cfg = SolarConfig::load();
+    let stamp = startup_chime_stamp_path();
+    if !should_play_startup_chime(cfg.acoustic.startup_chime_enabled, force, &stamp) {
+        return Ok(false);
+    }
+
+    let chime_path = Path::new(STARTUP_CHIME_PATH);
+    if !chime_path.exists() {
+        return Ok(false);
+    }
+
+    if !force {
+        if let Some(parent) = stamp.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&stamp, "1\n");
+        wait_for_audio_server(Duration::from_millis(3500));
+    }
+
+    let vol = cfg.acoustic.volume.clamp(0.15, 0.85);
+    let pw_vol = format!("{:.2}", vol);
+    if Command::new("pw-play")
+        .args(["--volume", &pw_vol, STARTUP_CHIME_PATH])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return Ok(true);
+    }
+
+    let pa_vol = ((vol * 65536.0).round() as u32).to_string();
+    let played = Command::new("paplay")
+        .args(["--volume", &pa_vol, STARTUP_CHIME_PATH])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    Ok(played)
+}
 
 pub fn trigger_easter_egg(egg_type: &str) -> Result<()> {
     match egg_type {
@@ -98,5 +197,28 @@ pub fn get_seasonal_atmosphere() -> (&'static str, &'static str) {
             6..=8 => ("Solar Yaz Sıcaklığı", "#ffa726"),
             _ => ("Solar Sonbahar Zarafeti", "#ab47bc"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_chime_respects_enabled_stamp_and_force() {
+        let dir = std::env::temp_dir().join(format!("blaze_chime_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let stamp = dir.join("startup-chime.played");
+        let _ = std::fs::remove_file(&stamp);
+
+        assert!(should_play_startup_chime(true, false, &stamp));
+        assert!(!should_play_startup_chime(false, false, &stamp));
+        assert!(should_play_startup_chime(false, true, &stamp));
+
+        std::fs::write(&stamp, "1\n").unwrap();
+        assert!(!should_play_startup_chime(true, false, &stamp));
+        assert!(should_play_startup_chime(true, true, &stamp));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

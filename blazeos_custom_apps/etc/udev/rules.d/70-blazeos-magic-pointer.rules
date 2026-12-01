@@ -1,0 +1,5 @@
+# Blaze Magic Pointer — grant seat-local read access ONLY to non-keyboard pointer devices
+# (mice, touchpads, tablets) via systemd-logind uaccess ACLs. Keyboards are explicitly excluded.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TABLET}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"

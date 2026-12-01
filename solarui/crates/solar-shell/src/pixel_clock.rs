@@ -145,7 +145,7 @@ pub fn launch_pixel_clock() {
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("No display"),
         &provider,
-        gtk4::STYLE_PROVIDER_PRIORITY_USER,
+        gtk4::STYLE_PROVIDER_PRIORITY_USER + 10,
     );
 
     let drawing_area = DrawingArea::new();

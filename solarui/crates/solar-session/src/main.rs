@@ -51,6 +51,9 @@ fn main() -> Result<()> {
     // Initialize portal configs & systemd graphical session target for PipeWire / OBS screencast
     setup_desktop_portals();
     reconcile_gtk_icon_theme();
+    if let Some(shell_bin) = find_binary("solar-shell") {
+        let _ = Command::new(shell_bin).arg("sync-appearance").status();
+    }
 
     // Branding belongs in shell assets; do not inject GTK/Pango overrides into
     // every application launched by this session.
@@ -374,7 +377,11 @@ fn is_icon_theme_installed(theme_name: &str) -> bool {
 }
 
 fn reconcile_gtk_icon_theme() {
-    let fallback_theme = if is_icon_theme_installed("Papirus-Dark") {
+    let fallback_theme = if is_icon_theme_installed("Colloid-Grey-Dark") {
+        "Colloid-Grey-Dark"
+    } else if is_icon_theme_installed("Colloid-Dark") {
+        "Colloid-Dark"
+    } else if is_icon_theme_installed("Papirus-Dark") {
         "Papirus-Dark"
     } else {
         "Adwaita"
