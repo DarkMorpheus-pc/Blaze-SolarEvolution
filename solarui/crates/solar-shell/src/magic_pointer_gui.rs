@@ -280,8 +280,32 @@ fn draw_four_point_star(cr: &cairo::Context, cx: f64, cy: f64, outer_r: f64, alp
     let _ = cr.fill();
 }
 
-/// Draws the custom glowing white Magic Pointer cursor + rotating rainbow neon halo + orbiting sparkle.
+/// Traces BlazeOS's stock Moga-Cursor (`left_ptr`) rounded boomerang silhouette
+/// with its exact hotspot at `(0.0, 0.0)`. Base geometry measured from the 64px
+/// `Moga-Cursor/cursors/left_ptr` bitmap (30x38px body, stemless concave belly).
+fn trace_moga_cursor_path(cr: &cairo::Context, scale: f64) {
+    let s = scale;
+    cr.new_path();
+    // Start just below the rounded top apex on the vertical left spine
+    cr.move_to(0.5 * s, 4.2 * s);
+    // Rounded top-left pointer apex (hotspot at 0, 0)
+    cr.curve_to(0.5 * s, 0.2 * s, 3.6 * s, -0.4 * s, 6.8 * s, 2.0 * s);
+    // Straight upper-right diagonal edge
+    cr.line_to(26.2 * s, 19.6 * s);
+    // Rounded right wing tip
+    cr.curve_to(29.8 * s, 22.8 * s, 29.6 * s, 27.2 * s, 25.0 * s, 27.8 * s);
+    // Signature Moga-Cursor gentle concave bottom curve
+    cr.curve_to(17.2 * s, 28.0 * s, 12.2 * s, 29.6 * s, 7.6 * s, 35.4 * s);
+    // Rounded bottom-left lobe returning to vertical left spine
+    cr.curve_to(5.0 * s, 38.4 * s, 0.5 * s, 37.6 * s, 0.5 * s, 33.4 * s);
+    cr.close_path();
+}
+
+/// Draws the custom glowing white Moga-Cursor Magic Pointer + rotating rainbow neon halo + orbiting sparkle.
 fn draw_magic_cursor(cr: &cairo::Context, x: f64, y: f64, elapsed_s: f64, show_hint: bool) {
+    let cx = x + 9.0;
+    let cy = y + 13.0;
+
     // 1. Entry neon sparkle burst (first 0.55s)
     if elapsed_s < 0.55 {
         let p = (elapsed_s / 0.55).clamp(0.0, 1.0);
@@ -292,7 +316,7 @@ fn draw_magic_cursor(cr: &cairo::Context, x: f64, y: f64, elapsed_s: f64, show_h
         // Expanding luminous ring
         cr.set_line_width(2.2 * (1.0 - p * 0.6));
         cr.set_source_rgba(0.35, 0.80, 1.0, 0.55 * burst_alpha);
-        cr.arc(x + 8.0, y + 10.0, burst_r, 0.0, PI * 2.0);
+        cr.arc(cx, cy, burst_r, 0.0, PI * 2.0);
         let _ = cr.stroke();
 
         // 8 prismatic micro-glints flying radially outward
@@ -305,8 +329,8 @@ fn draw_magic_cursor(cr: &cairo::Context, x: f64, y: f64, elapsed_s: f64, show_h
         for i in 0..8 {
             let ang = (i as f64) * (PI / 4.0) + elapsed_s * 1.4;
             let dist = 12.0 + burst_r * (0.85 + 0.25 * ((i % 2) as f64));
-            let gx = x + 8.0 + ang.cos() * dist;
-            let gy = y + 10.0 + ang.sin() * dist;
+            let gx = cx + ang.cos() * dist;
+            let gy = cy + ang.sin() * dist;
             let (r, g, b) = palette[i % palette.len()];
             cr.set_source_rgba(r, g, b, 0.92 * burst_alpha);
             cr.arc(gx, gy, 2.8 * (1.0 - p * 0.5), 0.0, PI * 2.0);
@@ -314,56 +338,70 @@ fn draw_magic_cursor(cr: &cairo::Context, x: f64, y: f64, elapsed_s: f64, show_h
         }
     }
 
-    // 2. Rotating multi-hue neon aura around cursor body
+    // 2. Rotating multi-hue neon aura around Moga-Cursor silhouette
     let spin = elapsed_s * 2.4;
     let halo_spots = [
         (0.0, (0.22, 0.74, 0.98)),          // sky cyan
-        (PI * 0.5, (0.20, 0.84, 0.58)),     // emerald
-        (PI, (0.98, 0.76, 0.22)),           // solar gold
-        (PI * 1.5, (0.56, 0.42, 0.98)),     // luminous indigo
+        (PI * 0.5, (0.20, 0.86, 0.60)),     // emerald
+        (PI, (1.0, 0.78, 0.24)),            // solar gold
+        (PI * 1.5, (0.60, 0.44, 1.0)),      // luminous violet-indigo
     ];
     for (offset, (r, g, b)) in halo_spots {
         let a = spin + offset;
-        let hx = x + 9.0 + a.cos() * 7.5;
-        let hy = y + 12.0 + a.sin() * 7.5;
-        let grad = cairo::RadialGradient::new(hx, hy, 1.0, hx, hy, 22.0);
-        grad.add_color_stop_rgba(0.0, r, g, b, 0.68);
-        grad.add_color_stop_rgba(0.55, r, g, b, 0.24);
+        let hx = cx + a.cos() * 7.5;
+        let hy = cy + a.sin() * 8.0;
+        let grad = cairo::RadialGradient::new(hx, hy, 1.0, hx, hy, 24.0);
+        grad.add_color_stop_rgba(0.0, r, g, b, 0.74);
+        grad.add_color_stop_rgba(0.52, r, g, b, 0.28);
         grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
         let _ = cr.set_source(&grad);
-        cr.arc(hx, hy, 22.0, 0.0, PI * 2.0);
+        cr.arc(hx, hy, 24.0, 0.0, PI * 2.0);
         let _ = cr.fill();
     }
 
-    // 3. Sleek glowing pure-white rounded cursor arrow (pointer tip at (x, y))
+    // 3. Exact BlazeOS Moga-Cursor rounded silhouette with layered prismatic rim + pure white body
     cr.save().ok();
     cr.translate(x, y);
-    cr.move_to(0.0, 0.0);
-    cr.line_to(0.0, 23.5);
-    cr.line_to(6.2, 18.0);
-    cr.line_to(11.4, 25.0);
-    cr.line_to(15.2, 23.0);
-    cr.line_to(10.0, 15.8);
-    cr.line_to(18.2, 15.2);
-    cr.close_path();
+    let moga_scale = 0.72; // 21.6 x 27.4 px luminous Moga pointer
+    trace_moga_cursor_path(cr, moga_scale);
 
-    // Soft prismatic rim stroke
-    let rim = cairo::LinearGradient::new(0.0, 0.0, 18.0, 24.0);
-    rim.add_color_stop_rgba(0.0, 0.35, 0.85, 1.0, 0.95);
-    rim.add_color_stop_rgba(0.5, 0.30, 0.90, 0.68, 0.95);
-    rim.add_color_stop_rgba(1.0, 0.62, 0.50, 1.0, 0.95);
-    let _ = cr.set_source(&rim);
-    cr.set_line_width(3.4);
+    // Animated rotating linear gradient hugging the Moga contour
+    let g_ang = elapsed_s * 1.3;
+    let gx0 = 10.5 - g_ang.cos() * 14.0;
+    let gy0 = 13.5 - g_ang.sin() * 16.0;
+    let gx1 = 10.5 + g_ang.cos() * 14.0;
+    let gy1 = 13.5 + g_ang.sin() * 16.0;
+
+    // Outer wide prismatic bloom
+    let bloom = cairo::LinearGradient::new(gx0, gy0, gx1, gy1);
+    bloom.add_color_stop_rgba(0.0, 0.24, 0.82, 1.0, 0.44);
+    bloom.add_color_stop_rgba(0.35, 0.22, 0.90, 0.64, 0.42);
+    bloom.add_color_stop_rgba(0.70, 1.0, 0.80, 0.26, 0.42);
+    bloom.add_color_stop_rgba(1.0, 0.62, 0.46, 1.0, 0.46);
+    let _ = cr.set_source(&bloom);
+    cr.set_line_width(7.2);
     cr.set_line_join(cairo::LineJoin::Round);
     let _ = cr.stroke_preserve();
 
+    // Crisp bright prismatic neon rim
+    let rim = cairo::LinearGradient::new(gx0, gy0, gx1, gy1);
+    rim.add_color_stop_rgba(0.0, 0.36, 0.88, 1.0, 0.98);
+    rim.add_color_stop_rgba(0.38, 0.30, 0.94, 0.70, 0.98);
+    rim.add_color_stop_rgba(0.72, 1.0, 0.84, 0.36, 0.98);
+    rim.add_color_stop_rgba(1.0, 0.68, 0.54, 1.0, 0.98);
+    let _ = cr.set_source(&rim);
+    cr.set_line_width(3.0);
+    cr.set_line_join(cairo::LineJoin::Round);
+    let _ = cr.stroke_preserve();
+
+    // Pure luminous white Moga-Cursor body
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.99);
     let _ = cr.fill();
     cr.restore().ok();
 
-    // 4. Orbiting neon 4-point sparkle star beside pointer shoulder
+    // 4. Orbiting neon 4-point sparkle star beside Moga-Cursor shoulder
     let pulse = 0.88 + 0.16 * (elapsed_s * 4.5).sin();
-    draw_four_point_star(cr, x + 23.0, y - 5.0, 9.5 * pulse, 1.0);
+    draw_four_point_star(cr, x + 23.0, y - 4.0, 9.5 * pulse, 1.0);
 
     // 5. Floating frosted sapphire-indigo hint pill before first selection
     if show_hint {

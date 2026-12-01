@@ -17,7 +17,9 @@ use crate::browser_cdp::{
     blazeai_chrome_profile_dir, ensure_cdp_chrome_ready, find_chrome_binary, list_cdp_tabs,
     CDP_DEFAULT_PORT,
 };
-use crate::companion_avatar::{build_static_mini_avatar, CompanionAvatarWidget};
+use crate::companion_avatar::{
+    build_static_mini_avatar_for_cfg, resolve_character_visuals, CompanionAvatarWidget,
+};
 use crate::living_flow::{FluidCloud, FluidCloudTone};
 use crate::local_ai::{
     delete_ollama_model, ensure_ollama_serving, find_ollama_binary, import_local_gguf_model,
@@ -553,11 +555,13 @@ pub fn build_studio_character_popover(
                     btn.add_css_class("studio-sidebar-row-active");
                 }
                 let row = GtkBox::new(Orientation::Horizontal, 10);
+                let (vis_shape, vis_expr, vis_color, vis_glasses) =
+                    resolve_character_visuals(ch, &cfg.omnibar);
                 let mini = CompanionAvatarWidget::new_with_glasses(
-                    ch.default_shape(),
-                    ch.default_expression(),
-                    ch.default_color(),
-                    ch.wears_round_glasses(),
+                    vis_shape,
+                    vis_expr,
+                    &vis_color,
+                    vis_glasses,
                     28,
                 );
                 row.append(mini.widget());
@@ -682,6 +686,7 @@ pub fn build_group_participant_popover(
     let char_btns: Rc<RefCell<Vec<(CompanionCharacter, Button)>>> =
         Rc::new(RefCell::new(Vec::new()));
 
+    let cfg_now = SolarConfig::load();
     for (idx, ch) in CompanionCharacter::ALL.iter().copied().enumerate() {
         let b = Button::new();
         b.add_css_class("studio-secondary-btn");
@@ -689,7 +694,7 @@ pub fn build_group_participant_popover(
             b.add_css_class("studio-pill-selected");
         }
         let row = GtkBox::new(Orientation::Horizontal, 6);
-        row.append(&build_static_mini_avatar(ch, 20));
+        row.append(&build_static_mini_avatar_for_cfg(ch, &cfg_now.omnibar, 20));
         let lbl = Label::new(Some(ch.display_name()));
         lbl.add_css_class("studio-participant-name");
         lbl.set_halign(gtk4::Align::Start);

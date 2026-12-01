@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        13%{?dist}
+Release:        14%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -187,8 +187,37 @@ fi
 if [ -f /etc/sddm.conf.d/10-blaze-theme.conf ] && grep -q '^CompositorCommand=weston' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null; then
     sed -i -E 's|^CompositorCommand=weston.*|CompositorCommand=/usr/libexec/blazeos-sddm-compositor|' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null || :
 fi
+# On real installed systems (never inside containers, chroots, or live ISO media),
+# ensure the blazeos Plymouth theme is active and regenerate installed kernel initramfs
+# images so RPM updates deliver the updated animated boot splash on next reboot.
+if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] \
+   && [ ! -d /run/initramfs/live ] && [ ! -e /dev/mapper/live-base ]; then
+    if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+        plymouth-set-default-theme blazeos >/dev/null 2>&1 || :
+    fi
+    if [ -x /usr/bin/dracut ] && [ -d /boot ]; then
+        _rebuilt=0
+        for _img in /boot/initramfs-*.img; do
+            [ -f "$_img" ] || continue
+            case "$_img" in
+                *rescue*|*kdump*) continue ;;
+            esac
+            _kver="${_img#/boot/initramfs-}"
+            _kver="${_kver%.img}"
+            if [ -n "$_kver" ] && [ -d "/lib/modules/${_kver}" ]; then
+                dracut --force "$_img" "$_kver" >/dev/null 2>&1 && _rebuilt=1 || :
+            fi
+        done
+        if [ "$_rebuilt" -eq 0 ] && command -v plymouth-set-default-theme >/dev/null 2>&1; then
+            plymouth-set-default-theme -R blazeos >/dev/null 2>&1 || :
+        fi
+    fi
+fi
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-14
+- Adapt 84-frame luminous 3D halftone Plymouth boot animation to the official BlazeOS 4-petal and Secured by Blaze SELinux bootlogo, refresh default skel GTK4 Libadwaita 1.10 CSS, and regenerate installed kernel initramfs in %%posttrans on real installed systems so RPM upgrades immediately activate the new boot animation
+
 * Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-13
 - Lazy-load Plymouth 84-frame boot animation frames on demand in blazeos.script for instant <20ms Frame 0 presentation and 4 MB startup memory footprint on Legacy BIOS and UEFI
 

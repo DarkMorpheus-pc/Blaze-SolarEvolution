@@ -1118,12 +1118,13 @@ pub fn generate_system_gtk4_libadwaita_css(cfg: &BlazeAppearanceConfig) -> Strin
         let shell_rgb = hex_to_rgb(tk.shell_hex);
         let canvas_rgb = hex_to_rgb(tk.canvas_hex);
         let surf_rgb = hex_to_rgb(tk.surface_hex);
-        let win_a = (base_alpha + 0.02).clamp(0.62, 0.92);
-        let sb_a = (base_alpha - 0.06).clamp(0.54, 0.88);
-        let hdr_a = (base_alpha - 0.04).clamp(0.56, 0.90);
-        let view_a = (base_alpha + 0.08).clamp(0.72, 0.95);
-        let card_a = (base_alpha + 0.06).clamp(0.70, 0.94);
-        let pop_a = 0.96;
+        // Single-layer frosted glass alphas (avoid opaque double-stacking on Libadwaita 1.10 / Nautilus 51)
+        let win_a = (base_alpha - 0.16).clamp(0.40, 0.72);
+        let sb_a = (base_alpha - 0.34).clamp(0.28, 0.56);
+        let hdr_a = (base_alpha - 0.28).clamp(0.32, 0.62);
+        let view_a = (base_alpha - 0.16).clamp(0.44, 0.76);
+        let card_a = (base_alpha - 0.10).clamp(0.50, 0.82);
+        let pop_a = 0.94;
         (
             rgba_str(shell_rgb, win_a),
             rgba_str(shell_rgb, sb_a),
@@ -1134,14 +1135,14 @@ pub fn generate_system_gtk4_libadwaita_css(cfg: &BlazeAppearanceConfig) -> Strin
             rgba_str(surf_rgb, pop_a),
             rgba_str(surf_rgb, pop_a),
             if tk.is_light {
-                "rgba(15, 23, 42, 0.08)".to_string()
+                "rgba(15, 23, 42, 0.07)".to_string()
             } else {
-                "rgba(0, 0, 0, 0.28)".to_string()
+                "rgba(0, 0, 0, 0.24)".to_string()
             },
             if tk.is_light {
-                "rgba(15, 23, 42, 0.06)".to_string()
+                "rgba(15, 23, 42, 0.05)".to_string()
             } else {
-                "rgba(0, 0, 0, 0.22)".to_string()
+                "rgba(0, 0, 0, 0.18)".to_string()
             },
         )
     } else if tk.is_light {
@@ -1183,6 +1184,79 @@ pub fn generate_system_gtk4_libadwaita_css(cfg: &BlazeAppearanceConfig) -> Strin
         tk.glass_top_highlight.clone()
     } else {
         "none".to_string()
+    };
+    let pill_surface = if tk.is_light {
+        "rgba(15, 23, 42, 0.055)"
+    } else {
+        "rgba(255, 255, 255, 0.065)"
+    };
+    let pill_hover = if tk.is_light {
+        "rgba(15, 23, 42, 0.10)"
+    } else {
+        "rgba(255, 255, 255, 0.11)"
+    };
+    let nautilus_root_bg = if tk.blur_active {
+        "transparent"
+    } else {
+        "@window_bg_color"
+    };
+    let header_pane_bg = if tk.blur_active {
+        "transparent"
+    } else {
+        "@headerbar_bg_color"
+    };
+    let sidebar_list_bg = if tk.blur_active {
+        "transparent"
+    } else {
+        "@sidebar_bg_color"
+    };
+    let single_pane_glass_extra = if tk.blur_active {
+        r#"
+window.csd.view,
+window.csd.view.background,
+window.csd.unified,
+window.nautilus-window,
+window.nautilus-window.background {
+    background-color: transparent;
+}
+
+overlay-split-view > .sidebar-pane,
+navigation-split-view > .sidebar-pane {
+    background-color: var(--sidebar-bg-color);
+    border-right: 1px solid var(--sidebar-border-color);
+}
+
+overlay-split-view > .content-pane,
+navigation-split-view > .content-pane {
+    background-color: var(--view-bg-color);
+}
+
+.sidebar-pane .navigation-sidebar,
+.sidebar-pane .navigation-sidebar.background,
+.sidebar-pane list,
+.sidebar-pane listview,
+.sidebar-pane scrolledwindow,
+.sidebar-pane toolbarview,
+.sidebar-pane headerbar,
+.sidebar-pane .top-bar,
+.content-pane toolbarview,
+.content-pane headerbar,
+.content-pane .top-bar,
+.content-pane scrolledwindow,
+.content-pane .view,
+.content-pane gridview,
+.content-pane listview,
+.nautilus-grid-view,
+.nautilus-grid-view gridview,
+.nautilus-list-view,
+.nautilus-list-view listview,
+.nautilus-network-view,
+.nautilus-network-view listview {
+    background-color: transparent;
+}
+"#
+    } else {
+        ""
     };
 
     format!(
@@ -1240,13 +1314,45 @@ pub fn generate_system_gtk4_libadwaita_css(cfg: &BlazeAppearanceConfig) -> Strin
 
 @define-color shade_color {shade_col};
 
-window.csd.unified {{
-    background-color: @window_bg_color;
+/* Native Libadwaita 1.6-1.10+ CSS Custom Properties */
+:root {{
+    --accent-bg-color: {accent};
+    --accent-fg-color: {accent_fg};
+    --accent-color: {accent};
+    --window-bg-color: {win_bg};
+    --window-fg-color: {tp};
+    --view-bg-color: {view_bg};
+    --view-fg-color: {tp};
+    --headerbar-bg-color: {header_bg};
+    --headerbar-fg-color: {tp};
+    --headerbar-border-color: {border_subtle};
+    --headerbar-backdrop-color: {header_bg};
+    --headerbar-shade-color: {shade_col};
+    --sidebar-bg-color: {sidebar_bg};
+    --sidebar-fg-color: {tp};
+    --sidebar-backdrop-color: {sidebar_bg};
+    --sidebar-border-color: {border_subtle};
+    --sidebar-shade-color: {sidebar_shade};
+    --secondary-sidebar-bg-color: {sec_sidebar_bg};
+    --secondary-sidebar-fg-color: {tp};
+    --card-bg-color: {card_bg};
+    --card-fg-color: {tp};
+    --dialog-bg-color: {dialog_bg};
+    --dialog-fg-color: {tp};
+    --popover-bg-color: {popover_bg};
+    --popover-fg-color: {tp};
+    --window-radius: {r_win}px;
+}}
+
+window.csd.unified,
+window.csd.view,
+window.nautilus-window {{
+    background-color: {nautilus_root_bg};
     color: @window_fg_color;
     box-shadow: {unified_shadow};
     font-variation-settings: "opsz" 14;
 }}
-
+{single_pane_glass_extra}
 navigation-split-view,
 overlay-split-view,
 toolbarview {{
@@ -1254,13 +1360,20 @@ toolbarview {{
 }}
 
 .navigation-sidebar {{
-    background-color: @sidebar_bg_color;
+    background-color: {sidebar_list_bg};
     color: @sidebar_fg_color;
 }}
 
 .navigation-sidebar row {{
     border-radius: {r_ctrl}px;
-    margin: 2px 6px;
+    min-height: 36px;
+    margin: 2px 8px;
+    padding: 0 6px;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}}
+
+.navigation-sidebar row:hover:not(:selected) {{
+    background-color: {pill_surface};
 }}
 
 .navigation-sidebar row:selected {{
@@ -1269,16 +1382,71 @@ toolbarview {{
     box-shadow: inset 0 0 0 1px {accent_border};
 }}
 
-.nautilus-window .nautilus-canvas-item,
-.nautilus-window flowboxchild,
-.nautilus-window listview > row {{
-    border-radius: {r_ctrl}px;
+overlay-split-view headerbar,
+navigation-split-view headerbar,
+toolbarview > .top-bar > headerbar {{
+    background-color: {header_pane_bg};
+    border-bottom: 1px solid {border_subtle};
 }}
 
-.nautilus-window headerbar,
-toolbarview > .top-bar > headerbar {{
-    background-color: @headerbar_bg_color;
-    border-bottom: 1px solid {border_subtle};
+.nautilus-pathbar,
+.nautilus-path-bar,
+.path-bar {{
+    background-color: {pill_surface};
+    border: 1px solid {border_subtle};
+    border-radius: {r_ctrl}px;
+    padding: 2px 6px;
+}}
+
+.nautilus-list-view listview,
+.nautilus-grid-view gridview,
+.nautilus-network-view listview {{
+    --accent-bg-color: {accent};
+    --accent-color: {accent};
+}}
+
+.nautilus-grid-view gridview > child,
+.nautilus-list-view listview > row,
+.nautilus-network-view listview > row {{
+    border-radius: {r_ctrl}px;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}}
+
+.nautilus-grid-view gridview > child:hover:not(:selected),
+.nautilus-list-view listview > row:hover:not(:selected),
+.nautilus-network-view listview > row:hover:not(:selected) {{
+    background-color: {pill_surface};
+    box-shadow: inset 0 0 0 1px {border_subtle};
+}}
+
+.nautilus-grid-view gridview > child:selected,
+.nautilus-list-view listview > row:selected,
+.nautilus-network-view listview > row:selected {{
+    background-color: {accent_soft};
+    box-shadow: inset 0 0 0 1px {accent_border};
+}}
+
+toolbarview headerbar windowcontrols > button,
+overlay-split-view headerbar windowcontrols > button,
+navigation-split-view headerbar windowcontrols > button {{
+    min-width: 26px;
+    min-height: 26px;
+    border-radius: 999px;
+    background-color: {pill_surface};
+    transition: background-color 140ms ease;
+}}
+
+toolbarview headerbar windowcontrols > button:hover,
+overlay-split-view headerbar windowcontrols > button:hover,
+navigation-split-view headerbar windowcontrols > button:hover {{
+    background-color: {pill_hover};
+}}
+
+toolbarview headerbar windowcontrols > button.close:hover,
+overlay-split-view headerbar windowcontrols > button.close:hover,
+navigation-split-view headerbar windowcontrols > button.close:hover {{
+    background-color: rgba(229, 72, 77, 0.85);
+    color: #ffffff;
 }}
 
 list.boxed-list,
@@ -1339,11 +1507,18 @@ video,
         tp = tk.text_primary,
         border_subtle = tk.border_subtle,
         border_default = tk.border_default,
+        r_win = tk.radius_window.clamp(12, 18),
         r_card = tk.radius_card,
         r_ctrl = tk.radius_control,
         card_shadow = card_shadow,
         unified_shadow = unified_shadow,
         shadow_modal = tk.shadow_modal,
+        pill_surface = pill_surface,
+        pill_hover = pill_hover,
+        nautilus_root_bg = nautilus_root_bg,
+        header_pane_bg = header_pane_bg,
+        sidebar_list_bg = sidebar_list_bg,
+        single_pane_glass_extra = single_pane_glass_extra,
     )
 }
 
@@ -1562,6 +1737,11 @@ configured = true
         assert!(glass.contains("@define-color sidebar_bg_color rgba("));
         assert!(glass.contains("@define-color view_bg_color rgba("));
         assert!(glass.contains("@define-color popover_bg_color rgba("));
+        assert!(glass.contains("--window-bg-color: rgba("));
+        assert!(glass.contains("--sidebar-bg-color: rgba("));
+        assert!(glass.contains("window.csd.view"));
+        assert!(glass.contains(".nautilus-pathbar"));
+        assert!(glass.contains(".nautilus-grid-view gridview > child"));
         assert!(glass.contains("inset 0 1px 0 rgba("));
         assert!(!glass.contains("inset 0 1px 0 inset"));
         assert!(glass.contains("picture"));

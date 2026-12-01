@@ -3048,12 +3048,184 @@ pub fn build_provider_request_payload_with_visions(
     build_provider_request_payload_with_loras(cfg, system_prompt, history, visions, &[])
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct LocalRequestOverrides {
+    force_no_think: bool,
+    ollama_num_ctx: Option<u32>,
+}
+
+/// Returns true only when Ollama's `/api/chat` endpoint reliably accepts the native `"think": bool`
+/// JSON field. HuggingFace GGUF imports (`hf.co/...`) and `mimo-vl` templates often lack Ollama's
+/// `.Thinking` template capability and fail with HTTP 400 (`does not support thinking`) even when
+/// the model emits inline `<think>...</think>` tags.
+pub(crate) fn ollama_accepts_native_think_param(model_name: &str) -> bool {
+    let lower = model_name.trim().to_ascii_lowercase();
+    if lower.starts_with("hf.co/")
+        || lower.starts_with("huggingface.co/")
+        || lower.contains("mimo-vl")
+        || lower.contains("-gguf")
+    {
+        return false;
+    }
+    model_supports_thinking(model_name)
+}
+
+/// Picks a safe Ollama `options.num_ctx` above Ollama's legacy 4096 default so local vision
+/// screenshots and multi-turn conversations never hit HTTP 400 context overflows.
+pub(crate) fn recommended_ollama_num_ctx(
+    visions: &[VisionAttachment],
+    total_text_chars: usize,
+) -> u32 {
+    let est_text_tokens = (total_text_chars / 3) as u32;
+    let est_vision_tokens = (visions.len() as u32).saturating_mul(4096);
+    let est_total = est_text_tokens
+        .saturating_add(est_vision_tokens)
+        .saturating_add(4096);
+    if visions.len() >= 2 || est_total > 16_384 {
+        32_768
+    } else if !visions.is_empty() || est_total > 8_192 {
+        16_384
+    } else {
+        8_192
+    }
+}
+
+pub(crate) fn is_ollama_thinking_unsupported_error(err_body: &str) -> bool {
+    let lower = err_body.to_ascii_lowercase();
+    lower.contains("does not support thinking")
+        || lower.contains("thinking is not supported")
+        || (lower.contains("think") && lower.contains("not supported"))
+}
+
+pub(crate) fn is_context_size_overflow_error(err_body: &str) -> bool {
+    let lower = err_body.to_ascii_lowercase();
+    lower.contains("exceeds the available context size")
+        || lower.contains("exceeds context")
+        || (lower.contains("context size") && lower.contains("exceed"))
+        || (lower.contains("context length") && (lower.contains("exceed") || lower.contains("maximum")))
+}
+
+/// Extracts requested token count from errors such as:
+/// `request (5335 tokens) exceeds the available context size (4096 tokens), try increasing it`
+/// and returns a padded power-of-two `num_ctx` (16384..=65536) leaving room for output tokens.
+pub(crate) fn suggested_num_ctx_from_overflow(err_body: &str, previous_ctx: u32) -> u32 {
+    let lower = err_body.to_ascii_lowercase();
+    let mut parsed_req: Option<u32> = None;
+    if let Some(pos) = lower.find("request (") {
+        let rest = &lower[pos + "request (".len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<u32>() {
+            parsed_req = Some(n);
+        }
+    }
+    let min_needed = parsed_req
+        .map(|req| req.saturating_add(4096))
+        .unwrap_or_else(|| previous_ctx.saturating_mul(2).max(16_384));
+    let next_pow2 = min_needed.max(16_384).next_power_of_two();
+    let stepped = if next_pow2 <= previous_ctx {
+        previous_ctx.saturating_mul(2)
+    } else {
+        next_pow2
+    };
+    stepped.clamp(16_384, 65_536)
+}
+
+fn base64_decode_simple(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Downscales attached images cleanly for local vision inference (e.g., 1024px/768px JPEG) so
+/// screenshots stay sharp for code/UI reading while staying well inside local context windows.
+fn downscale_visions_for_local_model(
+    visions: &[VisionAttachment],
+    max_dim: i32,
+    jpeg_quality: &str,
+) -> Vec<VisionAttachment> {
+    use gdk_pixbuf::prelude::*;
+    visions
+        .iter()
+        .map(|v| {
+            if v.width <= max_dim && v.height <= max_dim {
+                return v.clone();
+            }
+            let Some(raw) = base64_decode_simple(&v.base64_data) else {
+                return v.clone();
+            };
+            let loader = gdk_pixbuf::PixbufLoader::new();
+            if loader.write(&raw).is_err() || loader.close().is_err() {
+                return v.clone();
+            }
+            let Some(mut pixbuf) = loader.pixbuf() else {
+                return v.clone();
+            };
+            let (w, h) = (pixbuf.width(), pixbuf.height());
+            if w > max_dim || h > max_dim {
+                let scale = (max_dim as f64 / (w.max(h) as f64)).min(1.0);
+                let nw = ((w as f64 * scale).round() as i32).max(1);
+                let nh = ((h as f64 * scale).round() as i32).max(1);
+                if let Some(scaled) =
+                    pixbuf.scale_simple(nw, nh, gdk_pixbuf::InterpType::Bilinear)
+                {
+                    pixbuf = scaled;
+                }
+            }
+            let Ok(jpeg) = pixbuf.save_to_bufferv("jpeg", &[("quality", jpeg_quality)]) else {
+                return v.clone();
+            };
+            VisionAttachment {
+                mime_type: "image/jpeg".to_string(),
+                base64_data: crate::voice_pipeline::base64_encode(&jpeg),
+                width: pixbuf.width(),
+                height: pixbuf.height(),
+            }
+        })
+        .collect()
+}
+
 pub fn build_provider_request_payload_with_loras(
     cfg: &OmnibarConfig,
     system_prompt: &str,
     history: &[ChatMessage],
     visions: &[VisionAttachment],
     loras: &[LoraRequestSpec],
+) -> serde_json::Value {
+    build_provider_request_payload_with_overrides(
+        cfg,
+        system_prompt,
+        history,
+        visions,
+        loras,
+        LocalRequestOverrides::default(),
+    )
+}
+
+fn build_provider_request_payload_with_overrides(
+    cfg: &OmnibarConfig,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    loras: &[LoraRequestSpec],
+    overrides: LocalRequestOverrides,
 ) -> serde_json::Value {
     let model = cfg.effective_ai_model();
     let turns = normalized_dialogue_turns(history);
@@ -3187,11 +3359,13 @@ pub fn build_provider_request_payload_with_loras(
             })
         }
         BlazeAiProvider::Ollama => {
+            let mut total_chars = system_prompt.len();
             let mut msgs = vec![serde_json::json!({
                 "role": "system",
                 "content": system_prompt
             })];
             for (idx, (role, text)) in turns.into_iter().enumerate() {
+                total_chars += text.len();
                 if Some(idx) == last_user_idx && !visions.is_empty() {
                     let imgs: Vec<&str> = visions.iter().map(|v| v.base64_data.as_str()).collect();
                     msgs.push(serde_json::json!({
@@ -3206,16 +3380,20 @@ pub fn build_provider_request_payload_with_loras(
                     "content": text
                 }));
             }
+            let num_ctx = overrides
+                .ollama_num_ctx
+                .unwrap_or_else(|| recommended_ollama_num_ctx(visions, total_chars));
             let mut body = serde_json::json!({
                 "model": model,
                 "stream": false,
                 "keep_alive": cfg.effective_local_keep_alive(),
                 "options": {
-                    "temperature": persona_temperature(cfg)
+                    "temperature": persona_temperature(cfg),
+                    "num_ctx": num_ctx
                 },
                 "messages": msgs
             });
-            if model_supports_thinking(&model) {
+            if !overrides.force_no_think && ollama_accepts_native_think_param(&model) {
                 let want_think = cfg.ai_thinking_mode
                     && cfg.active_character() != Some(CompanionCharacter::Kivilcim);
                 body["think"] = serde_json::Value::Bool(want_think);
@@ -3504,7 +3682,7 @@ fn execute_provider_http(
     visions: &[VisionAttachment],
 ) -> Result<(u16, String), String> {
     let default_timeout = if cfg.ai_provider == BlazeAiProvider::Ollama {
-        "120"
+        if !visions.is_empty() { "180" } else { "120" }
     } else if cfg.ai_provider == BlazeAiProvider::Gemini {
         if cfg.active_character() == Some(CompanionCharacter::Kivilcim) {
             "12"
@@ -3552,9 +3730,116 @@ fn execute_provider_http_with_timeout_and_loras(
     loras: &[LoraRequestSpec],
     timeout_secs: &str,
 ) -> Result<(u16, String), String> {
+    let is_local_provider = matches!(
+        cfg.ai_provider,
+        BlazeAiProvider::Ollama | BlazeAiProvider::OpenAiCompatible
+    );
+    let mut effective_visions: Vec<VisionAttachment> =
+        if cfg.ai_provider == BlazeAiProvider::Ollama && !visions.is_empty() {
+            downscale_visions_for_local_model(visions, 1280, "82")
+        } else {
+            visions.to_vec()
+        };
+    let mut effective_history: Vec<ChatMessage> = history.to_vec();
+    let mut overrides = LocalRequestOverrides::default();
+    let mut current_ctx = recommended_ollama_num_ctx(&effective_visions, system_prompt.len());
+
+    let mut last_res = execute_provider_http_once(
+        cfg,
+        api_key,
+        system_prompt,
+        &effective_history,
+        &effective_visions,
+        loras,
+        timeout_secs,
+        overrides,
+    )?;
+
+    if !is_local_provider {
+        return Ok(last_res);
+    }
+
+    for retry_idx in 0..3 {
+        let (http_code, ref raw_body) = last_res;
+        if http_code < 400 {
+            break;
+        }
+        let mut should_retry = false;
+
+        if cfg.ai_provider == BlazeAiProvider::Ollama
+            && !overrides.force_no_think
+            && is_ollama_thinking_unsupported_error(raw_body)
+        {
+            overrides.force_no_think = true;
+            should_retry = true;
+        }
+
+        if is_context_size_overflow_error(raw_body) {
+            if cfg.ai_provider == BlazeAiProvider::Ollama && current_ctx < 65_536 {
+                let next_ctx = suggested_num_ctx_from_overflow(raw_body, current_ctx);
+                if next_ctx > current_ctx {
+                    current_ctx = next_ctx;
+                    overrides.ollama_num_ctx = Some(next_ctx);
+                    should_retry = true;
+                }
+            }
+            if !effective_visions.is_empty() {
+                let target_dim = if retry_idx == 0 { 960 } else { 720 };
+                let shrunk = downscale_visions_for_local_model(&effective_visions, target_dim, "76");
+                if shrunk
+                    .iter()
+                    .zip(effective_visions.iter())
+                    .any(|(a, b)| a.base64_data.len() < b.base64_data.len())
+                {
+                    effective_visions = shrunk;
+                    should_retry = true;
+                }
+            }
+            if effective_history.len() > 4 {
+                let keep_from = effective_history.len().saturating_sub(4);
+                effective_history = effective_history[keep_from..].to_vec();
+                should_retry = true;
+            }
+        }
+
+        if !should_retry {
+            break;
+        }
+        last_res = execute_provider_http_once(
+            cfg,
+            api_key,
+            system_prompt,
+            &effective_history,
+            &effective_visions,
+            loras,
+            timeout_secs,
+            overrides,
+        )?;
+    }
+
+    Ok(last_res)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_provider_http_once(
+    cfg: &OmnibarConfig,
+    api_key: &str,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    loras: &[LoraRequestSpec],
+    timeout_secs: &str,
+    overrides: LocalRequestOverrides,
+) -> Result<(u16, String), String> {
     let endpoint = build_provider_endpoint(cfg, api_key)?;
-    let payload =
-        build_provider_request_payload_with_loras(cfg, system_prompt, history, visions, loras);
+    let payload = build_provider_request_payload_with_overrides(
+        cfg,
+        system_prompt,
+        history,
+        visions,
+        loras,
+        overrides,
+    );
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| {
         format!(
             "{}: {}",
@@ -5728,7 +6013,37 @@ mod tests {
         let o_pay = build_provider_request_payload_with_vision(&o_cfg, "sys", &hist, Some(&vis));
         assert_eq!(o_pay["think"], true);
         assert_eq!(o_pay["keep_alive"], "5m");
+        assert_eq!(o_pay["options"]["num_ctx"], 16384);
         assert_eq!(o_pay["messages"][1]["images"][0], "AQID");
+
+        // HuggingFace GGUF / MiMo-VL imports omit Ollama's native "think" flag and still expand num_ctx
+        let mut mimo_cfg = o_cfg.clone();
+        mimo_cfg.ai_model = "hf.co/unsloth/MiMo-VL-7B-RL-GGUF:UD-Q4_K_XL".to_string();
+        let mimo_pay =
+            build_provider_request_payload_with_vision(&mimo_cfg, "sys", &hist, Some(&vis));
+        assert!(mimo_pay.get("think").is_none());
+        assert_eq!(mimo_pay["options"]["num_ctx"], 16384);
+
+        assert!(is_ollama_thinking_unsupported_error(
+            r#"{"error":"'hf.co/unsloth/MiMo-VL-7B-RL-GGUF:UD-Q4_K_XL' does not support thinking"}"#
+        ));
+        assert!(is_context_size_overflow_error(
+            "request (5335 tokens) exceeds the available context size (4096 tokens), try increasing it"
+        ));
+        assert_eq!(
+            suggested_num_ctx_from_overflow(
+                "request (5335 tokens) exceeds the available context size (4096 tokens), try increasing it",
+                8192
+            ),
+            16384
+        );
+        assert_eq!(
+            suggested_num_ctx_from_overflow(
+                "request (18000 tokens) exceeds the available context size (16384 tokens)",
+                16384
+            ),
+            32768
+        );
 
         let mut g_cfg = OmnibarConfig::default();
         g_cfg.ai_provider = BlazeAiProvider::Gemini;

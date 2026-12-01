@@ -849,18 +849,43 @@ pub fn render_companion(
     );
 }
 
-/// Builds a lightweight, timer-free mini Cairo vector avatar for group-chat message headers
-/// and top-bar participant chips (preserves each character's shape, color, expression & Stolas glasses).
-pub fn build_static_mini_avatar(ch: CompanionCharacter, size_px: i32) -> DrawingArea {
+/// Resolves the active visual appearance `(shape, expression, color_hex, wears_glasses)` for
+/// `ch`, honoring the user's manual customizations in `cfg` whenever `ch` is the active character.
+pub fn resolve_character_visuals(
+    ch: CompanionCharacter,
+    cfg: &OmnibarConfig,
+) -> (CompanionShape, CompanionExpression, String, bool) {
+    if cfg.active_character() == Some(ch) {
+        (
+            cfg.companion_shape,
+            cfg.companion_expression,
+            cfg.companion_color.clone(),
+            cfg.wears_round_glasses(),
+        )
+    } else {
+        (
+            ch.default_shape(),
+            ch.default_expression(),
+            ch.default_color().to_string(),
+            ch.wears_round_glasses(),
+        )
+    }
+}
+
+/// Builds a lightweight, timer-free mini Cairo vector avatar with explicit visual attributes.
+pub fn build_static_mini_avatar_custom(
+    shape: CompanionShape,
+    expr: CompanionExpression,
+    color_hex: &str,
+    glasses: bool,
+    size_px: i32,
+) -> DrawingArea {
     let area = DrawingArea::new();
     area.set_content_width(size_px);
     area.set_content_height(size_px);
     area.set_valign(gtk4::Align::Center);
     area.set_halign(gtk4::Align::Center);
-    let shape = ch.default_shape();
-    let expr = ch.default_expression();
-    let color = ch.default_color().to_string();
-    let glasses = ch.wears_round_glasses();
+    let color = color_hex.to_string();
     area.set_draw_func(move |_, cr, w, h| {
         render_companion_with_accessories(
             cr,
@@ -876,6 +901,29 @@ pub fn build_static_mini_avatar(ch: CompanionCharacter, size_px: i32) -> Drawing
         );
     });
     area
+}
+
+/// Builds a mini Cairo avatar for `ch` that stays 100% in sync with any manual customization
+/// saved in `cfg` when `ch` is the currently active character.
+pub fn build_static_mini_avatar_for_cfg(
+    ch: CompanionCharacter,
+    cfg: &OmnibarConfig,
+    size_px: i32,
+) -> DrawingArea {
+    let (shape, expr, color, glasses) = resolve_character_visuals(ch, cfg);
+    build_static_mini_avatar_custom(shape, expr, &color, glasses, size_px)
+}
+
+/// Builds a lightweight, timer-free mini Cairo vector avatar for group-chat message headers
+/// and top-bar participant chips (preserves each character's shape, color, expression & Stolas glasses).
+pub fn build_static_mini_avatar(ch: CompanionCharacter, size_px: i32) -> DrawingArea {
+    build_static_mini_avatar_custom(
+        ch.default_shape(),
+        ch.default_expression(),
+        ch.default_color(),
+        ch.wears_round_glasses(),
+        size_px,
+    )
 }
 
 #[derive(Debug)]
@@ -2124,5 +2172,29 @@ mod tests {
         for hex in COMPANION_PALETTE {
             assert!(!localized_palette_color_name(hex).is_empty());
         }
+    }
+
+    #[test]
+    fn resolve_character_visuals_honors_manual_customizations_for_active_character() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.apply_character_preset(CompanionCharacter::Stolas);
+        // Simulate user manually customizing Stolas to amber circle
+        cfg.companion_shape = CompanionShape::Circle;
+        cfg.companion_color = "#e0a13a".to_string();
+        cfg.companion_expression = CompanionExpression::Happy;
+
+        let (shape, expr, color, glasses) =
+            resolve_character_visuals(CompanionCharacter::Stolas, &cfg);
+        assert_eq!(shape, CompanionShape::Circle);
+        assert_eq!(expr, CompanionExpression::Happy);
+        assert_eq!(color, "#e0a13a");
+        assert!(glasses);
+
+        // Non-active characters retain their own canonical defaults
+        let (p_shape, _p_expr, p_color, p_glasses) =
+            resolve_character_visuals(CompanionCharacter::Persephone, &cfg);
+        assert_eq!(p_shape, CompanionCharacter::Persephone.default_shape());
+        assert_eq!(p_color, CompanionCharacter::Persephone.default_color());
+        assert!(!p_glasses);
     }
 }

@@ -141,9 +141,10 @@ pub fn apply_managed_blur_block(raw_kdl: &str, cfg: &SolarConfig) -> String {
 
     // Rule 2: Desktop system & Flatpak GTK/Libadwaita applications
     if system_apps_blur_active {
+        let sys_radius = corner_radius.clamp(12, 18);
         block.push_str(&format!(
-            "window-rule {{\n    exclude app-id=r#\"{}\"#\n    exclude app-id=r#\"{}\"#\n    draw-border-with-background false\n    background-effect {{\n        blur true\n        xray true\n    }}\n}}\n",
-            BLAZE_APPS_APP_ID_REGEX, EXCLUDED_BLUR_APP_ID_REGEX
+            "window-rule {{\n    exclude app-id=r#\"{}\"#\n    exclude app-id=r#\"{}\"#\n    geometry-corner-radius {}\n    clip-to-geometry true\n    draw-border-with-background false\n    background-effect {{\n        blur true\n        xray true\n    }}\n}}\n",
+            BLAZE_APPS_APP_ID_REGEX, EXCLUDED_BLUR_APP_ID_REGEX, sys_radius
         ));
     } else {
         block.push_str(&format!(

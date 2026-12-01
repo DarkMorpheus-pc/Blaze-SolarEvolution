@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        19%{?dist}
+Release:        21%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,12 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-21
+- Fix local Ollama/GGUF models (MiMo-VL, Qwen-VL, Gemma4, llama-server) by omitting native Ollama think flag for hf.co GGUF/MiMo-VL models, expanding Ollama options.num_ctx (8192-32768+) with local vision downscaling, and auto-retrying HTTP 400 unsupported-thinking and context-overflow errors; synchronize manually customized companion avatar shape/color/expression across chat bubbles, participant chips, docked speaker, and switcher; unlock fluid Blaze AI Motion window resizing down to 460x340 for low-res/HiDPI displays via scrollable topbar/composer strips and add Studio-only Fullscreen mode (button + F11, strictly excluded from Classic Omnibar)
+
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-20
+- Match Blaze Magic Pointer glowing cursor silhouette to BlazeOS stock Moga-Cursor rounded boomerang geometry with rotating prismatic neon contour glow, upgrade Libadwaita 1.10 / Nautilus 51 Frosted Glass CSS to native :root variables with zero double-alpha stacking and modernized pathbar/windowcontrols/hover cards, and add rounded corner clipping to Niri system-app blur rule
+
 * Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-19
 - Implement Phase 3 SolarWallpaper in pure Rust: Xiaomi SuperWallpaper-inspired SDDM Frame-0 -> Forward Login Glide -> 0%-idle Final Frame desktop wallpaper -> Pre-reversed Desktop-to-SDDM Rewind, Continuous Loop mode via Quickshell WlrLayer.Background (mask: Region {}, auto-pause on fullscreen/GameZone), stock static wallpaper preservation, and SolarUI Settings gallery and preview controls
 

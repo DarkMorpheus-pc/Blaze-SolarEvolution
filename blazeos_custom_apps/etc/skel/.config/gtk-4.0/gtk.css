@@ -52,7 +52,39 @@
 
 @define-color shade_color rgba(0, 0, 0, 0.36);
 
-window.csd.unified {
+/* Native Libadwaita 1.6-1.10+ CSS Custom Properties */
+:root {
+    --accent-bg-color: #38bdf8;
+    --accent-fg-color: #09090b;
+    --accent-color: #38bdf8;
+    --window-bg-color: #0f0f11;
+    --window-fg-color: #ededed;
+    --view-bg-color: #141416;
+    --view-fg-color: #ededed;
+    --headerbar-bg-color: #0f0f11;
+    --headerbar-fg-color: #ededed;
+    --headerbar-border-color: rgba(255, 255, 255, 0.070);
+    --headerbar-backdrop-color: #0f0f11;
+    --headerbar-shade-color: rgba(0, 0, 0, 0.36);
+    --sidebar-bg-color: #0f0f11;
+    --sidebar-fg-color: #ededed;
+    --sidebar-backdrop-color: #0f0f11;
+    --sidebar-border-color: rgba(255, 255, 255, 0.070);
+    --sidebar-shade-color: rgba(0, 0, 0, 0.28);
+    --secondary-sidebar-bg-color: #141416;
+    --secondary-sidebar-fg-color: #ededed;
+    --card-bg-color: #19191c;
+    --card-fg-color: #ededed;
+    --dialog-bg-color: #19191c;
+    --dialog-fg-color: #ededed;
+    --popover-bg-color: #19191c;
+    --popover-fg-color: #ededed;
+    --window-radius: 16px;
+}
+
+window.csd.unified,
+window.csd.view,
+window.nautilus-window {
     background-color: @window_bg_color;
     color: @window_fg_color;
     box-shadow: none;
@@ -72,7 +104,14 @@ toolbarview {
 
 .navigation-sidebar row {
     border-radius: 10px;
-    margin: 2px 6px;
+    min-height: 36px;
+    margin: 2px 8px;
+    padding: 0 6px;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.navigation-sidebar row:hover:not(:selected) {
+    background-color: rgba(255, 255, 255, 0.065);
 }
 
 .navigation-sidebar row:selected {
@@ -81,16 +120,71 @@ toolbarview {
     box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.420);
 }
 
-.nautilus-window .nautilus-canvas-item,
-.nautilus-window flowboxchild,
-.nautilus-window listview > row {
-    border-radius: 10px;
-}
-
-.nautilus-window headerbar,
+overlay-split-view headerbar,
+navigation-split-view headerbar,
 toolbarview > .top-bar > headerbar {
     background-color: @headerbar_bg_color;
     border-bottom: 1px solid rgba(255, 255, 255, 0.070);
+}
+
+.nautilus-pathbar,
+.nautilus-path-bar,
+.path-bar {
+    background-color: rgba(255, 255, 255, 0.065);
+    border: 1px solid rgba(255, 255, 255, 0.070);
+    border-radius: 10px;
+    padding: 2px 6px;
+}
+
+.nautilus-list-view listview,
+.nautilus-grid-view gridview,
+.nautilus-network-view listview {
+    --accent-bg-color: #38bdf8;
+    --accent-color: #38bdf8;
+}
+
+.nautilus-grid-view gridview > child,
+.nautilus-list-view listview > row,
+.nautilus-network-view listview > row {
+    border-radius: 10px;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nautilus-grid-view gridview > child:hover:not(:selected),
+.nautilus-list-view listview > row:hover:not(:selected),
+.nautilus-network-view listview > row:hover:not(:selected) {
+    background-color: rgba(255, 255, 255, 0.065);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.070);
+}
+
+.nautilus-grid-view gridview > child:selected,
+.nautilus-list-view listview > row:selected,
+.nautilus-network-view listview > row:selected {
+    background-color: rgba(56, 189, 248, 0.150);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.420);
+}
+
+toolbarview headerbar windowcontrols > button,
+overlay-split-view headerbar windowcontrols > button,
+navigation-split-view headerbar windowcontrols > button {
+    min-width: 26px;
+    min-height: 26px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.065);
+    transition: background-color 140ms ease;
+}
+
+toolbarview headerbar windowcontrols > button:hover,
+overlay-split-view headerbar windowcontrols > button:hover,
+navigation-split-view headerbar windowcontrols > button:hover {
+    background-color: rgba(255, 255, 255, 0.11);
+}
+
+toolbarview headerbar windowcontrols > button.close:hover,
+overlay-split-view headerbar windowcontrols > button.close:hover,
+navigation-split-view headerbar windowcontrols > button.close:hover {
+    background-color: rgba(229, 72, 77, 0.85);
+    color: #ffffff;
 }
 
 list.boxed-list,

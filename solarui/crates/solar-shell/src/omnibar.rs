@@ -45,7 +45,8 @@ use crate::clipboard_media::{
     StagedTextFile, MAX_ATTACHED_IMAGES,
 };
 use crate::companion_avatar::{
-    build_companion_customizer_popover, build_static_mini_avatar, CompanionAvatarWidget,
+    build_companion_customizer_popover, build_static_mini_avatar_custom,
+    build_static_mini_avatar_for_cfg, resolve_character_visuals, CompanionAvatarWidget,
     CompanionCustomizerCallbacks,
 };
 use crate::image_gen::{
@@ -1145,16 +1146,58 @@ fn compute_clamped_studio_size(window: &Window) -> (i32, i32) {
         if let Some(mon) = mon_opt {
             let geom = mon.geometry();
             if geom.width() > 0 && geom.height() > 0 {
-                target_w = OMNIBAR_STUDIO_WIDTH.min((geom.width() - 64).max(600));
-                target_h = OMNIBAR_STUDIO_HEIGHT.min((geom.height() - 104).max(440));
+                target_w = OMNIBAR_STUDIO_WIDTH.min((geom.width() - 48).max(460));
+                target_h = OMNIBAR_STUDIO_HEIGHT.min((geom.height() - 112).max(360));
             }
         }
     }
     (target_w, target_h)
 }
 
+/// Centers a floating Blaze AI Motion window within the active monitor logical geometry
+/// (best-effort via Niri IPC so expanding from Classic Omnibar never clips below the screen).
+fn center_floating_studio_window_in_niri(window: &Window, target_w: i32, target_h: i32) {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let mon_opt = window
+        .surface()
+        .and_then(|s| display.monitor_at_surface(&s))
+        .or_else(|| {
+            display
+                .monitors()
+                .item(0)
+                .and_then(|o| o.downcast::<gdk::Monitor>().ok())
+        });
+    let Some(mon) = mon_opt else {
+        return;
+    };
+    let geom = mon.geometry();
+    if geom.width() <= 0 || geom.height() <= 0 {
+        return;
+    }
+    let cx = ((geom.width() - target_w) / 2).max(12);
+    let cy = ((geom.height() - target_h) / 2).max(46);
+    glib::timeout_add_local_once(std::time::Duration::from_millis(45), move || {
+        let _ = std::process::Command::new("niri")
+            .args([
+                "msg",
+                "action",
+                "move-floating-window",
+                "-x",
+                &cx.to_string(),
+                "-y",
+                &cy.to_string(),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    });
+}
+
 /// Installs native Wayland/Niri interactive edge & corner resizing on an undecorated
-/// GTK4 window (active whenever Full AI Studio mode is enabled).
+/// GTK4 window (active whenever Full AI Studio mode is enabled and not fullscreen).
 fn install_borderless_window_resize(window: &Window, is_studio_flag: Rc<Cell<bool>>) {
     let resize_motion = EventControllerMotion::new();
     resize_motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -1165,7 +1208,7 @@ fn install_borderless_window_resize(window: &Window, is_studio_flag: Rc<Cell<boo
             let Some(win) = win_w.upgrade() else {
                 return;
             };
-            if !flag.get() {
+            if !flag.get() || win.is_fullscreen() {
                 win.set_cursor_from_name(None);
                 return;
             }
@@ -1201,6 +1244,9 @@ fn install_borderless_window_resize(window: &Window, is_studio_flag: Rc<Cell<boo
             let Some(win) = win_w.upgrade() else {
                 return;
             };
+            if win.is_fullscreen() {
+                return;
+            }
             let w = win.width() as f64;
             let h = win.height() as f64;
             let Some((edge, _cursor)) = studio_resize_edge_at(x, y, w, h) else {
@@ -1529,7 +1575,15 @@ fn rebuild_chat_view(
                 });
                 if store.is_group_chat() || msg.character_id.is_some() {
                     if let Some(ch) = resolved_char {
-                        head.append(&build_static_mini_avatar(ch, 22));
+                        head.append(&build_static_mini_avatar_for_cfg(ch, cfg, 22));
+                    } else if !store.is_group_chat() {
+                        head.append(&build_static_mini_avatar_custom(
+                            cfg.companion_shape,
+                            cfg.companion_expression,
+                            &cfg.companion_color,
+                            cfg.wears_round_glasses(),
+                            22,
+                        ));
                     }
                 }
                 let speaker_text = if msg.speaker_name.trim().is_empty() {
@@ -2221,6 +2275,7 @@ fn build_omnibar_ui_with_studio(
     let open_settings_slot: Rc<RefCell<Option<Rc<dyn Fn(&'static str)>>>> =
         Rc::new(RefCell::new(None));
     let is_studio_mode = Rc::new(Cell::new(false));
+    let studio_fullscreen = Rc::new(Cell::new(false));
     let studio_sidebar_open = Rc::new(Cell::new(true));
     let studio_nav_history = Rc::new(RefCell::new(StudioNavHistory::default()));
     let studio_nav_slot: Rc<RefCell<Option<Rc<dyn Fn(StudioViewId, bool)>>>> =
@@ -2287,7 +2342,9 @@ fn build_omnibar_ui_with_studio(
     let top_brand_lbl = Label::new(Some("Blaze AI Motion"));
     top_brand_lbl.add_css_class("studio-brand-title");
     top_brand_lbl.set_valign(gtk4::Align::Center);
-    top_brand_lbl.set_margin_end(8);
+    top_brand_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    top_brand_lbl.set_width_chars(6);
+    top_brand_lbl.set_margin_end(4);
     studio_topbar.append(&top_brand_lbl);
 
     let sb_show_btn = Button::new();
@@ -2302,6 +2359,23 @@ fn build_omnibar_ui_with_studio(
     )));
     studio_topbar.append(&sb_show_btn);
 
+    // Flexible middle strip wrapped in External-policy horizontal ScrolledWindow so
+    // Blaze AI Motion can resize smoothly down to compact widths on low-res / high-DPI displays
+    let studio_topbar_mid_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::External)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(false)
+        .min_content_width(120)
+        .hexpand(true)
+        .build();
+    studio_topbar_mid_scroll.add_css_class("studio-topbar-scroll");
+    studio_topbar_mid_scroll.set_valign(gtk4::Align::Center);
+
+    let studio_topbar_mid = GtkBox::new(Orientation::Horizontal, 6);
+    studio_topbar_mid.set_valign(gtk4::Align::Center);
+    studio_topbar_mid.set_hexpand(true);
+
     let nav_back_btn = Button::new();
     nav_back_btn.add_css_class("studio-topbar-btn");
     nav_back_btn.set_tooltip_text(Some(t("Önceki görünüm", "Previous view")));
@@ -2310,7 +2384,7 @@ fn build_omnibar_ui_with_studio(
         &["go-previous-symbolic"],
         "omnibar-header-icon",
     )));
-    studio_topbar.append(&nav_back_btn);
+    studio_topbar_mid.append(&nav_back_btn);
 
     let nav_fwd_btn = Button::new();
     nav_fwd_btn.add_css_class("studio-topbar-btn");
@@ -2320,7 +2394,7 @@ fn build_omnibar_ui_with_studio(
         &["go-next-symbolic"],
         "omnibar-header-icon",
     )));
-    studio_topbar.append(&nav_fwd_btn);
+    studio_topbar_mid.append(&nav_fwd_btn);
 
     let cmd_palette_btn = Button::new();
     cmd_palette_btn.add_css_class("studio-topbar-btn");
@@ -2332,20 +2406,22 @@ fn build_omnibar_ui_with_studio(
         &["system-search-symbolic", "edit-find-symbolic"],
         "omnibar-header-icon",
     )));
-    studio_topbar.append(&cmd_palette_btn);
+    studio_topbar_mid.append(&cmd_palette_btn);
 
     let top_vdiv = Separator::new(Orientation::Vertical);
     top_vdiv.set_margin_start(4);
     top_vdiv.set_margin_end(4);
-    studio_topbar.append(&top_vdiv);
+    studio_topbar_mid.append(&top_vdiv);
 
     let breadcrumb_lbl = Label::new(Some(StudioViewId::Workspace.title()));
     breadcrumb_lbl.add_css_class("studio-breadcrumb");
-    studio_topbar.append(&breadcrumb_lbl);
+    breadcrumb_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    breadcrumb_lbl.set_max_width_chars(18);
+    studio_topbar_mid.append(&breadcrumb_lbl);
 
     let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
     top_spacer.set_hexpand(true);
-    studio_topbar.append(&top_spacer);
+    studio_topbar_mid.append(&top_spacer);
 
     // Live 6-Character Selector Pill (replaces concept's persona dropdown)
     let studio_persona_btn = Button::new();
@@ -2365,18 +2441,20 @@ fn build_omnibar_ui_with_studio(
     top_mini_avatar.bind_window(&window);
     persona_pill_row.append(top_mini_avatar.widget());
     let top_persona_name_lbl = Label::new(Some(&initial_cfg.omnibar.effective_companion_name()));
+    top_persona_name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    top_persona_name_lbl.set_max_width_chars(14);
     persona_pill_row.append(&top_persona_name_lbl);
     persona_pill_row.append(&build_symbolic_icon(
         &["pan-down-symbolic"],
         "omnibar-header-icon",
     ));
     studio_persona_btn.set_child(Some(&persona_pill_row));
-    studio_topbar.append(&studio_persona_btn);
+    studio_topbar_mid.append(&studio_persona_btn);
 
     // Multi-Character / Multi-Model Group Chat Participant Chips + "+ Katılımcı" Button
     let group_participants_bar = GtkBox::new(Orientation::Horizontal, 5);
     group_participants_bar.set_visible(false);
-    studio_topbar.append(&group_participants_bar);
+    studio_topbar_mid.append(&group_participants_bar);
 
     let add_participant_btn = Button::new();
     add_participant_btn.add_css_class("studio-topbar-btn");
@@ -2391,11 +2469,13 @@ fn build_omnibar_ui_with_studio(
     ));
     add_p_row.append(&Label::new(Some(t("+ Katılımcı", "+ Member"))));
     add_participant_btn.set_child(Some(&add_p_row));
-    studio_topbar.append(&add_participant_btn);
+    studio_topbar_mid.append(&add_participant_btn);
 
     let top_model_lbl = Label::new(Some(&initial_cfg.omnibar.effective_ai_model()));
     top_model_lbl.add_css_class("studio-model-readout");
-    studio_topbar.append(&top_model_lbl);
+    top_model_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    top_model_lbl.set_max_width_chars(24);
+    studio_topbar_mid.append(&top_model_lbl);
 
     let top_voice_btn = Button::new();
     top_voice_btn.add_css_class("studio-secondary-btn");
@@ -2410,7 +2490,7 @@ fn build_omnibar_ui_with_studio(
     ));
     top_voice_row.append(&Label::new(Some(t("Sesli", "Voice"))));
     top_voice_btn.set_child(Some(&top_voice_row));
-    studio_topbar.append(&top_voice_btn);
+    studio_topbar_mid.append(&top_voice_btn);
 
     let top_theme_btn = Button::new();
     top_theme_btn.add_css_class("studio-topbar-btn");
@@ -2419,7 +2499,7 @@ fn build_omnibar_ui_with_studio(
         &["preferences-desktop-theme-symbolic", "applications-graphics-symbolic"],
         "omnibar-header-icon",
     )));
-    studio_topbar.append(&top_theme_btn);
+    studio_topbar_mid.append(&top_theme_btn);
 
     let top_settings_btn = Button::new();
     top_settings_btn.add_css_class("studio-topbar-btn");
@@ -2428,7 +2508,10 @@ fn build_omnibar_ui_with_studio(
         &["emblem-system-symbolic", "preferences-system-symbolic"],
         "omnibar-header-icon",
     )));
-    studio_topbar.append(&top_settings_btn);
+    studio_topbar_mid.append(&top_settings_btn);
+
+    studio_topbar_mid_scroll.set_child(Some(&studio_topbar_mid));
+    studio_topbar.append(&studio_topbar_mid_scroll);
 
     let return_classic_btn = Button::with_label(t("Klasik Omnibar", "Classic Omnibar"));
     return_classic_btn.add_css_class("studio-secondary-btn");
@@ -2437,6 +2520,16 @@ fn build_omnibar_ui_with_studio(
         "Return to Classic Omnibar (AI + App Launcher) (Ctrl+Shift+E)",
     )));
     studio_topbar.append(&return_classic_btn);
+
+    // Studio-only Fullscreen toggle button (never shown in Classic Omnibar mode)
+    let studio_fullscreen_btn = Button::new();
+    studio_fullscreen_btn.add_css_class("studio-topbar-btn");
+    studio_fullscreen_btn.set_tooltip_text(Some(t("Tam ekran (F11)", "Fullscreen (F11)")));
+    studio_fullscreen_btn.set_child(Some(&build_symbolic_icon(
+        &["view-fullscreen-symbolic", "window-maximize-symbolic"],
+        "omnibar-header-icon",
+    )));
+    studio_topbar.append(&studio_fullscreen_btn);
 
     let studio_close_btn = Button::new();
     studio_close_btn.add_css_class("studio-topbar-btn");
@@ -2467,7 +2560,7 @@ fn build_omnibar_ui_with_studio(
 
     let studio_sidebar = GtkBox::new(Orientation::Vertical, 8);
     studio_sidebar.add_css_class("studio-motion-sidebar");
-    studio_sidebar.set_size_request(248, -1);
+    studio_sidebar.set_size_request(214, -1);
     studio_sidebar.set_hexpand(false);
     studio_sidebar.set_vexpand(true);
 
@@ -2570,7 +2663,17 @@ fn build_omnibar_ui_with_studio(
     studio_settings_btn.set_child(Some(&sset_row));
     studio_sidebar.append(&studio_settings_btn);
 
-    studio_sidebar_revealer.set_child(Some(&studio_sidebar));
+    let studio_sidebar_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(true)
+        .propagate_natural_height(false)
+        .vexpand(true)
+        .build();
+    studio_sidebar_scroll.add_css_class("studio-topbar-scroll");
+    studio_sidebar_scroll.set_child(Some(&studio_sidebar));
+
+    studio_sidebar_revealer.set_child(Some(&studio_sidebar_scroll));
     root_box.append(&studio_sidebar_revealer);
 
     // =========================================================================
@@ -3067,7 +3170,17 @@ fn build_omnibar_ui_with_studio(
     )));
     blazeai_tool_bar.append(&local_hub_shortcut_btn);
 
-    composer_inner.append(&blazeai_tool_bar);
+    let blazeai_tool_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(false)
+        .min_content_width(200)
+        .hexpand(true)
+        .build();
+    blazeai_tool_scroll.add_css_class("studio-composer-toolbar-scroll");
+    blazeai_tool_scroll.set_child(Some(&blazeai_tool_bar));
+    composer_inner.append(&blazeai_tool_scroll);
     composer_card.append(&composer_inner);
     left_pane.append(&composer_card);
 
@@ -3287,10 +3400,12 @@ fn build_omnibar_ui_with_studio(
             }
             if let Some(ref spk_p) = active_spk {
                 dock_p_lbl.set_text(&spk_p.display_name());
-                av_docked.set_shape(spk_p.character.default_shape());
-                av_docked.set_expression(spk_p.character.default_expression());
-                av_docked.set_color(spk_p.character.default_color());
-                av_docked.set_glasses(spk_p.character.wears_round_glasses());
+                let (s_shape, s_expr, s_color, s_glasses) =
+                    resolve_character_visuals(spk_p.character, &cfg.omnibar);
+                av_docked.set_shape(s_shape);
+                av_docked.set_expression(s_expr);
+                av_docked.set_color(&s_color);
+                av_docked.set_glasses(s_glasses);
             } else {
                 dock_p_lbl.set_text(&eff_name);
                 av_docked.set_shape(cfg.omnibar.companion_shape);
@@ -3315,7 +3430,11 @@ fn build_omnibar_ui_with_studio(
                     if active_spk.as_ref().is_some_and(|s| s.id == p.id) {
                         chip.add_css_class("studio-participant-speaking");
                     }
-                    chip.append(&build_static_mini_avatar(p.character, 18));
+                    chip.append(&build_static_mini_avatar_for_cfg(
+                        p.character,
+                        &cfg.omnibar,
+                        18,
+                    ));
                     let p_name = Label::new(Some(&p.display_name()));
                     p_name.add_css_class("studio-participant-name");
                     chip.append(&p_name);
@@ -7007,11 +7126,81 @@ fn build_omnibar_ui_with_studio(
     };
     *open_settings_slot.borrow_mut() = Some(open_studio_settings_tab.clone());
 
+    // Studio-only Fullscreen State Synchronizer & Toggle (STRICTLY disabled in Classic Omnibar)
+    let sync_studio_fullscreen_chrome: Rc<dyn Fn(bool)> = {
+        let fs_flag = studio_fullscreen.clone();
+        let fs_btn = studio_fullscreen_btn.clone();
+        let win_vbox = window_vbox.clone();
+        Rc::new(move |is_fs: bool| {
+            fs_flag.set(is_fs);
+            if is_fs {
+                win_vbox.add_css_class("studio-fullscreen-active");
+                fs_btn.set_tooltip_text(Some(t(
+                    "Tam ekrandan çık (F11)",
+                    "Exit fullscreen (F11)",
+                )));
+                fs_btn.set_child(Some(&build_symbolic_icon(
+                    &["view-restore-symbolic", "window-restore-symbolic"],
+                    "omnibar-header-icon",
+                )));
+            } else {
+                win_vbox.remove_css_class("studio-fullscreen-active");
+                fs_btn.set_tooltip_text(Some(t("Tam ekran (F11)", "Fullscreen (F11)")));
+                fs_btn.set_child(Some(&build_symbolic_icon(
+                    &["view-fullscreen-symbolic", "window-maximize-symbolic"],
+                    "omnibar-header-icon",
+                )));
+            }
+        })
+    };
+
+    let toggle_studio_fullscreen: Rc<dyn Fn()> = {
+        let studio_flag = is_studio_mode.clone();
+        let fs_flag = studio_fullscreen.clone();
+        let sync_fs = sync_studio_fullscreen_chrome.clone();
+        let win_w = window.downgrade();
+        Rc::new(move || {
+            if !studio_flag.get() {
+                return;
+            }
+            let Some(win) = win_w.upgrade() else {
+                return;
+            };
+            let next = !(win.is_fullscreen() || fs_flag.get());
+            if next {
+                win.fullscreen();
+            } else {
+                win.unfullscreen();
+            }
+            sync_fs(next);
+        })
+    };
+
+    {
+        let tog = toggle_studio_fullscreen.clone();
+        studio_fullscreen_btn.connect_clicked(move |_| tog());
+    }
+    {
+        let studio_flag = is_studio_mode.clone();
+        let sync_fs = sync_studio_fullscreen_chrome.clone();
+        window.connect_fullscreened_notify(move |win| {
+            let now_fs = win.is_fullscreen();
+            if now_fs && !studio_flag.get() {
+                // Classic Omnibar must never stay in fullscreen mode
+                win.unfullscreen();
+                sync_fs(false);
+                return;
+            }
+            sync_fs(now_fs);
+        });
+    }
+
     // =========================================================================
     // DUAL-MODE SWITCHER: Classic Dual-Pane Omnibar (1040x520) <-> Blaze AI Motion Studio
     // =========================================================================
     let apply_studio_mode: Rc<dyn Fn(bool)> = {
         let studio_flag = is_studio_mode.clone();
+        let fs_sync = sync_studio_fullscreen_chrome.clone();
         let sb_open = studio_sidebar_open.clone();
         let sb_rev = studio_sidebar_revealer.clone();
         let topbar_h = studio_topbar_handle.clone();
@@ -7066,19 +7255,34 @@ fn build_omnibar_ui_with_studio(
                     "omnibar-header-icon",
                 )));
                 sb_rev.set_visible(true);
-                sb_rev.set_reveal_child(sb_open.get());
-                // Flexible minimum so HiDPI displays and manual window resizing always adapt cleanly
-                win_vbox.set_size_request(580, 420);
+                // Fluid minimum so low-res displays, HiDPI fractional scaling (125%-200%),
+                // and manual window resizing always adapt cleanly
+                win_vbox.set_size_request(460, 340);
                 if let Some(w) = win_w.upgrade() {
                     let (target_w, target_h) = compute_clamped_studio_size(&w);
+                    if target_w < 860 {
+                        sb_open.set(false);
+                    }
+                    sb_rev.set_reveal_child(sb_open.get());
                     w.set_title(Some("Blaze AI Motion"));
                     w.set_resizable(true);
-                    w.set_default_size(target_w, target_h);
+                    if !w.is_fullscreen() {
+                        w.set_default_size(target_w, target_h);
+                        center_floating_studio_window_in_niri(&w, target_w, target_h);
+                    }
+                } else {
+                    sb_rev.set_reveal_child(sb_open.get());
                 }
                 reb_sb();
                 ref_ui();
                 b_ent.grab_focus();
             } else {
+                if let Some(win) = win_w.upgrade() {
+                    if win.is_fullscreen() {
+                        win.unfullscreen();
+                    }
+                }
+                fs_sync(false);
                 win_vbox.remove_css_class("studio-shell-window");
                 win_vbox.add_css_class("omnibar-card");
                 topbar_h.set_visible(false);
@@ -8963,6 +9167,8 @@ fn build_omnibar_ui_with_studio(
         let act_fn = activate_omnibar_item.clone();
         let spk_on_esc = voice_speaker.clone();
         let studio_flag = is_studio_mode.clone();
+        let fs_flag_k = studio_fullscreen.clone();
+        let tog_fs_k = toggle_studio_fullscreen.clone();
         let sw_studio = apply_studio_mode.clone();
         let open_pal = open_studio_palette.clone();
         let open_set = open_studio_settings_tab.clone();
@@ -8975,6 +9181,11 @@ fn build_omnibar_ui_with_studio(
         key_controller.connect_key_pressed(move |_ctrl, key, _code, modifier| {
             let has_ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
             let has_shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+
+            if key == gdk::Key::F11 && studio_flag.get() {
+                tog_fs_k();
+                return glib::Propagation::Stop;
+            }
 
             if has_ctrl && has_shift && matches!(key, gdk::Key::e | gdk::Key::E) {
                 sw_studio(!studio_flag.get());
@@ -9065,6 +9276,15 @@ fn build_omnibar_ui_with_studio(
                         pop.popdown();
                         return glib::Propagation::Stop;
                     }
+                }
+                if studio_flag.get()
+                    && (fs_flag_k.get()
+                        || win_weak
+                            .upgrade()
+                            .is_some_and(|w| w.is_fullscreen()))
+                {
+                    tog_fs_k();
+                    return glib::Propagation::Stop;
                 }
                 spk_on_esc.stop();
                 let _ = std::fs::remove_file(omnibar_pid_file());

@@ -133,6 +133,18 @@ pub fn generate_studio_gtk4_css(cfg: &BlazeAppearanceConfig) -> String {
     letter-spacing: 0.04px;
 }}
 
+.studio-shell-window.studio-fullscreen-active {{
+    border: none;
+    border-radius: 0px;
+    box-shadow: none;
+}}
+
+.studio-topbar-scroll,
+.studio-composer-toolbar-scroll {{
+    background: transparent;
+    border: none;
+}}
+
 .studio-shell-window popover,
 .studio-shell-window dropdown,
 .studio-modal-window popover,

@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PLYMOUTH_DIR = REPO_ROOT / "blazeos_custom_apps/usr/share/plymouth/themes/blazeos"
 SOUNDS_DIR = REPO_ROOT / "blazeos_custom_apps/usr/share/sounds/blazeos"
 FONT_PATH = REPO_ROOT / "blazeos_custom_apps/usr/share/fonts/blazeos/DMSans.ttf"
+BOOTLOGO_SRC = PLYMOUTH_DIR / "bootlogo-source.png"
 
 WIDTH = 860
 HEIGHT = 420
@@ -52,24 +53,23 @@ def lerp_rgb(c1, c2, t: float):
 
 
 def wave_palette(u: float, phase: float):
-    """Smooth color transition: warm Solar Gold -> Emerald -> Sky Cyan -> Deep Sapphire."""
-    # Shift hue progression across the animation timeline and wave surface
+    """Blaze SolarEvolution harmony: Solar Gold -> Blaze Amber/Crimson -> Prismatic Cyan/Sapphire."""
     s = clamp(phase * 0.92 + u * 0.28 - 0.10)
-    gold = (255, 224, 102)
-    amber = (245, 168, 46)
-    emerald = (58, 206, 148)
-    sky = (56, 189, 248)
-    sapphire = (45, 108, 228)
-    deep_indigo = (22, 46, 128)
+    gold = (255, 220, 88)
+    amber = (248, 138, 42)
+    crimson = (226, 56, 48)
+    sky = (64, 194, 248)
+    sapphire = (58, 108, 232)
+    deep_indigo = (24, 44, 122)
 
-    if s < 0.22:
-        return lerp_rgb(gold, amber, s / 0.22)
-    if s < 0.44:
-        return lerp_rgb(amber, emerald, (s - 0.22) / 0.22)
-    if s < 0.68:
-        return lerp_rgb(emerald, sky, (s - 0.44) / 0.24)
+    if s < 0.24:
+        return lerp_rgb(gold, amber, s / 0.24)
+    if s < 0.48:
+        return lerp_rgb(amber, crimson, (s - 0.24) / 0.24)
+    if s < 0.70:
+        return lerp_rgb(crimson, sky, (s - 0.48) / 0.22)
     if s < 0.86:
-        return lerp_rgb(sky, sapphire, (s - 0.68) / 0.18)
+        return lerp_rgb(sky, sapphire, (s - 0.70) / 0.16)
     return lerp_rgb(sapphire, deep_indigo, (s - 0.86) / 0.14)
 
 
@@ -86,42 +86,85 @@ def load_dm_sans(size: int, weight: int = 500) -> ImageFont.FreeTypeFont:
 
 
 def render_wordmark_layers():
-    """Pre-renders crisp white 'BlazeOS' wordmark plus blur mip levels for optical de-blur."""
-    font = load_dm_sans(size=84, weight=540)
-    text = "BlazeOS"
+    """
+    Loads the official BlazeOS bootlogo (4-petal golden/crimson emblem + Secured by Blaze SELinux
+    orbital badge), cleanly keys pure obsidian black background to smooth alpha so the luminous
+    3D wave glows seamlessly behind/through it, centers it optically at high crispness, and builds
+    blur mip levels for progressive left-to-right optical de-blur reveal.
+    """
+    if not BOOTLOGO_SRC.is_file():
+        raise FileNotFoundError(f"Missing official bootlogo source: {BOOTLOGO_SRC}")
 
-    # Measure with slight tightened tracking (-1.5 px) for sleek hardware look
-    tracking = -1.5
-    advances = []
-    total_w = 0.0
-    for ch in text:
-        w = font.getlength(ch)
-        advances.append((ch, w))
-        total_w += w + tracking
-    total_w -= tracking
+    src = Image.open(BOOTLOGO_SRC).convert("RGBA")
+    sw, sh = src.size
+    spx = src.load()
 
-    # Render at 2x oversampling for razor-sharp anti-aliasing
-    scale = 2
-    img_hi = Image.new("RGBA", (WIDTH * scale, HEIGHT * scale), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img_hi)
-    font_hi = load_dm_sans(size=84 * scale, weight=540)
+    # Detect tight content bounding box (ignoring pure black backdrop)
+    xs, ys = [], []
+    for y in range(sh):
+        for x in range(sw):
+            r, g, b, a = spx[x, y]
+            if a > 10 and max(r, g, b) > 10:
+                xs.append(x)
+                ys.append(y)
+    pad = 10
+    x0 = max(0, min(xs) - pad)
+    y0 = max(0, min(ys) - pad)
+    x1 = min(sw, max(xs) + pad + 1)
+    y1 = min(sh, max(ys) + pad + 1)
+    cropped = src.crop((x0, y0, x1, y1))
 
-    bbox = font_hi.getbbox(text)
-    text_h = bbox[3] - bbox[1]
-    x_cursor = (WIDTH * scale - total_w * scale) / 2.0
-    y_cursor = (HEIGHT * scale - text_h) / 2.0 - bbox[1]
+    # Smooth black-to-alpha matting preserving full saturation of petals, text & SELinux orbital emblem
+    cw, ch = cropped.size
+    matted = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    cpx = cropped.load()
+    mpx = matted.load()
+    for y in range(ch):
+        for x in range(cw):
+            r, g, b, a = cpx[x, y]
+            peak = max(r, g, b)
+            if peak <= 5 or a <= 5:
+                mpx[x, y] = (0, 0, 0, 0)
+            elif peak < 28:
+                # Smooth anti-aliased edge ramp without dark fringing
+                t_a = (peak - 5) / 23.0
+                alpha = int(round(255.0 * t_a * (a / 255.0)))
+                # Un-premultiply slightly so edges don't look muddy over luminous wave
+                boost = 1.0 / max(t_a, 0.28)
+                nr = int(min(255, round(r * min(boost, 1.8))))
+                ng = int(min(255, round(g * min(boost, 1.8))))
+                nb = int(min(255, round(b * min(boost, 1.8))))
+                mpx[x, y] = (nr, ng, nb, alpha)
+            else:
+                mpx[x, y] = (r, g, b, a)
 
-    for ch, w in advances:
-        draw.text((x_cursor, y_cursor), ch, font=font_hi, fill=(255, 255, 255, 255))
-        x_cursor += (w + tracking) * scale
+    # Scale moderately so the native raster logo stays razor-sharp inside 860x420
+    target_w = 408
+    target_h = int(round(ch * (target_w / cw)))
+    if target_h > 192:
+        target_h = 192
+        target_w = int(round(cw * (target_h / ch)))
 
-    sharp = img_hi.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+    hero_scaled = matted.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    # Apply gentle RGB unsharp mask (keeping alpha untouched) for crisp OLED edge clarity
+    hr, hg, hb, ha = hero_scaled.split()
+    rgb_sharp = Image.merge("RGB", (hr, hg, hb)).filter(
+        ImageFilter.UnsharpMask(radius=0.85, percent=85, threshold=3)
+    )
+    sr, sg, sb = rgb_sharp.split()
+    hero_scaled = Image.merge("RGBA", (sr, sg, sb, ha))
+
+    sharp = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    paste_x = (WIDTH - target_w) // 2
+    paste_y = (HEIGHT - target_h) // 2
+    sharp.alpha_composite(hero_scaled, (paste_x, paste_y))
+
     blur_sm = sharp.filter(ImageFilter.GaussianBlur(radius=4.0))
     blur_md = sharp.filter(ImageFilter.GaussianBlur(radius=11.0))
     blur_lg = sharp.filter(ImageFilter.GaussianBlur(radius=21.0))
 
-    x_left = (WIDTH - total_w) / 2.0
-    x_right = x_left + total_w
+    x_left = float(paste_x)
+    x_right = float(paste_x + target_w)
     return sharp, blur_sm, blur_md, blur_lg, x_left, x_right
 
 
@@ -168,10 +211,10 @@ def render_wave_frame(t: float) -> Image.Image:
         alpha = int(clamp(255 * intensity * a_scale, 0, 225))
         adraw.ellipse((bx - rx, by - ry, bx + rx, by + ry), fill=(r, g, b, alpha))
 
-    # Radiant warm gold/lime horizon crescent during early rise phase (frames 4..26)
+    # Radiant warm Blaze solar-gold / flame-amber horizon crescent during early rise phase (frames 4..26)
     early_core = smoothstep(0.02, 0.16, t) * (1.0 - smoothstep(0.22, 0.40, t))
     if early_core > 0.01:
-        r, g, b = lerp_rgb((255, 250, 185), (150, 248, 196), smoothstep(0.10, 0.30, t))
+        r, g, b = lerp_rgb((255, 244, 158), (248, 132, 54), smoothstep(0.10, 0.30, t))
         a = int(clamp(245 * early_core, 0, 245))
         adraw.ellipse((cx - 52, cy + 12, cx + 52, cy + 40), fill=(r, g, b, a))
 
