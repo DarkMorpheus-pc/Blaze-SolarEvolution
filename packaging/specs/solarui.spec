@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        24%{?dist}
+Release:        25%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-25
+- Upgrade Blaze AI Motion to Agentic vNext: strict permission tiers (Turbo auto-read/write/surgical-edit/command execution, Default clickable Run/Background/Apply buttons, Request Review inline approval cards) plus hard read-only /plan lock across all modes including Turbo; add user-invoked /grill-me and model self-triggered [SORU_SOR] interactive clickable option cards; implement real-time SSE/NDJSON token streaming (Gemini, OpenAI/compatible, Anthropic, Ollama) with live collapsible Working activity timeline, Antigravity-style Changed Files (+X -Y) unified diff reviewer, and split-pane Background Tasks live output drawer; introduce per-character persistent Character Brain (soul.md, growth.md, skills/) with recency anti-drift anchor and Option-A silent automatic learning badges with 1-click Undo; update embedded SolarUI Start/Settings brand emblem to the unified Gold+Red 4-petal Blaze SolarEvolution logo
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-24
 - Synchronize desktop wallpaper changes across SDDM (via passwordless Polkit sync helper + DisplayConfig.auto_sync_sddm_wallpaper toggle), Noctalia default/last/per-monitor TOML outputs, and startup reconciliation (solar-shell sync-wallpaper) while ignoring unrelated dconf writes; fix SolarWallpaper Continuous Loop freeze on Fedora 45 by launching quickshell-fedora with a clean Qt6 environment, 3-slot 1920x1080 tmpfs frame ring with cache-busting shell.qml reload, and auto-reap/respawn; add pure-Rust GTK4 Wi-Fi, Bluetooth, and Date & Time configuration tabs to SolarUI Settings (supporting nmcli, bluetoothctl/rfkill, timedatectl, and 24h/12h clock format)
 

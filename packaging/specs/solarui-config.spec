@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        17%{?dist}
+Release:        18%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -65,6 +65,7 @@ PY
 /etc/anaconda/conf.d/99-blazeos.conf
 %config(noreplace) /etc/environment.d/20-blaze-cursor.conf
 %config(noreplace) /etc/fastfetch/config.jsonc
+/etc/profile.d/blaze-fastfetch.sh
 /etc/flatpak/remotes.d/flathub.flatpakrepo
 %config(noreplace) /etc/sddm/niri.kdl
 %config(noreplace) /etc/sddm/weston.ini
@@ -176,6 +177,9 @@ fi
 if command -v fc-cache >/dev/null 2>&1; then
     fc-cache -f /usr/share/fonts/blazeos >/dev/null 2>&1 || :
 fi
+if [ -x /usr/libexec/blazeos-apply-logos ]; then
+    /usr/libexec/blazeos-apply-logos >/dev/null 2>&1 || :
+fi
 if command -v glib-compile-schemas >/dev/null 2>&1; then
     glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || :
 fi
@@ -246,6 +250,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-18
+- Unify main Blaze SolarEvolution 4-petal Gold+Red emblem across pixmaps, hicolor SVG, GDM, and BlazeOS icon directories (leaving Plymouth boot animation untouched); fix invisible fastfetch logo in Kitty by switching kitty-config.jsonc from kitty-direct to kitty-icat with a 36-frame RGBA APNG animated with the signature SolarEvolution 3D halftone wave shimmer; redesign fastfetch output into colorful EndeavourOS-style Hardware, Software (OS and DE trees), and Uptime/Age framed sections; add /etc/profile.d/blaze-fastfetch.sh for automatic animated fastfetch in Kitty, Ghostty, WezTerm, and Konsole with crisp truecolor ANSI fallback; configure Nerd Font symbol_map in default kitty.conf
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-17
 - Fix SDDM background permission error by ensuring /var/lib/blaze and /var/lib/blaze/sddm are mode 0755 with SELinux restorecon in blazeos-sddm-customize and %%posttrans, add single-purpose passwordless Polkit helper blazeos-sddm-sync-wallpaper for local wheel/liveuser sessions, add Niri place-within-backdrop rule for solar-wallpaper-bg, and upgrade built-in SolarWallpapers (solar_eclipse.webm and alpine_aurora.webm) to crisp volumetric 1920x1080 30fps VP9 clips
 

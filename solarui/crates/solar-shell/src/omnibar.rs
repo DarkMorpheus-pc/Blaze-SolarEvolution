@@ -29,13 +29,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::agent_stream::{global_bg_tasks, LiveTurnEvent};
 use crate::agent_tools::{apply_approved_file_proposal, launch_approved_command_in_terminal};
 use crate::apps::{scan_desktop_applications, AppInfo};
 use crate::blazeai::{
     build_web_search_url, execute_suggested_action, extract_implicit_personal_facts,
     extract_user_memory_command, migrate_legacy_api_key_if_needed, pick_preferred_live_model,
     probe_ollama_models, probe_provider_models, resolve_dispatch_mode, resolve_group_turn_targets,
-    send_chat_completion_with_session, send_group_participant_turn, AiDispatchMode,
+    send_chat_completion_with_session_streaming, send_group_participant_turn, AiDispatchMode,
     BlazeAiSecrets, ChatCompletionOutcome, ChatMessage, ChatRole, LocalMemoryStore,
 };
 use crate::brain_store::BrainStore;
@@ -58,6 +59,10 @@ use crate::local_ai::{
     is_ollama_serving, pull_ollama_model, HardwareProfile, PullProgress, LOCAL_MODEL_TIERS,
 };
 use crate::prompt_enhancer::expand_user_draft_visibly;
+use crate::studio_agent_ui::{
+    build_character_learning_badges, build_grill_question_card, build_turn_changed_files_widget,
+    LiveTurnStreamPanel, StudioBgTasksDrawer, StudioDiffDrawer,
+};
 use crate::studio_theme::{build_studio_brand_mark, LiveStudioCssManager};
 use crate::studio_views::{
     active_project_label_i18n, build_group_participant_popover, build_studio_character_popover,
@@ -76,8 +81,8 @@ use crate::voice_pipeline::{
 };
 use crate::voice_stage::{VoiceStageCallbacks, VoiceStageHandle};
 use crate::workspace_agent::{
-    available_slash_commands, list_workspace_files_for_mention, parse_slash_invocation,
-    ParsedSlashInvocation, SlashCommandDef,
+    available_slash_commands, compute_file_diff, list_workspace_files_for_mention,
+    parse_slash_invocation, ParsedSlashInvocation, SlashCommandDef,
 };
 
 static OMNIBAR_REBUILDING_FOR_LANG: AtomicBool = AtomicBool::new(false);
@@ -1289,6 +1294,8 @@ fn rebuild_chat_view(
     window_weak: &glib::WeakRef<Window>,
     hero_avatar_slot: &Rc<RefCell<Option<CompanionAvatarWidget>>>,
     on_hero_avatar_click: &Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    diff_drawer: &StudioDiffDrawer,
+    bg_drawer: &StudioBgTasksDrawer,
 ) {
     while let Some(child) = chat_box.first_child() {
         chat_box.remove(&child);
@@ -1721,8 +1728,18 @@ fn rebuild_chat_view(
                 }
 
                 if !msg.tool_steps.is_empty() {
+                    let dur_prefix = if msg.duration_secs > 0 {
+                        if ui_lang().is_en() {
+                            format!("Worked for {}s · ", msg.duration_secs)
+                        } else {
+                            format!("{}sn çalıştı · ", msg.duration_secs)
+                        }
+                    } else {
+                        String::new()
+                    };
                     let steps_exp = Expander::new(Some(&format!(
-                        "{} ({})",
+                        "{}{} ({})",
+                        dur_prefix,
                         t("Çalıştırılan adımlar", "Executed steps"),
                         msg.tool_steps.len()
                     )));
@@ -1902,6 +1919,22 @@ fn rebuild_chat_view(
                     card.append(&img_card);
                 }
 
+                // Interactive /grill-me & model self-triggered Clarification Cards
+                for gcard in &msg.grill_cards {
+                    let d_slot_g = dispatch_slot.clone();
+                    let on_sub: Rc<dyn Fn(String)> = Rc::new(move |formatted: String| {
+                        if let Some(ref f) = *d_slot_g.borrow() {
+                            f(formatted);
+                        }
+                    });
+                    card.append(&build_grill_question_card(gcard, on_sub));
+                }
+
+                // Per-message Changed Files unified diff preview
+                if let Some(diff_w) = build_turn_changed_files_widget(&msg.changed_files) {
+                    card.append(&diff_w);
+                }
+
                 // Interactive /plan Artifact Cards with Approve & Apply
                 for plan in &msg.plan_cards {
                     let pl_card = GtkBox::new(Orientation::Vertical, 6);
@@ -2036,19 +2069,96 @@ fn rebuild_chat_view(
                     c_card.append(&c_code);
 
                     let c_btns = GtkBox::new(Orientation::Horizontal, 6);
-                    let run_btn = Button::with_label(t(
-                        "Terminalde Çalıştır (Onayla)",
-                        "Run in Terminal (Approve)",
-                    ));
+                    let is_review_mode =
+                        cfg.ai_permission_mode == AgentPermissionMode::RequestReview;
+                    let run_btn = Button::with_label(if is_review_mode {
+                        t("Onayla ve Terminalde Çalıştır", "Approve & Run in Terminal")
+                    } else {
+                        t("Terminalde Çalıştır", "Run in Terminal")
+                    });
                     run_btn.add_css_class("companion-reset-btn");
                     if cprop.blocked_reason.is_some() {
                         run_btn.set_sensitive(false);
                     }
+                    c_btns.append(&run_btn);
+
+                    if cprop.blocked_reason.is_none() && !cprop.needs_sudo {
+                        let bg_btn = Button::with_label(if is_review_mode {
+                            t("Onayla (Arka Plan)", "Approve (Background)")
+                        } else {
+                            t("Arka Planda Çalıştır", "Run in Background")
+                        });
+                        bg_btn.add_css_class("blazeai-chip-toggle");
+                        let cprop_bg = cprop.clone();
+                        let bg_dr = bg_drawer.clone();
+                        let cloud_bg = fluid_cloud.clone();
+                        let proj_root_bg = {
+                            let raw = cfg.ai_active_project_dir.trim();
+                            if !raw.is_empty() && std::path::Path::new(raw).is_dir() {
+                                PathBuf::from(raw)
+                            } else {
+                                PathBuf::from(
+                                    std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()),
+                                )
+                            }
+                        };
+                        bg_btn.connect_clicked(move |btn| {
+                            btn.set_sensitive(false);
+                            btn.set_label(t("Çalışıyor...", "Running..."));
+                            bg_dr.drawer_box.set_visible(true);
+                            let (tx_bg, rx_bg) = async_channel::unbounded();
+                            let title_bg = cprop_bg.title.clone();
+                            let cmd_bg = cprop_bg.command.clone();
+                            let cwd_bg = proj_root_bg.clone();
+                            std::thread::spawn(move || {
+                                let cb_tx = tx_bg.clone();
+                                let cb = move |snap| {
+                                    let _ = cb_tx.send_blocking(snap);
+                                };
+                                let _ = global_bg_tasks().run_tracked_command(
+                                    &title_bg,
+                                    &cmd_bg,
+                                    &cwd_bg,
+                                    120,
+                                    Some(&cb),
+                                );
+                            });
+                            let bg_dr_u = bg_dr.clone();
+                            let btn_u = btn.clone();
+                            let cloud_u = cloud_bg.clone();
+                            glib::spawn_future_local(async move {
+                                while let Ok(snap) = rx_bg.recv().await {
+                                    bg_dr_u.on_task_snapshot(&snap);
+                                    if !snap.running {
+                                        btn_u.set_label(if snap.exit_code == Some(0) {
+                                            t("Tamamlandı", "Finished")
+                                        } else {
+                                            t("Hata ile Bitti", "Exited with Error")
+                                        });
+                                        cloud_u.pulse(
+                                            if snap.exit_code == Some(0) {
+                                                t("Arka plan görevi tamamlandı", "Background task completed")
+                                            } else {
+                                                t("Arka plan görevi hata verdi", "Background task failed")
+                                            },
+                                            if snap.exit_code == Some(0) {
+                                                FluidCloudTone::Success
+                                            } else {
+                                                FluidCloudTone::Warning
+                                            },
+                                            false,
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                        c_btns.append(&bg_btn);
+                    }
+
                     let copy_cmd_btn = Button::with_label(t("Kopyala", "Copy"));
                     copy_cmd_btn.add_css_class("blazeai-chip-toggle");
                     let rej_cmd_btn = Button::with_label(t("Reddet", "Reject"));
                     rej_cmd_btn.add_css_class("blazeai-chip-toggle");
-                    c_btns.append(&run_btn);
                     c_btns.append(&copy_cmd_btn);
                     c_btns.append(&rej_cmd_btn);
                     c_card.append(&c_btns);
@@ -2146,12 +2256,27 @@ fn rebuild_chat_view(
                     let prop_clone = prop.clone();
                     let cloud_prop = fluid_cloud.clone();
                     let rej_ref = reject_btn.clone();
+                    let diff_dr_p = diff_drawer.clone();
                     approve_btn.connect_clicked(move |btn| {
                         let home = std::path::PathBuf::from(
                             std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()),
                         );
+                        let rel_pre = prop_clone
+                            .display_path
+                            .trim()
+                            .trim_start_matches("~/")
+                            .trim_start_matches('/');
+                        let target_pre = home.join(rel_pre);
+                        let old_content = std::fs::read_to_string(&target_pre).ok();
                         match apply_approved_file_proposal(&prop_clone, &home) {
                             Ok(saved_path) => {
+                                let new_content =
+                                    std::fs::read_to_string(&saved_path).unwrap_or_else(|_| prop_clone.content.clone());
+                                diff_dr_p.record_diff(compute_file_diff(
+                                    &prop_clone.display_path,
+                                    old_content.as_deref(),
+                                    &new_content,
+                                ));
                                 let _ = BrainStore::open_default().record_task_summary(
                                     &format!(
                                         "{}: {}",
@@ -2186,6 +2311,13 @@ fn rebuild_chat_view(
                     });
 
                     card.append(&p_card);
+                }
+
+                // Option-A Subtle Character Learning Badges (Automatic + 1-click Undo)
+                if let Some(learn_box) =
+                    build_character_learning_badges(&msg.character_learnings, fluid_cloud.clone())
+                {
+                    card.append(&learn_box);
                 }
 
                 if !msg.suggested_actions.is_empty() {
@@ -2877,11 +3009,31 @@ fn build_omnibar_ui_with_studio(
         .build();
     chat_scroll.add_css_class("blazeai-chat-scroll");
 
+    let chat_feed_wrap = GtkBox::new(Orientation::Vertical, 10);
+    chat_feed_wrap.set_hexpand(true);
+
     let chat_box = GtkBox::new(Orientation::Vertical, 10);
     chat_box.set_hexpand(true);
-    chat_scroll.set_child(Some(&chat_box));
+    chat_feed_wrap.append(&chat_box);
+
+    let live_panel = LiveTurnStreamPanel::new(&chat_scroll);
+    chat_feed_wrap.append(&live_panel.root);
+
+    chat_scroll.set_child(Some(&chat_feed_wrap));
     chat_stage_row.append(&chat_scroll);
     left_pane.append(&chat_stage_row);
+
+    let diff_drawer = StudioDiffDrawer::new();
+    let bg_drawer = StudioBgTasksDrawer::new();
+
+    let studio_live_status_bar = GtkBox::new(Orientation::Horizontal, 8);
+    studio_live_status_bar.add_css_class("blazeai-status-strip");
+    studio_live_status_bar.set_halign(gtk4::Align::Start);
+    studio_live_status_bar.append(&diff_drawer.pill_btn);
+    studio_live_status_bar.append(&bg_drawer.pill_btn);
+    left_pane.append(&studio_live_status_bar);
+    left_pane.append(&diff_drawer.drawer_box);
+    left_pane.append(&bg_drawer.drawer_box);
 
     // =========================================================================
     // DOUBLE-SHELL NESTED COMPOSER DECK (Blaze AI Motion Tray + Inner Card)
@@ -3329,12 +3481,17 @@ fn build_omnibar_ui_with_studio(
         &win_weak_init,
         &hero_avatar_slot,
         &on_hero_avatar_click_slot,
+        &diff_drawer,
+        &bg_drawer,
     );
 
     // Helper closure to refresh chat + avatars + placeholder + model/project/permission labels
     let refresh_ui_state = {
         let chat_b = chat_box.clone();
         let chat_s = chat_scroll.clone();
+        let live_p_ref = live_panel.clone();
+        let diff_dr_ref = diff_drawer.clone();
+        let bg_dr_ref = bg_drawer.clone();
         let st_rc = store_rc.clone();
         let cloud_c = fluid_cloud.clone();
         let model_lbl = model_btn_lbl.clone();
@@ -3531,13 +3688,15 @@ fn build_omnibar_ui_with_studio(
                 &cloud_c,
                 &spk_ref,
                 &stop_btn_ref,
-                send_flag.get(),
+                send_flag.get() && !live_p_ref.root.is_visible(),
                 studio_flag.get(),
                 speaking_label_owned.as_deref(),
                 &d_slot,
                 &win_w,
                 &hero_slot,
                 &hero_click,
+                &diff_dr_ref,
+                &bg_dr_ref,
             );
         })
     };
@@ -7936,6 +8095,9 @@ fn build_omnibar_ui_with_studio(
         let sug_pop_d = suggest_popover.clone();
         let speaking_d = speaking_participant.clone();
         let vs_d = voice_stage.clone();
+        let live_p_d = live_panel.clone();
+        let diff_dr_d = diff_drawer.clone();
+        let bg_dr_d = bg_drawer.clone();
 
         Rc::new(move |raw_prompt: String| {
             sug_pop_d.popdown();
@@ -7971,6 +8133,7 @@ fn build_omnibar_ui_with_studio(
                     &cfg.omnibar.effective_companion_name(),
                     cfg.omnibar.ai_persist_chat,
                 );
+                diff_dr_d.clear();
                 refresh_c();
                 reb_sb();
                 cloud_c.pulse(
@@ -8013,6 +8176,10 @@ fn build_omnibar_ui_with_studio(
                             subagent_steps: Vec::new(),
                             generated_images: Vec::new(),
                             attached_image_count: 0,
+                            changed_files: Vec::new(),
+                            grill_cards: Vec::new(),
+                            character_learnings: Vec::new(),
+                            duration_secs: 0,
                         },
                         cfg_now.omnibar.ai_persist_chat,
                     );
@@ -8066,6 +8233,10 @@ fn build_omnibar_ui_with_studio(
                             subagent_steps: Vec::new(),
                             generated_images: Vec::new(),
                             attached_image_count: 0,
+                            changed_files: Vec::new(),
+                            grill_cards: Vec::new(),
+                            character_learnings: Vec::new(),
+                            duration_secs: 0,
                         },
                         cfg.omnibar.ai_persist_chat,
                     );
@@ -8093,6 +8264,10 @@ fn build_omnibar_ui_with_studio(
                                 subagent_steps: Vec::new(),
                                 generated_images: Vec::new(),
                                 attached_image_count: 0,
+                                changed_files: Vec::new(),
+                                grill_cards: Vec::new(),
+                                character_learnings: Vec::new(),
+                                duration_secs: 0,
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
@@ -8119,6 +8294,10 @@ fn build_omnibar_ui_with_studio(
                                 subagent_steps: Vec::new(),
                                 generated_images: Vec::new(),
                                 attached_image_count: 0,
+                                changed_files: Vec::new(),
+                                grill_cards: Vec::new(),
+                                character_learnings: Vec::new(),
+                                duration_secs: 0,
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
@@ -8160,6 +8339,10 @@ fn build_omnibar_ui_with_studio(
                             subagent_steps: Vec::new(),
                             generated_images: Vec::new(),
                             attached_image_count: 0,
+                            changed_files: Vec::new(),
+                            grill_cards: Vec::new(),
+                            character_learnings: Vec::new(),
+                            duration_secs: 0,
                         },
                         cfg.omnibar.ai_persist_chat,
                     );
@@ -8246,6 +8429,10 @@ fn build_omnibar_ui_with_studio(
                                     subagent_steps: Vec::new(),
                                     generated_images: vec![item],
                                     attached_image_count: 0,
+                                    changed_files: Vec::new(),
+                                    grill_cards: Vec::new(),
+                                    character_learnings: Vec::new(),
+                                    duration_secs: 0,
                                 },
                                 latest_cfg.omnibar.ai_persist_chat,
                             );
@@ -8286,6 +8473,10 @@ fn build_omnibar_ui_with_studio(
                                     subagent_steps: Vec::new(),
                                     generated_images: Vec::new(),
                                     attached_image_count: 0,
+                                    changed_files: Vec::new(),
+                                    grill_cards: Vec::new(),
+                                    character_learnings: Vec::new(),
+                                    duration_secs: 0,
                                 },
                                 latest_cfg.omnibar.ai_persist_chat,
                             );
@@ -8362,6 +8553,10 @@ fn build_omnibar_ui_with_studio(
                                 subagent_steps: Vec::new(),
                                 generated_images: Vec::new(),
                                 attached_image_count: img_count,
+                                changed_files: Vec::new(),
+                                grill_cards: Vec::new(),
+                                character_learnings: Vec::new(),
+                                duration_secs: 0,
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
@@ -8505,6 +8700,10 @@ fn build_omnibar_ui_with_studio(
                                         subagent_steps: Vec::new(),
                                         generated_images: Vec::new(),
                                         attached_image_count: 0,
+                                        changed_files: Vec::new(),
+                                        grill_cards: Vec::new(),
+                                        character_learnings: Vec::new(),
+                                        duration_secs: 0,
                                     },
                                     latest_cfg.omnibar.ai_persist_chat,
                                 );
@@ -8567,6 +8766,10 @@ fn build_omnibar_ui_with_studio(
                         subagent_steps: Vec::new(),
                         generated_images: Vec::new(),
                         attached_image_count: 0,
+                        changed_files: Vec::new(),
+                        grill_cards: Vec::new(),
+                        character_learnings: Vec::new(),
+                        duration_secs: 0,
                     },
                     cfg.omnibar.ai_persist_chat,
                 );
@@ -8647,6 +8850,10 @@ fn build_omnibar_ui_with_studio(
                         subagent_steps: Vec::new(),
                         generated_images: Vec::new(),
                         attached_image_count: img_count,
+                        changed_files: Vec::new(),
+                        grill_cards: Vec::new(),
+                        character_learnings: Vec::new(),
+                        duration_secs: 0,
                     },
                     cfg.omnibar.ai_persist_chat,
                 );
@@ -8668,30 +8875,36 @@ fn build_omnibar_ui_with_studio(
             av.set_waiting(true);
             av_dock.set_waiting(true);
             av_dock.set_idle_gaze(0.86, 0.20);
+            let initial_phase = if prompt.starts_with("/browser") {
+                t("Chrome CDP ile inceleniyor...", "Inspecting with Chrome CDP...")
+            } else if prompt.starts_with("/plan") {
+                t(
+                    "Salt-okunur uygulama planı hazırlanıyor...",
+                    "Preparing read-only implementation plan...",
+                )
+            } else if prompt.starts_with("/grill-me") {
+                t(
+                    "Netleştirme soruları hazırlanıyor...",
+                    "Preparing clarification questions...",
+                )
+            } else if force_web {
+                t(
+                    "Web araştırılıyor ve yanıt hazırlanıyor...",
+                    "Searching the web and preparing reply...",
+                )
+            } else {
+                t("Çalışıyor...", "Working...")
+            };
+            live_p_d.start_turn(&cfg.omnibar.effective_companion_name(), initial_phase);
             refresh_c();
             reb_sb();
-            cloud_c.pulse(
-                if prompt.starts_with("/browser") {
-                    t("Chrome CDP ile inceleniyor", "Inspecting with Chrome CDP")
-                } else if prompt.starts_with("/plan") {
-                    t("Uygulama planı hazırlanıyor", "Preparing implementation plan")
-                } else if force_web {
-                    t(
-                        "Web araştırılıyor ve yanıt hazırlanıyor",
-                        "Searching the web and preparing reply",
-                    )
-                } else {
-                    t("BlazeAI çalışıyor", "BlazeAI is working")
-                },
-                FluidCloudTone::Info,
-                false,
-            );
+            cloud_c.pulse(initial_phase, FluidCloudTone::Info, false);
 
-            let (tx, rx) = async_channel::bounded::<Result<ChatCompletionOutcome, String>>(1);
+            let (tx, rx) = async_channel::unbounded::<LiveTurnEvent>();
             let omnibar_cfg = cfg.omnibar.clone();
             let prompt_clone = prompt.clone();
             std::thread::spawn(move || {
-                let res = send_chat_completion_with_session(
+                let res = send_chat_completion_with_session_streaming(
                     &omnibar_cfg,
                     &secrets,
                     &mem_snapshot,
@@ -8701,8 +8914,9 @@ fn build_omnibar_ui_with_studio(
                     force_web,
                     &active_session_id,
                     None,
+                    Some(tx.clone()),
                 );
-                let _ = tx.send_blocking(res);
+                let _ = tx.send_blocking(LiveTurnEvent::Completed(res));
             });
 
             let st_done = st_rc.clone();
@@ -8717,15 +8931,37 @@ fn build_omnibar_ui_with_studio(
             let spk_done = spk_d.clone();
             let stop_b_done = stop_b_d.clone();
             let vs_done = vs_d.clone();
+            let live_p_done = live_p_d.clone();
+            let diff_dr_done = diff_dr_d.clone();
+            let bg_dr_done = bg_dr_d.clone();
 
             glib::spawn_future_local(async move {
-                let outcome = rx.recv().await;
+                let mut final_outcome: Option<Result<ChatCompletionOutcome, String>> = None;
+                while let Ok(ev) = rx.recv().await {
+                    match ev {
+                        LiveTurnEvent::Completed(res) => {
+                            final_outcome = Some(res);
+                            break;
+                        }
+                        LiveTurnEvent::FileChanged(ref diff) => {
+                            diff_dr_done.record_diff(diff.clone());
+                        }
+                        LiveTurnEvent::BgTaskUpdated(ref snap) => {
+                            bg_dr_done.on_task_snapshot(snap);
+                        }
+                        other => {
+                            live_p_done.apply_event(&other);
+                        }
+                    }
+                }
+                live_p_done.finish_turn();
                 sending_done.set(false);
                 send_b_done.set_sensitive(true);
                 av_done.set_waiting(false);
                 av_dock_done.set_waiting(false);
 
                 let latest_cfg = SolarConfig::load();
+                let outcome = final_outcome.ok_or(());
                 match outcome {
                     Ok(Ok(ChatCompletionOutcome::FallbackToWebSearch { url, engine })) => {
                         let _ = Command::new("xdg-open").arg(&url).spawn();
@@ -8757,6 +8993,10 @@ fn build_omnibar_ui_with_studio(
                                 subagent_steps: Vec::new(),
                                 generated_images: Vec::new(),
                                 attached_image_count: 0,
+                                changed_files: Vec::new(),
+                                grill_cards: Vec::new(),
+                                character_learnings: Vec::new(),
+                                duration_secs: 0,
                             },
                             latest_cfg.omnibar.ai_persist_chat,
                         );
@@ -8782,6 +9022,10 @@ fn build_omnibar_ui_with_studio(
                         tool_steps,
                         plan_cards,
                         subagent_steps,
+                        changed_files,
+                        grill_cards,
+                        character_learnings,
+                        duration_secs,
                         brain_badge,
                         upgraded_model,
                         fallback_model_used,
@@ -8794,6 +9038,10 @@ fn build_omnibar_ui_with_studio(
                                 }
                             });
                         }
+                        for d in &changed_files {
+                            diff_dr_done.record_diff(d.clone());
+                        }
+                        bg_dr_done.refresh_from_registry();
                         let speaker_badge = if let Some(ref fb) = fallback_model_used {
                             format!(
                                 "{} · {} ({})",
@@ -8812,7 +9060,9 @@ fn build_omnibar_ui_with_studio(
                         };
                         let has_rich_artifacts = !file_proposals.is_empty()
                             || !command_proposals.is_empty()
-                            || !plan_cards.is_empty();
+                            || !plan_cards.is_empty()
+                            || !grill_cards.is_empty()
+                            || !changed_files.is_empty();
                         let speaker_for_voice = latest_cfg.omnibar.effective_companion_name();
                         let speak_copy = cleaned_text.clone();
                         {
@@ -8840,6 +9090,10 @@ fn build_omnibar_ui_with_studio(
                                     subagent_steps,
                                     generated_images: Vec::new(),
                                     attached_image_count: 0,
+                                    changed_files,
+                                    grill_cards,
+                                    character_learnings,
+                                    duration_secs,
                                 },
                                 latest_cfg.omnibar.ai_persist_chat,
                             );
@@ -8904,6 +9158,10 @@ fn build_omnibar_ui_with_studio(
                                 subagent_steps: Vec::new(),
                                 generated_images: Vec::new(),
                                 attached_image_count: 0,
+                                changed_files: Vec::new(),
+                                grill_cards: Vec::new(),
+                                character_learnings: Vec::new(),
+                                duration_secs: 0,
                             },
                             latest_cfg.omnibar.ai_persist_chat,
                         );

@@ -703,6 +703,10 @@ fn run_coder_critic_stages(
         subagent_steps: Vec::new(),
         generated_images: Vec::new(),
         attached_image_count: 0,
+        changed_files: Vec::new(),
+        grill_cards: Vec::new(),
+        character_learnings: Vec::new(),
+        duration_secs: 0,
     }];
     let t_critic = Instant::now();
     let (critic_reply, critic_think) = execute_single_model_call(
@@ -767,6 +771,10 @@ fn run_coder_critic_stages(
             subagent_steps: Vec::new(),
             generated_images: Vec::new(),
             attached_image_count: 0,
+        changed_files: Vec::new(),
+        grill_cards: Vec::new(),
+        character_learnings: Vec::new(),
+        duration_secs: 0,
         }];
         let synth_sys = build_system_prompt_with_brain(
             &coder_cfg,

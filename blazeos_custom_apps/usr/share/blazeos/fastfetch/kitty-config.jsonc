@@ -1,57 +1,125 @@
 {
     "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
     "logo": {
-        "type": "kitty-direct",
-        "source": "/usr/share/blazeos/fastfetch/blaze-animated.gif",
-        "width": 32,
-        "height": 16,
+        "type": "kitty-icat",
+        "source": "/usr/share/blazeos/fastfetch/blaze-animated.png",
+        "width": 34,
+        "height": 17,
         "padding": {
-            "top": 1,
-            "right": 3,
+            "top": 3,
+            "right": 4,
             "left": 2
         }
     },
     "display": {
-        "separator": "  ",
-        "color": {
-            "keys": "red",
-            "title": "red"
-        }
+        "separator": " "
     },
     "modules": [
         {
             "type": "custom",
-            "format": "\u001b[38;2;255;87;34m╔══ Blaze SolarEvolution 5.05.1 ════════════════════════════╗\u001b[0m"
+            "format": "\u001b[38;2;120;130;148m┌───────────────────Hardware───────────────────┐\u001b[0m"
         },
         {
-            "type": "title",
-            "format": "\u001b[1;38;2;244;67;54m{user-name}\u001b[0m@\u001b[1;38;2;255;152;0m{host-name}\u001b[0m"
+            "type": "cpu",
+            "key": "\u001b[38;2;166;227;161m│  \u001b[0m"
+        },
+        {
+            "type": "gpu",
+            "key": "\u001b[38;2;166;227;161m├ 󰢮 \u001b[0m"
+        },
+        {
+            "type": "memory",
+            "key": "\u001b[38;2;166;227;161m├  \u001b[0m"
+        },
+        {
+            "type": "disk",
+            "key": "\u001b[38;2;166;227;161m└ 󰋊 \u001b[0m",
+            "folders": "/"
         },
         {
             "type": "custom",
-            "format": "\u001b[38;2;255;87;34m╠═══════════════════════════════════════════════════════════╣\u001b[0m"
-        },
-        { "type": "os",       "key": " OS         " },
-        { "type": "kernel",   "key": " Kernel     " },
-        { "type": "uptime",   "key": " Uptime     " },
-        { "type": "packages", "key": " Packages   " },
-        { "type": "shell",    "key": " Shell      " },
-        { "type": "wm",       "key": " WM         ", "format": "SolarUI ({protocol-name})" },
-        { "type": "de",       "key": " DE         ", "format": "SolarUI" },
-        { "type": "terminal", "key": " Terminal   " },
-        {
-            "type": "custom",
-            "format": "\u001b[38;2;255;87;34m╠═══════════════════════════════════════════════════════════╣\u001b[0m"
-        },
-        { "type": "cpu",    "key": " CPU        " },
-        { "type": "gpu",    "key": " GPU        " },
-        { "type": "memory", "key": " Memory     " },
-        { "type": "disk",   "key": " Disk       " },
-        {
-            "type": "custom",
-            "format": "\u001b[38;2;255;87;34m╚═══════════════════════════════════════════════════════════╝\u001b[0m"
+            "format": "\u001b[38;2;120;130;148m└──────────────────────────────────────────────┘\u001b[0m"
         },
         "break",
-        { "type": "colors", "paddingLeft": 2, "symbol": "circle" }
+        {
+            "type": "custom",
+            "format": "\u001b[38;2;120;130;148m┌───────────────────Software───────────────────┐\u001b[0m"
+        },
+        {
+            "type": "os",
+            "key": "\u001b[1;38;2;249;199;79m OS:\u001b[0m",
+            "format": "{pretty-name} {arch}"
+        },
+        {
+            "type": "kernel",
+            "key": "\u001b[38;2;249;199;79m├  \u001b[0m",
+            "format": "{sysname} {release}"
+        },
+        {
+            "type": "packages",
+            "key": "\u001b[38;2;249;199;79m├ 󰏖 \u001b[0m"
+        },
+        {
+            "type": "terminal",
+            "key": "\u001b[38;2;249;199;79m├  \u001b[0m"
+        },
+        {
+            "type": "terminalfont",
+            "key": "\u001b[38;2;249;199;79m├  \u001b[0m"
+        },
+        {
+            "type": "shell",
+            "key": "\u001b[38;2;249;199;79m└  \u001b[0m"
+        },
+        "break",
+        {
+            "type": "de",
+            "key": "\u001b[1;38;2;116;199;236m DE:\u001b[0m",
+            "format": "{pretty-name}"
+        },
+        {
+            "type": "lm",
+            "key": "\u001b[38;2;116;199;236m├ 󰍂 \u001b[0m"
+        },
+        {
+            "type": "wm",
+            "key": "\u001b[38;2;116;199;236m├  \u001b[0m",
+            "format": "{pretty-name} ({protocol-name})"
+        },
+        {
+            "type": "theme",
+            "key": "\u001b[38;2;116;199;236m├ 󰏘 \u001b[0m"
+        },
+        {
+            "type": "font",
+            "key": "\u001b[38;2;116;199;236m├  \u001b[0m"
+        },
+        {
+            "type": "display",
+            "key": "\u001b[38;2;116;199;236m└ 󰍹 \u001b[0m",
+            "compactType": "original"
+        },
+        {
+            "type": "custom",
+            "format": "\u001b[38;2;120;130;148m└──────────────────────────────────────────────┘\u001b[0m"
+        },
+        "break",
+        {
+            "type": "custom",
+            "format": "\u001b[38;2;120;130;148m┌─────────────────Uptime / Age─────────────────┐\u001b[0m"
+        },
+        {
+            "type": "command",
+            "key": "\u001b[1;38;2;203;166;247m  OS Age :\u001b[0m",
+            "text": "b=$(stat -c %W / 2>/dev/null); if [ -n \"$b\" ] && [ \"$b\" -gt 0 ] 2>/dev/null; then d=$(( ($(date +%s) - b) / 86400 )); if [ \"$d\" -eq 1 ]; then echo '1 day'; else echo \"$d days\"; fi; else echo 'Live Session'; fi"
+        },
+        {
+            "type": "uptime",
+            "key": "\u001b[1;38;2;203;166;247m  Uptime :\u001b[0m"
+        },
+        {
+            "type": "custom",
+            "format": "\u001b[38;2;120;130;148m└──────────────────────────────────────────────┘\u001b[0m"
+        }
     ]
 }

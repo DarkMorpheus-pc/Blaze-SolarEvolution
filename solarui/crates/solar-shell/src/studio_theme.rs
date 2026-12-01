@@ -415,6 +415,116 @@ pub fn generate_studio_gtk4_css(cfg: &BlazeAppearanceConfig) -> String {
     color: {tp};
 }}
 
+.studio-shell-window .blazeai-live-card {{
+    background-color: {surface_bg};
+    border: 1px solid {accent_border};
+    border-radius: {r_card}px;
+    padding: 12px 14px;
+    box-shadow: {shadow_card};
+}}
+
+.studio-shell-window .blazeai-live-dot {{
+    background-color: {accent};
+    border-radius: 999px;
+}}
+
+.studio-shell-window .blazeai-live-phase {{
+    font-size: 12px;
+    color: {ts};
+    font-weight: 500;
+}}
+
+.studio-shell-window .blazeai-grill-card {{
+    background-color: {surface_bg};
+    border: 1px solid {accent_border};
+    border-radius: {r_card}px;
+    padding: 12px 14px;
+    box-shadow: {shadow_card};
+}}
+
+.studio-shell-window .blazeai-grill-opt {{
+    padding: 4px 6px;
+    border-radius: {r_inner}px;
+    color: {tp};
+}}
+
+.studio-shell-window .blazeai-grill-opt:hover {{
+    background-color: {hover_bg};
+}}
+
+.studio-shell-window .blazeai-status-strip {{
+    padding: 2px 4px;
+}}
+
+.studio-shell-window .blazeai-diff-pill,
+.studio-shell-window .blazeai-bgtask-pill {{
+    background-color: {surface_bg};
+    border: 1px solid {border_subtle};
+    border-radius: {r_ctrl}px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 500;
+    color: {tp};
+    box-shadow: none;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}}
+
+.studio-shell-window .blazeai-diff-pill:hover,
+.studio-shell-window .blazeai-bgtask-pill:hover,
+.studio-shell-window .blazeai-bgtask-pill.running {{
+    background-color: {hover_bg};
+    border-color: {accent_border};
+}}
+
+.studio-shell-window .blazeai-drawer-panel {{
+    background-color: {surface_bg};
+    border: 1px solid {border_default};
+    border-radius: {r_card}px;
+    padding: 10px 12px;
+    box-shadow: {shadow_card};
+}}
+
+.studio-shell-window .blazeai-diff-code-box {{
+    background-color: {input_bg};
+    border: 1px solid {border_subtle};
+    border-radius: {r_inner}px;
+    padding: 6px 8px;
+}}
+
+.studio-shell-window .blazeai-diff-line {{
+    font-family: "JetBrains Mono", "CaskaydiaCove Nerd Font Mono", "Adwaita Mono", monospace;
+    font-size: 11.5px;
+    color: {ts};
+    padding: 1px 4px;
+}}
+
+.studio-shell-window .blazeai-diff-add {{
+    color: #34d399;
+    background-color: rgba(52, 211, 153, 0.11);
+}}
+
+.studio-shell-window .blazeai-diff-del {{
+    color: #f87171;
+    background-color: rgba(248, 113, 113, 0.11);
+}}
+
+.studio-shell-window .blazeai-diff-hunk {{
+    color: {accent};
+    font-weight: 600;
+}}
+
+.studio-shell-window .blazeai-learn-badge {{
+    background-color: {surface_bg};
+    border: 1px solid {border_subtle};
+    border-radius: {r_ctrl}px;
+    padding: 5px 10px;
+}}
+
+.studio-shell-window .blazeai-learn-badge-text {{
+    font-size: 12px;
+    color: {ts};
+}}
+
 .studio-shell-window .blazeai-web-link-btn {{
     background-color: {surface_bg};
     border: 1px solid {border_subtle};
@@ -1542,6 +1652,10 @@ mod tests {
                     subagent_steps: Vec::new(),
                     generated_images: Vec::new(),
                     attached_image_count: 0,
+                    changed_files: Vec::new(),
+                    grill_cards: Vec::new(),
+                    character_learnings: Vec::new(),
+                    duration_secs: 0,
                 },
                 true,
             )
@@ -1565,6 +1679,10 @@ mod tests {
                     subagent_steps: Vec::new(),
                     generated_images: Vec::new(),
                     attached_image_count: 0,
+                    changed_files: Vec::new(),
+                    grill_cards: Vec::new(),
+                    character_learnings: Vec::new(),
+                    duration_secs: 0,
                 },
                 true,
             )

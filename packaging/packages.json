@@ -153,6 +153,7 @@
    "/etc/anaconda/conf.d/99-blazeos.conf",
    "/etc/environment.d/20-blaze-cursor.conf",
    "/etc/fastfetch/config.jsonc",
+   "/etc/profile.d/blaze-fastfetch.sh",
    "/etc/flatpak/remotes.d/flathub.flatpakrepo",
    "/etc/sddm/niri.kdl",
    "/etc/sddm/weston.ini",

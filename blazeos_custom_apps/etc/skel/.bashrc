@@ -26,9 +26,5 @@ unset rc
 
 # Run fastfetch on interactive shell startup
 if [ -t 1 ] && [ -x /usr/bin/fastfetch ]; then
-    if [ -n "$KITTY_WINDOW_ID" ] || [ "$TERM" = "xterm-kitty" ]; then
-        fastfetch --config /usr/share/blazeos/fastfetch/kitty-config.jsonc 2>/dev/null || fastfetch
-    else
-        fastfetch
-    fi
+    fastfetch
 fi

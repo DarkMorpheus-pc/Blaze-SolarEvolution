@@ -65,6 +65,36 @@ pub struct PendingPlanCard {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChangedFileDiff {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub is_new: bool,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GrillOptionItem {
+    pub label: String,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GrillQuestionItem {
+    pub question: String,
+    pub options: Vec<GrillOptionItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GrillQuestionCard {
+    pub title: String,
+    pub questions: Vec<GrillQuestionItem>,
+    #[serde(default)]
+    pub answered: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashCommandDef {
     pub command: String,
@@ -77,6 +107,7 @@ pub struct SlashCommandDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedSlashInvocation {
     Plan(String),
+    GrillMe(String),
     Learn(String),
     Browser(String),
     Review(String),
@@ -102,6 +133,7 @@ pub enum AgentToolCall {
     SearchCode { query: String, path: String },
     RunCommand { title: String, command: String },
     WriteFile { path: String, content: String },
+    EditFile { path: String, search: String, replace: String },
     Browser { action: String, arg: String },
     FetchUrl { url: String },
     WebSearch { query: String },
@@ -198,6 +230,34 @@ pub fn localize_safety_shield_reason(reason: String) -> String {
         }
         _ => reason,
     }
+}
+
+/// Evaluates tool permissions with an immutable hard read-only lock when `/plan` is active.
+pub fn evaluate_permission_with_plan(
+    mode: AgentPermissionMode,
+    kind: ToolActionKind,
+    target_detail: &str,
+    within_project: bool,
+    is_plan_mode: bool,
+) -> PermissionDecision {
+    if is_plan_mode
+        && matches!(
+            kind,
+            ToolActionKind::WorkspaceWrite
+                | ToolActionKind::SafeShellCommand
+                | ToolActionKind::SensitiveShellCommand
+                | ToolActionKind::BrowserInteract
+        )
+    {
+        return PermissionDecision::Deny(
+            t(
+                "/plan modu kilitli: plan onaylanmadan hiçbir dosyaya veya komuta dokunulamaz",
+                "/plan mode read-only lock: no files or commands may be modified until the plan is approved",
+            )
+            .to_string(),
+        );
+    }
+    evaluate_permission(mode, kind, target_detail, within_project)
 }
 
 /// Evaluates whether a tool action can run automatically under the active Antigravity permission
@@ -945,13 +1005,154 @@ pub fn tool_run_command_captured(command: &str, cwd: &Path) -> Result<String, St
     Ok(format!("{}: {}\n{}", t("Çıkış kodu", "Exit code"), rc, combined))
 }
 
-/// Writes an auto-approved file cleanly using existing `validate_safe_user_path` + `O_NOFOLLOW`.
-pub fn tool_write_file_auto(
+/// Computes a clean unified diff with exact `+added` / `-removed` line counts.
+pub fn compute_file_diff(
+    display_path: &str,
+    old_text: Option<&str>,
+    new_text: &str,
+) -> ChangedFileDiff {
+    let is_new = old_text.is_none();
+    let old_lines: Vec<&str> = old_text.map(|s| s.lines().collect()).unwrap_or_default();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+
+    if is_new {
+        let added = new_lines.len();
+        let mut out = format!("--- /dev/null\n+++ {}\n@@ -0,0 +1,{} @@\n", display_path, added);
+        for line in new_lines.iter().take(180) {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+        }
+        if added > 180 {
+            out.push_str(&format!("... (+{} more lines)\n", added - 180));
+        }
+        return ChangedFileDiff {
+            path: display_path.to_string(),
+            added,
+            removed: 0,
+            is_new: true,
+            unified_diff: out,
+        };
+    }
+
+    // Fast common prefix/suffix trim before bounded LCS table (keeps memory tiny even on big files)
+    let mut prefix = 0usize;
+    let min_len = old_lines.len().min(new_lines.len());
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (min_len - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mid_old = &old_lines[prefix..old_lines.len() - suffix];
+    let mid_new = &new_lines[prefix..new_lines.len() - suffix];
+
+    let mut ops: Vec<(char, &str)> = Vec::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
+
+    // Context before hunk (up to 2 lines)
+    let ctx_start = prefix.saturating_sub(2);
+    for l in &old_lines[ctx_start..prefix] {
+        ops.push((' ', l));
+    }
+
+    if mid_old.len() * mid_new.len() <= 250_000 {
+        let m = mid_old.len();
+        let n = mid_new.len();
+        let mut dp = vec![0u32; (m + 1) * (n + 1)];
+        let stride = n + 1;
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * stride + j] = if mid_old[i] == mid_new[j] {
+                    dp[(i + 1) * stride + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if mid_old[i] == mid_new[j] {
+                ops.push((' ', mid_old[i]));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+                ops.push(('-', mid_old[i]));
+                removed += 1;
+                i += 1;
+            } else {
+                ops.push(('+', mid_new[j]));
+                added += 1;
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push(('-', mid_old[i]));
+            removed += 1;
+            i += 1;
+        }
+        while j < n {
+            ops.push(('+', mid_new[j]));
+            added += 1;
+            j += 1;
+        }
+    } else {
+        for l in mid_old {
+            ops.push(('-', l));
+            removed += 1;
+        }
+        for l in mid_new {
+            ops.push(('+', l));
+            added += 1;
+        }
+    }
+
+    // Context after hunk (up to 2 lines)
+    let ctx_end = (old_lines.len() - suffix + 2).min(old_lines.len());
+    for l in &old_lines[old_lines.len() - suffix..ctx_end] {
+        ops.push((' ', l));
+    }
+
+    let mut out = format!(
+        "--- a/{}\n+++ b/{}\n@@ -{},{} +{},{} @@\n",
+        display_path,
+        display_path,
+        ctx_start + 1,
+        mid_old.len() + (prefix - ctx_start) + (ctx_end - (old_lines.len() - suffix)),
+        ctx_start + 1,
+        mid_new.len() + (prefix - ctx_start) + (ctx_end - (old_lines.len() - suffix)),
+    );
+    for (sig, line) in ops.iter().take(200) {
+        out.push(*sig);
+        out.push_str(line);
+        out.push('\n');
+    }
+    if ops.len() > 200 {
+        out.push_str(&format!("... ({} more diff lines)\n", ops.len() - 200));
+    }
+
+    ChangedFileDiff {
+        path: display_path.to_string(),
+        added,
+        removed,
+        is_new: false,
+        unified_diff: out,
+    }
+}
+
+/// Writes an auto-approved file cleanly using existing `validate_safe_user_path` + `O_NOFOLLOW`,
+/// returning both the canonical written path and a unified `ChangedFileDiff`.
+pub fn tool_write_file_auto_with_diff(
     raw_path: &str,
     content: &str,
     project_dir: Option<&Path>,
     home_dir: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, ChangedFileDiff), String> {
     let display = if !Path::new(raw_path.trim()).is_absolute() && !raw_path.trim().starts_with('~') {
         if let Some(proj) = project_dir {
             proj.join(raw_path.trim()).to_string_lossy().to_string()
@@ -966,8 +1167,81 @@ pub fn tool_write_file_auto(
         content: content.to_string(),
         applied: false,
     };
-    validate_safe_user_path(&prop.display_path, home_dir)?;
-    apply_approved_file_proposal(&prop, home_dir)
+    let validated = validate_safe_user_path(&prop.display_path, home_dir)?;
+    let old_text = fs::read_to_string(&validated).ok();
+    let saved = apply_approved_file_proposal(&prop, home_dir)?;
+    let short_label = project_dir
+        .and_then(|p| saved.strip_prefix(p).ok())
+        .map(|r| r.to_string_lossy().to_string())
+        .unwrap_or_else(|| raw_path.trim().to_string());
+    let diff = compute_file_diff(&short_label, old_text.as_deref(), content);
+    Ok((saved, diff))
+}
+
+/// Applies a surgical search-and-replace edit to an existing workspace file and returns its diff.
+pub fn tool_edit_file_auto(
+    raw_path: &str,
+    search: &str,
+    replace: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<(PathBuf, ChangedFileDiff), String> {
+    if search.is_empty() {
+        return Err(t(
+            "Düzenleme için aranan (ESKI) metin boş olamaz",
+            "Search block for file edit cannot be empty",
+        )
+        .to_string());
+    }
+    let (resolved, _) = resolve_safe_workspace_path(raw_path, project_dir, home_dir)?;
+    if !resolved.is_file() {
+        return Err(format!(
+            "{}: {}",
+            t("Düzenlenecek dosya bulunamadı", "Target file to edit does not exist"),
+            raw_path
+        ));
+    }
+    let old_text = fs::read_to_string(&resolved).map_err(|e| {
+        format!(
+            "{}: {}",
+            t("Dosya okunamadı", "Could not read file"),
+            e
+        )
+    })?;
+    let match_count = old_text.matches(search).count();
+    if match_count == 0 {
+        return Err(format!(
+            "{} ({})",
+            t(
+                "Aranan kod bloğu dosyada birebir bulunamadı; önce [DOSYA_OKU] ile güncel satırları kontrol et",
+                "Exact target block was not found in file; inspect current lines with [READ_FILE] first"
+            ),
+            raw_path
+        ));
+    }
+    let updated = old_text.replacen(search, replace, 1);
+    let prop = PendingFileProposal {
+        display_path: resolved.to_string_lossy().to_string(),
+        content: updated.clone(),
+        applied: false,
+    };
+    let saved = apply_approved_file_proposal(&prop, home_dir)?;
+    let short_label = project_dir
+        .and_then(|p| saved.strip_prefix(p).ok())
+        .map(|r| r.to_string_lossy().to_string())
+        .unwrap_or_else(|| raw_path.trim().to_string());
+    let diff = compute_file_diff(&short_label, Some(&old_text), &updated);
+    Ok((saved, diff))
+}
+
+/// Writes an auto-approved file cleanly using existing `validate_safe_user_path` + `O_NOFOLLOW`.
+pub fn tool_write_file_auto(
+    raw_path: &str,
+    content: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<PathBuf, String> {
+    tool_write_file_auto_with_diff(raw_path, content, project_dir, home_dir).map(|(p, _)| p)
 }
 
 /// Saves a `/plan` implementation plan artifact into `brain/plans/<timestamp>_<slug>.md` (`0600`).
@@ -1060,6 +1334,17 @@ pub fn available_slash_commands(brain: &BrainStore) -> Vec<SlashCommandDef> {
             description_tr: t(
                 "Kodlamadan önce adım adım onaylanabilir uygulama planı çıkarır",
                 "Drafts an approvable step-by-step implementation plan before coding",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/grill-me".to_string(),
+            title_tr: t("Etkileşimli Netleştirme (/grill-me)", "Interactive Clarification (/grill-me)").to_string(),
+            description_tr: t(
+                "Kararları ve gereksinimleri tıklanabilir seçeneklerle adım adım netleştirip promptu güçlendirir",
+                "Clarifies requirements and design trade-offs with clickable options to enrich your prompt",
             )
             .to_string(),
             prompt_directive: String::new(),
@@ -1242,6 +1527,7 @@ pub fn parse_slash_invocation(prompt: &str, brain: &BrainStore) -> ParsedSlashIn
     let head_norm = normalize_turkish(head);
     match head_norm.as_str() {
         "/plan" => ParsedSlashInvocation::Plan(rest),
+        "/grill-me" | "/grill" | "/sorustur" | "/netlestir" => ParsedSlashInvocation::GrillMe(rest),
         "/learn" | "/ogren" => ParsedSlashInvocation::Learn(rest),
         "/browser" | "/tarayici" => ParsedSlashInvocation::Browser(rest),
         "/incele" | "/review" | "/code" | "/kod" => ParsedSlashInvocation::Review(rest),
@@ -1495,6 +1781,24 @@ pub fn extract_next_agent_tool_call(reply: &str) -> Option<AgentToolCall> {
                         });
                     }
                 }
+                "dosya_duzenle" | "edit_file" if !rest.is_empty() => {
+                    let body_start = close_idx + 1;
+                    let close_candidates = ["[/DOSYA_DUZENLE]", "[/EDIT_FILE]"];
+                    if let Some(end_rel) = close_candidates
+                        .iter()
+                        .filter_map(|ct| reply[body_start..].find(ct))
+                        .min()
+                    {
+                        let body = &reply[body_start..body_start + end_rel];
+                        if let Some((search, replace)) = parse_edit_search_replace_block(body) {
+                            return Some(AgentToolCall::EditFile {
+                                path: rest.to_string(),
+                                search,
+                                replace,
+                            });
+                        }
+                    }
+                }
                 "tarayici" | "browser" if !rest.is_empty() => {
                     let (action, arg) = rest
                         .split_once('|')
@@ -1597,6 +1901,188 @@ pub fn extract_learned_tags_from_reply(
     (cleaned.trim().to_string(), saved_notes)
 }
 
+fn parse_edit_search_replace_block(body: &str) -> Option<(String, String)> {
+    let mut in_search = false;
+    let mut in_replace = false;
+    let mut search_lines: Vec<&str> = Vec::new();
+    let mut replace_lines: Vec<&str> = Vec::new();
+
+    for line in body.lines() {
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.starts_with("<<<ESKI")
+            || upper.starts_with("<<<OLD")
+            || upper.starts_with("<<<SEARCH")
+        {
+            in_search = true;
+            in_replace = false;
+            continue;
+        }
+        if trimmed == "===" || trimmed == "=======" {
+            if in_search {
+                in_search = false;
+                in_replace = true;
+                continue;
+            }
+        }
+        if upper.starts_with(">>>YENI")
+            || upper.starts_with(">>>NEW")
+            || upper.starts_with(">>>REPLACE")
+        {
+            break;
+        }
+        if in_search {
+            search_lines.push(line);
+        } else if in_replace {
+            replace_lines.push(line);
+        }
+    }
+
+    let search = search_lines.join("\n");
+    if search.is_empty() {
+        return None;
+    }
+    Some((search, replace_lines.join("\n")))
+}
+
+/// Extracts interactive `[SORU_SOR: Title]...[/SORU_SOR]` or `[GRILL_ME: Title]...[/GRILL_ME]`
+/// clarification cards emitted either in `/grill-me` mode or autonomously by the model.
+pub fn extract_grill_cards_from_reply(reply: &str) -> (String, Vec<GrillQuestionCard>) {
+    let mut cleaned = reply.to_string();
+    let mut cards: Vec<GrillQuestionCard> = Vec::new();
+
+    for (open_pref, close_tag) in [
+        ("[SORU_SOR:", "[/SORU_SOR]"),
+        ("[GRILL_ME:", "[/GRILL_ME]"),
+        ("[ASK_QUESTION:", "[/ASK_QUESTION]"),
+    ] {
+        loop {
+            let upper = cleaned.to_ascii_uppercase();
+            let Some(start) = upper.find(open_pref) else {
+                break;
+            };
+            let Some(hdr_rel) = cleaned[start..].find(']') else {
+                break;
+            };
+            let hdr_end = start + hdr_rel;
+            let title = cleaned[start + open_pref.len()..hdr_end].trim().to_string();
+            let body_start = hdr_end + 1;
+            let Some(close_rel) = upper[body_start..].find(close_tag) else {
+                break;
+            };
+            let close_idx = body_start + close_rel;
+            let body = cleaned[body_start..close_idx].trim().to_string();
+            cleaned.replace_range(start..close_idx + close_tag.len(), "");
+
+            let questions = parse_grill_questions_body(&body);
+            if !questions.is_empty() {
+                cards.push(GrillQuestionCard {
+                    title: if title.is_empty() {
+                        t("Kararı Birlikte Netleştirelim", "Let's Clarify Together").to_string()
+                    } else {
+                        title
+                    },
+                    questions,
+                    answered: false,
+                });
+            }
+        }
+    }
+
+    (cleaned.trim().to_string(), cards)
+}
+
+fn parse_grill_questions_body(body: &str) -> Vec<GrillQuestionItem> {
+    let mut items: Vec<GrillQuestionItem> = Vec::new();
+    let mut current_q: Option<String> = None;
+    let mut current_opts: Vec<GrillOptionItem> = Vec::new();
+
+    let flush = |q: &mut Option<String>,
+                 opts: &mut Vec<GrillOptionItem>,
+                 out: &mut Vec<GrillQuestionItem>| {
+        if let Some(q_text) = q.take() {
+            if !opts.is_empty() {
+                out.push(GrillQuestionItem {
+                    question: q_text,
+                    options: std::mem::take(opts),
+                });
+            }
+        }
+        opts.clear();
+    };
+
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let is_opt = line.starts_with("- ")
+            || line.starts_with("* ")
+            || (line.len() > 3
+                && line.as_bytes()[0].is_ascii_digit()
+                && (line.as_bytes()[1] == b')' || line.as_bytes()[1] == b'.')
+                && line.as_bytes()[2] == b' ');
+
+        if lower.starts_with("soru:")
+            || lower.starts_with("question:")
+            || lower.starts_with("q:")
+            || (line.ends_with('?') && !is_opt)
+        {
+            flush(&mut current_q, &mut current_opts, &mut items);
+            let q_clean = line
+                .split_once(':')
+                .filter(|(k, _)| {
+                    matches!(
+                        k.trim().to_ascii_lowercase().as_str(),
+                        "soru" | "question" | "q"
+                    )
+                })
+                .map(|(_, v)| v.trim())
+                .unwrap_or(line)
+                .to_string();
+            current_q = Some(q_clean);
+        } else if is_opt {
+            let mut opt_text = line
+                .trim_start_matches("- ")
+                .trim_start_matches("* ")
+                .trim();
+            if opt_text.len() > 3
+                && opt_text.as_bytes()[0].is_ascii_digit()
+                && (opt_text.as_bytes()[1] == b')' || opt_text.as_bytes()[1] == b'.')
+                && opt_text.as_bytes()[2] == b' '
+            {
+                opt_text = opt_text[3..].trim();
+            }
+            let opt_lower = normalize_turkish(opt_text);
+            let recommended = opt_lower.contains("(onerilen)")
+                || opt_lower.contains("(recommended)")
+                || opt_lower.starts_with("onerilen:");
+            let label = opt_text
+                .replace("(Önerilen)", "")
+                .replace("(Onerilen)", "")
+                .replace("(önerilen)", "")
+                .replace("(Recommended)", "")
+                .replace("(recommended)", "")
+                .trim()
+                .to_string();
+            if !label.is_empty() {
+                if current_q.is_none() {
+                    current_q = Some(
+                        t("Hangi yönü tercih edersin?", "Which direction do you prefer?")
+                            .to_string(),
+                    );
+                }
+                current_opts.push(GrillOptionItem { label, recommended });
+            }
+        } else if current_q.is_none() {
+            current_q = Some(line.to_string());
+        }
+    }
+    flush(&mut current_q, &mut current_opts, &mut items);
+    items
+}
+
 /// Strips any stray internal agent tool tags so raw protocol markers never leak to chat bubbles.
 pub fn strip_internal_agent_tags(reply: &str) -> String {
     let mut text = reply.to_string();
@@ -1604,8 +2090,13 @@ pub fn strip_internal_agent_tags(reply: &str) -> String {
     for (open_pref, close_tag) in [
         ("[DOSYA_YAZ:", "[/DOSYA_YAZ]"),
         ("[WRITE_FILE:", "[/WRITE_FILE]"),
+        ("[DOSYA_DUZENLE:", "[/DOSYA_DUZENLE]"),
+        ("[EDIT_FILE:", "[/EDIT_FILE]"),
         ("[KOMUT_CALISTIR:", "[/KOMUT_CALISTIR]"),
         ("[RUN_COMMAND:", "[/RUN_COMMAND]"),
+        ("[SORU_SOR:", "[/SORU_SOR]"),
+        ("[GRILL_ME:", "[/GRILL_ME]"),
+        ("[ASK_QUESTION:", "[/ASK_QUESTION]"),
     ] {
         while let Some(start) = text.find(open_pref) {
             if let Some(end_rel) = text[start..].find(close_tag) {
@@ -1925,5 +2416,102 @@ mod tests {
             parse_slash_invocation("/review src/main.rs", &brain),
             ParsedSlashInvocation::Review("src/main.rs".to_string())
         );
+    }
+
+    #[test]
+    fn plan_mode_hard_denies_writes_and_commands_even_in_turbo() {
+        assert!(matches!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::WorkspaceWrite,
+                "src/main.rs",
+                true,
+                true
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::SafeShellCommand,
+                "cargo build",
+                true,
+                true
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        // ReadOnly remains permitted during /plan in Turbo
+        assert_eq!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::ReadOnly,
+                "src/main.rs",
+                true,
+                true
+            ),
+            PermissionDecision::AllowAuto
+        );
+    }
+
+    #[test]
+    fn surgical_edit_tool_parses_applies_and_computes_exact_diff() {
+        let reply = "Duzenliyorum:\n[DOSYA_DUZENLE: app.rs]\n<<<ESKI\nlet port = 3000;\n===\nlet port = 8080;\nlet host = \"127.0.0.1\";\n>>>YENI\n[/DOSYA_DUZENLE]";
+        let call = extract_next_agent_tool_call(reply).expect("EditFile call");
+        match call {
+            AgentToolCall::EditFile {
+                path,
+                search,
+                replace,
+            } => {
+                assert_eq!(path, "app.rs");
+                let tmp = tempfile::tempdir().unwrap();
+                let proj = tmp.path().join("proj");
+                fs::create_dir_all(&proj).unwrap();
+                fs::write(proj.join("app.rs"), "fn main() {\nlet port = 3000;\n}\n").unwrap();
+
+                let (_, diff) =
+                    tool_edit_file_auto(&path, &search, &replace, Some(&proj), tmp.path()).unwrap();
+                assert_eq!(diff.path, "app.rs");
+                assert_eq!(diff.added, 2);
+                assert_eq!(diff.removed, 1);
+                assert!(diff.unified_diff.contains("-let port = 3000;"));
+                assert!(diff.unified_diff.contains("+let port = 8080;"));
+
+                // Missing block errors cleanly without modifying file
+                assert!(
+                    tool_edit_file_auto(&path, "nonexistent_line", "x", Some(&proj), tmp.path())
+                        .is_err()
+                );
+            }
+            other => panic!("Expected EditFile, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn grill_me_slash_command_and_question_cards_parse_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let brain = BrainStore::open_in_dir(tmp.path().join("brain"));
+        assert_eq!(
+            parse_slash_invocation("/grill-me Yeni tema motoru", &brain),
+            ParsedSlashInvocation::GrillMe("Yeni tema motoru".to_string())
+        );
+
+        let reply = "Baslamadan once iki kucuk karar:\n\
+[SORU_SOR: Mimari Secimi]\n\
+Soru: Veritabani olarak hangisini kullanalim?\n\
+- (Önerilen) SQLite yerel dosya\n\
+- PostgreSQL konteyner\n\
+Soru: Arayuz modu ne olsun?\n\
+- Minimal koyu tema\n\
+- Buzlu cam\n\
+[/SORU_SOR]";
+        let (cleaned, cards) = extract_grill_cards_from_reply(reply);
+        assert_eq!(cleaned, "Baslamadan once iki kucuk karar:");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Mimari Secimi");
+        assert_eq!(cards[0].questions.len(), 2);
+        assert!(cards[0].questions[0].options[0].recommended);
+        assert_eq!(cards[0].questions[0].options[0].label, "SQLite yerel dosya");
+        assert!(!cards[0].questions[0].options[1].recommended);
     }
 }
