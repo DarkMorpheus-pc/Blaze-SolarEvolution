@@ -125,7 +125,11 @@ impl ShellProvider for NoctaliaProvider {
     }
 
     async fn start(&self) -> Result<()> {
+        let sanitized = crate::noctalia_config::sanitize_noctalia_settings_toml();
         if self.health_check().await.unwrap_or(false) {
+            if sanitized {
+                let _ = self.cmd().args(["msg", "reload"]).status().await;
+            }
             info!("Noctalia v5 zaten calisiyor.");
             return Ok(());
         }

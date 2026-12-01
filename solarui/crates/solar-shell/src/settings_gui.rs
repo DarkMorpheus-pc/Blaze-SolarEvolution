@@ -2280,23 +2280,17 @@ fn noctalia_json_settings_path() -> String {
     format!("{}/.config/noctalia/settings.json", home)
 }
 
-fn ensure_noctalia_taskbar_tables(doc: &mut toml::Value) {
+fn ensure_noctalia_bar_default_table(doc: &mut toml::Value) {
     if !doc.is_table() {
         *doc = toml::Value::Table(toml::map::Map::new());
     }
+    crate::noctalia_config::sanitize_noctalia_toml_doc(doc);
     if let Some(root) = doc.as_table_mut() {
         let bar = root
             .entry("bar".to_string())
             .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
         if let Some(bt) = bar.as_table_mut() {
-            bt.entry("taskbar".to_string())
-                .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-        }
-        let widget = root
-            .entry("widget".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-        if let Some(wt) = widget.as_table_mut() {
-            wt.entry("taskbar".to_string())
+            bt.entry("default".to_string())
                 .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
         }
     }
@@ -2311,7 +2305,7 @@ fn load_or_create_noctalia_toml() -> toml::Value {
         .ok()
         .and_then(|c| c.parse::<toml::Value>().ok())
         .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
-    ensure_noctalia_taskbar_tables(&mut doc);
+    ensure_noctalia_bar_default_table(&mut doc);
     doc
 }
 
@@ -2341,22 +2335,24 @@ fn sync_noctalia_json_bar(opacity: Option<f64>) {
 
 fn apply_taskbar_preset(preset: &str) {
     let mut doc = load_or_create_noctalia_toml();
-    let (op, border, radius) = match preset {
-        "glass" => (0.32, "outline", 16),
-        "solid" => (1.0, "none", 12),
-        "transparent" => (0.0, "none", 16),
-        _ => (0.42, "outline", 20),
+    let (op, border_opt, radius) = match preset {
+        "glass" => (0.32, Some("outline"), 16),
+        "solid" => (1.0, None, 12),
+        "transparent" => (0.0, None, 16),
+        _ => (0.42, Some("outline"), 20),
     };
-    for sec in ["bar", "widget"] {
-        if let Some(t) = doc
-            .get_mut(sec)
-            .and_then(|b| b.get_mut("taskbar"))
-            .and_then(|tb| tb.as_table_mut())
-        {
-            t.insert("background_opacity".to_string(), toml::Value::Float(op));
-            t.insert("border".to_string(), toml::Value::String(border.to_string()));
-            t.insert("radius".to_string(), toml::Value::Integer(radius));
+    if let Some(t) = doc
+        .get_mut("bar")
+        .and_then(|b| b.get_mut("default"))
+        .and_then(|tb| tb.as_table_mut())
+    {
+        t.insert("background_opacity".to_string(), toml::Value::Float(op));
+        if let Some(border_tok) = border_opt {
+            t.insert("border".to_string(), toml::Value::String(border_tok.to_string()));
+        } else {
+            t.remove("border");
         }
+        t.insert("radius".to_string(), toml::Value::Integer(radius));
     }
     save_noctalia_toml(&doc);
     sync_noctalia_json_bar(Some(op));
@@ -2364,14 +2360,12 @@ fn apply_taskbar_preset(preset: &str) {
 
 fn update_noctalia_taskbar_opacity(opacity: f64) {
     let mut doc = load_or_create_noctalia_toml();
-    for sec in ["bar", "widget"] {
-        if let Some(t) = doc
-            .get_mut(sec)
-            .and_then(|b| b.get_mut("taskbar"))
-            .and_then(|tb| tb.as_table_mut())
-        {
-            t.insert("background_opacity".to_string(), toml::Value::Float(opacity));
-        }
+    if let Some(t) = doc
+        .get_mut("bar")
+        .and_then(|b| b.get_mut("default"))
+        .and_then(|tb| tb.as_table_mut())
+    {
+        t.insert("background_opacity".to_string(), toml::Value::Float(opacity));
     }
     save_noctalia_toml(&doc);
     sync_noctalia_json_bar(Some(opacity));
@@ -2379,28 +2373,24 @@ fn update_noctalia_taskbar_opacity(opacity: f64) {
 
 fn update_noctalia_taskbar_radius(radius: i32) {
     let mut doc = load_or_create_noctalia_toml();
-    for sec in ["bar", "widget"] {
-        if let Some(t) = doc
-            .get_mut(sec)
-            .and_then(|b| b.get_mut("taskbar"))
-            .and_then(|tb| tb.as_table_mut())
-        {
-            t.insert("radius".to_string(), toml::Value::Integer(radius as i64));
-        }
+    if let Some(t) = doc
+        .get_mut("bar")
+        .and_then(|b| b.get_mut("default"))
+        .and_then(|tb| tb.as_table_mut())
+    {
+        t.insert("radius".to_string(), toml::Value::Integer(radius as i64));
     }
     save_noctalia_toml(&doc);
 }
 
 fn update_noctalia_taskbar_thickness(thickness: i32) {
     let mut doc = load_or_create_noctalia_toml();
-    for sec in ["bar", "widget"] {
-        if let Some(t) = doc
-            .get_mut(sec)
-            .and_then(|b| b.get_mut("taskbar"))
-            .and_then(|tb| tb.as_table_mut())
-        {
-            t.insert("thickness".to_string(), toml::Value::Integer(thickness as i64));
-        }
+    if let Some(t) = doc
+        .get_mut("bar")
+        .and_then(|b| b.get_mut("default"))
+        .and_then(|tb| tb.as_table_mut())
+    {
+        t.insert("thickness".to_string(), toml::Value::Integer(thickness as i64));
     }
     save_noctalia_toml(&doc);
 }

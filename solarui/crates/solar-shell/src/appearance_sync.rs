@@ -564,6 +564,7 @@ pub fn sync_system_appearance_in_home(home: &Path, cfg: &SolarConfig, run_extern
 
     sync_niri_kdl_in_home(home, cfg);
     let (icon_theme, gtk3_theme) = sync_gtk_files_in_home(home, cfg);
+    crate::noctalia_config::sanitize_noctalia_settings_in_home(home);
 
     if !run_external_cmds || cfg.shell.engine == ShellEngine::We10x {
         return;

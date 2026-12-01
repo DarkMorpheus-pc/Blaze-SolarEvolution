@@ -82,7 +82,99 @@ fn set_config_value_at(path: &std::path::Path, key_path: &str, raw_value: &str) 
     Ok(())
 }
 
-pub fn sync_taskbar_state(enabled: bool) -> Result<()> {
+/// Auto-heals legacy Noctalia `settings.toml` files where SolarUI previously created a
+/// duplicate `[bar.taskbar]` bar definition or wrote invalid `border = "none"` color values
+/// (Noctalia v5 requires a valid color role token or `#RRGGBB[AA]` hex color).
+/// Returns `true` if the document was modified.
+pub fn sanitize_noctalia_toml_doc(doc: &mut toml::Value) -> bool {
+    let mut changed = false;
+    let Some(root) = doc.as_table_mut() else {
+        return false;
+    };
+
+    if let Some(bar) = root.get_mut("bar").and_then(|v| v.as_table_mut()) {
+        // Remove legacy bogus second top bar `[bar.taskbar]` that rendered a duplicate bar
+        if bar.remove("taskbar").is_some() {
+            changed = true;
+        }
+        // Strip `"taskbar"` from `bar.order` so Noctalia never renders a second stacked bar
+        if let Some(order) = bar.get_mut("order").and_then(|v| v.as_array_mut()) {
+            let before_len = order.len();
+            order.retain(|item| item.as_str() != Some("taskbar"));
+            if order.is_empty() {
+                order.push(toml::Value::String("default".to_string()));
+                changed = true;
+            } else if order.len() != before_len {
+                changed = true;
+            }
+        }
+        // Strip invalid `border = "none"` from every `[bar.<name>]` sub-table
+        for (_bar_name, val) in bar.iter_mut() {
+            if let Some(bt) = val.as_table_mut() {
+                if bt
+                    .get("border")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("none"))
+                {
+                    bt.remove("border");
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if let Some(widget) = root.get_mut("widget").and_then(|v| v.as_table_mut()) {
+        for (_w_name, val) in widget.iter_mut() {
+            if let Some(wt) = val.as_table_mut() {
+                if wt
+                    .get("border")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("none"))
+                {
+                    wt.remove("border");
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    changed
+}
+
+/// Sanitizes `<home>/.local/state/noctalia/settings.toml` and `<home>/.config/noctalia/settings.toml`
+/// in place if either contains a legacy duplicate `[bar.taskbar]` or invalid `border = "none"`.
+pub fn sanitize_noctalia_settings_in_home(home: &std::path::Path) -> bool {
+    let mut any_changed = false;
+    for rel in [
+        ".local/state/noctalia/settings.toml",
+        ".config/noctalia/settings.toml",
+    ] {
+        let path = home.join(rel);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut doc) = toml::from_str::<toml::Value>(&content) else {
+            continue;
+        };
+        if sanitize_noctalia_toml_doc(&mut doc) {
+            if let Ok(serialized) = toml::to_string_pretty(&doc) {
+                if std::fs::write(&path, serialized).is_ok() {
+                    any_changed = true;
+                }
+            }
+        }
+    }
+    any_changed
+}
+
+pub fn sanitize_noctalia_settings_toml() -> bool {
+    let Ok(home) = std::env::var("HOME") else {
+        return false;
+    };
+    sanitize_noctalia_settings_in_home(std::path::Path::new(&home))
+}
+
+pub fn sync_taskbar_state(_enabled: bool) -> Result<()> {
     let path = get_noctalia_settings_path();
     if !path.exists() {
         return Ok(());
@@ -90,26 +182,29 @@ pub fn sync_taskbar_state(enabled: bool) -> Result<()> {
     let content = std::fs::read_to_string(&path)?;
     let mut toml_val: toml::Value = toml::from_str(&content)?;
 
-    if let Some(table) = toml_val.as_table_mut() {
-        if let Some(bar_val) = table.get_mut("bar").and_then(|v| v.as_table_mut()) {
-            let order_vec = if enabled {
-                vec![
-                    toml::Value::String("default".to_string()),
-                    toml::Value::String("taskbar".to_string()),
-                ]
-            } else {
-                vec![toml::Value::String("default".to_string())]
-            };
-            bar_val.insert("order".to_string(), toml::Value::Array(order_vec));
+    // Never add a second `"taskbar"` bar to Noctalia `bar.order` — the SolarUI bottom
+    // taskbar is managed by solar-shell itself, while Noctalia owns only `[bar.default]`.
+    let sanitized = sanitize_noctalia_toml_doc(&mut toml_val);
+    if let Some(bar_val) = toml_val
+        .as_table_mut()
+        .and_then(|t| t.get_mut("bar"))
+        .and_then(|v| v.as_table_mut())
+    {
+        if !bar_val.contains_key("order") {
+            bar_val.insert(
+                "order".to_string(),
+                toml::Value::Array(vec![toml::Value::String("default".to_string())]),
+            );
         }
     }
 
-    let toml_str = toml::to_string_pretty(&toml_val)?;
-    std::fs::write(&path, toml_str)?;
-
-    let _ = std::process::Command::new("noctalia")
-        .args(["msg", "reload"])
-        .status();
+    if sanitized {
+        let toml_str = toml::to_string_pretty(&toml_val)?;
+        std::fs::write(&path, toml_str)?;
+        let _ = std::process::Command::new("noctalia")
+            .args(["msg", "reload"])
+            .status();
+    }
 
     Ok(())
 }
@@ -117,6 +212,53 @@ pub fn sync_taskbar_state(enabled: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_noctalia_removes_duplicate_taskbar_bar_and_invalid_none_border() {
+        let legacy = r#"config_version = 15
+
+[bar]
+order = ["default", "taskbar"]
+
+[bar.default]
+background_opacity = 0.23
+border = "none"
+thickness = 28
+
+[bar.taskbar]
+background_opacity = 1.0
+border = "none"
+radius = 12
+
+[widget.taskbar]
+border = "none"
+radius = 12
+"#;
+        let mut doc: toml::Value = toml::from_str(legacy).unwrap();
+        assert!(sanitize_noctalia_toml_doc(&mut doc));
+        // Second call is idempotent
+        assert!(!sanitize_noctalia_toml_doc(&mut doc));
+
+        let bar = doc.get("bar").unwrap().as_table().unwrap();
+        assert!(bar.get("taskbar").is_none());
+        let order: Vec<&str> = bar
+            .get("order")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(order, vec!["default"]);
+        assert!(bar.get("default").unwrap().get("border").is_none());
+        assert!(doc
+            .get("widget")
+            .unwrap()
+            .get("taskbar")
+            .unwrap()
+            .get("border")
+            .is_none());
+    }
 
     #[test]
     fn set_config_value_rejects_empty_path_and_non_table_parent() {

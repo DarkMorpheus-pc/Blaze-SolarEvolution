@@ -5,7 +5,7 @@ Deterministic generator for BlazeOS SolarEvolution Plymouth boot animation
 PipeWire startup chime.
 
 Outputs:
-  - blazeos_custom_apps/usr/share/plymouth/themes/blazeos/anim-000.png .. anim-083.png
+  - blazeos_custom_apps/usr/share/plymouth/themes/blazeos/anim-000.png .. anim-049.png
   - blazeos_custom_apps/usr/share/plymouth/themes/blazeos/tagline.png
   - blazeos_custom_apps/usr/share/sounds/blazeos/startup-chime.ogg
 """
@@ -25,9 +25,9 @@ SOUNDS_DIR = REPO_ROOT / "blazeos_custom_apps/usr/share/sounds/blazeos"
 FONT_PATH = REPO_ROOT / "blazeos_custom_apps/usr/share/fonts/blazeos/DMSans.ttf"
 BOOTLOGO_SRC = PLYMOUTH_DIR / "bootlogo-source.png"
 
-WIDTH = 860
-HEIGHT = 420
-NUM_FRAMES = 84  # 2.80s at 30 FPS playback (Plymouth runs 50Hz, mapped smoothly)
+WIDTH = 680
+HEIGHT = 320
+NUM_FRAMES = 50  # 2.00s at exact 25 FPS (locked 1:2 onto Plymouth's 50 Hz refresh clock, pre-cached in RAM)
 
 
 def clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -195,14 +195,14 @@ def render_wave_frame(t: float) -> Image.Image:
     # 1. Richer, layered volumetric nebula puffs behind the delicate halftone silk sheet
     adraw = ImageDraw.Draw(aura)
     blobs = [
-        # Deep ambient sapphire upper plume (like Googlebook frame_05 / frame_07)
-        (-10.0 + 38.0 * sweep, -52.0 * rise + 6.0, 128, 108, 0.85, 0.34),
+        # Deep ambient sapphire upper plume
+        (-8.0 + 30.0 * sweep, -40.0 * rise + 5.0, 102, 84, 0.85, 0.34),
         # Main sweeping luminous body
-        (-42.0 * (1.0 - sweep) + 46.0 * sweep, 18.0 * (1.0 - rise) - 10.0 * rise, 138, 86, 0.15, 0.50),
+        (-34.0 * (1.0 - sweep) + 36.0 * sweep, 14.0 * (1.0 - rise) - 8.0 * rise, 110, 68, 0.15, 0.50),
         # Bright lower-right leading caustic pocket
-        (28.0 + 62.0 * sweep, 26.0 - 14.0 * sweep, 108, 66, 0.42, 0.58),
+        (22.0 + 48.0 * sweep, 20.0 - 11.0 * sweep, 86, 52, 0.42, 0.58),
         # Crisp bright crest highlight
-        (12.0 + 54.0 * sweep, 16.0 - 16.0 * sweep, 64, 40, 0.25, 0.44),
+        (10.0 + 42.0 * sweep, 12.0 - 12.0 * sweep, 52, 32, 0.25, 0.44),
     ]
     for ox, oy, rx, ry, u_col, a_scale in blobs:
         bx = cx + ox
@@ -211,19 +211,19 @@ def render_wave_frame(t: float) -> Image.Image:
         alpha = int(clamp(255 * intensity * a_scale, 0, 225))
         adraw.ellipse((bx - rx, by - ry, bx + rx, by + ry), fill=(r, g, b, alpha))
 
-    # Radiant warm Blaze solar-gold / flame-amber horizon crescent during early rise phase (frames 4..26)
+    # Radiant warm Blaze solar-gold / flame-amber horizon crescent during early rise phase
     early_core = smoothstep(0.02, 0.16, t) * (1.0 - smoothstep(0.22, 0.40, t))
     if early_core > 0.01:
         r, g, b = lerp_rgb((255, 244, 158), (248, 132, 54), smoothstep(0.10, 0.30, t))
         a = int(clamp(245 * early_core, 0, 245))
-        adraw.ellipse((cx - 52, cy + 12, cx + 52, cy + 40), fill=(r, g, b, a))
+        adraw.ellipse((cx - 42, cy + 10, cx + 42, cy + 32), fill=(r, g, b, a))
 
-    aura = aura.filter(ImageFilter.GaussianBlur(radius=38.0))
+    aura = aura.filter(ImageFilter.GaussianBlur(radius=30.0))
 
     # 2. Delicate fine-grain 3D halftone silk ribbon (pinpoint dots nestled in the bloom)
     ddraw = ImageDraw.Draw(dots)
-    cols = 58
-    rows = 28
+    cols = 54
+    rows = 26
     phase_ang = t * math.pi * 2.35
 
     for j in range(rows):
@@ -241,11 +241,11 @@ def render_wave_frame(t: float) -> Image.Image:
                 + 0.32 * math.cos(v * 2.9 + phase_ang * 0.8 - u * 1.3)
             )
             persp = 1.0 / (1.60 - 0.40 * z)
-            spread_x = lerp(110.0, 228.0, smoothstep(0.06, 0.56, t))
-            spread_y = lerp(64.0, 128.0, smoothstep(0.06, 0.56, t))
+            spread_x = lerp(92.0, 184.0, smoothstep(0.06, 0.56, t))
+            spread_y = lerp(52.0, 100.0, smoothstep(0.06, 0.56, t))
 
-            px = cx + (u * spread_x + 36.0 * z * math.sin(v * 1.7)) * persp
-            py = cy + (v * spread_y - 38.0 * z) * persp
+            px = cx + (u * spread_x + 28.0 * z * math.sin(v * 1.7)) * persp
+            py = cy + (v * spread_y - 30.0 * z) * persp
 
             edge_fade = smoothstep(1.12, 0.22, dist2)
             # Only crests shimmer sharply; troughs melt softly into the volumetric aura
@@ -257,17 +257,17 @@ def render_wave_frame(t: float) -> Image.Image:
             base_rgb = wave_palette((u + 1.0) * 0.5, t)
             hi_mix = clamp((z - 0.10) * 1.05)
             rgb = lerp_rgb(base_rgb, (242, 250, 255), hi_mix * 0.62)
-            rad = clamp(0.55 + 0.78 * persp * (0.35 + 0.65 * crest_boost), 0.5, 1.42)
+            rad = clamp(0.55 + 0.72 * persp * (0.35 + 0.65 * crest_boost), 0.5, 1.35)
             ddraw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=(rgb[0], rgb[1], rgb[2], dot_alpha))
 
-    dots_glow = dots.filter(ImageFilter.GaussianBlur(radius=1.8))
+    dots_glow = dots.filter(ImageFilter.GaussianBlur(radius=1.6))
     out = Image.alpha_composite(aura, dots_glow)
     out = Image.alpha_composite(out, dots)
 
     # Guarantee all 4 frame boundaries feather smoothly to pure #000000 (zero visible sprite box edge)
     edge_mask = Image.new("L", (WIDTH, HEIGHT), 255)
     mpx = edge_mask.load()
-    margin = 44
+    margin = 36
     for y in range(HEIGHT):
         fy = min(1.0, y / margin, (HEIGHT - 1 - y) / margin)
         if fy >= 1.0:

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        21%{?dist}
+Release:        22%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-22
+- Fix Noctalia duplicate stacked top bar and settings.toml invalid border="none" error by targeting [bar.default], stopping creation of legacy [bar.taskbar], and auto-healing existing user settings.toml on Noctalia start and sync-appearance; fix stretched vertical window-control buttons in Nautilus, Terminal, and Libadwaita 1.10 apps by styling windowcontrols > button > image circles with a transparent button target; reap magic-pointer-daemon child processes cleanly
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-21
 - Fix local Ollama/GGUF models (MiMo-VL, Qwen-VL, Gemma4, llama-server) by omitting native Ollama think flag for hf.co GGUF/MiMo-VL models, expanding Ollama options.num_ctx (8192-32768+) with local vision downscaling, and auto-retrying HTTP 400 unsupported-thinking and context-overflow errors; synchronize manually customized companion avatar shape/color/expression across chat bubbles, participant chips, docked speaker, and switcher; unlock fluid Blaze AI Motion window resizing down to 460x340 for low-res/HiDPI displays via scrollable topbar/composer strips and add Studio-only Fullscreen mode (button + F11, strictly excluded from Classic Omnibar)
 

@@ -166,23 +166,40 @@ toolbarview > .top-bar > headerbar {
 
 toolbarview headerbar windowcontrols > button,
 overlay-split-view headerbar windowcontrols > button,
-navigation-split-view headerbar windowcontrols > button {
-    min-width: 26px;
-    min-height: 26px;
+navigation-split-view headerbar windowcontrols > button,
+toolbarview headerbar windowcontrols > button:hover,
+overlay-split-view headerbar windowcontrols > button:hover,
+navigation-split-view headerbar windowcontrols > button:hover,
+toolbarview headerbar windowcontrols > button:active,
+overlay-split-view headerbar windowcontrols > button:active,
+navigation-split-view headerbar windowcontrols > button:active {
+    background: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 5px;
+}
+
+toolbarview headerbar windowcontrols > button > image,
+overlay-split-view headerbar windowcontrols > button > image,
+navigation-split-view headerbar windowcontrols > button > image {
+    min-width: 16px;
+    min-height: 16px;
+    padding: 5px;
     border-radius: 999px;
     background-color: rgba(255, 255, 255, 0.065);
     transition: background-color 140ms ease;
 }
 
-toolbarview headerbar windowcontrols > button:hover,
-overlay-split-view headerbar windowcontrols > button:hover,
-navigation-split-view headerbar windowcontrols > button:hover {
+toolbarview headerbar windowcontrols > button:hover > image,
+overlay-split-view headerbar windowcontrols > button:hover > image,
+navigation-split-view headerbar windowcontrols > button:hover > image {
     background-color: rgba(255, 255, 255, 0.11);
 }
 
-toolbarview headerbar windowcontrols > button.close:hover,
-overlay-split-view headerbar windowcontrols > button.close:hover,
-navigation-split-view headerbar windowcontrols > button.close:hover {
+toolbarview headerbar windowcontrols > button.close:hover > image,
+overlay-split-view headerbar windowcontrols > button.close:hover > image,
+navigation-split-view headerbar windowcontrols > button.close:hover > image {
     background-color: rgba(229, 72, 77, 0.85);
     color: #ffffff;
 }

@@ -372,12 +372,17 @@ fn trigger_magic_pointer_overlay() {
     }
 
     let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/solar-shell"));
-    let _ = Command::new(bin)
+    if let Ok(mut child) = Command::new(bin)
         .arg("magic-pointer")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 /// Runs the lightweight blocking-`poll(2)` pointer-shake daemon (0.0% idle CPU).

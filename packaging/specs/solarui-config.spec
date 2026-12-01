@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        14%{?dist}
+Release:        15%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -215,6 +215,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-15
+- Optimize Plymouth boot animation to 50 pre-cached 680x320 frames locked at exact 25 FPS (1:2 on Plymouth 50 Hz timer) with zero mid-playback PNG decode stutter and 0%-CPU hold on the final official bootlogo until boot completes; refresh default skel GTK4 CSS with circular windowcontrols > button > image styling
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-14
 - Adapt 84-frame luminous 3D halftone Plymouth boot animation to the official BlazeOS 4-petal and Secured by Blaze SELinux bootlogo, refresh default skel GTK4 Libadwaita 1.10 CSS, and regenerate installed kernel initramfs in %%posttrans on real installed systems so RPM upgrades immediately activate the new boot animation
 

@@ -1428,23 +1428,40 @@ toolbarview > .top-bar > headerbar {{
 
 toolbarview headerbar windowcontrols > button,
 overlay-split-view headerbar windowcontrols > button,
-navigation-split-view headerbar windowcontrols > button {{
-    min-width: 26px;
-    min-height: 26px;
+navigation-split-view headerbar windowcontrols > button,
+toolbarview headerbar windowcontrols > button:hover,
+overlay-split-view headerbar windowcontrols > button:hover,
+navigation-split-view headerbar windowcontrols > button:hover,
+toolbarview headerbar windowcontrols > button:active,
+overlay-split-view headerbar windowcontrols > button:active,
+navigation-split-view headerbar windowcontrols > button:active {{
+    background: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 5px;
+}}
+
+toolbarview headerbar windowcontrols > button > image,
+overlay-split-view headerbar windowcontrols > button > image,
+navigation-split-view headerbar windowcontrols > button > image {{
+    min-width: 16px;
+    min-height: 16px;
+    padding: 5px;
     border-radius: 999px;
     background-color: {pill_surface};
     transition: background-color 140ms ease;
 }}
 
-toolbarview headerbar windowcontrols > button:hover,
-overlay-split-view headerbar windowcontrols > button:hover,
-navigation-split-view headerbar windowcontrols > button:hover {{
+toolbarview headerbar windowcontrols > button:hover > image,
+overlay-split-view headerbar windowcontrols > button:hover > image,
+navigation-split-view headerbar windowcontrols > button:hover > image {{
     background-color: {pill_hover};
 }}
 
-toolbarview headerbar windowcontrols > button.close:hover,
-overlay-split-view headerbar windowcontrols > button.close:hover,
-navigation-split-view headerbar windowcontrols > button.close:hover {{
+toolbarview headerbar windowcontrols > button.close:hover > image,
+overlay-split-view headerbar windowcontrols > button.close:hover > image,
+navigation-split-view headerbar windowcontrols > button.close:hover > image {{
     background-color: rgba(229, 72, 77, 0.85);
     color: #ffffff;
 }}
@@ -1742,6 +1759,8 @@ configured = true
         assert!(glass.contains("window.csd.view"));
         assert!(glass.contains(".nautilus-pathbar"));
         assert!(glass.contains(".nautilus-grid-view gridview > child"));
+        assert!(glass.contains("windowcontrols > button > image"));
+        assert!(glass.contains("windowcontrols > button.close:hover > image"));
         assert!(glass.contains("inset 0 1px 0 rgba("));
         assert!(!glass.contains("inset 0 1px 0 inset"));
         assert!(glass.contains("picture"));
