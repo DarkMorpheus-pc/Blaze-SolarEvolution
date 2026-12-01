@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        16%{?dist}
+Release:        17%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -157,9 +157,12 @@ PY
 /usr/share/sddm/themes/pixie
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-compositor
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-customize
+%attr(0755,root,root) /usr/libexec/blazeos-sddm-sync-wallpaper
 %attr(0755,root,root) /usr/libexec/blazeos-wallpaper-portal
 /usr/share/dbus-1/services/org.blazeos.WallpaperPortal.service
 /usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy
+/usr/share/polkit-1/actions/tr.com.blazeos.SddmSyncWallpaper.policy
+/usr/share/polkit-1/rules.d/50-blazeos-sddm-wallpaper.rules
 /usr/share/wayland-sessions/solarui.desktop
 /usr/share/xdg-desktop-portal/portals/blazeos.portal
 /usr/share/xdg-desktop-portal/solarui-portals.conf
@@ -186,6 +189,18 @@ fi
 # Migrate legacy Weston SDDM compositor drop-in to locked-down Niri greeter compositor (fixes invisible cursor on Intel/NVIDIA)
 if [ -f /etc/sddm.conf.d/10-blaze-theme.conf ] && grep -q '^CompositorCommand=weston' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null; then
     sed -i -E 's|^CompositorCommand=weston.*|CompositorCommand=/usr/libexec/blazeos-sddm-compositor|' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null || :
+fi
+# Ensure /var/lib/blaze and /var/lib/blaze/sddm are world-traversable (0755) so the unprivileged
+# sddm greeter user can always read synced SDDM backgrounds (/var/lib/blaze/sddm/background.*).
+if [ -d /var/lib/blaze ]; then
+    chmod 0755 /var/lib/blaze 2>/dev/null || :
+fi
+if [ -d /var/lib/blaze/sddm ]; then
+    chmod 0755 /var/lib/blaze/sddm 2>/dev/null || :
+    chmod 0644 /var/lib/blaze/sddm/background.* 2>/dev/null || :
+    if command -v restorecon >/dev/null 2>&1; then
+        restorecon -FR /var/lib/blaze/sddm >/dev/null 2>&1 || :
+    fi
 fi
 # On real installed systems (never inside containers, chroots, or live ISO media),
 # ensure the blazeos Plymouth theme waits for real hardware KMS DRM (disabling
@@ -231,6 +246,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-17
+- Fix SDDM background permission error by ensuring /var/lib/blaze and /var/lib/blaze/sddm are mode 0755 with SELinux restorecon in blazeos-sddm-customize and %%posttrans, add single-purpose passwordless Polkit helper blazeos-sddm-sync-wallpaper for local wheel/liveuser sessions, add Niri place-within-backdrop rule for solar-wallpaper-bg, and upgrade built-in SolarWallpapers (solar_eclipse.webm and alpine_aurora.webm) to crisp volumetric 1920x1080 30fps VP9 clips
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-16
 - Disable Plymouth UseSimpledrm and UseSimpledrmNoLuks (DeviceTimeout=4) in plymouthd.conf and %%posttrans before dracut initramfs rebuild so simpledrm-to-KMS modeset handoff never freezes or skips the animated boot splash; restore razor-sharp 1:1 native bootlogo scale (620x260 frames, 1.7 MiB total) centered mathematically on the 4 red/yellow petals with 25 Hz frame-transition-only DRM flushes
 

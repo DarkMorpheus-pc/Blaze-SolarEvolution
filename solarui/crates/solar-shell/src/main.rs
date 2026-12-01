@@ -30,6 +30,7 @@ pub mod studio_views;
 pub mod subagent_router;
 pub mod supervisor;
 pub mod switcher;
+pub mod system_settings_tabs;
 pub mod voice_pipeline;
 pub mod voice_stage;
 pub mod welcome_gui;
@@ -162,6 +163,10 @@ async fn main() -> Result<()> {
         "sync-appearance" => {
             let cfg = SolarConfig::load();
             appearance_sync::sync_system_appearance_headless(&cfg);
+            Ok(())
+        }
+        "sync-wallpaper" => {
+            let _ = wallpaper::reconcile_startup_wallpaper();
             Ok(())
         }
         "apps" => {
@@ -337,6 +342,12 @@ async fn main() -> Result<()> {
                     break;
                 }
                 idx += 1;
+            }
+            if initial_tab.is_none()
+                && args.get(1).map(|s| s.as_str()) == Some("settings")
+                && args.get(2).is_some_and(|a| !a.starts_with('-'))
+            {
+                initial_tab = args.get(2).cloned();
             }
             tokio::task::block_in_place(move || {
                 settings_gui::launch_settings_window_with_tab(initial_tab.as_deref());

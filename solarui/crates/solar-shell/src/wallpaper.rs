@@ -235,14 +235,28 @@ pub(crate) fn update_noctalia_wallpaper_toml(toml_path: &Path, clean_path: &str)
         if let Some(wpt) = wp.as_table_mut() {
             wpt.entry("enabled".to_string())
                 .or_insert(toml::Value::Boolean(true));
-            let def = wpt
-                .entry("default".to_string())
-                .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-            if let Some(deft) = def.as_table_mut() {
-                deft.insert(
-                    "path".to_string(),
-                    toml::Value::String(clean_path.to_string()),
-                );
+            for section in ["default", "last"] {
+                let tbl = wpt
+                    .entry(section.to_string())
+                    .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+                if let Some(t) = tbl.as_table_mut() {
+                    t.insert(
+                        "path".to_string(),
+                        toml::Value::String(clean_path.to_string()),
+                    );
+                }
+            }
+            // Noctalia prioritizes per-monitor [wallpaper.monitors.<OUT>].path over [wallpaper.default];
+            // update every monitor entry too so reboots never snap back to a stale output wallpaper.
+            if let Some(monitors) = wpt.get_mut("monitors").and_then(|v| v.as_table_mut()) {
+                for (_output_name, mon_val) in monitors.iter_mut() {
+                    if let Some(mon_tbl) = mon_val.as_table_mut() {
+                        mon_tbl.insert(
+                            "path".to_string(),
+                            toml::Value::String(clean_path.to_string()),
+                        );
+                    }
+                }
             }
         }
     }
@@ -253,6 +267,57 @@ pub(crate) fn update_noctalia_wallpaper_toml(toml_path: &Path, clean_path: &str)
     if let Ok(s) = toml::to_string_pretty(&doc) {
         let _ = solar_common::persistence::atomic_write(toml_path, s.as_bytes());
     }
+}
+
+/// Synchronizes a desktop wallpaper image to Pixie SDDM synchronously via the
+/// single-purpose Polkit helper `/usr/libexec/blazeos-sddm-sync-wallpaper`.
+pub fn sync_wallpaper_to_sddm_blocking(clean_path: &str) -> bool {
+    if is_builtin_we10x_wallpaper(clean_path) {
+        return false;
+    }
+    let helper = Path::new("/usr/libexec/blazeos-sddm-sync-wallpaper");
+    if !helper.is_file() || !Path::new(clean_path).is_file() {
+        return false;
+    }
+    Command::new("/usr/bin/pkexec")
+        .args(["/usr/libexec/blazeos-sddm-sync-wallpaper", clean_path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Synchronizes a desktop wallpaper image to Pixie SDDM asynchronously via the
+/// single-purpose Polkit helper `/usr/libexec/blazeos-sddm-sync-wallpaper`.
+pub fn sync_wallpaper_to_sddm_async(clean_path: &str) {
+    if is_builtin_we10x_wallpaper(clean_path) {
+        return;
+    }
+    let helper = Path::new("/usr/libexec/blazeos-sddm-sync-wallpaper");
+    if !helper.is_file() || !Path::new(clean_path).is_file() {
+        return;
+    }
+    let target = clean_path.to_string();
+    std::thread::spawn(move || {
+        let _ = sync_wallpaper_to_sddm_blocking(&target);
+    });
+}
+
+/// Reconciles all shell wallpaper configs, Noctalia per-monitor entries, GSettings,
+/// and (when enabled) SDDM with the canonical `SolarConfig` wallpaper on session startup.
+pub fn reconcile_startup_wallpaper() -> Result<()> {
+    let cfg = SolarConfig::load();
+    if cfg.solar_wallpaper.mode != solar_common::config::SolarWallpaperMode::Static {
+        return Ok(());
+    }
+    let eff = current_effective_wallpaper();
+    if eff.trim().is_empty() || !Path::new(&eff).is_file() {
+        return Ok(());
+    }
+    let _ = apply_wallpaper_everywhere_inner(&eff, true, true)?;
+    Ok(())
 }
 
 fn sync_caelestia_wallpaper_files(home: &Path, clean_path: &str) {
@@ -294,6 +359,14 @@ fn sync_end4_wallpaper_json(home: &Path, clean_path: &str) {
 }
 
 pub fn apply_wallpaper_everywhere(raw_path: &str, update_gsettings: bool) -> Result<String> {
+    apply_wallpaper_everywhere_inner(raw_path, update_gsettings, false)
+}
+
+fn apply_wallpaper_everywhere_inner(
+    raw_path: &str,
+    update_gsettings: bool,
+    blocking_sddm: bool,
+) -> Result<String> {
     let Some(clean_path) = normalize_wallpaper_path(raw_path) else {
         bail!("Geçerli bir duvar kağıdı dosyası bulunamadı: {}", raw_path);
     };
@@ -424,6 +497,17 @@ pub fn apply_wallpaper_everywhere(raw_path: &str, update_gsettings: bool) -> Res
         }
     }
 
+    // 6. Auto-sync Pixie SDDM login background when enabled (and not during transient SolarWallpaper Loop)
+    if cfg.display.auto_sync_sddm_wallpaper
+        && cfg.solar_wallpaper.mode == solar_common::config::SolarWallpaperMode::Static
+    {
+        if blocking_sddm {
+            let _ = sync_wallpaper_to_sddm_blocking(&clean_path);
+        } else {
+            sync_wallpaper_to_sddm_async(&clean_path);
+        }
+    }
+
     info!("Applied desktop wallpaper across SolarUI engines: {}", clean_path);
     Ok(clean_path)
 }
@@ -445,6 +529,18 @@ fn handle_external_gsetting_uri(raw_val: &str) {
     if let Err(e) = apply_wallpaper_everywhere(&clean, false) {
         warn!("GSettings wallpaper sync failed for {}: {}", clean, e);
     }
+}
+
+pub(crate) fn should_apply_polled_gsetting_change(
+    previous_seen: &mut Option<String>,
+    observed_raw: &str,
+) -> Option<String> {
+    let clean = normalize_wallpaper_path(observed_raw)?;
+    if previous_seen.as_deref() == Some(clean.as_str()) {
+        return None;
+    }
+    *previous_seen = Some(clean.clone());
+    Some(clean)
 }
 
 /// Spawns a background listener watching `org.gnome.desktop.background` (line-buffered via `stdbuf -oL`
@@ -519,8 +615,22 @@ pub fn spawn_gsettings_wallpaper_watcher() {
         }
     });
 
-    // 2. Deterministic dconf database mtime fallback (catches updates even if D-Bus wasn't up at t=0)
+    // 2. Deterministic dconf database mtime fallback (catches updates even if D-Bus wasn't up at t=0,
+    //    but ONLY fires when picture-uri or picture-uri-dark actually changed — never on unrelated GTK/dconf writes!)
     std::thread::spawn(move || {
+        let read_key = |key: &str| -> Option<String> {
+            Command::new("gsettings")
+                .env("XDG_RUNTIME_DIR", &rt_dir)
+                .env("DBUS_SESSION_BUS_ADDRESS", &dbus_addr)
+                .args(["get", "org.gnome.desktop.background", key])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| normalize_wallpaper_path(&String::from_utf8_lossy(&o.stdout)))
+        };
+        let mut last_seen_dark = read_key("picture-uri-dark");
+        let mut last_seen_light = read_key("picture-uri");
+
         let dconf_file = home_dir().join(".config/dconf/user");
         let mut last_mtime = std::fs::metadata(&dconf_file)
             .and_then(|m| m.modified())
@@ -532,16 +642,19 @@ pub fn spawn_gsettings_wallpaper_watcher() {
                 .ok();
             if cur_mtime.is_some() && cur_mtime != last_mtime {
                 last_mtime = cur_mtime;
-                for key in ["picture-uri-dark", "picture-uri"] {
-                    if let Ok(out) = Command::new("gsettings")
-                        .env("XDG_RUNTIME_DIR", &rt_dir)
-                        .env("DBUS_SESSION_BUS_ADDRESS", &dbus_addr)
-                        .args(["get", "org.gnome.desktop.background", key])
-                        .output()
+                if let Some(cur_dark) = read_key("picture-uri-dark") {
+                    if should_apply_polled_gsetting_change(&mut last_seen_dark, &cur_dark).is_some()
                     {
-                        if out.status.success() {
-                            handle_external_gsetting_uri(&String::from_utf8_lossy(&out.stdout));
-                        }
+                        handle_external_gsetting_uri(&cur_dark);
+                        last_seen_light = read_key("picture-uri");
+                        continue;
+                    }
+                }
+                if let Some(cur_light) = read_key("picture-uri") {
+                    if should_apply_polled_gsetting_change(&mut last_seen_light, &cur_light)
+                        .is_some()
+                    {
+                        handle_external_gsetting_uri(&cur_light);
                     }
                 }
             }
@@ -552,6 +665,61 @@ pub fn spawn_gsettings_wallpaper_watcher() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_noctalia_wallpaper_toml_updates_default_last_and_all_monitors() {
+        let td = tempfile::tempdir().unwrap();
+        let p = td.path().join("settings.toml");
+        std::fs::write(
+            &p,
+            r#"[wallpaper]
+enabled = true
+
+[wallpaper.default]
+path = "/old/default.jpg"
+
+[wallpaper.last]
+path = "/old/last.jpg"
+
+[wallpaper.monitors.eDP-1]
+path = "/usr/share/backgrounds/blazeos/Wallpaper1s.jpg"
+
+[wallpaper.monitors.HDMI-A-1]
+path = "/usr/share/backgrounds/blazeos/Wallpaper2s.jpg"
+"#,
+        )
+        .unwrap();
+
+        let new_wp = "/usr/share/backgrounds/blazeos/galaxy.png";
+        update_noctalia_wallpaper_toml(&p, new_wp);
+        let parsed: toml::Value = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+        assert_eq!(parsed["wallpaper"]["default"]["path"].as_str(), Some(new_wp));
+        assert_eq!(parsed["wallpaper"]["last"]["path"].as_str(), Some(new_wp));
+        assert_eq!(
+            parsed["wallpaper"]["monitors"]["eDP-1"]["path"].as_str(),
+            Some(new_wp)
+        );
+        assert_eq!(
+            parsed["wallpaper"]["monitors"]["HDMI-A-1"]["path"].as_str(),
+            Some(new_wp)
+        );
+    }
+
+    #[test]
+    fn polled_gsetting_ignores_unchanged_uri_on_unrelated_dconf_writes() {
+        let td = tempfile::tempdir().unwrap();
+        let img = td.path().join("wall.png");
+        std::fs::write(&img, b"png").unwrap();
+        let img_str = img.to_string_lossy().to_string();
+        let mut prev = Some(std::fs::canonicalize(&img).unwrap().to_string_lossy().to_string());
+        assert!(should_apply_polled_gsetting_change(&mut prev, &img_str).is_none());
+
+        let img2 = td.path().join("wall2.png");
+        std::fs::write(&img2, b"png2").unwrap();
+        let img2_str = img2.to_string_lossy().to_string();
+        assert!(should_apply_polled_gsetting_change(&mut prev, &img2_str).is_some());
+        assert!(should_apply_polled_gsetting_change(&mut prev, &img2_str).is_none());
+    }
 
     #[test]
     fn normalize_wallpaper_handles_file_uris_and_spaces() {

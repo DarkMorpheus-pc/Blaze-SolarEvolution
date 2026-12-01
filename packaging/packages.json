@@ -244,9 +244,12 @@
    "/usr/share/sddm/themes/pixie",
    "/usr/libexec/blazeos-sddm-compositor",
    "/usr/libexec/blazeos-sddm-customize",
+   "/usr/libexec/blazeos-sddm-sync-wallpaper",
    "/usr/libexec/blazeos-wallpaper-portal",
    "/usr/share/dbus-1/services/org.blazeos.WallpaperPortal.service",
    "/usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy",
+   "/usr/share/polkit-1/actions/tr.com.blazeos.SddmSyncWallpaper.policy",
+   "/usr/share/polkit-1/rules.d/50-blazeos-sddm-wallpaper.rules",
    "/usr/share/wayland-sessions/solarui.desktop",
    "/usr/share/xdg-desktop-portal/portals/blazeos.portal",
    "/usr/share/xdg-desktop-portal/solarui-portals.conf"

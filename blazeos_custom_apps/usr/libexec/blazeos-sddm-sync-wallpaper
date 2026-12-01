@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""BlazeOS single-purpose Polkit helper that syncs a validated desktop wallpaper
+image to the Pixie SDDM login screen background (/var/lib/blaze/sddm/background.*).
+
+Strictly limited to setting the login background image (never alters avatars,
+cursors, or system configuration). Authorized via Polkit action
+tr.com.blazeos.SddmSyncWallpaper.apply.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HELPER = Path("/usr/libexec/blazeos-sddm-customize")
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        print("blazeos-sddm-sync-wallpaper: root privileges required", file=sys.stderr)
+        return 1
+    if len(sys.argv) != 2 or not sys.argv[1].strip():
+        print("Usage: blazeos-sddm-sync-wallpaper <IMAGE_PATH>", file=sys.stderr)
+        return 2
+    img = Path(sys.argv[1]).resolve()
+    if not img.is_file():
+        print(f"blazeos-sddm-sync-wallpaper: image not found: {img}", file=sys.stderr)
+        return 1
+    proc = subprocess.run(
+        [str(HELPER), "--set-background", str(img)],
+        check=False,
+    )
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

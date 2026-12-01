@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -54,6 +54,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
+- Reconcile canonical desktop wallpaper and SDDM wallpaper on Wayland session startup via solar-shell sync-wallpaper in blazeos-wayland-session-ready
 * Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5
 - Raise blazeos-control GTK4/Libadwaita CssProvider priority to STYLE_PROVIDER_PRIORITY_USER + 10 so user-level ~/.config/gtk-4.0/gtk.css Light/Frosted theming never clashes with Blaze Control Center
 * Sun Nov 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4

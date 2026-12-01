@@ -206,7 +206,7 @@ fn create_symbolic_icon(icon_name: &str, css_class: &str) -> Image {
     img
 }
 
-fn build_page_header(title: &str, subtitle: &str) -> GtkBox {
+pub(crate) fn build_page_header(title: &str, subtitle: &str) -> GtkBox {
     let header = GtkBox::new(Orientation::Vertical, 4);
     header.add_css_class("settings-page-header");
 
@@ -780,6 +780,9 @@ fn resolve_settings_tab_id(initial_tab: Option<&str>) -> &'static str {
         Some(ref t) if t == "personalize" || t == "wallpaper" || t == "theme" || t == "we10x" => "personalize",
         Some(ref t) if t == "solarwallpaper" || t == "video-wallpaper" || t == "superwallpaper" => "solarwallpaper",
         Some(ref t) if t == "sddm" || t == "login" || t == "giris" => "sddm",
+        Some(ref t) if t == "wifi" || t == "wi-fi" || t == "network" || t == "ag" => "wifi",
+        Some(ref t) if t == "bluetooth" || t == "bt" => "bluetooth",
+        Some(ref t) if t == "datetime" || t == "date" || t == "time" || t == "tarih" || t == "saat" => "datetime",
         Some(ref t) if t == "shell" => "shell",
         Some(ref t) if t == "caelestia" => "caelestia",
         Some(ref t) if t == "noctalia" => "noctalia",
@@ -917,6 +920,9 @@ fn populate_settings_window(
     let health_tab = build_health_tab();
     let caelestia_tab = build_caelestia_tab();
     let sddm_tab = build_sddm_tab(fluid_cloud.clone());
+    let wifi_tab = crate::system_settings_tabs::build_wifi_tab(fluid_cloud.clone());
+    let bluetooth_tab = crate::system_settings_tabs::build_bluetooth_tab(fluid_cloud.clone());
+    let datetime_tab = crate::system_settings_tabs::build_datetime_tab(fluid_cloud.clone());
 
     // Noctalia Bar Quick Control Page
     let noctalia_tab = GtkBox::new(Orientation::Vertical, 8);
@@ -1193,6 +1199,27 @@ fn populate_settings_window(
             "weather-clear-night-symbolic",
             "Noctalia Bar",
             noctalia_tab,
+        ),
+        (
+            t("Bağlantı ve Zaman", "Connectivity & Time"),
+            "wifi",
+            "network-wireless-symbolic",
+            "Wi-Fi",
+            wifi_tab,
+        ),
+        (
+            "",
+            "bluetooth",
+            "bluetooth-active-symbolic",
+            "Bluetooth",
+            bluetooth_tab,
+        ),
+        (
+            "",
+            "datetime",
+            "preferences-system-time-symbolic",
+            t("Tarih ve Saat", "Date & Time"),
+            datetime_tab,
         ),
         (
             t("Sistem", "System"),
@@ -6730,8 +6757,17 @@ fn run_sddm_customize_async(
 ) {
     let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
     std::thread::spawn(move || {
-        let helper = "/usr/libexec/blazeos-sddm-customize";
-        let res = match Command::new("pkexec").arg(helper).args(&args).output() {
+        let sync_helper = "/usr/libexec/blazeos-sddm-sync-wallpaper";
+        let output = if args.len() == 2
+            && args[0] == "--set-background"
+            && std::path::Path::new(sync_helper).is_file()
+        {
+            Command::new("pkexec").arg(sync_helper).arg(&args[1]).output()
+        } else {
+            let helper = "/usr/libexec/blazeos-sddm-customize";
+            Command::new("pkexec").arg(helper).args(&args).output()
+        };
+        let res = match output {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -6864,6 +6900,45 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
 
     bg_row.append(&bg_ctrl_col);
     bg_sec.append(&bg_row);
+
+    let auto_sync_chk = CheckButton::with_label(t(
+        "Masaüstü duvar kağıdı değiştiğinde SDDM giriş ekranını otomatik eşitle",
+        "Automatically sync SDDM login screen when desktop wallpaper changes",
+    ));
+    auto_sync_chk.set_active(SolarConfig::load().display.auto_sync_sddm_wallpaper);
+    {
+        let cl_auto = fluid_cloud.clone();
+        auto_sync_chk.connect_toggled(move |cb| {
+            let enabled = cb.is_active();
+            let mut cfg = SolarConfig::load();
+            cfg.display.auto_sync_sddm_wallpaper = enabled;
+            let _ = cfg.save();
+            if enabled {
+                let wp = crate::wallpaper::current_effective_wallpaper();
+                if !wp.is_empty() && std::path::Path::new(&wp).is_file() {
+                    crate::wallpaper::sync_wallpaper_to_sddm_async(&wp);
+                }
+                cl_auto.pulse(
+                    t(
+                        "SDDM otomatik duvar kağıdı eşitlemesi açıldı",
+                        "Automatic SDDM wallpaper sync enabled",
+                    ),
+                    FluidCloudTone::Success,
+                    false,
+                );
+            } else {
+                cl_auto.pulse(
+                    t(
+                        "SDDM otomatik duvar kağıdı eşitlemesi kapatıldı",
+                        "Automatic SDDM wallpaper sync disabled",
+                    ),
+                    FluidCloudTone::Info,
+                    false,
+                );
+            }
+        });
+    }
+    bg_sec.append(&auto_sync_chk);
 
     {
         let pic_c = bg_pic.clone();

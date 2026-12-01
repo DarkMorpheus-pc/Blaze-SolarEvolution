@@ -57,6 +57,10 @@ pub struct DisplayConfig {
     #[serde(default)]
     pub wallpaper: String,
 
+    /// Automatically mirror desktop wallpaper changes to Pixie SDDM login screen
+    #[serde(default = "default_true")]
+    pub auto_sync_sddm_wallpaper: bool,
+
     /// Per-output monitor configurations for independent multi-monitor scaling & mode
     #[serde(default)]
     pub outputs: Vec<MonitorOutputConfig>,
@@ -76,6 +80,7 @@ impl Default for DisplayConfig {
             scale: default_scale(),
             text_scale: default_text_scale(),
             wallpaper: String::new(),
+            auto_sync_sddm_wallpaper: true,
             outputs: Vec::new(),
         }
     }

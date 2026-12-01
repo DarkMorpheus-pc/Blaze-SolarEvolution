@@ -29,9 +29,22 @@ use std::time::{Duration, Instant};
 pub const BUILTIN_SOLARWALLPAPERS_DIR: &str = "/usr/share/backgrounds/blazeos/solarwallpapers";
 pub const SOLARWALLPAPER_BG_QML: &str = "/usr/share/solarui/solarwallpaper-bg";
 
-const PLAYER_W: i32 = 1280;
-const PLAYER_H: i32 = 720;
+const PLAYER_W: i32 = 1920;
+const PLAYER_H: i32 = 1080;
 const PLAYER_FPS: u32 = 30;
+const LOOP_FPS: u32 = 24;
+
+/// Resolves Fedora 45's native Quickshell binary (avoiding legacy F44 /usr/bin/quickshell.bin).
+pub fn find_quickshell_binary() -> PathBuf {
+    [
+        PathBuf::from("/usr/bin/quickshell-fedora"),
+        PathBuf::from("/usr/bin/qs"),
+        PathBuf::from("/usr/bin/quickshell"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| PathBuf::from("/usr/bin/quickshell-fedora"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionDirection {
@@ -99,7 +112,7 @@ pub fn is_supported_video_path(path: &Path) -> bool {
     )
 }
 
-/// Deterministic 64-bit FNV-1a cache key derived from canonical path, size, and mtime.
+/// Deterministic 64-bit FNV-1a cache key derived from format version, canonical path, size, and mtime.
 pub fn pack_cache_key(path: &Path) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     let mut feed = |bytes: &[u8]| {
@@ -108,6 +121,8 @@ pub fn pack_cache_key(path: &Path) -> String {
             h = h.wrapping_mul(0x100000001b3);
         }
     };
+    // Bump format tag so legacy 720p packs automatically upgrade to crisp 1080p VP9
+    feed(b"swp-v2-1080p:");
     let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     feed(canon.to_string_lossy().as_bytes());
     if let Ok(meta) = fs::metadata(&canon) {
@@ -193,39 +208,53 @@ pub fn prepare_video_pack_in(video_path: &Path, cache_base: &Path) -> Result<Sol
     let first_s = first_p.to_string_lossy().into_owned();
     let last_s = last_p.to_string_lossy().into_owned();
 
-    // 1. Normalize forward clip (<= 6.0s, 1280x720 cover crop, 30 FPS, royalty-free Fedora VP8)
-    let vf_scale = format!(
-        "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},fps={}",
-        PLAYER_W, PLAYER_H, PLAYER_W, PLAYER_H, PLAYER_FPS
-    );
-    run_ffmpeg(&[
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        &src,
-        "-t",
-        "6",
-        "-an",
-        "-vf",
-        &vf_scale,
-        "-c:v",
-        "libvpx",
-        "-b:v",
-        "4500k",
-        "-crf",
-        "10",
-        "-deadline",
-        "realtime",
-        "-cpu-used",
-        "5",
-        "-pix_fmt",
-        "yuv420p",
-        &forward_s,
-    ])?;
+    // 1. Preserve built-in 1080p WebM clips with zero generational loss; otherwise normalize
+    //    to crisp 1920x1080 <= 6.0s 30 FPS VP9.
+    let is_builtin_webm = video_path.starts_with(BUILTIN_SOLARWALLPAPERS_DIR)
+        && video_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("webm"))
+            .unwrap_or(false);
 
-    // 2. Extract exact Frame 0 -> SDDM paused backdrop
+    if is_builtin_webm {
+        fs::copy(video_path, &forward_p)?;
+    } else {
+        let vf_scale = format!(
+            "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},fps={}",
+            PLAYER_W, PLAYER_H, PLAYER_W, PLAYER_H, PLAYER_FPS
+        );
+        run_ffmpeg(&[
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &src,
+            "-t",
+            "6",
+            "-an",
+            "-vf",
+            &vf_scale,
+            "-c:v",
+            "libvpx-vp9",
+            "-crf",
+            "20",
+            "-b:v",
+            "0",
+            "-row-mt",
+            "1",
+            "-deadline",
+            "good",
+            "-cpu-used",
+            "4",
+            "-pix_fmt",
+            "yuv420p",
+            &forward_s,
+        ])?;
+    }
+
+    // 2. Extract exact Frame 0 -> SDDM paused backdrop (crisp JPEG q:v 2)
     run_ffmpeg(&[
         "-y",
         "-hide_banner",
@@ -252,15 +281,17 @@ pub fn prepare_video_pack_in(video_path: &Path, cache_base: &Path) -> Result<Sol
         "-vf",
         "reverse",
         "-c:v",
-        "libvpx",
-        "-b:v",
-        "4500k",
+        "libvpx-vp9",
         "-crf",
-        "10",
+        "20",
+        "-b:v",
+        "0",
+        "-row-mt",
+        "1",
         "-deadline",
-        "realtime",
+        "good",
         "-cpu-used",
-        "5",
+        "4",
         "-pix_fmt",
         "yuv420p",
         &reverse_s,
@@ -338,6 +369,7 @@ pub fn stop_loop_daemon() {
     let rt = solar_common::get_solar_runtime_dir();
     let _ = fs::remove_file(rt.join("swp_0.jpg"));
     let _ = fs::remove_file(rt.join("swp_1.jpg"));
+    let _ = fs::remove_file(rt.join("swp_2.jpg"));
     let _ = fs::remove_file(loop_current_pointer_path());
 }
 
@@ -346,14 +378,25 @@ pub fn sync_first_frame_to_sddm(first_frame: &Path) -> Result<()> {
     if !first_frame.is_file() {
         bail!("First frame missing: {}", first_frame.display());
     }
-    let st = Command::new("pkexec")
-        .args([
-            "/usr/libexec/blazeos-sddm-customize",
-            "--background",
-            &first_frame.to_string_lossy(),
-        ])
-        .status()
-        .context("Failed to run pkexec blazeos-sddm-customize")?;
+    let sync_helper = Path::new("/usr/libexec/blazeos-sddm-sync-wallpaper");
+    let st = if sync_helper.is_file() {
+        Command::new("/usr/bin/pkexec")
+            .args([
+                "/usr/libexec/blazeos-sddm-sync-wallpaper",
+                &first_frame.to_string_lossy(),
+            ])
+            .status()
+            .context("Failed to run pkexec blazeos-sddm-sync-wallpaper")?
+    } else {
+        Command::new("/usr/bin/pkexec")
+            .args([
+                "/usr/libexec/blazeos-sddm-customize",
+                "--set-background",
+                &first_frame.to_string_lossy(),
+            ])
+            .status()
+            .context("Failed to run pkexec blazeos-sddm-customize")?
+    };
     if !st.success() {
         bail!("SDDM synchronization canceled or failed (code {:?})", st.code());
     }
@@ -430,6 +473,9 @@ pub fn handle_session_start() -> Result<()> {
             Ok(())
         }
         SolarWallpaperMode::Loop => {
+            // Allow active desktop shell's static background layer to map first so
+            // solar-wallpaper-bg maps cleanly above it in Niri's backdrop layer.
+            std::thread::sleep(Duration::from_millis(1500));
             let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/solar-shell"));
             let _ = Command::new(bin)
                 .args(["solar-wallpaper", "loop-daemon"])
@@ -621,6 +667,41 @@ fn execute_post_action(action: PostTransitionAction) {
     }
 }
 
+fn spawn_quickshell_bg_surface() -> Option<std::process::Child> {
+    if !Path::new(SOLARWALLPAPER_BG_QML).is_dir() {
+        return None;
+    }
+    let qs_bin = find_quickshell_binary();
+    let uid = solar_common::current_uid();
+    let rt_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", uid));
+
+    let mut cmd = Command::new(&qs_bin);
+    // Clean legacy Qt/Caelestia override paths so Fedora 45's native quickshell-fedora loads cleanly
+    cmd.env_remove("LD_LIBRARY_PATH")
+        .env_remove("QT_PLUGIN_PATH")
+        .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
+        .env_remove("QML2_IMPORT_PATH")
+        .env_remove("QML_IMPORT_PATH")
+        .env("QT_QPA_PLATFORM", "wayland")
+        .env("XDG_RUNTIME_DIR", &rt_dir)
+        .args(["--path", SOLARWALLPAPER_BG_QML])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    if let Ok(wd) = std::env::var("WAYLAND_DISPLAY") {
+        cmd.env("WAYLAND_DISPLAY", wd);
+    } else if let Ok(rd) = fs::read_dir(&rt_dir) {
+        if let Some(sock) = rd.flatten().find_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            (n.starts_with("wayland-") && !n.ends_with(".lock")).then_some(n)
+        }) {
+            cmd.env("WAYLAND_DISPLAY", sock);
+        }
+    }
+    cmd.spawn().ok()
+}
+
 /// Runs the continuous live video wallpaper daemon behind all desktop windows
 /// via Quickshell `WlrLayer.Background` (`mask: Region {}`) with auto-pause on fullscreen.
 pub fn run_loop_daemon() -> Result<()> {
@@ -633,27 +714,20 @@ pub fn run_loop_daemon() -> Result<()> {
     fs::create_dir_all(&rt)?;
     fs::write(loop_daemon_pid_path(), format!("{}\n", std::process::id()))?;
 
-    // Seed initial frame immediately so background appears with zero flash
-    let slot_a = rt.join("swp_0.jpg");
-    let slot_b = rt.join("swp_1.jpg");
+    // 3-slot tmpfs ring buffer prevents any overlap between ffmpeg writes and Qt6 async Image reads
+    let slots = [
+        rt.join("swp_0.jpg"),
+        rt.join("swp_1.jpg"),
+        rt.join("swp_2.jpg"),
+    ];
     let ptr_path = loop_current_pointer_path();
     let ptr_tmp = rt.join("swp_current.txt.tmp");
-    let _ = fs::copy(&pack.first_frame, &slot_a);
-    let _ = fs::write(&ptr_tmp, format!("1|{}\n", slot_a.display()));
+    let _ = fs::copy(&pack.first_frame, &slots[0]);
+    let _ = fs::write(&ptr_tmp, format!("1|{}\n", slots[0].display()));
     let _ = fs::rename(&ptr_tmp, &ptr_path);
 
-    // Spawn Quickshell WlrLayer.Background surface
-    let mut qs_child = if Path::new(SOLARWALLPAPER_BG_QML).is_dir() {
-        Command::new("/usr/bin/quickshell")
-            .args(["-p", SOLARWALLPAPER_BG_QML])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()
-    } else {
-        None
-    };
+    // Spawn native Fedora 45 Quickshell WlrLayer.Background surface
+    let mut qs_child = spawn_quickshell_bg_surface();
     if let Some(ref c) = qs_child {
         let _ = fs::write(loop_bg_pid_path(), format!("{}\n", c.id()));
     }
@@ -673,14 +747,29 @@ pub fn run_loop_daemon() -> Result<()> {
         std::thread::sleep(Duration::from_millis(1200));
     });
 
-    // Decode video continuously into alternating tmpfs JPEGs at 20 FPS using MJPEG stdout pipe
-    let frame_dur = Duration::from_millis(50);
-    let mut toggle = false;
+    // Stream crisp Full HD 1920x1080 frames into rotating tmpfs ring buffer at 24 FPS (-q:v 2)
+    let frame_dur = Duration::from_micros(1_000_000 / (LOOP_FPS as u64));
+    let mut slot_idx: usize = 1;
     let mut frame_seq: u64 = 1;
+    let vf_loop = format!(
+        "fps={},scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
+        LOOP_FPS, PLAYER_W, PLAYER_H, PLAYER_W, PLAYER_H
+    );
 
     loop {
         if should_stop.load(Ordering::Relaxed) {
             break;
+        }
+        // Reap and auto-recover Quickshell surface if it ever exited (zero <defunct> zombies)
+        let need_respawn = match qs_child.as_mut() {
+            Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+            None => true,
+        };
+        if need_respawn {
+            qs_child = spawn_quickshell_bg_surface();
+            if let Some(ref c) = qs_child {
+                let _ = fs::write(loop_bg_pid_path(), format!("{}\n", c.id()));
+            }
         }
         if paused.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(400));
@@ -696,13 +785,13 @@ pub fn run_loop_daemon() -> Result<()> {
                 "-i",
                 &pack.forward_video,
                 "-vf",
-                "fps=20,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
+                &vf_loop,
                 "-f",
                 "image2pipe",
                 "-vcodec",
                 "mjpeg",
                 "-q:v",
-                "6",
+                "2",
                 "-",
             ])
             .stdin(Stdio::null())
@@ -711,8 +800,8 @@ pub fn run_loop_daemon() -> Result<()> {
             .spawn()?;
 
         if let Some(mut stdout) = ff.stdout.take() {
-            let mut chunk = [0u8; 32768];
-            let mut acc: Vec<u8> = Vec::with_capacity(131072);
+            let mut chunk = [0u8; 65536];
+            let mut acc: Vec<u8> = Vec::with_capacity(327680);
             let mut last_emit = Instant::now();
 
             while let Ok(n) = stdout.read(&mut chunk) {
@@ -733,8 +822,8 @@ pub fn run_loop_daemon() -> Result<()> {
 
                     if let Some(soi_pos) = frame_data.windows(2).position(|w| w == [0xFF, 0xD8]) {
                         let jpeg = &frame_data[soi_pos..];
-                        let target = if toggle { &slot_b } else { &slot_a };
-                        toggle = !toggle;
+                        let target = &slots[slot_idx];
+                        slot_idx = (slot_idx + 1) % slots.len();
                         if fs::write(target, jpeg).is_ok() {
                             frame_seq = frame_seq.wrapping_add(1);
                             if fs::write(&ptr_tmp, format!("{}|{}\n", frame_seq, target.display()))
@@ -750,7 +839,7 @@ pub fn run_loop_daemon() -> Result<()> {
                         last_emit = Instant::now();
                     }
                 }
-                if acc.len() > 4 * 1024 * 1024 {
+                if acc.len() > 8 * 1024 * 1024 {
                     acc.clear();
                 }
             }

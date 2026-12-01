@@ -31,7 +31,7 @@ ShellRoot {
     }
 
     Timer {
-        interval: 45
+        interval: 38
         running: true
         repeat: true
         onTriggered: framePointer.reload()
@@ -66,6 +66,7 @@ ShellRoot {
                 asynchronous: true
                 cache: false
                 smooth: true
+                mipmap: true
                 z: root.showSlotA ? 2 : 1
             }
 
@@ -76,24 +77,24 @@ ShellRoot {
                 asynchronous: true
                 cache: false
                 smooth: true
+                mipmap: true
                 z: root.showSlotA ? 1 : 2
             }
 
             function loadNextFrame() {
                 if (!root.currentFramePath) return
-                const url = "file://" + root.currentFramePath
+                // Append sequence query so Qt6 Image always decodes the fresh tmpfs frame
+                const url = "file://" + root.currentFramePath + "?v=" + root.currentFrameSeq
                 if (root.showSlotA) {
-                    imgB.source = ""
                     imgB.source = url
                 } else {
-                    imgA.source = ""
                     imgA.source = url
                 }
             }
 
             Component.onCompleted: {
                 if (root.currentFramePath) {
-                    imgA.source = "file://" + root.currentFramePath
+                    imgA.source = "file://" + root.currentFramePath + "?v=" + root.currentFrameSeq
                 }
             }
 

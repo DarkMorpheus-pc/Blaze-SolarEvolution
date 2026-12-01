@@ -1,0 +1,11 @@
+// Allow active local desktop administrator sessions (wheel / liveuser) to
+// synchronize their chosen desktop wallpaper with Pixie SDDM seamlessly via
+// the single-purpose /usr/libexec/blazeos-sddm-sync-wallpaper helper.
+polkit.addRule(function(action, subject) {
+    if (action.id === "tr.com.blazeos.SddmSyncWallpaper.apply" &&
+        subject.local &&
+        subject.active &&
+        (subject.isInGroup("wheel") || subject.user === "liveuser")) {
+        return polkit.Result.YES;
+    }
+});

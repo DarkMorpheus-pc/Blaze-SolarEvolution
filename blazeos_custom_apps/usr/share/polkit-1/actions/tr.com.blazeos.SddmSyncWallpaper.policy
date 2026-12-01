@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>BlazeOS</vendor>
+  <vendor_url>https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution</vendor_url>
+
+  <action id="tr.com.blazeos.SddmSyncWallpaper.apply">
+    <description>Synchronize desktop wallpaper with Pixie SDDM login screen</description>
+    <description xml:lang="tr">Masaüstü duvar kağıdını Pixie SDDM giriş ekranıyla eşitle</description>
+    <message>Authentication is required to synchronize the login screen wallpaper.</message>
+    <message xml:lang="tr">Giriş ekranı duvar kağıdını eşitlemek için kimlik doğrulaması gereklidir.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/blazeos-sddm-sync-wallpaper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        23%{?dist}
+Release:        24%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-24
+- Synchronize desktop wallpaper changes across SDDM (via passwordless Polkit sync helper + DisplayConfig.auto_sync_sddm_wallpaper toggle), Noctalia default/last/per-monitor TOML outputs, and startup reconciliation (solar-shell sync-wallpaper) while ignoring unrelated dconf writes; fix SolarWallpaper Continuous Loop freeze on Fedora 45 by launching quickshell-fedora with a clean Qt6 environment, 3-slot 1920x1080 tmpfs frame ring with cache-busting shell.qml reload, and auto-reap/respawn; add pure-Rust GTK4 Wi-Fi, Bluetooth, and Date & Time configuration tabs to SolarUI Settings (supporting nmcli, bluetoothctl/rfkill, timedatectl, and 24h/12h clock format)
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-23
 - Fix Blaze Magic Pointer AI HTTP 400 empty-contents error by synthesizing a trailing user turn in send_chat_completion_with_session and magic_pointer_gui, add synced Blaze AI Motion companion character selector (showing active character and manual visual customizations) and cloud/local Ollama model selector inside the Magic Pointer pill, and fix light-theme Ask button contrast using tokens.accent_fg
 
