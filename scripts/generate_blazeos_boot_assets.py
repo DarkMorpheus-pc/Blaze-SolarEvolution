@@ -25,8 +25,8 @@ SOUNDS_DIR = REPO_ROOT / "blazeos_custom_apps/usr/share/sounds/blazeos"
 FONT_PATH = REPO_ROOT / "blazeos_custom_apps/usr/share/fonts/blazeos/DMSans.ttf"
 BOOTLOGO_SRC = PLYMOUTH_DIR / "bootlogo-source.png"
 
-WIDTH = 680
-HEIGHT = 320
+WIDTH = 620
+HEIGHT = 260
 NUM_FRAMES = 50  # 2.00s at exact 25 FPS (locked 1:2 onto Plymouth's 50 Hz refresh clock, pre-cached in RAM)
 
 
@@ -99,22 +99,42 @@ def render_wordmark_layers():
     sw, sh = src.size
     spx = src.load()
 
-    # Detect tight content bounding box (ignoring pure black backdrop)
+    # Detect tight content bounding box (ignoring pure black backdrop) and
+    # the exact bounding box of the 4 red/yellow Blaze petals so the petals
+    # sit mathematically DEAD CENTER on screen while 'Secured by Blaze SELinux'
+    # extends naturally to the right exactly as designed.
     xs, ys = [], []
+    pet_xs, pet_ys = [], []
     for y in range(sh):
         for x in range(sw):
             r, g, b, a = spx[x, y]
             if a > 10 and max(r, g, b) > 10:
                 xs.append(x)
                 ys.append(y)
-    pad = 10
+    pad = 8
     x0 = max(0, min(xs) - pad)
     y0 = max(0, min(ys) - pad)
     x1 = min(sw, max(xs) + pad + 1)
     y1 = min(sh, max(ys) + pad + 1)
+
+    # Identify pure red/yellow petal pixels strictly in the upper emblem band
+    # (excludes the white SELinux text and right-hand orbital badge)
+    content_h = y1 - y0
+    petal_y_limit = y0 + int(content_h * 0.66)
+    for y in range(y0, petal_y_limit):
+        for x in range(x0, x1):
+            r, g, b, a = spx[x, y]
+            if a > 15 and r > 120 and b < 45:
+                pet_xs.append(x)
+                pet_ys.append(y)
+    if not pet_xs:
+        raise RuntimeError("Could not detect red/yellow petal pixels in bootlogo-source.png")
+    pet_cx_in_crop = ((min(pet_xs) + max(pet_xs)) / 2.0) - x0
+
     cropped = src.crop((x0, y0, x1, y1))
 
-    # Smooth black-to-alpha matting preserving full saturation of petals, text & SELinux orbital emblem
+    # Smooth black-to-alpha matting preserving 100% native 1:1 pixel sharpness
+    # (ZERO upscaling/resampling so the logo matches original crispness and size)
     cw, ch = cropped.size
     matted = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     cpx = cropped.load()
@@ -129,7 +149,6 @@ def render_wordmark_layers():
                 # Smooth anti-aliased edge ramp without dark fringing
                 t_a = (peak - 5) / 23.0
                 alpha = int(round(255.0 * t_a * (a / 255.0)))
-                # Un-premultiply slightly so edges don't look muddy over luminous wave
                 boost = 1.0 / max(t_a, 0.28)
                 nr = int(min(255, round(r * min(boost, 1.8))))
                 ng = int(min(255, round(g * min(boost, 1.8))))
@@ -138,30 +157,22 @@ def render_wordmark_layers():
             else:
                 mpx[x, y] = (r, g, b, a)
 
-    # Scale moderately so the native raster logo stays razor-sharp inside 860x420
-    target_w = 408
-    target_h = int(round(ch * (target_w / cw)))
-    if target_h > 192:
-        target_h = 192
-        target_w = int(round(cw * (target_h / ch)))
-
-    hero_scaled = matted.resize((target_w, target_h), Image.Resampling.LANCZOS)
-    # Apply gentle RGB unsharp mask (keeping alpha untouched) for crisp OLED edge clarity
-    hr, hg, hb, ha = hero_scaled.split()
-    rgb_sharp = Image.merge("RGB", (hr, hg, hb)).filter(
-        ImageFilter.UnsharpMask(radius=0.85, percent=85, threshold=3)
-    )
-    sr, sg, sb = rgb_sharp.split()
-    hero_scaled = Image.merge("RGBA", (sr, sg, sb, ha))
+    hero_native = matted
+    target_w, target_h = cw, ch
 
     sharp = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-    paste_x = (WIDTH - target_w) // 2
+    # Center horizontally on the 4 red/yellow petals (dx = 0.0 px from screen center)
+    paste_x = int(round((WIDTH / 2.0) - pet_cx_in_crop))
     paste_y = (HEIGHT - target_h) // 2
-    sharp.alpha_composite(hero_scaled, (paste_x, paste_y))
+    if paste_x < 12 or paste_x + target_w > WIDTH - 12:
+        raise RuntimeError(
+            f"Native logo ({target_w}x{target_h}) at paste_x={paste_x} exceeds canvas width {WIDTH}"
+        )
+    sharp.alpha_composite(hero_native, (paste_x, paste_y))
 
-    blur_sm = sharp.filter(ImageFilter.GaussianBlur(radius=4.0))
-    blur_md = sharp.filter(ImageFilter.GaussianBlur(radius=11.0))
-    blur_lg = sharp.filter(ImageFilter.GaussianBlur(radius=21.0))
+    blur_sm = sharp.filter(ImageFilter.GaussianBlur(radius=3.5))
+    blur_md = sharp.filter(ImageFilter.GaussianBlur(radius=9.5))
+    blur_lg = sharp.filter(ImageFilter.GaussianBlur(radius=18.0))
 
     x_left = float(paste_x)
     x_right = float(paste_x + target_w)
@@ -185,24 +196,24 @@ def render_wave_frame(t: float) -> Image.Image:
     if intensity <= 0.002:
         return Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
 
-    # Wave horizontal center sweeps from slightly left-of-center to right edge
+    # Wave horizontal center blooms beneath the centered 4-petal mark and sweeps right across SELinux badge
     sweep = smoothstep(0.18, 0.88, t)
-    cx = lerp(WIDTH * 0.48, WIDTH * 0.72, sweep)
-    # Vertical center rises from lower bowl up through wordmark centerline
+    cx = lerp(WIDTH * 0.45, WIDTH * 0.74, sweep)
+    # Vertical center rises from lower bowl up through petal/wordmark centerline
     rise = smoothstep(0.04, 0.38, t)
-    cy = lerp(HEIGHT * 0.67, HEIGHT * 0.49, rise)
+    cy = lerp(HEIGHT * 0.66, HEIGHT * 0.48, rise)
 
     # 1. Richer, layered volumetric nebula puffs behind the delicate halftone silk sheet
     adraw = ImageDraw.Draw(aura)
     blobs = [
         # Deep ambient sapphire upper plume
-        (-8.0 + 30.0 * sweep, -40.0 * rise + 5.0, 102, 84, 0.85, 0.34),
+        (-6.0 + 26.0 * sweep, -32.0 * rise + 4.0, 86, 68, 0.85, 0.34),
         # Main sweeping luminous body
-        (-34.0 * (1.0 - sweep) + 36.0 * sweep, 14.0 * (1.0 - rise) - 8.0 * rise, 110, 68, 0.15, 0.50),
+        (-28.0 * (1.0 - sweep) + 32.0 * sweep, 11.0 * (1.0 - rise) - 6.0 * rise, 94, 56, 0.15, 0.50),
         # Bright lower-right leading caustic pocket
-        (22.0 + 48.0 * sweep, 20.0 - 11.0 * sweep, 86, 52, 0.42, 0.58),
+        (18.0 + 40.0 * sweep, 16.0 - 9.0 * sweep, 74, 44, 0.42, 0.58),
         # Crisp bright crest highlight
-        (10.0 + 42.0 * sweep, 12.0 - 12.0 * sweep, 52, 32, 0.25, 0.44),
+        (8.0 + 36.0 * sweep, 10.0 - 10.0 * sweep, 46, 26, 0.25, 0.44),
     ]
     for ox, oy, rx, ry, u_col, a_scale in blobs:
         bx = cx + ox
@@ -216,14 +227,14 @@ def render_wave_frame(t: float) -> Image.Image:
     if early_core > 0.01:
         r, g, b = lerp_rgb((255, 244, 158), (248, 132, 54), smoothstep(0.10, 0.30, t))
         a = int(clamp(245 * early_core, 0, 245))
-        adraw.ellipse((cx - 42, cy + 10, cx + 42, cy + 32), fill=(r, g, b, a))
+        adraw.ellipse((cx - 36, cy + 8, cx + 36, cy + 26), fill=(r, g, b, a))
 
-    aura = aura.filter(ImageFilter.GaussianBlur(radius=30.0))
+    aura = aura.filter(ImageFilter.GaussianBlur(radius=25.0))
 
     # 2. Delicate fine-grain 3D halftone silk ribbon (pinpoint dots nestled in the bloom)
     ddraw = ImageDraw.Draw(dots)
-    cols = 54
-    rows = 26
+    cols = 52
+    rows = 24
     phase_ang = t * math.pi * 2.35
 
     for j in range(rows):
@@ -241,11 +252,11 @@ def render_wave_frame(t: float) -> Image.Image:
                 + 0.32 * math.cos(v * 2.9 + phase_ang * 0.8 - u * 1.3)
             )
             persp = 1.0 / (1.60 - 0.40 * z)
-            spread_x = lerp(92.0, 184.0, smoothstep(0.06, 0.56, t))
-            spread_y = lerp(52.0, 100.0, smoothstep(0.06, 0.56, t))
+            spread_x = lerp(80.0, 158.0, smoothstep(0.06, 0.56, t))
+            spread_y = lerp(42.0, 82.0, smoothstep(0.06, 0.56, t))
 
-            px = cx + (u * spread_x + 28.0 * z * math.sin(v * 1.7)) * persp
-            py = cy + (v * spread_y - 30.0 * z) * persp
+            px = cx + (u * spread_x + 24.0 * z * math.sin(v * 1.7)) * persp
+            py = cy + (v * spread_y - 24.0 * z) * persp
 
             edge_fade = smoothstep(1.12, 0.22, dist2)
             # Only crests shimmer sharply; troughs melt softly into the volumetric aura

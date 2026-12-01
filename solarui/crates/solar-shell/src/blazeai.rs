@@ -4125,6 +4125,39 @@ pub fn send_chat_completion_with_options(
     )
 }
 
+/// Ensures multimodal/single-shot callers (such as Blaze Magic Pointer) that pass an empty
+/// `history` slice still produce a valid trailing `ChatRole::User` turn so Gemini (`contents`),
+/// OpenAI, Anthropic, and Ollama never receive an empty message list.
+pub fn ensure_user_turn_in_history(
+    history: &[ChatMessage],
+    latest_prompt: &str,
+    attached_image_count: usize,
+) -> Vec<ChatMessage> {
+    let mut out = history.to_vec();
+    let trimmed = latest_prompt.trim();
+    if !trimmed.is_empty() && out.last().map(|m| m.role != ChatRole::User).unwrap_or(true) {
+        out.push(ChatMessage {
+            role: ChatRole::User,
+            content: trimmed.to_string(),
+            timestamp: String::new(),
+            speaker_name: t("Sen", "You").to_string(),
+            character_id: None,
+            model_tag: String::new(),
+            suggested_actions: Vec::new(),
+            thinking_text: String::new(),
+            file_proposals: Vec::new(),
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count,
+        });
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn send_chat_completion_with_session(
     cfg: &OmnibarConfig,
@@ -4451,6 +4484,9 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
         )
     };
 
+    let effective_history =
+        ensure_user_turn_in_history(history, latest_prompt, dynamic_visions.len());
+
     let (mut raw_reply, mut thinking_text) = if !matches!(subagent_route, SubagentRoutePlan::Direct)
     {
         match execute_subagent_route(
@@ -4458,7 +4494,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             secrets,
             memory_facts,
             &extra_context,
-            history,
+            &effective_history,
             &effective_prompt_for_route,
             &dynamic_visions,
             &subagent_route,
@@ -4473,7 +4509,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                     &mut effective_call_cfg,
                     api_key,
                     &system_prompt,
-                    history,
+                    &effective_history,
                     &dynamic_visions,
                     &mut upgraded_model,
                     &mut fallback_model_used,
@@ -4492,7 +4528,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             &mut effective_call_cfg,
             api_key,
             &system_prompt,
-            history,
+            &effective_history,
             &dynamic_visions,
             &mut upgraded_model,
             &mut fallback_model_used,
@@ -4513,27 +4549,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
     let mut deferred_cmd_proposals: Vec<PendingCommandProposal> = Vec::new();
     let mut deferred_file_proposals: Vec<PendingFileProposal> = Vec::new();
     let mut running_prompt = system_prompt.clone();
-    let mut loop_history: Vec<ChatMessage> = history.to_vec();
-    if loop_history.last().map(|m| m.role != ChatRole::User).unwrap_or(true) {
-        loop_history.push(ChatMessage {
-            role: ChatRole::User,
-            content: latest_prompt.to_string(),
-            timestamp: String::new(),
-            speaker_name: t("Sen", "You").to_string(),
-            character_id: None,
-            model_tag: String::new(),
-            suggested_actions: Vec::new(),
-            thinking_text: String::new(),
-            file_proposals: Vec::new(),
-            web_links: Vec::new(),
-            command_proposals: Vec::new(),
-            tool_steps: Vec::new(),
-            plan_cards: Vec::new(),
-            subagent_steps: Vec::new(),
-            generated_images: Vec::new(),
-            attached_image_count: 0,
-        });
-    }
+    let mut loop_history: Vec<ChatMessage> = effective_history;
 
     if cfg.ai_agent_tools_enabled {
         for _step in 0..MAX_AGENT_TOOL_STEPS {
@@ -6049,6 +6065,15 @@ mod tests {
         g_cfg.ai_provider = BlazeAiProvider::Gemini;
         let g_pay = build_provider_request_payload_with_vision(&g_cfg, "sys", &hist, Some(&vis));
         assert_eq!(g_pay["contents"][0]["parts"][1]["inline_data"]["data"], "AQID");
+
+        // Regression test for Magic Pointer: empty history + latest_prompt must synthesize a user turn
+        let synth = ensure_user_turn_in_history(&[], "Seçili alanı açıkla", 1);
+        assert_eq!(synth.len(), 1);
+        assert_eq!(synth[0].role, ChatRole::User);
+        let mp_pay = build_provider_request_payload_with_vision(&g_cfg, "sys", &synth, Some(&vis));
+        assert_eq!(mp_pay["contents"].as_array().unwrap().len(), 1);
+        assert_eq!(mp_pay["contents"][0]["parts"][0]["text"], "Seçili alanı açıkla");
+        assert_eq!(mp_pay["contents"][0]["parts"][1]["inline_data"]["data"], "AQID");
         assert!(g_pay.get("safetySettings").is_none());
 
         // When Argo serbest is enabled, Gemini relaxes HARM_CATEGORY_HARASSMENT to BLOCK_ONLY_HIGH

@@ -4,9 +4,12 @@
 // ==============================================================================
 
 use crate::blazeai::{
-    send_chat_completion_with_session, BlazeAiSecrets, ChatCompletionOutcome, LocalMemoryStore,
+    ensure_user_turn_in_history, probe_ollama_models, send_chat_completion_with_session,
+    BlazeAiSecrets, ChatCompletionOutcome, LocalMemoryStore,
 };
+use crate::companion_avatar::{build_static_mini_avatar_custom, resolve_character_visuals};
 use crate::magic_pointer_evdev::magic_pointer_overlay_lock_path;
+use crate::studio_views::{character_role_title, provider_display_name};
 use crate::voice_pipeline::{base64_encode, VisionAttachment};
 use gtk4::gdk;
 use gtk4::glib;
@@ -14,11 +17,13 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DrawingArea, Entry,
     EventControllerKey, EventControllerMotion, GestureDrag, Image as GtkImage, Label, Orientation,
-    Overlay, PolicyType, ScrolledWindow,
+    Overlay, PolicyType, Popover, ScrolledWindow, Separator,
 };
 use solar_common::config::SolarConfig;
-use solar_common::t;
-use std::cell::RefCell;
+use solar_common::{
+    t, BlazeAiProvider, CompanionCharacter, CompanionExpression, CompanionShape, OmnibarConfig,
+};
+use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -28,8 +33,42 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const MAX_REGIONS: usize = 4;
-const PILL_WIDTH: f64 = 480.0;
-const PILL_EST_HEIGHT: f64 = 188.0;
+const PILL_WIDTH: f64 = 516.0;
+const PILL_EST_HEIGHT: f64 = 236.0;
+
+/// Resolves the active companion's display name and customized visual attributes
+/// `(name, shape, expression, color_hex, wears_glasses)` identically to Blaze AI Motion.
+pub fn resolve_active_companion_visuals(
+    cfg: &OmnibarConfig,
+) -> (String, CompanionShape, CompanionExpression, String, bool) {
+    let name = cfg.effective_companion_name();
+    if let Some(ch) = cfg.active_character() {
+        let (shape, expr, color, glasses) = resolve_character_visuals(ch, cfg);
+        (name, shape, expr, color, glasses)
+    } else {
+        (
+            name,
+            cfg.companion_shape,
+            cfg.companion_expression,
+            cfg.companion_color.clone(),
+            cfg.wears_round_glasses(),
+        )
+    }
+}
+
+fn format_compact_model_label(cfg: &OmnibarConfig) -> String {
+    let model = cfg.effective_ai_model();
+    let short = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(&model)
+        .trim();
+    if short.is_empty() {
+        provider_display_name(cfg.ai_provider).to_string()
+    } else {
+        short.to_string()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SelectionRect {
@@ -456,7 +495,18 @@ fn magic_pointer_pill_css() -> String {
     } else {
         "rgba(255, 255, 255, 0.09)"
     };
+    let pop_bg = if is_light {
+        "rgba(248, 250, 255, 0.98)"
+    } else {
+        "rgba(14, 20, 38, 0.98)"
+    };
+    let border_subtle = if is_light {
+        "rgba(15, 23, 42, 0.14)"
+    } else {
+        "rgba(255, 255, 255, 0.14)"
+    };
     let accent = &tokens.accent_hex;
+    let accent_fg = tokens.accent_fg;
 
     format!(
         r#"
@@ -483,7 +533,7 @@ window.magic-pointer-window {{
     color: {muted};
 }}
 .mp-thumb-card {{
-    background: rgba(255, 255, 255, 0.08);
+    background: {chip_bg};
     border: 1px solid alpha({accent}, 0.45);
     border-radius: 12px;
     padding: 3px;
@@ -498,10 +548,83 @@ window.magic-pointer-window {{
     font-size: 10px;
     border: 1px solid rgba(255, 255, 255, 0.22);
 }}
+.mp-selector-btn {{
+    background: {chip_bg};
+    color: {fg};
+    border: 1px solid {border_subtle};
+    border-radius: 999px;
+    padding: 4px 10px 4px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    min-height: 30px;
+}}
+.mp-selector-btn:hover {{
+    background: alpha({accent}, 0.18);
+    border-color: alpha({accent}, 0.55);
+}}
+.mp-model-btn {{
+    background: {chip_bg};
+    color: {fg};
+    border: 1px solid {border_subtle};
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 11.5px;
+    font-weight: 500;
+    min-height: 30px;
+}}
+.mp-model-btn:hover {{
+    background: alpha({accent}, 0.18);
+    border-color: alpha({accent}, 0.55);
+}}
+.mp-caret {{
+    color: {muted};
+    font-size: 11px;
+}}
+popover.mp-popover > contents {{
+    background: {pop_bg};
+    border: 1px solid alpha({accent}, 0.45);
+    border-radius: 14px;
+    padding: 8px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+    color: {fg};
+    font-family: "DM Sans", sans-serif;
+}}
+.mp-pop-heading {{
+    font-size: 11px;
+    font-weight: 700;
+    color: {muted};
+    padding: 2px 6px 4px 6px;
+}}
+.mp-pop-row {{
+    background: transparent;
+    color: {fg};
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+.mp-pop-row:hover {{
+    background: {chip_bg};
+    border-color: {border_subtle};
+}}
+.mp-pop-row-active {{
+    background: alpha({accent}, 0.18);
+    border-color: alpha({accent}, 0.58);
+}}
+.mp-pop-name {{
+    font-size: 12.5px;
+    font-weight: 600;
+    color: {fg};
+}}
+.mp-pop-sub {{
+    font-size: 11px;
+    color: {muted};
+}}
 .mp-chip {{
     background: {chip_bg};
     color: {fg};
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid {border_subtle};
     border-radius: 999px;
     padding: 4px 11px;
     font-size: 12px;
@@ -525,12 +648,15 @@ window.magic-pointer-window {{
 }}
 .mp-send-btn {{
     background: {accent};
-    color: #06101e;
+    color: {accent_fg};
     border-radius: 12px;
     padding: 8px 14px;
     font-weight: 700;
     font-size: 12px;
     border: none;
+}}
+.mp-send-btn:hover {{
+    opacity: 0.92;
 }}
 .mp-close-btn {{
     background: transparent;
@@ -629,6 +755,8 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             pill_card.set_cursor(Some(&default_cur));
         }
 
+        let open_popovers = Rc::new(Cell::new(0u32));
+
         // Track pointer entering/leaving the pill so custom cursor hides over UI controls
         {
             let hover_ctrl = EventControllerMotion::new();
@@ -640,14 +768,17 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             });
             let st_leave = state.clone();
             let cv_leave = canvas.clone();
+            let pops_leave = open_popovers.clone();
             hover_ctrl.connect_leave(move |_| {
-                st_leave.borrow_mut().hovering_pill = false;
-                cv_leave.queue_draw();
+                if pops_leave.get() == 0 {
+                    st_leave.borrow_mut().hovering_pill = false;
+                    cv_leave.queue_draw();
+                }
             });
             pill_card.add_controller(hover_ctrl);
         }
 
-        // Top row: thumbnails + title + close button
+        // Top row: thumbnails + hint + close button
         let top_row = GtkBox::new(Orientation::Horizontal, 8);
         let thumbs_box = GtkBox::new(Orientation::Horizontal, 8);
         thumbs_box.set_hexpand(true);
@@ -678,6 +809,49 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         top_row.append(&close_btn);
         pill_card.append(&top_row);
 
+        // Synced Blaze AI Motion Companion Character & Model selector strip
+        let selector_row = GtkBox::new(Orientation::Horizontal, 8);
+
+        let char_btn = Button::new();
+        char_btn.add_css_class("mp-selector-btn");
+        char_btn.set_tooltip_text(Some(t(
+            "Aktif Blaze AI Motion karakterini seç",
+            "Select active Blaze AI Motion character",
+        )));
+        let char_btn_box = GtkBox::new(Orientation::Horizontal, 6);
+        let char_avatar_slot = GtkBox::new(Orientation::Horizontal, 0);
+        char_avatar_slot.set_valign(Align::Center);
+        let char_name_lbl = Label::new(None);
+        char_name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        char_name_lbl.set_max_width_chars(16);
+        let char_caret = Label::new(Some("▾"));
+        char_caret.add_css_class("mp-caret");
+        char_btn_box.append(&char_avatar_slot);
+        char_btn_box.append(&char_name_lbl);
+        char_btn_box.append(&char_caret);
+        char_btn.set_child(Some(&char_btn_box));
+        selector_row.append(&char_btn);
+
+        let model_btn = Button::new();
+        model_btn.add_css_class("mp-model-btn");
+        model_btn.set_hexpand(true);
+        model_btn.set_halign(Align::End);
+        model_btn.set_tooltip_text(Some(t(
+            "Bulut veya yerel yapay zeka modelini seç",
+            "Select cloud or local AI model",
+        )));
+        let model_btn_box = GtkBox::new(Orientation::Horizontal, 6);
+        let model_name_lbl = Label::new(None);
+        model_name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        model_name_lbl.set_max_width_chars(24);
+        let model_caret = Label::new(Some("▾"));
+        model_caret.add_css_class("mp-caret");
+        model_btn_box.append(&model_name_lbl);
+        model_btn_box.append(&model_caret);
+        model_btn.set_child(Some(&model_btn_box));
+        selector_row.append(&model_btn);
+        pill_card.append(&selector_row);
+
         // Quick smart action chips
         let chips_row = GtkBox::new(Orientation::Horizontal, 6);
         let chip_explain = Button::with_label(t("Açıkla", "Explain"));
@@ -696,15 +870,312 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         let prompt_entry = Entry::new();
         prompt_entry.add_css_class("mp-entry");
         prompt_entry.set_hexpand(true);
-        prompt_entry.set_placeholder_text(Some(t(
-            "Bu seçimi Blaze AI Motion'a sor...",
-            "Ask Blaze AI Motion about this selection...",
-        )));
         let send_btn = Button::with_label(t("Sor", "Ask"));
         send_btn.add_css_class("mp-send-btn");
         input_row.append(&prompt_entry);
         input_row.append(&send_btn);
         pill_card.append(&input_row);
+
+        // Sync active character avatar, name, model label, and placeholder from SolarConfig
+        let sync_ai_selectors: Rc<dyn Fn()> = {
+            let char_avatar_slot = char_avatar_slot.clone();
+            let char_name_lbl = char_name_lbl.clone();
+            let model_name_lbl = model_name_lbl.clone();
+            let prompt_entry = prompt_entry.clone();
+            Rc::new(move || {
+                let cfg = SolarConfig::load().omnibar;
+                let (comp_name, shape, expr, color_hex, glasses) =
+                    resolve_active_companion_visuals(&cfg);
+                while let Some(child) = char_avatar_slot.first_child() {
+                    char_avatar_slot.remove(&child);
+                }
+                let mini = build_static_mini_avatar_custom(shape, expr, &color_hex, glasses, 22);
+                char_avatar_slot.append(&mini);
+                char_name_lbl.set_text(&comp_name);
+
+                let model_text = format_compact_model_label(&cfg);
+                model_name_lbl.set_text(&model_text);
+
+                let placeholder = t(
+                    "Bu seçimi {} ile sor...",
+                    "Ask {} about this selection...",
+                )
+                .replace("{}", &comp_name);
+                prompt_entry.set_placeholder_text(Some(&placeholder));
+            })
+        };
+        sync_ai_selectors();
+
+        // Character selector popover (mirrors Blaze AI Motion companion roster & customizations)
+        let char_pop = Popover::new();
+        char_pop.set_parent(&char_btn);
+        char_pop.set_has_arrow(false);
+        char_pop.add_css_class("mp-popover");
+        {
+            let pop_w = char_pop.downgrade();
+            char_btn.connect_destroy(move |_| {
+                if let Some(p) = pop_w.upgrade() {
+                    p.unparent();
+                }
+            });
+        }
+        {
+            let pops_s = open_popovers.clone();
+            let st_s = state.clone();
+            let cv_s = canvas.clone();
+            char_pop.connect_show(move |_| {
+                pops_s.set(pops_s.get().saturating_add(1));
+                st_s.borrow_mut().hovering_pill = true;
+                cv_s.queue_draw();
+            });
+            let pops_c = open_popovers.clone();
+            char_pop.connect_closed(move |_| {
+                pops_c.set(pops_c.get().saturating_sub(1));
+            });
+        }
+        let char_pop_box = GtkBox::new(Orientation::Vertical, 4);
+        char_pop_box.set_size_request(255, -1);
+        char_pop.set_child(Some(&char_pop_box));
+
+        {
+            let pbox = char_pop_box.clone();
+            let pop = char_pop.clone();
+            let sync_cb = sync_ai_selectors.clone();
+            char_btn.connect_clicked(move |_| {
+                while let Some(ch) = pbox.first_child() {
+                    pbox.remove(&ch);
+                }
+                let cfg = SolarConfig::load();
+                let active_ch = cfg.omnibar.active_character();
+
+                let hdr = Label::new(Some(t(
+                    "Blaze AI Karakteri",
+                    "Blaze AI Character",
+                )));
+                hdr.add_css_class("mp-pop-heading");
+                hdr.set_halign(Align::Start);
+                pbox.append(&hdr);
+
+                for ch in CompanionCharacter::ALL {
+                    let is_act = active_ch == Some(ch);
+                    let btn = Button::new();
+                    btn.add_css_class("mp-pop-row");
+                    if is_act {
+                        btn.add_css_class("mp-pop-row-active");
+                    }
+                    let row = GtkBox::new(Orientation::Horizontal, 8);
+                    let (vis_shape, vis_expr, vis_color, vis_glasses) =
+                        resolve_character_visuals(ch, &cfg.omnibar);
+                    let mini = build_static_mini_avatar_custom(
+                        vis_shape,
+                        vis_expr,
+                        &vis_color,
+                        vis_glasses,
+                        24,
+                    );
+                    row.append(&mini);
+
+                    let txt = GtkBox::new(Orientation::Vertical, 1);
+                    txt.set_hexpand(true);
+                    let nl = Label::new(Some(ch.display_name()));
+                    nl.add_css_class("mp-pop-name");
+                    nl.set_halign(Align::Start);
+                    let rl = Label::new(Some(character_role_title(ch)));
+                    rl.add_css_class("mp-pop-sub");
+                    rl.set_halign(Align::Start);
+                    rl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    txt.append(&nl);
+                    txt.append(&rl);
+                    row.append(&txt);
+                    btn.set_child(Some(&row));
+
+                    let pop_c = pop.clone();
+                    let sync_c = sync_cb.clone();
+                    btn.connect_clicked(move |_| {
+                        let _ = SolarConfig::update(|c| {
+                            c.omnibar.apply_character_preset(ch);
+                        });
+                        pop_c.popdown();
+                        sync_c();
+                    });
+                    pbox.append(&btn);
+                }
+                pop.popup();
+            });
+        }
+
+        // Model selector popover (Cloud API models + live downloaded local Ollama models)
+        let model_pop = Popover::new();
+        model_pop.set_parent(&model_btn);
+        model_pop.set_has_arrow(false);
+        model_pop.add_css_class("mp-popover");
+        {
+            let pop_w = model_pop.downgrade();
+            model_btn.connect_destroy(move |_| {
+                if let Some(p) = pop_w.upgrade() {
+                    p.unparent();
+                }
+            });
+        }
+        {
+            let pops_s = open_popovers.clone();
+            let st_s = state.clone();
+            let cv_s = canvas.clone();
+            model_pop.connect_show(move |_| {
+                pops_s.set(pops_s.get().saturating_add(1));
+                st_s.borrow_mut().hovering_pill = true;
+                cv_s.queue_draw();
+            });
+            let pops_c = open_popovers.clone();
+            model_pop.connect_closed(move |_| {
+                pops_c.set(pops_c.get().saturating_sub(1));
+            });
+        }
+        let model_pop_scroll = ScrolledWindow::new();
+        model_pop_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        model_pop_scroll.set_max_content_height(310);
+        model_pop_scroll.set_propagate_natural_height(true);
+        let model_pop_box = GtkBox::new(Orientation::Vertical, 4);
+        model_pop_box.set_size_request(265, -1);
+        model_pop_scroll.set_child(Some(&model_pop_box));
+        model_pop.set_child(Some(&model_pop_scroll));
+
+        {
+            let pbox = model_pop_box.clone();
+            let pop = model_pop.clone();
+            let sync_cb = sync_ai_selectors.clone();
+            model_btn.connect_clicked(move |_| {
+                while let Some(ch) = pbox.first_child() {
+                    pbox.remove(&ch);
+                }
+                let cfg = SolarConfig::load();
+                let cur_prov = cfg.omnibar.ai_provider;
+                let cur_model = cfg.omnibar.effective_ai_model();
+
+                let hdr1 = Label::new(Some(t("Bulut API Modelleri", "Cloud API Models")));
+                hdr1.add_css_class("mp-pop-heading");
+                hdr1.set_halign(Align::Start);
+                pbox.append(&hdr1);
+
+                let mut cloud_entries: Vec<(BlazeAiProvider, String)> = vec![
+                    (BlazeAiProvider::Gemini, "gemini-3.8-flash".to_string()),
+                    (BlazeAiProvider::Gemini, "gemini-3.8-pro".to_string()),
+                    (BlazeAiProvider::Gemini, "gemini-3.5-flash-lite".to_string()),
+                    (
+                        BlazeAiProvider::OpenAi,
+                        BlazeAiProvider::OpenAi.default_model().to_string(),
+                    ),
+                    (
+                        BlazeAiProvider::Anthropic,
+                        BlazeAiProvider::Anthropic.default_model().to_string(),
+                    ),
+                    (
+                        BlazeAiProvider::OpenAiCompatible,
+                        BlazeAiProvider::OpenAiCompatible.default_model().to_string(),
+                    ),
+                ];
+                if cur_prov != BlazeAiProvider::Ollama
+                    && !cloud_entries
+                        .iter()
+                        .any(|(p, m)| *p == cur_prov && *m == cur_model)
+                {
+                    cloud_entries.insert(0, (cur_prov, cur_model.clone()));
+                }
+
+                for (prov, m_id) in cloud_entries {
+                    let is_act = cur_prov == prov && cur_model == m_id;
+                    let b = Button::new();
+                    b.add_css_class("mp-pop-row");
+                    if is_act {
+                        b.add_css_class("mp-pop-row-active");
+                    }
+                    let col = GtkBox::new(Orientation::Vertical, 1);
+                    let l1 = Label::new(Some(&m_id));
+                    l1.add_css_class("mp-pop-name");
+                    l1.set_halign(Align::Start);
+                    l1.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    let l2 = Label::new(Some(provider_display_name(prov)));
+                    l2.add_css_class("mp-pop-sub");
+                    l2.set_halign(Align::Start);
+                    col.append(&l1);
+                    col.append(&l2);
+                    b.set_child(Some(&col));
+
+                    let pop_c = pop.clone();
+                    let sync_c = sync_cb.clone();
+                    let m_sel = m_id.clone();
+                    b.connect_clicked(move |_| {
+                        let _ = SolarConfig::update(|c| {
+                            c.omnibar.ai_provider = prov;
+                            c.omnibar.ai_model = m_sel.clone();
+                        });
+                        pop_c.popdown();
+                        sync_c();
+                    });
+                    pbox.append(&b);
+                }
+
+                pbox.append(&Separator::new(Orientation::Horizontal));
+
+                let hdr2 = Label::new(Some(t(
+                    "İndirilen Yerel Modeller",
+                    "Downloaded Local Models",
+                )));
+                hdr2.add_css_class("mp-pop-heading");
+                hdr2.set_halign(Align::Start);
+                pbox.append(&hdr2);
+
+                let ollama_url = if cur_prov == BlazeAiProvider::Ollama {
+                    cfg.omnibar.effective_ai_base_url()
+                } else {
+                    BlazeAiProvider::Ollama.default_base_url().to_string()
+                };
+                let locals = probe_ollama_models(&ollama_url).unwrap_or_default();
+                if locals.is_empty() {
+                    let emp = Label::new(Some(t(
+                        "Yerel Ollama modeli bulunamadı.",
+                        "No local Ollama models detected.",
+                    )));
+                    emp.add_css_class("mp-pop-sub");
+                    emp.set_halign(Align::Start);
+                    emp.set_margin_start(6);
+                    pbox.append(&emp);
+                } else {
+                    for lm in locals.into_iter().take(10) {
+                        let is_act = cur_prov == BlazeAiProvider::Ollama && cur_model == lm;
+                        let b = Button::new();
+                        b.add_css_class("mp-pop-row");
+                        if is_act {
+                            b.add_css_class("mp-pop-row-active");
+                        }
+                        let col = GtkBox::new(Orientation::Vertical, 1);
+                        let l1 = Label::new(Some(&lm));
+                        l1.add_css_class("mp-pop-name");
+                        l1.set_halign(Align::Start);
+                        l1.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        let l2 = Label::new(Some(provider_display_name(BlazeAiProvider::Ollama)));
+                        l2.add_css_class("mp-pop-sub");
+                        l2.set_halign(Align::Start);
+                        col.append(&l1);
+                        col.append(&l2);
+                        b.set_child(Some(&col));
+
+                        let pop_c = pop.clone();
+                        let sync_c = sync_cb.clone();
+                        b.connect_clicked(move |_| {
+                            let _ = SolarConfig::update(|c| {
+                                c.omnibar.ai_provider = BlazeAiProvider::Ollama;
+                                c.omnibar.ai_model = lm.clone();
+                            });
+                            pop_c.popdown();
+                            sync_c();
+                        });
+                        pbox.append(&b);
+                    }
+                }
+                pop.popup();
+            });
+        }
 
         // Inline answer drawer (hidden until prompt is submitted)
         let answer_wrap = GtkBox::new(Orientation::Vertical, 8);
@@ -859,11 +1330,14 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     return;
                 }
 
+                let active_name = SolarConfig::load().omnibar.effective_companion_name();
                 answer_wrap.set_visible(true);
-                answer_lbl.set_text(t(
-                    "Blaze AI Motion görseli inceliyor...",
-                    "Blaze AI Motion is analyzing your selection...",
-                ));
+                let loading_msg = t(
+                    "{} görseli inceliyor...",
+                    "{} is analyzing your selection...",
+                )
+                .replace("{}", &active_name);
+                answer_lbl.set_text(&loading_msg);
                 send_btn.set_sensitive(false);
 
                 let (tx, rx) = async_channel::bounded::<String>(1);
@@ -871,12 +1345,13 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     let cfg = SolarConfig::load().omnibar;
                     let secrets = BlazeAiSecrets::load();
                     let facts = LocalMemoryStore::load(false).memory_facts;
+                    let user_history = ensure_user_turn_in_history(&[], &prompt, visions.len());
 
                     let reply = match send_chat_completion_with_session(
                         &cfg,
                         &secrets,
                         &facts,
-                        &[],
+                        &user_history,
                         &prompt,
                         &visions,
                         false,
@@ -1044,12 +1519,22 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             canvas.add_controller(drag);
         }
 
-        // Escape key closes overlay instantly
+        // Escape key dismisses open popovers first, then closes overlay instantly
         {
             let key_ctrl = EventControllerKey::new();
             let w = win.clone();
+            let cp = char_pop.clone();
+            let mp = model_pop.clone();
             key_ctrl.connect_key_pressed(move |_, key, _, _| {
                 if key == gdk::Key::Escape {
+                    if cp.is_visible() {
+                        cp.popdown();
+                        return glib::Propagation::Stop;
+                    }
+                    if mp.is_visible() {
+                        mp.popdown();
+                        return glib::Propagation::Stop;
+                    }
                     w.close();
                     return glib::Propagation::Stop;
                 }
@@ -1316,5 +1801,18 @@ mod tests {
         let (x2, y2) = compute_pill_anchor(bot_sel, 1280.0, 800.0, 480.0, 188.0);
         assert!(y2 < 620, "Pill must flip above bottom selection, got y={y2}");
         assert!(x2 + 480 <= 1264, "Pill must clamp inside right margin, got x={x2}");
+    }
+
+    #[test]
+    fn resolve_active_companion_visuals_preserves_manual_customizations() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.apply_character_preset(CompanionCharacter::Stolas);
+        cfg.companion_color = "#eab308".to_string();
+        cfg.companion_shape = CompanionShape::Circle;
+        let (name, shape, _expr, color, glasses) = resolve_active_companion_visuals(&cfg);
+        assert_eq!(name, "Stolas");
+        assert_eq!(shape, CompanionShape::Circle);
+        assert_eq!(color, "#eab308");
+        assert!(glasses);
     }
 }

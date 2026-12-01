@@ -21,9 +21,10 @@ fun load_anim_frame(i) {
 }
 
 // Instant Frame 0 presentation (<10ms on BIOS and UEFI), then pre-decode all 50 compact
-// 680x320 frames (~43 MB RAM total) in small batches BEFORE visible playback starts so the
-// luminous wave sweep runs at a silky, locked 25 FPS (exact 1:2 on Plymouth's 50 Hz timer)
-// with ZERO disk I/O or libpng stutter, and pauses cleanly on the final hero frame until boot ends.
+// 620x260 native-resolution frames (~31 MB RAM total) in small batches BEFORE visible playback
+// starts so the luminous wave sweep runs at a silky, locked 25 FPS (exact 1:2 on Plymouth's
+// 50 Hz timer, flushing only on frame transitions) with ZERO disk I/O or libpng stutter, and
+// pauses cleanly on the final petal-centered hero frame until boot ends.
 first_image = load_anim_frame(0);
 hero_image = load_anim_frame(FRAME_COUNT - 1);
 tagline_image = Image("tagline.png");
@@ -87,9 +88,9 @@ fun layout_boot_frame() {
         idx = FRAME_COUNT - 1;
         tag_alpha = 1.0;
     } else if (!preload_done) {
-        // Pre-decode 3 compact frames per tick (~0.32s total) so playback never hits libpng stalls
+        // Pre-decode 4 compact 620x260 frames per tick (~0.24s total) so playback never hits libpng stalls
         batch = 0;
-        while (batch < 3 && preload_cursor < FRAME_COUNT - 1) {
+        while (batch < 4 && preload_cursor < FRAME_COUNT - 1) {
             frames[preload_cursor] = load_anim_frame(preload_cursor);
             preload_cursor++;
             batch++;
@@ -131,20 +132,24 @@ fun layout_boot_frame() {
     if (is_password_prompt) {
         y_offset = -56;
     }
-    if (geom_changed || is_password_prompt || idx_changed || !anim_finished) {
+    // Only dirty/re-composite sprites on real 25 FPS frame transitions (or geometry/preload changes),
+    // cutting DRM framebuffer blit traffic in half compared to 50 Hz dirtying.
+    if (geom_changed || is_password_prompt || idx_changed || !preload_done) {
         logo.SetPosition((sw - fw) / 2, (sh - fh) / 2 + y_offset, 1);
         logo.SetOpacity(1.0);
 
         tagline.SetPosition((sw - tw) / 2, sh - th - 42, 2);
         tagline.SetOpacity(tag_alpha);
 
-        title.SetOpacity(0.0);
-        subtitle.SetOpacity(0.0);
-        percent.SetOpacity(0.0);
-        track.SetOpacity(0.0);
-        fill.SetOpacity(0.0);
-        message.SetOpacity(0.0);
-        security_footer.SetOpacity(0.0);
+        if (geom_changed || last_sw == 0) {
+            title.SetOpacity(0.0);
+            subtitle.SetOpacity(0.0);
+            percent.SetOpacity(0.0);
+            track.SetOpacity(0.0);
+            fill.SetOpacity(0.0);
+            message.SetOpacity(0.0);
+            security_footer.SetOpacity(0.0);
+        }
         last_sw = sw;
         last_sh = sh;
     }

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        22%{?dist}
+Release:        23%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-23
+- Fix Blaze Magic Pointer AI HTTP 400 empty-contents error by synthesizing a trailing user turn in send_chat_completion_with_session and magic_pointer_gui, add synced Blaze AI Motion companion character selector (showing active character and manual visual customizations) and cloud/local Ollama model selector inside the Magic Pointer pill, and fix light-theme Ask button contrast using tokens.accent_fg
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-22
 - Fix Noctalia duplicate stacked top bar and settings.toml invalid border="none" error by targeting [bar.default], stopping creation of legacy [bar.taskbar], and auto-healing existing user settings.toml on Noctalia start and sync-appearance; fix stretched vertical window-control buttons in Nautilus, Terminal, and Libadwaita 1.10 apps by styling windowcontrols > button > image circles with a transparent button target; reap magic-pointer-daemon child processes cleanly
 

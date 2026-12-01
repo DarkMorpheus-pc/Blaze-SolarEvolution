@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        15%{?dist}
+Release:        16%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -188,10 +188,26 @@ if [ -f /etc/sddm.conf.d/10-blaze-theme.conf ] && grep -q '^CompositorCommand=we
     sed -i -E 's|^CompositorCommand=weston.*|CompositorCommand=/usr/libexec/blazeos-sddm-compositor|' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null || :
 fi
 # On real installed systems (never inside containers, chroots, or live ISO media),
-# ensure the blazeos Plymouth theme is active and regenerate installed kernel initramfs
-# images so RPM updates deliver the updated animated boot splash on next reboot.
+# ensure the blazeos Plymouth theme waits for real hardware KMS DRM (disabling
+# UseSimpledrm/UseSimpledrmNoLuks so simpledrm->i915/amdgpu modeset handoff never
+# stalls or skips the animation) and regenerate installed kernel initramfs images
+# so RPM updates deliver the smooth animated boot splash on next reboot.
 if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] \
    && [ ! -d /run/initramfs/live ] && [ ! -e /dev/mapper/live-base ]; then
+    if [ -f /etc/plymouth/plymouthd.conf ]; then
+        if grep -q '^DeviceTimeout=' /etc/plymouth/plymouthd.conf 2>/dev/null; then
+            sed -i -E 's/^DeviceTimeout=.*/DeviceTimeout=4/' /etc/plymouth/plymouthd.conf 2>/dev/null || :
+        elif grep -q '^\[Daemon\]' /etc/plymouth/plymouthd.conf 2>/dev/null; then
+            sed -i '/^\[Daemon\]/a DeviceTimeout=4' /etc/plymouth/plymouthd.conf 2>/dev/null || :
+        fi
+        for _ply_key in UseSimpledrm UseSimpledrmNoLuks; do
+            if grep -q "^${_ply_key}=" /etc/plymouth/plymouthd.conf 2>/dev/null; then
+                sed -i -E "s/^${_ply_key}=.*/${_ply_key}=0/" /etc/plymouth/plymouthd.conf 2>/dev/null || :
+            elif grep -q '^\[Daemon\]' /etc/plymouth/plymouthd.conf 2>/dev/null; then
+                sed -i "/^\[Daemon\]/a ${_ply_key}=0" /etc/plymouth/plymouthd.conf 2>/dev/null || :
+            fi
+        done
+    fi
     if command -v plymouth-set-default-theme >/dev/null 2>&1; then
         plymouth-set-default-theme blazeos >/dev/null 2>&1 || :
     fi
@@ -215,6 +231,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-16
+- Disable Plymouth UseSimpledrm and UseSimpledrmNoLuks (DeviceTimeout=4) in plymouthd.conf and %%posttrans before dracut initramfs rebuild so simpledrm-to-KMS modeset handoff never freezes or skips the animated boot splash; restore razor-sharp 1:1 native bootlogo scale (620x260 frames, 1.7 MiB total) centered mathematically on the 4 red/yellow petals with 25 Hz frame-transition-only DRM flushes
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-15
 - Optimize Plymouth boot animation to 50 pre-cached 680x320 frames locked at exact 25 FPS (1:2 on Plymouth 50 Hz timer) with zero mid-playback PNG decode stutter and 0%-CPU hold on the final official bootlogo until boot completes; refresh default skel GTK4 CSS with circular windowcontrols > button > image styling
 
