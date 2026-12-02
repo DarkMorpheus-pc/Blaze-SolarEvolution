@@ -2,13 +2,121 @@
 # Fixed-command privilege boundary used by Blaze House for offline updates & system upgrades.
 set -euo pipefail
 
-if [ "$(id -u)" -ne 0 ]; then
-    echo "Bu işlem yönetici yetkisi gerektirir." >&2
-    exit 77
-fi
-
+UID_NOW="$(id -u)"
 UPGRADE_STATE_DIR="/var/lib/blazeos"
 UPGRADE_TARGET_FILE="${UPGRADE_STATE_DIR}/pending-system-upgrade-releasever"
+DEFAULT_EASTER_CONF="/etc/blazeos/easter-eggs.conf"
+
+resolve_easter_conf() {
+    if [ "$UID_NOW" -ne 0 ] && [ "${BLAZEOS_UPDATE_TEST_MODE:-}" = "1" ] && [ -n "${BLAZEOS_EASTER_CONF:-}" ]; then
+        printf '%s\n' "$BLAZEOS_EASTER_CONF"
+    else
+        printf '%s\n' "$DEFAULT_EASTER_CONF"
+    fi
+}
+
+require_root() {
+    if [ "$UID_NOW" -ne 0 ]; then
+        echo "Bu işlem yönetici yetkisi gerektirir." >&2
+        exit 77
+    fi
+}
+
+require_easter_write_priv() {
+    if [ "$UID_NOW" -ne 0 ]; then
+        if [ "${BLAZEOS_UPDATE_TEST_MODE:-}" != "1" ] || [ -z "${BLAZEOS_EASTER_CONF:-}" ]; then
+            echo "Bu işlem yönetici yetkisi gerektirir." >&2
+            exit 77
+        fi
+    fi
+}
+
+trim_ws() {
+    local s="${1//$'\r'/}"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+read_easter_key() {
+    local conf_file="$1"
+    local target_key="$2"
+    local found=""
+    local line key val
+    if [ -r "$conf_file" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            line="${line//$'\r'/}"
+            case "$line" in
+                *=*)
+                    key="$(trim_ws "${line%%=*}")"
+                    if [ "$key" = "$target_key" ]; then
+                        val="$(trim_ws "${line#*=}")"
+                        found="$val"
+                    fi
+                    ;;
+            esac
+        done < "$conf_file"
+    fi
+    printf '%s' "$found"
+}
+
+read_easter_status() {
+    local val
+    val="$(read_easter_key "$1" "nyan_update")"
+    case "$val" in
+        auto|always|off) printf '%s\n' "$val" ;;
+        *) printf 'auto\n' ;;
+    esac
+}
+
+read_easter_chance() {
+    local val trimmed parsed
+    val="$(read_easter_key "$1" "chance_percent")"
+    case "$val" in
+        ''|*[!0-9]*)
+            printf '20\n'
+            ;;
+        *)
+            trimmed="${val#"${val%%[!0]*}"}"
+            if [ -n "$trimmed" ] && [ "${#trimmed}" -le 3 ]; then
+                parsed="$((10#$trimmed))"
+                if [ "$parsed" -ge 1 ] && [ "$parsed" -le 100 ]; then
+                    printf '%s\n' "$parsed"
+                    return 0
+                fi
+            fi
+            printf '20\n'
+            ;;
+    esac
+}
+
+_EASTER_TMP=""
+
+write_easter_config() {
+    local conf_file="$1"
+    local mode="$2"
+    local chance="$3"
+    local conf_dir
+
+    conf_dir="$(dirname "$conf_file")"
+    mkdir -p "$conf_dir"
+    _EASTER_TMP="$(mktemp "${conf_dir}/.easter-eggs.conf.XXXXXX")"
+    trap 'rm -f "${_EASTER_TMP:-}" 2>/dev/null || :' EXIT
+
+    printf '[easter-eggs]\nnyan_update=%s\nchance_percent=%s\n' "$mode" "$chance" > "$_EASTER_TMP"
+    chmod 0644 "$_EASTER_TMP"
+    mv -f "$_EASTER_TMP" "$conf_file"
+    _EASTER_TMP=""
+    trap - EXIT
+
+    if [ "$UID_NOW" -eq 0 ] && [ "$conf_file" = "$DEFAULT_EASTER_CONF" ]; then
+        if [ -x /usr/sbin/restorecon ]; then
+            /usr/sbin/restorecon "$conf_file" >/dev/null 2>&1 || :
+        elif command -v restorecon >/dev/null 2>&1; then
+            restorecon "$conf_file" >/dev/null 2>&1 || :
+        fi
+    fi
+}
 
 run_streamed() {
     if [ -x /usr/bin/script ]; then
@@ -22,6 +130,7 @@ run_streamed() {
 
 case "${1:-}" in
     prepare)
+        require_root
         rm -f "$UPGRADE_TARGET_FILE" 2>/dev/null || :
         if [ -x /usr/bin/script ]; then
             exec /usr/bin/script -qefc "env TERM=xterm-256color COLUMNS=120 /usr/bin/dnf5 --refresh upgrade --offline -y" /dev/null
@@ -32,6 +141,7 @@ case "${1:-}" in
         fi
         ;;
     system-upgrade-download)
+        require_root
         target_ver="${2:-}"
         if ! [[ "$target_ver" =~ ^[0-9]{2}$ ]]; then
             echo "Geçersiz hedef Fedora sürüm numarası: '$target_ver'" >&2
@@ -53,17 +163,42 @@ case "${1:-}" in
         fi
         ;;
     reboot)
+        require_root
         exec /usr/bin/dnf5 -y offline reboot
         ;;
     system-upgrade-reboot)
+        require_root
         exec /usr/bin/dnf5 -y system-upgrade reboot
         ;;
     cancel)
+        require_root
         rm -f "$UPGRADE_TARGET_FILE" 2>/dev/null || :
         exec /usr/bin/dnf5 -y offline clean
         ;;
+    easter-egg-status)
+        easter_conf="$(resolve_easter_conf)"
+        read_easter_status "$easter_conf"
+        ;;
+    easter-egg-set)
+        require_easter_write_priv
+        if [ "$#" -ne 2 ]; then
+            echo "Geçersiz easter-egg modu." >&2
+            exit 64
+        fi
+        new_mode="$2"
+        case "$new_mode" in
+            auto|always|off) ;;
+            *)
+                echo "Geçersiz easter-egg modu: '$new_mode'" >&2
+                exit 64
+                ;;
+        esac
+        easter_conf="$(resolve_easter_conf)"
+        current_chance="$(read_easter_chance "$easter_conf")"
+        write_easter_config "$easter_conf" "$new_mode" "$current_chance"
+        ;;
     *)
-        echo "Kullanım: blazeos-update {prepare|system-upgrade-download <ver>|reboot|system-upgrade-reboot|cancel}" >&2
+        echo "Kullanım: blazeos-update {prepare|system-upgrade-download <ver>|reboot|system-upgrade-reboot|cancel|easter-egg-status|easter-egg-set <auto|always|off>}" >&2
         exit 64
         ;;
 esac
