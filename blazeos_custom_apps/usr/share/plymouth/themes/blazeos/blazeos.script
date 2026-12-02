@@ -66,9 +66,287 @@ is_password_prompt = 0;
 refresh_tick = 0;
 last_frame_idx = -1;
 
+// Lazy-loaded offline-update Easter Egg state (zero nyan/ assets loaded on normal boot).
+easter_active = 0;
+easter_was_active = 0;
+easter_theme = "classic";
+easter_audio = 0;
+easter_loaded_tier = "";
+easter_common_loaded = 0;
+easter_sprites_ready = 0;
+easter_stars_ready = 0;
+easter_tick = 0;
+last_easter_step = -1;
+last_easter_sw = 0;
+last_easter_sh = 0;
+last_easter_theme = "";
+last_easter_audio = -1;
+last_easter_progress = -1;
+last_easter_hint_theme = "";
+last_easter_hint_audio = -1;
+
+last_normal_sw = 0;
+last_normal_sh = 0;
+last_normal_progress = -1;
+normal_needs_relayout = 1;
+applied_bg_mode = "black";
+
+STAR_COUNT = 26;
+MAX_RAINBOW_TILES = 24;
+
+cached_title_image = NULL;
+cached_subtitle_image = NULL;
+cached_security_image = NULL;
+cached_security_easter = -1;
+cached_percent_image = NULL;
+cached_percent_val = -1;
+cached_fill_image = NULL;
+cached_fill_width = -1;
+cached_message_image = NULL;
+cached_message_text = "";
+message_visible = 0;
+cached_hint_image = NULL;
+cached_scrim_img = NULL;
+cached_scrim_w = 0;
+cached_scrim_h = 0;
+cached_band_bg_img = NULL;
+cached_band_border_img = NULL;
+cached_band_w = 0;
+cached_band_h = 0;
+
+scrim_base_img = NULL;
+blue_px_img = NULL;
+border_px_img = NULL;
+easter_band_bg = NULL;
+easter_band_top = NULL;
+easter_band_bot = NULL;
+easter_scrim = NULL;
+easter_banner = NULL;
+easter_cat = NULL;
+easter_hint = NULL;
+easter_star_sprites = [];
+easter_rainbow_tiles = [];
+st_x0 = [];
+st_y0 = [];
+st_phase = [];
+st_speed_mul = [];
+easter_cat_imgs = [];
+easter_star_imgs = [];
+easter_rainbow_imgs = [];
+easter_banner_img = NULL;
+
 fun center_text(sprite, image, y, z) {
     sprite.SetImage(image);
     sprite.SetPosition((sw - image.GetWidth()) / 2, y, z);
+}
+
+fun set_background_mode(bg_mode) {
+    if (applied_bg_mode == bg_mode) {
+        return;
+    }
+    if (bg_mode == "blue") {
+        Window.SetBackgroundTopColor(15 / 255.0, 77 / 255.0, 143 / 255.0);
+        Window.SetBackgroundBottomColor(15 / 255.0, 77 / 255.0, 143 / 255.0);
+    } else {
+        Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
+        Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
+    }
+    applied_bg_mode = bg_mode;
+}
+
+fun hide_easter_sprites() {
+    set_background_mode("black");
+    if (!easter_sprites_ready) {
+        return;
+    }
+    easter_band_bg.SetOpacity(0.0);
+    easter_band_top.SetOpacity(0.0);
+    easter_band_bot.SetOpacity(0.0);
+    easter_scrim.SetOpacity(0.0);
+    easter_banner.SetOpacity(0.0);
+    easter_cat.SetOpacity(0.0);
+    easter_hint.SetOpacity(0.0);
+    for (si = 0; si < STAR_COUNT; si++) {
+        easter_star_sprites[si].SetOpacity(0.0);
+    }
+    for (ri = 0; ri < MAX_RAINBOW_TILES; ri++) {
+        easter_rainbow_tiles[ri].SetOpacity(0.0);
+    }
+}
+
+fun refresh_update_mode() {
+    mode = Plymouth.GetMode();
+    if (mode == "updates" || mode == "system-upgrade") {
+        is_update = 1;
+    } else if (mode == "shutdown" || mode == "reboot") {
+        if (is_update) {
+            last_sw = 0;
+        }
+        is_update = 0;
+        if (easter_active || easter_was_active) {
+            easter_active = 0;
+            easter_was_active = 0;
+            easter_audio = 0;
+            hide_easter_sprites();
+        }
+    }
+}
+
+fun get_easter_ui_scale() {
+    return Math.Clamp(sh / 920.0, 0.78, 1.15);
+}
+
+fun get_easter_title_y(ui_scale) {
+    return Math.Int(sh / 2 + 115 * ui_scale);
+}
+
+fun ensure_easter_assets(tier) {
+    if (!easter_common_loaded) {
+        scrim_base_img = Image("nyan/scrim.png");
+        blue_px_img = Image("nyan/blue-px.png");
+        border_px_img = Image("nyan/border-px.png");
+        easter_common_loaded = 1;
+    }
+    if (!easter_sprites_ready) {
+        easter_band_bg = Sprite();
+        easter_band_top = Sprite();
+        easter_band_bot = Sprite();
+        easter_scrim = Sprite();
+        easter_banner = Sprite();
+        easter_cat = Sprite();
+        easter_hint = Sprite();
+        easter_star_sprites = [];
+        for (si = 0; si < STAR_COUNT; si++) {
+            easter_star_sprites[si] = Sprite();
+        }
+        easter_rainbow_tiles = [];
+        for (ri = 0; ri < MAX_RAINBOW_TILES; ri++) {
+            easter_rainbow_tiles[ri] = Sprite();
+        }
+        easter_sprites_ready = 1;
+    }
+    if (!easter_stars_ready) {
+        st_x0 = [];
+        st_y0 = [];
+        st_phase = [];
+        st_speed_mul = [];
+        for (si = 0; si < STAR_COUNT; si++) {
+            golden = (si * 0.61803398875 + 0.07) % 1.0;
+            jitter = Math.Abs((Math.Sin(si * 12.9898) * 43758.5453) % 1.0) * 0.06;
+            st_x0[si] = (golden + jitter) % 1.0;
+            st_y0[si] = (si + 0.5) / 26.0;
+            st_phase[si] = si % 6;
+            if (si % 3 == 0) {
+                st_speed_mul[si] = 1.12;
+            } else {
+                st_speed_mul[si] = 1.0;
+            }
+        }
+        easter_stars_ready = 1;
+    }
+    if (easter_loaded_tier != tier) {
+        easter_cat_imgs = [];
+        for (ci = 0; ci < 6; ci++) {
+            easter_cat_imgs[ci] = Image("nyan/cat-" + tier + "-" + ci + ".png");
+        }
+        easter_star_imgs = [];
+        for (si = 0; si < 6; si++) {
+            easter_star_imgs[si] = Image("nyan/star-" + tier + "-" + si + ".png");
+        }
+        easter_rainbow_imgs = [];
+        for (ri = 0; ri < 2; ri++) {
+            easter_rainbow_imgs[ri] = Image("nyan/rainbow-" + tier + "-" + ri + ".png");
+        }
+        easter_banner_img = Image("nyan/banner-" + tier + ".png");
+        easter_loaded_tier = tier;
+        last_easter_sw = 0;
+        last_easter_sh = 0;
+        last_easter_step = -1;
+    }
+}
+
+fun render_update_ui(title_y, sub_y, bar_y, pct_y, msg_y, footer_y, ui_z, bar_z, fill_z, footer_text) {
+    if (!cached_title_image) {
+        cached_title_image = Image.Text("Evren güncelleniyor, daha da genişliyor…", 1.0, 1.0, 1.0);
+    }
+    if (!cached_subtitle_image) {
+        cached_subtitle_image = Image.Text("Lütfen bilgisayarınızı kapatmayın", 0.72, 0.76, 0.84);
+    }
+    if (!cached_security_image || cached_security_easter != easter_active) {
+        cached_security_image = Image.Text(footer_text, 0.75, 0.78, 0.84);
+        cached_security_easter = easter_active;
+    }
+    if (!cached_percent_image || cached_percent_val != update_progress) {
+        cached_percent_image = Image.Text(update_progress + "%", 1.0, 0.78, 0.22);
+        cached_percent_val = update_progress;
+    }
+
+    center_text(title, cached_title_image, title_y, ui_z);
+    title.SetOpacity(1.0);
+    center_text(subtitle, cached_subtitle_image, sub_y, ui_z);
+    subtitle.SetOpacity(1.0);
+
+    track_x = Math.Int((sw - track_image.GetWidth()) / 2);
+    track.SetImage(track_image);
+    track.SetPosition(track_x, bar_y, bar_z);
+    track.SetOpacity(1.0);
+
+    if (update_progress > 0) {
+        fill_width = Math.Int(track_image.GetWidth() * update_progress / 100);
+        if (fill_width > 0) {
+            if (!cached_fill_image || cached_fill_width != fill_width) {
+                cached_fill_image = fill_image.Scale(fill_width, fill_image.GetHeight());
+                cached_fill_width = fill_width;
+            }
+            fill.SetImage(cached_fill_image);
+            fill.SetPosition(track_x, bar_y, fill_z);
+            fill.SetOpacity(1.0);
+        } else {
+            fill.SetOpacity(0.0);
+        }
+    } else {
+        fill.SetOpacity(0.0);
+    }
+
+    center_text(percent, cached_percent_image, pct_y, ui_z);
+    percent.SetOpacity(1.0);
+    center_text(security_footer, cached_security_image, footer_y, ui_z);
+    security_footer.SetOpacity(1.0);
+
+    if (message_visible && cached_message_image) {
+        center_text(message, cached_message_image, msg_y, fill_z);
+        message.SetOpacity(1.0);
+    }
+}
+
+fun get_easter_theme_label(theme_name) {
+    if (theme_name == "band") {
+        return "B (Mavi Şerit)";
+    }
+    if (theme_name == "obsidian") {
+        return "A (Siyah Uzay)";
+    }
+    return "C (Mavi Uzay)";
+}
+
+fun update_easter_hint(ui_scale) {
+    if (!cached_hint_image || last_easter_hint_theme != easter_theme || last_easter_hint_audio != easter_audio) {
+        theme_label = get_easter_theme_label(easter_theme);
+        if (easter_audio) {
+            audio_label = "AÇIK";
+        } else {
+            audio_label = "KAPALI";
+        }
+        hint_text = "[F2] Tema: " + theme_label + "  ·  [F3] Ses: " + audio_label;
+        cached_hint_image = Image.Text(hint_text, 0.82, 0.88, 0.96);
+        last_easter_hint_theme = easter_theme;
+        last_easter_hint_audio = easter_audio;
+    }
+    easter_hint.SetImage(cached_hint_image);
+    hint_x = Math.Int(sw - cached_hint_image.GetWidth() - 20 * ui_scale);
+    hint_y = Math.Int(sh - cached_hint_image.GetHeight() - 16 * ui_scale);
+    easter_hint.SetPosition(hint_x, hint_y, 10);
+    easter_hint.SetOpacity(0.88);
 }
 
 fun layout_boot_frame() {
@@ -155,37 +433,237 @@ fun layout_boot_frame() {
     }
 }
 
+fun layout_normal_update() {
+    if (sw <= 0 || sh <= 0) {
+        return;
+    }
+    was_easter = easter_was_active;
+    if (was_easter) {
+        hide_easter_sprites();
+        easter_was_active = 0;
+        last_easter_step = -1;
+        last_easter_theme = "";
+        last_easter_audio = -1;
+    }
+    geom_changed = (sw != last_normal_sw || sh != last_normal_sh);
+    progress_changed = (update_progress != last_normal_progress);
+    if (!was_easter && !geom_changed && !progress_changed && !normal_needs_relayout) {
+        return;
+    }
+
+    set_background_mode("black");
+    logo.SetImage(update_logo_image);
+    last_frame_idx = -1;
+    update_lw = update_logo_image.GetWidth();
+    update_lh = update_logo_image.GetHeight();
+    logo.SetPosition((sw - update_lw) / 2 + 24, (sh - update_lh) / 2 - 170, 1);
+    logo.SetOpacity(1.0);
+    tagline.SetOpacity(0.0);
+
+    render_update_ui(
+        sh / 2 + 75,
+        sh / 2 + 112,
+        sh / 2 + 158,
+        sh / 2 + 184,
+        sh / 2 + 222,
+        sh - 64,
+        4,
+        2,
+        3,
+        "Secured by Blaze"
+    );
+
+    last_normal_sw = sw;
+    last_normal_sh = sh;
+    last_normal_progress = update_progress;
+    normal_needs_relayout = 0;
+}
+
+fun layout_easter_update() {
+    if (sw <= 0 || sh <= 0) {
+        return;
+    }
+    if (sh >= 900) {
+        tier = "hi";
+        cell_px = 7;
+    } else {
+        tier = "lo";
+        cell_px = 5;
+    }
+    ensure_easter_assets(tier);
+
+    step = Math.Int(easter_tick / 4);
+    entering_easter = (!easter_was_active);
+    geom_changed = (sw != last_easter_sw || sh != last_easter_sh);
+    theme_changed = (easter_theme != last_easter_theme);
+    audio_changed = (easter_audio != last_easter_audio);
+    progress_changed = (update_progress != last_easter_progress);
+    step_changed = (step != last_easter_step);
+
+    if (!entering_easter && !geom_changed && !theme_changed && !audio_changed && !progress_changed && !step_changed) {
+        return;
+    }
+
+    logo.SetOpacity(0.0);
+    tagline.SetOpacity(0.0);
+    easter_was_active = 1;
+    normal_needs_relayout = 1;
+
+    ui_scale = get_easter_ui_scale();
+    banner_x = Math.Int(14 * ui_scale);
+    banner_y = Math.Int(14 * ui_scale);
+    banner_h = easter_banner_img.GetHeight();
+
+    title_y = get_easter_title_y(ui_scale);
+    zone_top = banner_y + banner_h + Math.Int(14 * ui_scale);
+    zone_bottom = title_y - Math.Int(20 * ui_scale);
+    zone_h = zone_bottom - zone_top;
+    if (zone_h < 40) {
+        zone_h = 40;
+        zone_bottom = zone_top + zone_h;
+    }
+
+    cat_w = easter_cat_imgs[0].GetWidth();
+    cat_h = easter_cat_imgs[0].GetHeight();
+    cat_x = Math.Int((sw - cat_w) / 2 + cat_w * 0.08);
+    cat_y = Math.Int(zone_top + (zone_h - cat_h) / 2 + 52 * ui_scale);
+
+    if (entering_easter || geom_changed || theme_changed) {
+        if (easter_theme == "classic") {
+            set_background_mode("blue");
+            easter_band_bg.SetOpacity(0.0);
+            easter_band_top.SetOpacity(0.0);
+            easter_band_bot.SetOpacity(0.0);
+
+            scrim_h = Math.Max(Math.Int(360 * ui_scale), sh - title_y + Math.Int(48 * ui_scale));
+            if (scrim_h > sh) {
+                scrim_h = sh;
+            }
+            if (geom_changed || !cached_scrim_img || cached_scrim_w != sw || cached_scrim_h != scrim_h) {
+                cached_scrim_img = scrim_base_img.Scale(sw, scrim_h);
+                cached_scrim_w = sw;
+                cached_scrim_h = scrim_h;
+            }
+            easter_scrim.SetImage(cached_scrim_img);
+            easter_scrim.SetPosition(0, sh - scrim_h, 6);
+            easter_scrim.SetOpacity(1.0);
+        } else if (easter_theme == "band") {
+            set_background_mode("black");
+            easter_scrim.SetOpacity(0.0);
+
+            if (geom_changed || !cached_band_bg_img || cached_band_w != sw || cached_band_h != zone_h) {
+                cached_band_bg_img = blue_px_img.Scale(sw, zone_h);
+                cached_band_border_img = border_px_img.Scale(sw, 2);
+                cached_band_w = sw;
+                cached_band_h = zone_h;
+            }
+            easter_band_bg.SetImage(cached_band_bg_img);
+            easter_band_bg.SetPosition(0, zone_top, 1);
+            easter_band_bg.SetOpacity(1.0);
+
+            easter_band_top.SetImage(cached_band_border_img);
+            easter_band_top.SetPosition(0, zone_top, 2);
+            easter_band_top.SetOpacity(1.0);
+
+            easter_band_bot.SetImage(cached_band_border_img);
+            easter_band_bot.SetPosition(0, zone_bottom - 2, 2);
+            easter_band_bot.SetOpacity(1.0);
+        } else {
+            set_background_mode("black");
+            easter_band_bg.SetOpacity(0.0);
+            easter_band_top.SetOpacity(0.0);
+            easter_band_bot.SetOpacity(0.0);
+            easter_scrim.SetOpacity(0.0);
+        }
+
+        easter_banner.SetImage(easter_banner_img);
+        easter_banner.SetPosition(banner_x, banner_y, 7);
+        easter_banner.SetOpacity(1.0);
+    }
+
+    if (entering_easter || geom_changed || progress_changed) {
+        render_update_ui(
+            title_y,
+            title_y + Math.Int(37 * ui_scale),
+            title_y + Math.Int(83 * ui_scale),
+            title_y + Math.Int(109 * ui_scale),
+            title_y + Math.Int(147 * ui_scale),
+            sh - 64,
+            8,
+            8,
+            9,
+            "Secured by Blaze the Cat"
+        );
+    }
+
+    if (entering_easter || geom_changed || theme_changed || audio_changed) {
+        update_easter_hint(ui_scale);
+    }
+
+    // 26 full-screen 16:9 stars scrolling right-to-left (clipped within zone_top..zone_bottom in Theme B)
+    star_w = easter_star_imgs[0].GetWidth();
+    star_h = easter_star_imgs[0].GetHeight();
+    span_w = sw + star_w;
+    for (si = 0; si < STAR_COUNT; si++) {
+        sy = Math.Int(st_y0[si] * sh - star_h / 2);
+        if (easter_theme == "band" && (sy < zone_top + 2 || sy + star_h > zone_bottom - 2)) {
+            easter_star_sprites[si].SetOpacity(0.0);
+        } else {
+            speed = 5.2 * cell_px * st_speed_mul[si];
+            raw_x = st_x0[si] * sw + star_w - step * speed;
+            sx = raw_x % span_w;
+            if (sx < 0) {
+                sx += span_w;
+            }
+            sx = Math.Int(sx - star_w);
+
+            star_frame = (st_phase[si] + step) % 6;
+            easter_star_sprites[si].SetImage(easter_star_imgs[star_frame]);
+            easter_star_sprites[si].SetPosition(sx, sy, 3);
+            easter_star_sprites[si].SetOpacity(1.0);
+        }
+    }
+
+    // Seamless wavy rainbow attached behind the Pop-Tart body (cat_x + 9 * cell_px) leftward to x = 0
+    rb_phase = Math.Int(step / 2) % 2;
+    rb_img = easter_rainbow_imgs[rb_phase];
+    rb_tile_w = rb_img.GetWidth();
+    rb_right = cat_x + 9 * cell_px;
+    rb_y = cat_y + cell_px;
+    for (ri = 0; ri < MAX_RAINBOW_TILES; ri++) {
+        tile_x = rb_right - (ri + 1) * rb_tile_w;
+        if (tile_x + rb_tile_w > 0) {
+            easter_rainbow_tiles[ri].SetImage(rb_img);
+            easter_rainbow_tiles[ri].SetPosition(tile_x, rb_y, 4);
+            easter_rainbow_tiles[ri].SetOpacity(1.0);
+        } else {
+            easter_rainbow_tiles[ri].SetOpacity(0.0);
+        }
+    }
+
+    cat_frame = step % 6;
+    easter_cat.SetImage(easter_cat_imgs[cat_frame]);
+    easter_cat.SetPosition(cat_x, cat_y, 5);
+    easter_cat.SetOpacity(1.0);
+
+    last_easter_step = step;
+    last_easter_sw = sw;
+    last_easter_sh = sh;
+    last_easter_theme = easter_theme;
+    last_easter_audio = easter_audio;
+    last_easter_progress = update_progress;
+}
+
 fun layout() {
+    refresh_update_mode();
     sw = Window.GetWidth();
     sh = Window.GetHeight();
     if (is_update) {
-        logo.SetImage(update_logo_image);
-        last_frame_idx = -1;
-        update_lw = update_logo_image.GetWidth();
-        update_lh = update_logo_image.GetHeight();
-        logo.SetPosition((sw - update_lw) / 2 + 24, (sh - update_lh) / 2 - 170, 1);
-        logo.SetOpacity(1.0);
-        tagline.SetOpacity(0.0);
-
-        title_image = Image.Text("Evren güncelleniyor, daha da genişliyor…", 1.0, 1.0, 1.0);
-        subtitle_image = Image.Text("Lütfen bilgisayarınızı kapatmayın", 0.72, 0.76, 0.84);
-        center_text(title, title_image, sh / 2 + 75, 4);
-        center_text(subtitle, subtitle_image, sh / 2 + 112, 4);
-        track.SetImage(track_image);
-        track.SetPosition((sw - track_image.GetWidth()) / 2, sh / 2 + 158, 2);
-        if (update_progress > 0) {
-            fill_width = Math.Int(track_image.GetWidth() * update_progress / 100);
-            scaled_fill = fill_image.Scale(fill_width, fill_image.GetHeight());
-            fill.SetImage(scaled_fill);
-            fill.SetPosition((sw - track_image.GetWidth()) / 2, sh / 2 + 158, 3);
-            fill.SetOpacity(1.0);
+        if (easter_active) {
+            layout_easter_update();
         } else {
-            fill.SetOpacity(0.0);
+            layout_normal_update();
         }
-        percent_image = Image.Text(update_progress + "%", 1.0, 0.78, 0.22);
-        center_text(percent, percent_image, sh / 2 + 184, 4);
-        security_image = Image.Text("Secured by Blaze", 0.75, 0.78, 0.84);
-        center_text(security_footer, security_image, sh - 64, 4);
     } else {
         layout_boot_frame();
     }
@@ -201,12 +679,16 @@ fun system_update_callback(progress_value) {
     percent.SetOpacity(1.0);
     track.SetOpacity(1.0);
     security_footer.SetOpacity(1.0);
+    normal_needs_relayout = 1;
     layout();
 }
 Plymouth.SetSystemUpdateFunction(system_update_callback);
 
 fun refresh_callback() {
     refresh_tick++;
+    if (is_update && easter_active) {
+        easter_tick++;
+    }
     layout();
 }
 Plymouth.SetRefreshFunction(refresh_callback);
@@ -215,27 +697,90 @@ fun display_normal_callback() {
     is_password_prompt = 0;
     prompt_sprite.SetOpacity(0.0);
     bullets_sprite.SetOpacity(0.0);
+    normal_needs_relayout = 1;
     layout();
 }
 Plymouth.SetDisplayNormalFunction(display_normal_callback);
 
-fun update_status_callback(text) {}
+fun update_status_callback(text) {
+    refresh_update_mode();
+    changed = 0;
+    if (text == "blazeos-easter:on") {
+        if (!easter_active) {
+            easter_active = 1;
+            easter_theme = "classic";
+            easter_audio = 0;
+            easter_tick = 0;
+        }
+        changed = 1;
+    } else if (text == "blazeos-easter:off") {
+        easter_active = 0;
+        easter_audio = 0;
+        last_easter_step = -1;
+        hide_easter_sprites();
+        normal_needs_relayout = 1;
+        layout();
+        return;
+    } else if (text == "blazeos-theme:classic") {
+        easter_theme = "classic";
+        changed = easter_active;
+    } else if (text == "blazeos-theme:band") {
+        easter_theme = "band";
+        changed = easter_active;
+    } else if (text == "blazeos-theme:obsidian") {
+        easter_theme = "obsidian";
+        changed = easter_active;
+    } else if (text == "blazeos-audio:on") {
+        easter_audio = 1;
+        changed = easter_active;
+    } else if (text == "blazeos-audio:off") {
+        easter_audio = 0;
+        changed = easter_active;
+    }
+    if (changed) {
+        last_easter_step = -1;
+        layout();
+    }
+}
 Plymouth.SetUpdateStatusFunction(update_status_callback);
 
 fun display_message_callback(text) {
+    refresh_update_mode();
     if (is_update) {
-        message_image = Image.Text(text, 0.90, 0.92, 0.96);
-        center_text(message, message_image, sh / 2 + 222, 4);
+        sw = Window.GetWidth();
+        sh = Window.GetHeight();
+        if (!text || text == "") {
+            message_visible = 0;
+            message.SetOpacity(0.0);
+            return;
+        }
+        if (text != cached_message_text || !cached_message_image) {
+            cached_message_image = Image.Text(text, 0.90, 0.92, 0.96);
+            cached_message_text = text;
+        }
+        message_visible = 1;
+        if (easter_active) {
+            ui_scale = get_easter_ui_scale();
+            title_y = get_easter_title_y(ui_scale);
+            center_text(message, cached_message_image, title_y + Math.Int(147 * ui_scale), 9);
+        } else {
+            center_text(message, cached_message_image, sh / 2 + 222, 4);
+        }
         message.SetOpacity(1.0);
     }
 }
 Plymouth.SetDisplayMessageFunction(display_message_callback);
 
-fun hide_message_callback(text) { message.SetOpacity(0.0); }
+fun hide_message_callback(text) {
+    message_visible = 0;
+    message.SetOpacity(0.0);
+}
 Plymouth.SetHideMessageFunction(hide_message_callback);
 
 fun quit_callback() {
     is_password_prompt = 0;
+    message_visible = 0;
+    hide_easter_sprites();
     logo.SetOpacity(0.0);
     tagline.SetOpacity(0.0);
     title.SetOpacity(0.0);
