@@ -1,0 +1,646 @@
+#!/usr/bin/python3
+"""Passive evdev input and ALSA audio controller for the BlazeOS offline update easter egg."""
+
+from __future__ import annotations
+
+import argparse
+from collections import deque
+import configparser
+import errno
+import os
+from pathlib import Path
+import random
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+from typing import Callable, Protocol
+
+DEFAULT_CONFIG_PATH = Path("/etc/blazeos/easter-eggs.conf")
+DEFAULT_AUDIO_PATH = Path("/usr/share/sounds/blazeos/nyan-cat.ogg")
+DEFAULT_SYS_INPUT_ROOT = Path("/sys/class/input")
+DEFAULT_DEV_INPUT_ROOT = Path("/dev/input")
+DEFAULT_SND_DIR = Path("/dev/snd")
+PLYMOUTH_BIN = "/usr/bin/plymouth"
+
+VALID_MODES = ("auto", "always", "off")
+DEFAULT_MODE = "auto"
+DEFAULT_CHANCE = 20
+THEMES = ("classic", "band", "obsidian")
+
+EV_KEY = 1
+KEY_F2 = 60
+KEY_F3 = 61
+KEY_N = 49
+KEY_Y = 21
+KEY_A = 30
+KEY_TO_CHAR = {
+    KEY_N: "n",
+    KEY_Y: "y",
+    KEY_A: "a",
+}
+MODIFIER_KEYS = frozenset({29, 42, 54, 56, 58, 97, 100, 125, 126})
+REQUIRED_KEYBOARD_KEYS = (KEY_N, KEY_Y, KEY_A, KEY_F2, KEY_F3)
+
+INPUT_EVENT_STRUCT = struct.Struct("llHHI")
+_APLAY_LINE_RE = re.compile(
+    r"^card\s+(\d+):\s*[^,]+,\s*device\s+(\d+):\s*(.+)$",
+    re.IGNORECASE,
+)
+
+
+class AudioBackend(Protocol):
+    def start(self) -> bool: ...
+    def stop(self) -> None: ...
+
+
+def _sanitize_chance(raw_value: object) -> int:
+    if isinstance(raw_value, bool):
+        return DEFAULT_CHANCE
+    if isinstance(raw_value, int):
+        return raw_value if 1 <= raw_value <= 100 else DEFAULT_CHANCE
+    text = str(raw_value).strip()
+    if re.fullmatch(r"[0-9]{1,4}", text):
+        val = int(text)
+        if 1 <= val <= 100:
+            return val
+    return DEFAULT_CHANCE
+
+
+def load_config(path: Path) -> tuple[str, int]:
+    """Load easter-eggs.conf safely, falling back to ('auto', 20) on invalid input."""
+    conf_path = Path(path)
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        with conf_path.open("r", encoding="utf-8") as fh:
+            cp.read_file(fh)
+    except (OSError, UnicodeDecodeError, configparser.Error):
+        return (DEFAULT_MODE, DEFAULT_CHANCE)
+
+    if not cp.has_section("easter-eggs"):
+        return (DEFAULT_MODE, DEFAULT_CHANCE)
+
+    raw_mode = cp.get("easter-eggs", "nyan_update", fallback=DEFAULT_MODE).strip()
+    mode = raw_mode if raw_mode in VALID_MODES else DEFAULT_MODE
+
+    raw_chance = cp.get("easter-eggs", "chance_percent", fallback=str(DEFAULT_CHANCE))
+    chance = _sanitize_chance(raw_chance)
+    return (mode, chance)
+
+
+def decide_initial_active(mode: str, chance_percent: int, rng: random.Random) -> bool:
+    """Decide whether Easter Egg starts active on offline update boot."""
+    if mode == "always":
+        return True
+    if mode == "off":
+        return False
+    chance = _sanitize_chance(chance_percent)
+    return rng.randrange(100) < chance
+
+
+def parse_input_event(raw: bytes) -> tuple[int, int, int] | None:
+    """Decode one Linux struct input_event into (ev_type, code, value)."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)) or len(raw) != INPUT_EVENT_STRUCT.size:
+        return None
+    _sec, _usec, ev_type, code, value = INPUT_EVENT_STRUCT.unpack(raw)
+    return (ev_type, code, value)
+
+
+def _parse_sysfs_bitmap(text: str) -> list[int]:
+    tokens = text.strip().split()
+    if not tokens:
+        return []
+    try:
+        return [int(tok, 16) for tok in reversed(tokens)]
+    except ValueError:
+        return []
+
+
+def _bitmap_has_bit(words_le: list[int], bit: int, bits_per_long: int) -> bool:
+    if bit < 0:
+        return False
+    word_idx = bit // bits_per_long
+    bit_idx = bit % bits_per_long
+    return word_idx < len(words_le) and bool((words_le[word_idx] >> bit_idx) & 1)
+
+
+def discover_keyboard_devices(
+    sys_input_root: Path = DEFAULT_SYS_INPUT_ROOT,
+    dev_input_root: Path = DEFAULT_DEV_INPUT_ROOT,
+) -> list[Path]:
+    """Return /dev/input/event* paths whose sysfs capabilities support EV_KEY and nyan/F2/F3 keys."""
+    if not sys_input_root.is_dir() or not dev_input_root.is_dir():
+        return []
+
+    bits_per_long = struct.calcsize("l") * 8
+    devices: list[Path] = []
+    try:
+        entries = sorted(sys_input_root.glob("event*"), key=lambda p: p.name)
+    except OSError:
+        return []
+
+    for event_dir in entries:
+        caps_dir = event_dir / "device" / "capabilities"
+        ev_file = caps_dir / "ev"
+        key_file = caps_dir / "key"
+        dev_path = dev_input_root / event_dir.name
+        if not dev_path.exists():
+            continue
+        try:
+            ev_words = _parse_sysfs_bitmap(ev_file.read_text(encoding="utf-8", errors="ignore"))
+            key_words = _parse_sysfs_bitmap(key_file.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            continue
+
+        if not _bitmap_has_bit(ev_words, EV_KEY, bits_per_long):
+            continue
+        if all(_bitmap_has_bit(key_words, key_bit, bits_per_long) for key_bit in REQUIRED_KEYBOARD_KEYS):
+            devices.append(dev_path)
+
+    return devices
+
+
+def emit_plymouth_status(token: str) -> None:
+    """Publish a single IPC token to Plymouth, ignoring missing/busy daemon errors."""
+    if not os.path.exists(PLYMOUTH_BIN):
+        return
+    try:
+        subprocess.run(
+            [PLYMOUTH_BIN, "update", f"--status={token}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+class AlsaAudioPlayer:
+    """Best-effort ALSA audio looper using ffmpeg | aplay in a dedicated process group."""
+
+    def __init__(self, ogg_path: Path, snd_dir: Path = DEFAULT_SND_DIR) -> None:
+        self.ogg_path = Path(ogg_path)
+        self.snd_dir = Path(snd_dir)
+        self._ffmpeg_proc: subprocess.Popen[bytes] | None = None
+        self._aplay_proc: subprocess.Popen[bytes] | None = None
+        self._pgid: int | None = None
+
+    def _has_playback_hardware(self) -> bool:
+        if not self.snd_dir.is_dir():
+            return False
+        try:
+            return any(
+                entry.name.startswith("pcm") and entry.name.endswith("p")
+                for entry in self.snd_dir.iterdir()
+            )
+        except OSError:
+            return False
+
+    def _select_playback_device(self, aplay_bin: str) -> tuple[str | None, str]:
+        try:
+            proc = subprocess.run(
+                [aplay_bin, "-l"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+                timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return (None, "default")
+
+        if proc.returncode != 0 or not proc.stdout:
+            return (None, "default")
+
+        candidates: list[tuple[int, int, int, str]] = []
+        for raw_line in proc.stdout.splitlines():
+            match = _APLAY_LINE_RE.match(raw_line.strip())
+            if not match:
+                continue
+            card, device, desc = match.groups()
+            lower = raw_line.lower()
+            if any(tok in lower for tok in ("hdmi", "displayport", "spdif", "iec958")):
+                continue
+            desc_lower = desc.lower()
+            if any(tok in desc_lower for tok in ("analog", "alc")):
+                prio = 0
+            elif any(tok in lower for tok in ("usb", "hda", "generic", "ich", "duplex", "audio")):
+                prio = 1
+            else:
+                prio = 2
+            candidates.append((prio, int(card), int(device), card))
+
+        if not candidates:
+            return (None, "default")
+
+        candidates.sort()
+        _prio, card_num, dev_num, card_str = candidates[0]
+        return (card_str, f"plughw:{card_num},{dev_num}")
+
+    def _unmute_mixer(self, card: str | None) -> None:
+        amixer_bin = shutil.which("amixer")
+        if not amixer_bin:
+            return
+        base = [amixer_bin, "-q"]
+        if card is not None:
+            base.extend(["-c", card])
+        for ctrl in ("Master", "Speaker", "Headphone", "PCM"):
+            for arg in ("65%", "unmute"):
+                try:
+                    subprocess.run(
+                        [*base, "sset", ctrl, arg],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                        timeout=1.0,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+    def _launch_pipeline(self, ffmpeg_bin: str, aplay_bin: str, device: str) -> bool:
+        self.stop()
+        ffmpeg_proc: subprocess.Popen[bytes] | None = None
+        aplay_proc: subprocess.Popen[bytes] | None = None
+        try:
+            ffmpeg_proc = subprocess.Popen(
+                [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-stream_loop",
+                    "-1",
+                    "-i",
+                    str(self.ogg_path),
+                    "-f",
+                    "wav",
+                    "-",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                process_group=0,
+            )
+            try:
+                aplay_proc = subprocess.Popen(
+                    [aplay_bin, "-q", "-D", device],
+                    stdin=ffmpeg_proc.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    process_group=ffmpeg_proc.pid,
+                )
+            finally:
+                if ffmpeg_proc.stdout is not None:
+                    ffmpeg_proc.stdout.close()
+
+            self._ffmpeg_proc = ffmpeg_proc
+            self._aplay_proc = aplay_proc
+            self._pgid = ffmpeg_proc.pid
+
+            time.sleep(0.05)
+            if aplay_proc.poll() is not None or ffmpeg_proc.poll() is not None:
+                self.stop()
+                return False
+            return True
+        except (OSError, subprocess.SubprocessError, ValueError):
+            self._ffmpeg_proc = ffmpeg_proc
+            self._aplay_proc = aplay_proc
+            self._pgid = ffmpeg_proc.pid if ffmpeg_proc is not None else None
+            self.stop()
+            return False
+
+    def start(self) -> bool:
+        """Start looped ALSA playback if audio asset and playback device are available."""
+        if (
+            self._aplay_proc is not None
+            and self._ffmpeg_proc is not None
+            and self._aplay_proc.poll() is None
+            and self._ffmpeg_proc.poll() is None
+        ):
+            return True
+
+        if not self.ogg_path.is_file() or not self._has_playback_hardware():
+            return False
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        aplay_bin = shutil.which("aplay")
+        if not ffmpeg_bin or not aplay_bin:
+            return False
+
+        card, device = self._select_playback_device(aplay_bin)
+        self._unmute_mixer(card)
+
+        if self._launch_pipeline(ffmpeg_bin, aplay_bin, device):
+            return True
+        if device != "default":
+            return self._launch_pipeline(ffmpeg_bin, aplay_bin, "default")
+        return False
+
+    def stop(self) -> None:
+        """Terminate both ffmpeg and aplay cleanly without leaving orphans or zombies."""
+        pgid = self._pgid
+        procs = [p for p in (self._aplay_proc, self._ffmpeg_proc) if p is not None]
+        self._pgid = None
+        self._aplay_proc = None
+        self._ffmpeg_proc = None
+
+        if not procs and pgid is None:
+            return
+
+        if pgid is not None:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except OSError:
+                pass
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+
+        deadline = time.monotonic() + 0.5
+        for proc in procs:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                pass
+
+        if any(proc.poll() is None for proc in procs):
+            if pgid is not None:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    pass
+            for proc in procs:
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+            for proc in procs:
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+
+
+class EasterEggController:
+    """Authoritative state machine for live nyan/F2/F3 input, Plymouth IPC, and audio."""
+
+    def __init__(
+        self,
+        initial_active: bool,
+        emitter: Callable[[str], None],
+        audio: AudioBackend,
+    ) -> None:
+        self._active = bool(initial_active)
+        self._theme_index = 0
+        self._audio_on = False
+        self._emitter = emitter
+        self._audio = audio
+        self._key_buffer: deque[str] = deque(maxlen=8)
+        self._shutdown_done = False
+
+        if self._active:
+            self._emitter("blazeos-easter:on")
+            self._emitter(f"blazeos-theme:{THEMES[self._theme_index]}")
+            self._emitter("blazeos-audio:off")
+
+    def _activate(self) -> None:
+        self._active = True
+        self._theme_index = 0
+        self._audio_on = False
+        self._emitter("blazeos-easter:on")
+        self._emitter(f"blazeos-theme:{THEMES[self._theme_index]}")
+        self._emitter("blazeos-audio:off")
+
+    def _deactivate(self) -> None:
+        if self._audio_on:
+            self._audio.stop()
+            self._audio_on = False
+            self._emitter("blazeos-audio:off")
+        if self._active:
+            self._active = False
+            self._emitter("blazeos-easter:off")
+
+    def handle_key(self, code: int, value: int) -> None:
+        """Process a single EV_KEY event; only key-press (value == 1) triggers actions."""
+        if value != 1 or self._shutdown_done:
+            return
+
+        if code in KEY_TO_CHAR:
+            self._key_buffer.append(KEY_TO_CHAR[code])
+            if "".join(self._key_buffer).endswith("nyan"):
+                self._key_buffer.clear()
+                if self._active:
+                    self._deactivate()
+                else:
+                    self._activate()
+            return
+
+        if code not in MODIFIER_KEYS:
+            self._key_buffer.append("_")
+
+        if not self._active:
+            return
+
+        if code == KEY_F2:
+            self._theme_index = (self._theme_index + 1) % len(THEMES)
+            self._emitter(f"blazeos-theme:{THEMES[self._theme_index]}")
+        elif code == KEY_F3:
+            if not self._audio_on:
+                if self._audio.start():
+                    self._audio_on = True
+                    self._emitter("blazeos-audio:on")
+            else:
+                self._audio.stop()
+                self._audio_on = False
+                self._emitter("blazeos-audio:off")
+
+    def shutdown(self) -> None:
+        """Stop any running audio and reset Plymouth Easter Egg state idempotently."""
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        was_audio = self._audio_on
+        was_active = self._active
+        self._audio.stop()
+        self._audio_on = False
+        self._active = False
+        if was_audio:
+            self._emitter("blazeos-audio:off")
+        if was_active:
+            self._emitter("blazeos-easter:off")
+
+
+def _open_new_keyboards(
+    fd_state: dict[int, tuple[Path, bytearray]],
+    sys_input_root: Path,
+    dev_input_root: Path,
+) -> None:
+    open_paths = {path for path, _buf in fd_state.values()}
+    for dev_path in discover_keyboard_devices(sys_input_root, dev_input_root):
+        if dev_path in open_paths:
+            continue
+        try:
+            fd = os.open(str(dev_path), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            continue
+        fd_state[fd] = (dev_path, bytearray())
+
+
+def _drain_fd(fd: int) -> None:
+    while True:
+        try:
+            data = os.read(fd, 256)
+            if not data:
+                break
+        except BlockingIOError:
+            break
+        except OSError:
+            break
+
+
+def run_event_loop(
+    controller: EasterEggController,
+    sys_input_root: Path = DEFAULT_SYS_INPUT_ROOT,
+    dev_input_root: Path = DEFAULT_DEV_INPUT_ROOT,
+) -> None:
+    """Monitor passive evdev keyboards until SIGTERM/SIGINT."""
+    wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    stop_requested = False
+
+    def _on_signal(_signum: int, _frame: object) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+
+    prev_wakeup = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    fd_state: dict[int, tuple[Path, bytearray]] = {}
+    event_size = INPUT_EVENT_STRUCT.size
+
+    try:
+        _open_new_keyboards(fd_state, sys_input_root, dev_input_root)
+        next_rescan = time.monotonic() + 2.0
+
+        while not stop_requested:
+            read_fds = [wake_r, *fd_state.keys()]
+            timeout = 2.0 if dev_input_root.is_dir() else None
+            try:
+                ready, _, _ = select.select(read_fds, [], [], timeout)
+            except InterruptedError:
+                continue
+            except OSError:
+                # An fd may have gone invalid between select calls; prune and continue.
+                for fd in list(fd_state):
+                    try:
+                        os.fstat(fd)
+                    except OSError:
+                        fd_state.pop(fd, None)
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                continue
+
+            if wake_r in ready:
+                _drain_fd(wake_r)
+                if stop_requested:
+                    break
+
+            for fd in ready:
+                if fd == wake_r or fd not in fd_state:
+                    continue
+                _path, buf = fd_state[fd]
+                closed = False
+                while True:
+                    try:
+                        chunk = os.read(fd, event_size * 32)
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            break
+                        closed = True
+                        break
+                    if not chunk:
+                        closed = True
+                        break
+                    buf.extend(chunk)
+                    while len(buf) >= event_size:
+                        parsed = parse_input_event(bytes(buf[:event_size]))
+                        del buf[:event_size]
+                        if parsed is not None:
+                            ev_type, code, value = parsed
+                            if ev_type == EV_KEY:
+                                controller.handle_key(code, value)
+                if closed:
+                    fd_state.pop(fd, None)
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+            now = time.monotonic()
+            if now >= next_rescan:
+                _open_new_keyboards(fd_state, sys_input_root, dev_input_root)
+                next_rescan = now + 2.0
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+        signal.set_wakeup_fd(prev_wakeup)
+        for fd in list(fd_state):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        fd_state.clear()
+        for pipe_fd in (wake_r, wake_w):
+            try:
+                os.close(pipe_fd)
+            except OSError:
+                pass
+        controller.shutdown()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="BlazeOS offline update passive evdev and ALSA easter egg controller",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG_PATH,
+        help="Path to easter-eggs.conf",
+    )
+    parser.add_argument(
+        "--audio",
+        type=Path,
+        default=DEFAULT_AUDIO_PATH,
+        help="Path to Ogg Vorbis chiptune loop",
+    )
+    args = parser.parse_args(argv)
+
+    mode, chance = load_config(args.config)
+    initial_active = decide_initial_active(mode, chance, random.Random())
+    audio = AlsaAudioPlayer(args.audio)
+    controller = EasterEggController(
+        initial_active=initial_active,
+        emitter=emit_plymouth_status,
+        audio=audio,
+    )
+    run_event_loop(controller)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

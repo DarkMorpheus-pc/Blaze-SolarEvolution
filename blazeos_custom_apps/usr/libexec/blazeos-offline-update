@@ -22,6 +22,39 @@ else
 fi
 plymouth_call system-update --progress=0
 
+EASTER_CTL_PID=""
+cleanup_easter_ctl() {
+    local rc=$?
+    local sig="${1:-EXIT}"
+    trap - EXIT TERM INT
+    if [ -n "${EASTER_CTL_PID:-}" ] && kill -0 "$EASTER_CTL_PID" 2>/dev/null; then
+        kill -TERM "$EASTER_CTL_PID" 2>/dev/null || :
+        local _i=0
+        while [ "$_i" -lt 10 ] && kill -0 "$EASTER_CTL_PID" 2>/dev/null; do
+            sleep 0.1 2>/dev/null || break
+            _i=$((_i + 1))
+        done
+        if kill -0 "$EASTER_CTL_PID" 2>/dev/null; then
+            kill -KILL "$EASTER_CTL_PID" 2>/dev/null || :
+        fi
+        wait "$EASTER_CTL_PID" 2>/dev/null || :
+    fi
+    EASTER_CTL_PID=""
+    case "$sig" in
+        TERM) exit 143 ;;
+        INT)  exit 130 ;;
+    esac
+    return "$rc"
+}
+trap 'cleanup_easter_ctl EXIT' EXIT
+trap 'cleanup_easter_ctl TERM' TERM
+trap 'cleanup_easter_ctl INT' INT
+
+if [ -x /usr/libexec/blazeos-offline-easter-ctl ]; then
+    /usr/libexec/blazeos-offline-easter-ctl </dev/null >/dev/null 2>&1 &
+    EASTER_CTL_PID=$!
+fi
+
 # Create automated rollback snapshot before executing offline update
 if [ -x /usr/bin/blaze-snapshot ]; then
     /usr/bin/blaze-snapshot pre-transaction >/dev/null 2>&1 || :
