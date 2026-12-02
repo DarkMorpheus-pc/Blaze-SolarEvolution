@@ -300,6 +300,62 @@ class TestOfflineEasterCtl(unittest.TestCase):
             self.assertIn("amixer:-q -c 1 sset Master unmute", logged)
             self.assertIn("aplay:-q -D plughw:1,0", logged)
 
+    def test_playback_probe_and_mixer_force_c_locale_and_deprioritize_digital(self):
+        ctl = _load_ctl()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bin"
+            snd_dir = tmp_path / "snd"
+            bin_dir.mkdir()
+            snd_dir.mkdir()
+            log_file = tmp_path / "env.log"
+
+            fake_aplay = bin_dir / "aplay"
+            fake_aplay.write_text(
+                "#!/bin/sh\n"
+                f"echo \"aplay:LC_ALL=$LC_ALL:LANG=$LANG:$*\" >> {str(log_file)!r}\n"
+                "if [ \"$LC_ALL\" != \"C\" ] || [ \"$LANG\" != \"C\" ]; then\n"
+                "  echo 'Karte 0: Intel [HDA Intel], Gerät 0: ALC289 Digital [ALC289 Digital]'\n"
+                "  echo 'Karte 0: Intel [HDA Intel], Gerät 1: ALC289 Analog [ALC289 Analog]'\n"
+                "  exit 0\n"
+                "fi\n"
+                "echo 'card 0: Intel [HDA Intel], device 0: ALC289 Digital [ALC289 Digital]'\n"
+                "echo 'card 0: Intel [HDA Intel], device 1: ALC289 Analog [ALC289 Analog]'\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_aplay.chmod(0o755)
+
+            fake_amixer = bin_dir / "amixer"
+            fake_amixer.write_text(
+                "#!/bin/sh\n"
+                f"echo \"amixer:LC_ALL=$LC_ALL:LANG=$LANG:$*\" >> {str(log_file)!r}\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_amixer.chmod(0o755)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+                    "LC_ALL": "de_DE.UTF-8",
+                    "LANG": "de_DE.UTF-8",
+                },
+            ):
+                player = ctl.AlsaAudioPlayer(tmp_path / "nyan-cat.ogg", snd_dir=snd_dir)
+                card, device = player._select_playback_device(str(fake_aplay))
+                self.assertEqual((card, device), ("0", "plughw:0,1"))
+                player._unmute_mixer(card)
+
+            lines = log_file.read_text(encoding="utf-8").splitlines()
+            aplay_lines = [line for line in lines if line.startswith("aplay:")]
+            amixer_lines = [line for line in lines if line.startswith("amixer:")]
+            self.assertEqual(len(aplay_lines), 1)
+            self.assertTrue(aplay_lines[0].startswith("aplay:LC_ALL=C:LANG=C:-l"))
+            self.assertEqual(len(amixer_lines), 8)
+            self.assertTrue(all(line.startswith("amixer:LC_ALL=C:LANG=C:-q -c 0 ") for line in amixer_lines))
+
     def test_run_event_loop_decodes_fifo_evdev_and_handles_eof_and_sigterm(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

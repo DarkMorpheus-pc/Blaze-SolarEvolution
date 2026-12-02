@@ -203,12 +203,14 @@ class AlsaAudioPlayer:
             return False
 
     def _select_playback_device(self, aplay_bin: str) -> tuple[str | None, str]:
+        c_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
         try:
             proc = subprocess.run(
                 [aplay_bin, "-l"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                env=c_env,
                 text=True,
                 check=False,
                 timeout=2.0,
@@ -229,7 +231,9 @@ class AlsaAudioPlayer:
             if any(tok in lower for tok in ("hdmi", "displayport", "spdif", "iec958")):
                 continue
             desc_lower = desc.lower()
-            if any(tok in desc_lower for tok in ("analog", "alc")):
+            if "digital" in desc_lower:
+                prio = 3
+            elif any(tok in desc_lower for tok in ("analog", "alc")):
                 prio = 0
             elif any(tok in lower for tok in ("usb", "hda", "generic", "ich", "duplex", "audio")):
                 prio = 1
@@ -248,6 +252,7 @@ class AlsaAudioPlayer:
         amixer_bin = shutil.which("amixer")
         if not amixer_bin:
             return
+        c_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
         base = [amixer_bin, "-q"]
         if card is not None:
             base.extend(["-c", card])
@@ -259,6 +264,7 @@ class AlsaAudioPlayer:
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
+                        env=c_env,
                         check=False,
                         timeout=1.0,
                     )
