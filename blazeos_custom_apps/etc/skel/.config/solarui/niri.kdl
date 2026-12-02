@@ -391,14 +391,9 @@ window-rule {
     }
 }
 
-// Layer Shell Rules for Noctalia & SolarWallpaper live video backdrop
+// Layer Shell Rules for Desktop Shell Wallpapers & SolarWallpaper live video backdrop
 layer-rule {
-    match namespace="^noctalia-(desktop-widget|wallpaper).*"
-    place-within-backdrop true
-}
-
-layer-rule {
-    match namespace="^solar-wallpaper-bg$"
+    match namespace="^(noctalia-(desktop-widget|wallpaper).*|quickshell:wallpaper|caelestia-background|solar-wallpaper-bg)$"
     place-within-backdrop true
 }
 

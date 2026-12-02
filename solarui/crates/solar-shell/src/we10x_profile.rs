@@ -446,6 +446,11 @@ layer-rule {{
     place-within-backdrop false
 }}
 
+layer-rule {{
+    match namespace="^solar-wallpaper-bg$"
+    place-within-backdrop true
+}}
+
 binds {{
     // ── Windows 10 Alışkanlıkları & Aero Snap Kısayolları ──────────────
     Mod+D             {{ spawn "solar-shell" "show-desktop"; }}

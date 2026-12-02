@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        25%{?dist}
+Release:        26%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-26
+- Fix SolarWallpaper Continuous Loop visibility on the empty desktop across all 4 desktop shells (Noctalia, Caelestia, end4-pC, and We10X): unify Niri backdrop layer-rules for shell wallpapers in appearance_sync.rs and we10x_profile.rs, add WlrLayer.Bottom companion layer mode (SOLAR_WP_NEED_BOTTOM_LAYER=1) for end4-pC, make We10X DesktopIcons.qml transparent while SolarWallpaper Loop is active so desktop icons float above live video, automatically restart solar-wallpaper loop-daemon on shell switches in switcher.rs, and match 24 FPS playback to the calmer 14-second SolarWallpaper loops
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-25
 - Upgrade Blaze AI Motion to Agentic vNext: strict permission tiers (Turbo auto-read/write/surgical-edit/command execution, Default clickable Run/Background/Apply buttons, Request Review inline approval cards) plus hard read-only /plan lock across all modes including Turbo; add user-invoked /grill-me and model self-triggered [SORU_SOR] interactive clickable option cards; implement real-time SSE/NDJSON token streaming (Gemini, OpenAI/compatible, Anthropic, Ollama) with live collapsible Working activity timeline, Antigravity-style Changed Files (+X -Y) unified diff reviewer, and split-pane Background Tasks live output drawer; introduce per-character persistent Character Brain (soul.md, growth.md, skills/) with recency anti-drift anchor and Option-A silent automatic learning badges with 1-click Undo; update embedded SolarUI Start/Settings brand emblem to the unified Gold+Red 4-petal Blaze SolarEvolution logo
 

@@ -125,10 +125,22 @@ impl CaelestiaProvider {
 
     fn ensure_user_config_seeded(&self) -> PathBuf {
         let user_dir = PathBuf::from(Self::user_home()).join(".config/quickshell/caelestia");
+        let skel_dir = PathBuf::from("/etc/skel/.config/quickshell/caelestia");
         if user_dir.join("shell.qml").is_file() {
+            // Non-destructively upgrade Background.qml for existing dnf-upgrade users so
+            // SolarWallpaper Continuous Loop shines cleanly behind Caelestia's desktop clock.
+            let user_bg = user_dir.join("modules/background/Background.qml");
+            let skel_bg = skel_dir.join("modules/background/Background.qml");
+            if skel_bg.is_file() {
+                let needs_sync = std::fs::read_to_string(&user_bg)
+                    .map(|s| !s.contains("solarLoopActive"))
+                    .unwrap_or(true);
+                if needs_sync {
+                    let _ = std::fs::copy(&skel_bg, &user_bg);
+                }
+            }
             return user_dir;
         }
-        let skel_dir = PathBuf::from("/etc/skel/.config/quickshell/caelestia");
         if skel_dir.join("shell.qml").is_file() {
             if let Err(err) = Self::copy_dir_recursive(&skel_dir, &user_dir) {
                 warn!(

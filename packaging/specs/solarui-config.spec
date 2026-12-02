@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        18%{?dist}
+Release:        19%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -250,6 +250,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-19
+- Upgrade fastfetch branding to slow 4.60s foreground-wave animated 52x23 monospace ASCII art APNG for Kitty/Ghostty/WezTerm/Konsole plus high-density 52x23 truecolor ASCII art and interruptible in-place sweep player (play-ascii-anim.sh) for plain terminals; replace Memory Nerd Font icon with universal U+F035B glyph and set update_check_interval 0 in default kitty.conf; upgrade SolarWallpaper clips (solar_eclipse.webm and alpine_aurora.webm) to serene 14-second 1080p 24fps VP9 seamless loops; unify Niri backdrop layer-rules across Noctalia, Caelestia, end4-pC, and SolarWallpaper and make Caelestia Background.qml transparent while SolarWallpaper Loop runs
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-18
 - Unify main Blaze SolarEvolution 4-petal Gold+Red emblem across pixmaps, hicolor SVG, GDM, and BlazeOS icon directories (leaving Plymouth boot animation untouched); fix invisible fastfetch logo in Kitty by switching kitty-config.jsonc from kitty-direct to kitty-icat with a 36-frame RGBA APNG animated with the signature SolarEvolution 3D halftone wave shimmer; redesign fastfetch output into colorful EndeavourOS-style Hardware, Software (OS and DE trees), and Uptime/Age framed sections; add /etc/profile.d/blaze-fastfetch.sh for automatic animated fastfetch in Kitty, Ghostty, WezTerm, and Konsole with crisp truecolor ANSI fallback; configure Nerd Font symbol_map in default kitty.conf
 

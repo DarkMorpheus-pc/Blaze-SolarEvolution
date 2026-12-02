@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use solar_common::config::{SolarConfig, SolarWallpaperConfig, SolarWallpaperMode};
 use std::fs;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +32,7 @@ pub const SOLARWALLPAPER_BG_QML: &str = "/usr/share/solarui/solarwallpaper-bg";
 
 const PLAYER_W: i32 = 1920;
 const PLAYER_H: i32 = 1080;
-const PLAYER_FPS: u32 = 30;
+const PLAYER_FPS: u32 = 24;
 const LOOP_FPS: u32 = 24;
 
 /// Resolves Fedora 45's native Quickshell binary (avoiding legacy F44 /usr/bin/quickshell.bin).
@@ -403,6 +404,31 @@ pub fn sync_first_frame_to_sddm(first_frame: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Spawns `solar-shell solar-wallpaper loop-daemon` in its own detached session
+/// (`setsid`) so short-lived CLI callers (`solar-shell switch ...`) can exit
+/// immediately without terminating the delayed daemon respawn.
+fn spawn_detached_loop_daemon(delay_ms: u64) {
+    let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/solar-shell"));
+    let mut cmd = Command::new(bin);
+    cmd.args(["solar-wallpaper", "loop-daemon"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if delay_ms > 0 {
+        cmd.env("SOLAR_WP_START_DELAY_MS", delay_ms.to_string());
+    } else {
+        cmd.env_remove("SOLAR_WP_START_DELAY_MS");
+    }
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let _ = cmd.spawn();
+}
+
 /// Applies SolarWallpaper mode cleanly across config, desktop shells, and loop daemon.
 pub fn apply_solar_wallpaper_mode(
     mode: SolarWallpaperMode,
@@ -441,18 +467,29 @@ pub fn apply_solar_wallpaper_mode(
                 cfg.solar_wallpaper.cache_dir = parent.to_string_lossy().into_owned();
             }
             cfg.save()?;
+            // Ensure Niri backdrop layer-rules cover all desktop shells (Noctalia/Caelestia/end4-pC/We10X)
+            crate::appearance_sync::sync_system_appearance_headless(&cfg);
             // Keep first frame as static fallback underneath the live background layer
             let _ = crate::wallpaper::apply_wallpaper_everywhere(&pack.first_frame, true);
-            let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/solar-shell"));
-            let _ = Command::new(bin)
-                .args(["solar-wallpaper", "loop-daemon"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            spawn_detached_loop_daemon(0);
             Ok(cfg.solar_wallpaper)
         }
     }
+}
+
+/// Restarts the active SolarWallpaper continuous loop daemon after a desktop shell switch
+/// so `solar-wallpaper-bg` (and fallback `solar-wallpaper-bottom` for unpatched end4-pC)
+/// always maps cleanly above the newly launched shell's static background surface.
+pub fn refresh_loop_for_active_shell() {
+    let cfg = SolarConfig::load();
+    if cfg.solar_wallpaper.mode != SolarWallpaperMode::Loop {
+        return;
+    }
+    crate::appearance_sync::sync_system_appearance_headless(&cfg);
+    stop_loop_daemon();
+    // Spawn detached so CLI `solar-shell switch <shell>` can exit immediately while
+    // the daemon waits briefly for the new shell's background surface to map first.
+    spawn_detached_loop_daemon(1100);
 }
 
 /// Called once at graphical session startup (`blazeos-wayland-session-ready`).
@@ -473,16 +510,11 @@ pub fn handle_session_start() -> Result<()> {
             Ok(())
         }
         SolarWallpaperMode::Loop => {
+            let full_cfg = SolarConfig::load();
+            crate::appearance_sync::sync_system_appearance_headless(&full_cfg);
             // Allow active desktop shell's static background layer to map first so
             // solar-wallpaper-bg maps cleanly above it in Niri's backdrop layer.
-            std::thread::sleep(Duration::from_millis(1500));
-            let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/solar-shell"));
-            let _ = Command::new(bin)
-                .args(["solar-wallpaper", "loop-daemon"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            spawn_detached_loop_daemon(1500);
             Ok(())
         }
     }
@@ -676,6 +708,19 @@ fn spawn_quickshell_bg_surface() -> Option<std::process::Child> {
     let rt_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", uid));
 
     let mut cmd = Command::new(&qs_bin);
+    let active_engine = SolarConfig::load().shell.engine;
+    // On fresh ISO systems, end4-pC's Background.qml natively hides its static wallpaper
+    // when swp_current.txt is active (keeping its desktop clock visible on top of Backdrop!).
+    // On older dnf-upgrade systems without the QML hook, spawn the WlrLayer.Bottom companion.
+    let end4_has_hook = fs::read_to_string("/usr/share/quickshell/end4-pC/modules/ii/background/Background.qml")
+        .map(|s| s.contains("solarLoopActive"))
+        .unwrap_or(false);
+    let need_bottom_layer =
+        if active_engine == solar_common::config::ShellEngine::End4Pc && !end4_has_hook {
+            "1"
+        } else {
+            "0"
+        };
     // Clean legacy Qt/Caelestia override paths so Fedora 45's native quickshell-fedora loads cleanly
     cmd.env_remove("LD_LIBRARY_PATH")
         .env_remove("QT_PLUGIN_PATH")
@@ -684,6 +729,7 @@ fn spawn_quickshell_bg_surface() -> Option<std::process::Child> {
         .env_remove("QML_IMPORT_PATH")
         .env("QT_QPA_PLATFORM", "wayland")
         .env("XDG_RUNTIME_DIR", &rt_dir)
+        .env("SOLAR_WP_NEED_BOTTOM_LAYER", need_bottom_layer)
         .args(["--path", SOLARWALLPAPER_BG_QML])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -706,13 +752,34 @@ fn spawn_quickshell_bg_surface() -> Option<std::process::Child> {
 /// via Quickshell `WlrLayer.Background` (`mask: Region {}`) with auto-pause on fullscreen.
 pub fn run_loop_daemon() -> Result<()> {
     stop_loop_daemon();
-    let Some(pack) = load_active_pack() else {
-        bail!("No prepared SolarWallpaper video pack found");
-    };
 
     let rt = solar_common::get_solar_runtime_dir();
     fs::create_dir_all(&rt)?;
     fs::write(loop_daemon_pid_path(), format!("{}\n", std::process::id()))?;
+
+    if let Ok(raw_delay) = std::env::var("SOLAR_WP_START_DELAY_MS") {
+        if let Ok(delay_ms) = raw_delay.trim().parse::<u64>() {
+            let mut rem = delay_ms.min(5000);
+            while rem > 0 {
+                let step = rem.min(100);
+                std::thread::sleep(Duration::from_millis(step));
+                rem -= step;
+                if SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop {
+                    let _ = fs::remove_file(loop_daemon_pid_path());
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    if SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop {
+        let _ = fs::remove_file(loop_daemon_pid_path());
+        return Ok(());
+    }
+
+    let Some(pack) = load_active_pack() else {
+        bail!("No prepared SolarWallpaper video pack found");
+    };
 
     // 3-slot tmpfs ring buffer prevents any overlap between ffmpeg writes and Qt6 async Image reads
     let slots = [

@@ -1,6 +1,7 @@
 # BlazeOS interactive fastfetch selector
-# Uses the animated SolarEvolution APNG logo via Kitty Graphics Protocol
-# in Kitty, Ghostty, WezTerm, and Konsole, with crisp truecolor ANSI fallback.
+# - Kitty, Ghostty, WezTerm, Konsole: slow infinite foreground-wave animated ASCII APNG via kitty-icat
+# - Other terminals (Ptyxis / GNOME Console / Alacritty / Tilix): width-adaptive high-detail
+#   truecolor ASCII art (52x23 wide / 36x17 compact for 80x24) with interruptible in-place sweep.
 case "$-" in
     *i*)
         fastfetch() {
@@ -22,6 +23,13 @@ case "$-" in
                             command fastfetch --config /usr/share/blazeos/fastfetch/kitty-config.jsonc "$@" 2>/dev/null && return 0
                             ;;
                     esac
+                fi
+                if [ -r /usr/share/blazeos/fastfetch/play-ascii-anim.sh ]; then
+                    # Source inside interactive shell so fastfetch detects the real terminal (e.g. ptyxis)
+                    # shellcheck source=/dev/null
+                    . /usr/share/blazeos/fastfetch/play-ascii-anim.sh
+                    _blaze_play_ascii_fastfetch "$@"
+                    return $?
                 fi
                 if [ -r /usr/share/blazeos/fastfetch/config.jsonc ]; then
                     command fastfetch --config /usr/share/blazeos/fastfetch/config.jsonc "$@"

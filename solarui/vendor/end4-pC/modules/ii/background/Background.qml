@@ -22,6 +22,24 @@ Variants {
         id: bgRoot
 
         required property var modelData
+        property bool solarLoopActive: false
+
+        FileView {
+            id: swpLoopWatch
+            path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/solar/swp_current.txt"
+            watchChanges: true
+            onFileChanged: reload()
+            onLoaded: bgRoot.solarLoopActive = text().trim().length > 0
+            onLoadFailed: bgRoot.solarLoopActive = false
+        }
+
+        Timer {
+            interval: 700
+            running: true
+            repeat: true
+            onTriggered: swpLoopWatch.reload()
+        }
+
         property string currentWallpaperSource: Config.options.background.wallpaperPath
         property string previousWallpaperSource: Config.options.background.wallpaperPath
         property bool videoRevealed: false
@@ -222,8 +240,8 @@ Variants {
                 mipmap: true
                 smooth: true
                 layer.enabled: true
-                visible: !bgRoot.videoRevealed
-                opacity: bgRoot.videoRevealed ? 0 : 1
+                visible: !bgRoot.videoRevealed && !bgRoot.solarLoopActive
+                opacity: (bgRoot.videoRevealed || bgRoot.solarLoopActive) ? 0 : 1
             }
 
             StyledImage {
@@ -236,7 +254,7 @@ Variants {
                 mipmap: true
                 asynchronous: true
                 layer.enabled: bgRoot.wallpaperIsVideo ? false : true
-                visible: !blurLoader.active && !bgRoot.videoRevealed
+                visible: !blurLoader.active && !bgRoot.videoRevealed && !bgRoot.solarLoopActive
                     && (bgRoot.wallpaperAnimation === "" || bgRoot.transitionProgress >= 1.0)
                     && !centeredWallpaper.centeredHidesFullWallpaper
                 opacity: centeredWallpaper.centeredFullWallpaperOpacity()
@@ -252,7 +270,7 @@ Variants {
             ShaderEffect {
                 id: transitionEffect
                 anchors.fill: parent
-                visible: !blurLoader.active && bgRoot.wallpaperAnimation !== "" && !centeredWallpaper.centeredShapeActive && !bgRoot.videoRevealed
+                visible: !blurLoader.active && bgRoot.wallpaperAnimation !== "" && !centeredWallpaper.centeredShapeActive && !bgRoot.videoRevealed && !bgRoot.solarLoopActive
                     && bgRoot.transitionProgress < 1.0
 
                 property var fromImage: previousWallpaper
@@ -354,7 +372,7 @@ Variants {
             Loader {
                 id: collageLoader
                 anchors.fill: parent
-                active: Collage.enabled
+                active: Collage.enabled && !bgRoot.solarLoopActive
                 sourceComponent: MultipleWalls {
                     screen: bgRoot.screen
                     transitionDone: !bgRoot.transitionPending && bgRoot.transitionProgress >= 1.0
@@ -379,6 +397,7 @@ Variants {
             CenteredWallpaper {
                 id: centeredWallpaper
                 anchors.fill: parent
+                visible: !bgRoot.solarLoopActive
                 screen: bgRoot.screen
                 wallpaperPath: bgRoot.wallpaperPath
                 wallpaperIsVideo: bgRoot.wallpaperIsVideo

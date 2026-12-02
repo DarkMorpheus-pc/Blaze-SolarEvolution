@@ -166,11 +166,18 @@ pub fn apply_managed_blur_block(raw_kdl: &str, cfg: &SolarConfig) -> String {
         ));
     }
 
-    // Rule 4 (ALWAYS LAST): Mandatory explicit exclusion shield for games, browsers & media viewers
+    // Rule 4 (ALWAYS LAST window-rule): Mandatory explicit exclusion shield for games, browsers & media viewers
     block.push_str(&format!(
         "window-rule {{\n    match app-id=r#\"{}\"#\n    background-effect {{\n        blur false\n    }}\n}}\n",
         EXCLUDED_BLUR_APP_ID_REGEX
     ));
+
+    // Unified Wallpaper Backdrop Layer Rule: keeps Noctalia, Caelestia, end4-pC static
+    // background surfaces and SolarWallpaper live video together in Niri's Backdrop so
+    // both xray-true blurred windows and the empty desktop stay 100% synchronized.
+    block.push_str(
+        "layer-rule {\n    match namespace=\"^(noctalia-(desktop-widget|wallpaper).*|quickshell:wallpaper|caelestia-background|solar-wallpaper-bg)$\"\n    place-within-backdrop true\n}\n",
+    );
 
     block.push_str(BLUR_BLOCK_END);
     block.push('\n');
@@ -621,8 +628,10 @@ pub fn sync_system_appearance(cfg: &SolarConfig) {
     let tokens = resolve_theme_tokens(&app);
     let prefer_dark = !tokens.is_light;
 
-    if let Some(settings) = gtk4::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(prefer_dark);
+    if gtk4::is_initialized() {
+        if let Some(settings) = gtk4::Settings::default() {
+            settings.set_gtk_application_prefer_dark_theme(prefer_dark);
+        }
     }
 
     sync_system_appearance_headless(cfg);

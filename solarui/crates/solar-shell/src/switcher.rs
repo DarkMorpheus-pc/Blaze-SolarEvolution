@@ -138,6 +138,9 @@ impl SolarShellSwitcher {
                 warn!("Could not refresh We10X profile: {e}");
             }
         }
+        if self.profile_sync_enabled {
+            crate::solar_wallpaper::refresh_loop_for_active_shell();
+        }
         Ok(())
     }
 

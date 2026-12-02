@@ -1,9 +1,28 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 
 PanelWindow {
     id: desktopRoot
+
+    property bool solarLoopActive: false
+
+    FileView {
+        id: swpLoopWatch
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/solar/swp_current.txt"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: desktopRoot.solarLoopActive = text().trim().length > 0
+        onLoadFailed: desktopRoot.solarLoopActive = false
+    }
+
+    Timer {
+        interval: 700
+        running: true
+        repeat: true
+        onTriggered: swpLoopWatch.reload()
+    }
 
     anchors {
         top: true
@@ -12,7 +31,8 @@ PanelWindow {
         right: true
     }
 
-    color: We10xState.isLight ? "#D8E6F3" : "#001B36"
+    color: desktopRoot.solarLoopActive ? "transparent" : (We10xState.isLight ? "#D8E6F3" : "#001B36")
+    surfaceFormat.opaque: false
     WlrLayershell.layer: WlrLayer.Background
     WlrLayershell.namespace: "we10x-wallpaper"
     WlrLayershell.exclusiveZone: -1
@@ -72,6 +92,7 @@ PanelWindow {
     Image {
         id: wallpaperImg
         anchors.fill: parent
+        visible: !desktopRoot.solarLoopActive
         source: We10xState.toFileUrl(We10xState.wallpaperPath)
         fillMode: Image.PreserveAspectCrop
         sourceSize.width: desktopRoot.width > 0 ? desktopRoot.width : 1920

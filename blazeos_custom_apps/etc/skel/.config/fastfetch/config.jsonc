@@ -4,13 +4,14 @@
         "type": "file-raw",
         "source": "/usr/share/blazeos/fastfetch/logo.ans",
         "padding": {
-            "top": 4,
-            "right": 4,
-            "left": 2
+            "top": 1,
+            "right": 3,
+            "left": 1
         }
     },
     "display": {
-        "separator": " "
+        "separator": " ",
+        "disableLinewrap": true
     },
     "modules": [
         {
@@ -27,7 +28,7 @@
         },
         {
             "type": "memory",
-            "key": "\u001b[38;2;166;227;161m├  \u001b[0m"
+            "key": "\u001b[38;2;166;227;161m├ 󰍛 \u001b[0m"
         },
         {
             "type": "disk",

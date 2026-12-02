@@ -16,8 +16,8 @@ from pathlib import Path
 
 OUT_DIR = Path("blazeos_custom_apps/usr/share/backgrounds/blazeos/solarwallpapers")
 W, H = 1920, 1080
-FPS = 30
-FRAMES = 120  # 4.0 seconds seamless periodic loop
+FPS = 24
+FRAMES = 336  # 14.0 seconds calm, serene seamless periodic loop
 
 SHADER_C_SRC = r'''
 #include <math.h>
@@ -254,11 +254,11 @@ static inline vec3 eval_solar_eclipse(float u, float v, float phase) {
     /* Volumetric solar corona & plasma streamers (above the planet limb) */
     float above_mask = smoothstep(-0.006f, 0.007f, limb_h);
 
-    /* Smooth periodic polar streamer fBm (using cos/sin of angle for zero wrap seam!) */
+    /* Smooth periodic polar streamer fBm (calm slow cosmic drift, zero wrap seam!) */
     float ca = cosf(sang);
     float sa = sinf(sang);
-    float rays1 = fbm2(ca * 3.4f + 0.52f * ct, sa * 3.4f + 0.52f * st + sdist * 1.35f, 5);
-    float rays2 = fbm2(ca * 8.0f - 0.65f * st, sa * 8.0f + 0.65f * ct + sdist * 2.15f, 4);
+    float rays1 = fbm2(ca * 3.4f + 0.28f * ct, sa * 3.4f + 0.28f * st + sdist * 1.35f, 5);
+    float rays2 = fbm2(ca * 8.0f - 0.34f * st, sa * 8.0f + 0.34f * ct + sdist * 2.15f, 4);
     float streamer = powf(clampf(rays1 * 0.65f + rays2 * 0.45f, 0.0f, 1.0f), 1.55f);
     float upper_fan = smoothstep(-0.25f, 0.45f, sa);
 
@@ -266,7 +266,7 @@ static inline vec3 eval_solar_eclipse(float u, float v, float phase) {
     float core_glow = 0.0028f / (sdist * sdist + 0.00055f);
     float inner_corona = expf(-sdist * 5.2f) * (0.72f + 0.55f * streamer);
     float outer_corona = expf(-sdist * 2.15f) * (0.30f + 0.70f * streamer * upper_fan);
-    float pulse = 0.95f + 0.07f * sinf(ang_t + 0.6f);
+    float pulse = 0.97f + 0.04f * sinf(ang_t + 0.6f);
 
     vec3 corona_col = v3(0.0f, 0.0f, 0.0f);
     corona_col = v3_add(corona_col, v3_mul(v3(1.45f, 1.28f, 0.95f), core_glow * 0.55f * pulse));
@@ -366,8 +366,8 @@ static inline vec3 eval_aurora_sky(float x, float y, float phase, float ct, floa
         float rdy = ry * inv_len;
         float rdz = 1.35f * inv_len;
 
-        float mx_t = 0.52f * ct;
-        float my_t = 0.52f * st;
+        float mx_t = 0.28f * ct;
+        float my_t = 0.28f * st;
 
         for (int i = 0; i < steps; i++) {
             float fi = ((float)i + jhash) / (float)steps;
@@ -376,15 +376,15 @@ static inline vec3 eval_aurora_sky(float x, float y, float phase, float ct, floa
             float px = rdx * pt * 0.54f;
             float pz = rdz * pt * 0.54f;
 
-            /* Sweeping organic magnetic-field curtain ribbons */
-            float wave1 = 0.65f * sinf(px * 0.85f + mx_t * 1.4f) + 0.28f * cosf(px * 1.75f - my_t * 1.2f);
-            float wave2 = -0.52f * cosf(px * 0.68f - my_t * 1.3f) + 0.24f * sinf(px * 1.45f + mx_t);
+            /* Slow serene magnetic-field aurora ribbons drifting lazily across the night sky */
+            float wave1 = 0.58f * sinf(px * 0.85f + mx_t * 0.95f) + 0.24f * cosf(px * 1.75f - my_t * 0.85f);
+            float wave2 = -0.48f * cosf(px * 0.68f - my_t * 0.90f) + 0.20f * sinf(px * 1.45f + mx_t * 0.75f);
             float r1 = expf(-powf(pz - (2.35f + wave1), 2.0f) * 2.15f);
             float r2 = expf(-powf(pz - (3.60f + wave2), 2.0f) * 1.65f);
             float ribbon = clampf(r1 + 0.72f * r2, 0.0f, 1.30f);
 
             /* Fine silky vertical curtain folds */
-            float fold = tri_noise_2d(px * 1.25f + wave1 * 0.45f + mx_t * 0.28f, pz * 0.85f + my_t * 0.28f, ct, st);
+            float fold = tri_noise_2d(px * 1.25f + wave1 * 0.42f + mx_t * 0.18f, pz * 0.85f + my_t * 0.18f, ct * 0.55f, st * 0.55f);
             fold = powf(clampf(fold * 1.15f, 0.0f, 1.35f), 1.45f);
 
             /* Crisp glowing lower curtain edge tapering softly into upper violet veil */
@@ -490,8 +490,8 @@ static inline vec3 eval_alpine_aurora(float u, float v, float phase, float jhash
     float ct = cosf(ang_t);
     float st = sinf(ang_t);
 
-    float zoom = 1.0f - 0.010f * ct;
-    float x = u * zoom + 0.006f * st;
+    float zoom = 1.0f - 0.005f * ct;
+    float x = u * zoom + 0.003f * st;
     float y = v * zoom;
 
     const float shore = -0.34f;
@@ -504,11 +504,11 @@ static inline vec3 eval_alpine_aurora(float u, float v, float phase, float jhash
         float depth = shore - y;
         float persp = 1.0f / (depth + 0.055f);
 
-        float wx1 = sinf(persp * 2.8f + x * 4.2f + ang_t);
-        float wx2 = sinf(persp * 5.6f - x * 6.8f - ang_t * 2.0f) * 0.5f;
-        float wn  = vnoise2(x * 16.0f + 0.45f * ct, persp * 2.0f + 0.45f * st) - 0.5f;
+        float wx1 = sinf(persp * 2.6f + x * 4.0f + ang_t);
+        float wx2 = sinf(persp * 5.2f - x * 6.2f - ang_t) * 0.42f;
+        float wn  = vnoise2(x * 16.0f + 0.24f * ct, persp * 2.0f + 0.24f * st) - 0.5f;
 
-        float amp = clampf(depth * 0.085f, 0.0012f, 0.028f);
+        float amp = clampf(depth * 0.058f, 0.0010f, 0.020f);
         float dx = (wx1 * 0.45f + wx2 * 0.28f + wn * 0.85f) * amp;
         float dy = (wx1 * 0.28f - wx2 * 0.22f + wn * 0.58f) * amp * 1.3f;
 
@@ -620,13 +620,13 @@ def render_clip(shader_bin: Path, scene: str, stem: str) -> None:
         "-c:v",
         "libvpx-vp9",
         "-crf",
-        "18",
+        "20",
         "-b:v",
         "0",
         "-deadline",
         "good",
         "-cpu-used",
-        "2",
+        "3",
         "-row-mt",
         "1",
         "-pix_fmt",

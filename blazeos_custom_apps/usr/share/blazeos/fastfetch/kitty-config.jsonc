@@ -3,16 +3,17 @@
     "logo": {
         "type": "kitty-icat",
         "source": "/usr/share/blazeos/fastfetch/blaze-animated.png",
-        "width": 34,
-        "height": 17,
+        "width": 44,
+        "height": 19,
         "padding": {
-            "top": 3,
-            "right": 4,
-            "left": 2
+            "top": 2,
+            "right": 3,
+            "left": 1
         }
     },
     "display": {
-        "separator": " "
+        "separator": " ",
+        "disableLinewrap": true
     },
     "modules": [
         {
@@ -29,7 +30,7 @@
         },
         {
             "type": "memory",
-            "key": "\u001b[38;2;166;227;161m├  \u001b[0m"
+            "key": "\u001b[38;2;166;227;161m├ 󰍛 \u001b[0m"
         },
         {
             "type": "disk",
