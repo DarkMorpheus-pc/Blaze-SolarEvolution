@@ -1,7 +1,7 @@
 # BlazeOS interactive fastfetch selector
 # - Kitty, Ghostty, WezTerm, Konsole: slow infinite foreground-wave animated ASCII APNG via kitty-icat
-# - Other terminals (Ptyxis / GNOME Console / Alacritty / Tilix): width-adaptive high-detail
-#   truecolor ASCII art (52x23 wide / 36x17 compact for 80x24) with interruptible in-place sweep.
+# - Other terminals (Ptyxis / GNOME Console / Alacritty / Tilix): clean static Kitty-proportioned
+#   truecolor ASCII art (48x17 wide / 40x14 compact for 80x24) with zero animation flicker.
 case "$-" in
     *i*)
         fastfetch() {
@@ -24,11 +24,10 @@ case "$-" in
                             ;;
                     esac
                 fi
-                if [ -r /usr/share/blazeos/fastfetch/play-ascii-anim.sh ]; then
-                    # Source inside interactive shell so fastfetch detects the real terminal (e.g. ptyxis)
-                    # shellcheck source=/dev/null
-                    . /usr/share/blazeos/fastfetch/play-ascii-anim.sh
-                    _blaze_play_ascii_fastfetch "$@"
+                local cols
+                cols="$(tput cols 2>/dev/null || echo 80)"
+                if [ "$cols" -lt 98 ] && [ -r /usr/share/blazeos/fastfetch/config-compact.jsonc ]; then
+                    command fastfetch --config /usr/share/blazeos/fastfetch/config-compact.jsonc "$@"
                     return $?
                 fi
                 if [ -r /usr/share/blazeos/fastfetch/config.jsonc ]; then

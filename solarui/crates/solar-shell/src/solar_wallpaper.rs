@@ -521,25 +521,7 @@ pub fn handle_session_start() -> Result<()> {
 }
 
 fn is_fullscreen_or_gamezone() -> bool {
-    let rt = solar_common::get_solar_runtime_dir();
-    if rt.join("gamezone-active.lock").exists() {
-        return true;
-    }
-    if let Ok(out) = Command::new("niri")
-        .args(["msg", "--json", "focused-window"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    {
-        if out.status.success() {
-            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                if val.get("is_fullscreen").and_then(|v| v.as_bool()) == Some(true) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    crate::magic_pointer_evdev::is_fullscreen_or_game_active()
 }
 
 /// Pure-Rust fullscreen cinematic video transition player (Forward: SDDM->Desktop,

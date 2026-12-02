@@ -228,6 +228,28 @@ pub fn build_we10x_niri_kdl_with_options(
     }
 
     let (input_block, output_blocks, cursor_block, env_block) = extract_preserved_blocks(base_kdl);
+    let mp_sc = SolarConfig::load().magic_pointer.shortcut;
+    let we10x_reserved = [
+        "Mod+D", "Mod+Left", "Mod+Right", "Mod+Up", "Mod+Down", "Alt+Tab", "Mod+Tab", "Alt+F4",
+        "Mod+Q", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete", "Mod+A", "Mod+S", "Mod+E", "Mod+I",
+        "Mod+R", "Mod+Space", "Mod+L", "Mod+G", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
+        "Ctrl+Alt+T", "Mod+B", "Mod+1", "Mod+2", "Mod+3", "Mod+4", "Mod+Ctrl+Left",
+        "Mod+Ctrl+Right", "Print", "Mod+Shift+S", "Alt+Print", "Mod+Shift+E",
+    ];
+    let mp_bind_line = match crate::magic_pointer_shortcut::normalize_niri_shortcut(&mp_sc) {
+        Ok(canon)
+            if !canon.is_empty()
+                && !we10x_reserved
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(&canon)) =>
+        {
+            format!(
+                "    {:<17} {{ spawn \"solar-shell\" \"magic-pointer\"; }}\n",
+                canon
+            )
+        }
+        _ => String::new(),
+    };
 
     format!(
         r##"{marker}
@@ -472,7 +494,7 @@ binds {{
     Mod+I             {{ spawn "solar-shell" "settings"; }}
     Mod+R             {{ spawn "solar-shell" "omnibar" "--force"; }}
     Mod+Space         {{ spawn "solar-shell" "omnibar" "--force"; }}
-    Mod+L             {{ spawn "solar-lock"; }}
+{mp_bind_line}    Mod+L             {{ spawn "solar-lock"; }}
     Mod+G             {{ spawn "solar-shell" "gamezone"; }}
     Mod+H             {{ spawn "firehub"; }}
     Mod+F1            {{ spawn "solar-shell" "welcome"; }}
@@ -516,6 +538,7 @@ binds {{
         tb_inactive_bg = tb_inactive_bg,
         tb_active_fg = tb_active_fg,
         tb_inactive_fg = tb_inactive_fg,
+        mp_bind_line = mp_bind_line,
         env_block = env_block,
     )
 }

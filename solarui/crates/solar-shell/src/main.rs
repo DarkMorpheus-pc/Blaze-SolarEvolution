@@ -18,6 +18,7 @@ pub mod image_gen;
 pub mod local_ai;
 pub mod magic_pointer_evdev;
 pub mod magic_pointer_gui;
+pub mod magic_pointer_shortcut;
 pub mod noctalia_config;
 pub mod pixel_clock;
 pub mod prompt_enhancer;
@@ -705,6 +706,24 @@ async fn main() -> Result<()> {
         }
         "magic-pointer" => {
             let demo_select = args.iter().skip(2).any(|a| a == "--demo-select");
+            let force = args.iter().skip(2).any(|a| a == "--force");
+            let test_game_notice = args.iter().skip(2).any(|a| a == "--test-game-notice");
+            if test_game_notice {
+                let cfg = SolarConfig::load();
+                let game_name = args
+                    .iter()
+                    .skip(2)
+                    .find(|a| !a.starts_with("--"))
+                    .map(|s| s.as_str())
+                    .unwrap_or("Grand Theft Auto IV");
+                magic_pointer_evdev::send_game_entry_notification(game_name, &cfg);
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                return Ok(());
+            }
+            let mp_cfg = SolarConfig::load().magic_pointer;
+            if !force && !demo_select && !mp_cfg.enabled {
+                return Ok(());
+            }
             tokio::task::block_in_place(|| {
                 magic_pointer_gui::launch_magic_pointer_overlay(demo_select);
             });
@@ -712,6 +731,42 @@ async fn main() -> Result<()> {
         }
         "magic-pointer-daemon" => {
             tokio::task::block_in_place(|| magic_pointer_evdev::run_magic_pointer_daemon())
+        }
+        "magic-pointer-shortcut" => {
+            let sub = args.get(2).map(|s| s.as_str()).unwrap_or("check");
+            let combo = args.get(3).map(|s| s.as_str()).unwrap_or("");
+            match sub {
+                "check" => {
+                    match magic_pointer_shortcut::check_current_shortcut(combo) {
+                        magic_pointer_shortcut::ShortcutCheckResult::Free { canonical } => {
+                            println!("FREE:{canonical}");
+                            Ok(())
+                        }
+                        magic_pointer_shortcut::ShortcutCheckResult::Unbound => {
+                            println!("UNBOUND");
+                            Ok(())
+                        }
+                        magic_pointer_shortcut::ShortcutCheckResult::Conflict {
+                            canonical,
+                            existing_bind,
+                            existing_action,
+                        } => {
+                            anyhow::bail!("CONFLICT:{canonical}:{existing_bind}:{existing_action}");
+                        }
+                        magic_pointer_shortcut::ShortcutCheckResult::Invalid { reason_en, .. } => {
+                            anyhow::bail!("INVALID:{reason_en}");
+                        }
+                    }
+                }
+                "apply" => match magic_pointer_shortcut::apply_magic_pointer_shortcut(combo) {
+                    Ok(out) => {
+                        println!("APPLIED:{}", out.canonical);
+                        Ok(())
+                    }
+                    Err((_, en)) => anyhow::bail!("{en}"),
+                },
+                other => anyhow::bail!("Unknown magic-pointer-shortcut subcommand: {other}"),
+            }
         }
         "solar-wallpaper" => {
             let sub = args.get(2).map(|s| s.as_str()).unwrap_or("session-start");

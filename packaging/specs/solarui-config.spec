@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        19%{?dist}
+Release:        20%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -250,6 +250,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-20
+- Replace animated plain-terminal fastfetch output with static Kitty-proportioned truecolor ASCII art (48x17 wide and 40x14 compact using real 2.12 monospace cell aspect correction so non-animation terminals such as Ptyxis, GNOME Console, Alacritty, and Tilix render the exact crisp static silhouette of Kitty's animated emblem)
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-19
 - Upgrade fastfetch branding to slow 4.60s foreground-wave animated 52x23 monospace ASCII art APNG for Kitty/Ghostty/WezTerm/Konsole plus high-density 52x23 truecolor ASCII art and interruptible in-place sweep player (play-ascii-anim.sh) for plain terminals; replace Memory Nerd Font icon with universal U+F035B glyph and set update_check_interval 0 in default kitty.conf; upgrade SolarWallpaper clips (solar_eclipse.webm and alpine_aurora.webm) to serene 14-second 1080p 24fps VP9 seamless loops; unify Niri backdrop layer-rules across Noctalia, Caelestia, end4-pC, and SolarWallpaper and make Caelestia Background.qml transparent while SolarWallpaper Loop runs
 

@@ -4,7 +4,7 @@
         "type": "file-raw",
         "source": "/usr/share/blazeos/fastfetch/logo.ans",
         "padding": {
-            "top": 1,
+            "top": 3,
             "right": 3,
             "left": 1
         }

@@ -1971,13 +1971,23 @@ pub struct MagicPointerConfig {
     /// Shake trigger sensitivity: 1 (relaxed) .. 5 (high), default 3 (balanced)
     #[serde(default = "default_magic_pointer_sensitivity")]
     pub shake_sensitivity: u8,
-    /// Suppress mouse-shake activation while a fullscreen window or GameZone is active
+    /// Suppress mouse-shake activation while a fullscreen window, game, or mouse-grab app is active
     #[serde(default = "default_true")]
     pub ignore_fullscreen: bool,
+    /// Show a non-intrusive status notice when entering a game explaining how to toggle Circle to Search
+    #[serde(default = "default_true")]
+    pub notify_on_game_launch: bool,
+    /// Optional Niri keyboard shortcut (e.g. "Mod+Shift+M", "Mod+C", or "" for none)
+    #[serde(default = "default_magic_pointer_shortcut")]
+    pub shortcut: String,
 }
 
 fn default_magic_pointer_sensitivity() -> u8 {
     3
+}
+
+fn default_magic_pointer_shortcut() -> String {
+    "Mod+Shift+M".to_string()
 }
 
 impl Default for MagicPointerConfig {
@@ -1987,6 +1997,8 @@ impl Default for MagicPointerConfig {
             shake_trigger_enabled: true,
             shake_sensitivity: 3,
             ignore_fullscreen: true,
+            notify_on_game_launch: true,
+            shortcut: default_magic_pointer_shortcut(),
         }
     }
 }

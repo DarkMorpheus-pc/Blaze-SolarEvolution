@@ -181,21 +181,22 @@ def update_all_main_logos(emblem: Image.Image):
     print(f"Updated {len(targets)} PNG logos + 2 SVG brand logos.")
 
 
-def sample_emblem_ascii_grid(emblem: Image.Image, cols: int, rows: int):
+def sample_emblem_ascii_grid(
+    emblem: Image.Image,
+    cols: int,
+    rows: int,
+    cell_aspect: float = 1.78,
+    pad_cols: int = 6,
+    pad_rows: int = 4,
+):
     """
     Samples the trimmed 4-petal Blaze emblem onto an ASCII cell grid with
-    proper terminal aspect correction (cell aspect ~ 1:2) and extracts:
-      - per-cell alpha coverage (0..1)
-      - per-cell base RGB color (un-premultiplied vibrant petal tint)
-      - directional edge gradient (gx, gy) for crisp EndeavourOS-style edge glyphs
-      - luminance (0..1) for smooth shaded interior ASCII characters
+    proper aspect correction (`cell_aspect=1.78` for the Kitty APNG pixel grid,
+    `cell_aspect=2.12` for real monospace terminal fonts like Ptyxis/Adwaita Mono).
     """
     ew, eh = emblem.size
-    # Terminal character cells are roughly 1.75x taller than wide
-    cell_aspect = 1.78
-    # Fit emblem inside grid leaving 3 cols & 2 rows of breathing margin for foreground wave sparks
-    inner_cols = cols - 6
-    inner_rows = rows - 4
+    inner_cols = max(8, cols - pad_cols)
+    inner_rows = max(6, rows - pad_rows)
     grid_w_eff = inner_cols
     grid_h_eff = inner_rows * cell_aspect
     scale = min(grid_w_eff / ew, grid_h_eff / eh)
@@ -504,39 +505,43 @@ def generate_fastfetch_assets(emblem: Image.Image):
     for old in ASCII_FRAMES_DIR.glob("frame-*.ans"):
         old.unlink()
 
-    grid = sample_emblem_ascii_grid(emblem, ASCII_COLS, ASCII_ROWS)
+    # Kitty APNG grid (52x23 @ 8x14 px cell aspect = 1.75, breathing room for foreground wave)
+    grid = sample_emblem_ascii_grid(emblem, ASCII_COLS, ASCII_ROWS, cell_aspect=1.78, pad_cols=6, pad_rows=4)
     font_reg, font_bold = load_mono_fonts()
 
-    # 1. Static crisp high-detail ASCII logo.ans (clean Hero state t=0.0, zero chunky blocks!)
-    hero_cells = compose_ascii_frame_cells(grid, 0.0)
-    (FASTFETCH_DIR / "logo.ans").write_text(cells_to_ansi_string(hero_cells), encoding="utf-8")
+    # 1. Static crisp high-detail ASCII logo.ans for non-animation terminals (Ptyxis / GNOME Console / Alacritty / Tilix)
+    #    Uses real monospace terminal cell ratio (2.12) and tight margins so the static lotus matches
+    #    Kitty's exact visual proportions without vertical stretching!
+    term_wide_grid = sample_emblem_ascii_grid(emblem, 48, 17, cell_aspect=2.12, pad_cols=2, pad_rows=0)
+    term_wide_hero = compose_ascii_frame_cells(term_wide_grid, 0.0)
+    (FASTFETCH_DIR / "logo.ans").write_text(cells_to_ansi_string(term_wide_hero), encoding="utf-8")
+
+    # 1b. Compact 40x14 static Kitty-proportioned ASCII art for default 80x24 plain terminals
+    term_compact_grid = sample_emblem_ascii_grid(emblem, 40, 14, cell_aspect=2.12, pad_cols=2, pad_rows=0)
+    term_compact_hero = compose_ascii_frame_cells(term_compact_grid, 0.0)
+    (FASTFETCH_DIR / "logo-compact.ans").write_text(
+        cells_to_ansi_string(term_compact_hero), encoding="utf-8"
+    )
 
     # 2. Static crisp rendered ASCII PNG fallback (logo.png)
+    hero_cells = compose_ascii_frame_cells(grid, 0.0)
     hero_rgba = render_ascii_cells_to_rgba(hero_cells, font_reg, font_bold)
     hero_rgba.save(FASTFETCH_DIR / "logo.png", format="PNG", optimize=True)
 
-    # 3. 22 pre-rendered ANSI truecolor ASCII sweep frames for wide non-Kitty terminals (52x23)
-    #    (Frame 0..20 sweep the luminous foreground wave slowly across the petals; Frame 21 lands on crisp Hero)
+    # 3. Pre-rendered ANSI sweep frames (retained cleanly for optional standalone use)
     for i in range(ANSI_SWEEP_FRAMES):
         t = (i / float(ANSI_SWEEP_FRAMES - 1)) * 0.96 if i < ANSI_SWEEP_FRAMES - 1 else 0.0
-        cells = compose_ascii_frame_cells(grid, t)
+        cells = compose_ascii_frame_cells(term_wide_grid, t)
         (ASCII_FRAMES_DIR / f"frame-{i:02d}.ans").write_text(
             cells_to_ansi_string(cells), encoding="utf-8"
         )
-
-    # 3b. Compact 36x17 high-detail ASCII art + sweep frames for default 80x24 plain terminals (Ptyxis / Uç Birim)
     compact_dir = FASTFETCH_DIR / "ascii-frames-compact"
     compact_dir.mkdir(parents=True, exist_ok=True)
     for old in compact_dir.glob("frame-*.ans"):
         old.unlink()
-    compact_grid = sample_emblem_ascii_grid(emblem, 36, 17)
-    compact_hero = compose_ascii_frame_cells(compact_grid, 0.0)
-    (FASTFETCH_DIR / "logo-compact.ans").write_text(
-        cells_to_ansi_string(compact_hero), encoding="utf-8"
-    )
     for i in range(ANSI_SWEEP_FRAMES):
         t = (i / float(ANSI_SWEEP_FRAMES - 1)) * 0.96 if i < ANSI_SWEEP_FRAMES - 1 else 0.0
-        cells = compose_ascii_frame_cells(compact_grid, t)
+        cells = compose_ascii_frame_cells(term_compact_grid, t)
         (compact_dir / f"frame-{i:02d}.ans").write_text(
             cells_to_ansi_string(cells), encoding="utf-8"
         )

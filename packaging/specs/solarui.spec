@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        26%{?dist}
+Release:        27%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -43,7 +43,21 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/backgrounds/blazeos/we10x
 /usr/lib64/qt6/qml/M3Shapes
 
+%posttrans
+# Keep end4-pC's Background.qml synchronized on dnf-upgrade systems so SolarWallpaper
+# Continuous Loop shines behind end4-pC without covering desktop widgets on WlrLayer.Bottom.
+if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share/solarui/patches/end4-pC-Background.qml ]; then
+    cp -f /usr/share/solarui/patches/end4-pC-Background.qml /usr/share/quickshell/end4-pC/modules/ii/background/Background.qml 2>/dev/null || :
+    chmod 0644 /usr/share/quickshell/end4-pC/modules/ii/background/Background.qml 2>/dev/null || :
+    if command -v restorecon >/dev/null 2>&1; then
+        restorecon /usr/share/quickshell/end4-pC/modules/ii/background/Background.qml >/dev/null 2>&1 || :
+    fi
+fi
+
 %changelog
+* Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-27
+- Ship patched end4-pC Background.qml inside /usr/share/solarui/patches and sync it in %%posttrans so dnf-upgrade users keep all end4-pC desktop widgets visible over live SolarWallpaper Continuous Loop without WlrLayer.Bottom occlusion; fix Magic Pointer and SolarWallpaper fullscreen detection for Niri IPC (compare window/tile layout against focused-output logical geometry instead of nonexistent is_fullscreen field) and add Wine/Proton/Steam/Lutris/Gamescope/emulator/VM/3D mouse-grab classifier plus mouse-button hold suppression and dominant-axis purity in ShakeDetector; add zero-idle-CPU Niri event-stream game-launch notification banner with 1-click Open Settings and Disable actions; add dedicated Circle to Search tab in SolarUI Settings with master toggle, daemon lifecycle sync, and Niri keybind conflict-checked optional custom shortcut (e.g. Win+C) synced to both Niri and We10X profiles
+
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-26
 - Fix SolarWallpaper Continuous Loop visibility on the empty desktop across all 4 desktop shells (Noctalia, Caelestia, end4-pC, and We10X): unify Niri backdrop layer-rules for shell wallpapers in appearance_sync.rs and we10x_profile.rs, add WlrLayer.Bottom companion layer mode (SOLAR_WP_NEED_BOTTOM_LAYER=1) for end4-pC, make We10X DesktopIcons.qml transparent while SolarWallpaper Loop is active so desktop icons float above live video, automatically restart solar-wallpaper loop-daemon on shell switches in switcher.rs, and match 24 FPS playback to the calmer 14-second SolarWallpaper loops
 

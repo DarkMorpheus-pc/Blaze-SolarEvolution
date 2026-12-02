@@ -791,6 +791,16 @@ fn resolve_settings_tab_id(initial_tab: Option<&str>) -> &'static str {
         Some(ref t) if t == "perf" => "perf",
         Some(ref t) if t == "health" => "health",
         Some(ref t) if t == "omnibar" => "omnibar",
+        Some(ref t)
+            if t == "magic-pointer"
+                || t == "magic_pointer"
+                || t == "magicpointer"
+                || t == "circle-to-search"
+                || t == "circle_to_search"
+                || t == "circle" =>
+        {
+            "magic-pointer"
+        }
         Some(ref t) if t == "hud" => "hud",
         Some(ref t) if t == "about" => "about",
         _ => "personalize",
@@ -997,6 +1007,7 @@ fn populate_settings_window(
     noctalia_tab.append(&n_sec);
 
     let omnibar_tab = build_omnibar_tab();
+    let magic_pointer_tab = build_magic_pointer_tab(fluid_cloud.clone());
 
     // Shortcuts & Welcome HUD Page
     let hud_tab = GtkBox::new(Orientation::Vertical, 8);
@@ -1236,6 +1247,13 @@ fn populate_settings_window(
             health_tab,
         ),
         ("", "omnibar", "system-search-symbolic", "Omnibar", omnibar_tab),
+        (
+            "",
+            "magic-pointer",
+            "edit-find-symbolic",
+            "Circle to Search",
+            magic_pointer_tab,
+        ),
         (
             "",
             "hud",
@@ -6473,81 +6491,217 @@ fn build_omnibar_tab() -> GtkBox {
 
     tab.append(&ai_sec);
 
-    // ── Blaze Magic Pointer (Circle / Box to Ask Blaze AI Motion) ────────
-    let mp_sec = GtkBox::new(Orientation::Vertical, 10);
-    mp_sec.add_css_class("section-box");
-
-    let mp_hdr = GtkBox::new(Orientation::Horizontal, 10);
-    let mp_title = Label::new(Some("Blaze Magic Pointer"));
-    mp_title.add_css_class("section-title");
-    mp_title.set_hexpand(true);
-    mp_title.set_halign(gtk4::Align::Start);
-    mp_hdr.append(&mp_title);
-
-    let mp_try_btn = Button::with_label(t("Şimdi Dene", "Try Magic Pointer"));
-    mp_try_btn.add_css_class("action-btn");
-    mp_try_btn.connect_clicked(|_| {
-        let _ = Command::new("solar-shell").arg("magic-pointer").spawn();
-    });
-    mp_hdr.append(&mp_try_btn);
-    mp_sec.append(&mp_hdr);
-
-    let mp_desc = Label::new(Some(t(
-        "İmleci hızlıca sallayarak veya Super+Shift+M ile ekranın istediğiniz bir ya da birden çok bölgesini seçip doğrudan Blaze AI Motion'a sorun.",
-        "Shake your pointer rapidly or press Super+Shift+M to circle one or multiple regions on screen and ask Blaze AI Motion directly.",
+    // ── Quick pointer to dedicated Circle to Search (Blaze Magic Pointer) tab ──
+    let mp_link_sec = GtkBox::new(Orientation::Horizontal, 12);
+    mp_link_sec.add_css_class("section-box");
+    let mp_link_col = GtkBox::new(Orientation::Vertical, 4);
+    mp_link_col.set_hexpand(true);
+    let mp_link_title = Label::new(Some("Circle to Search (Blaze Magic Pointer)"));
+    mp_link_title.add_css_class("section-title");
+    mp_link_title.set_halign(gtk4::Align::Start);
+    let mp_link_sub = Label::new(Some(t(
+        "Açma/kapatma, oyun koruması, oyun giriş bildirimi ve çakışma denetimli özel kısayol ayarları sol menüdeki 'Circle to Search' sekmesindedir.",
+        "Master on/off toggle, game/mouse-grab guard, game-launch notice, and conflict-checked custom shortcut live in the dedicated 'Circle to Search' tab.",
     )));
-    mp_desc.add_css_class("setting-subtext");
-    mp_desc.set_wrap(true);
-    mp_desc.set_xalign(0.0);
-    mp_desc.set_halign(gtk4::Align::Start);
-    mp_sec.append(&mp_desc);
+    mp_link_sub.add_css_class("setting-subtext");
+    mp_link_sub.set_wrap(true);
+    mp_link_sub.set_xalign(0.0);
+    mp_link_sub.set_halign(gtk4::Align::Start);
+    mp_link_col.append(&mp_link_title);
+    mp_link_col.append(&mp_link_sub);
+    mp_link_sec.append(&mp_link_col);
+
+    let mp_open_btn = Button::with_label(t("Ayarları Aç", "Open Settings"));
+    mp_open_btn.add_css_class("secondary-btn");
+    mp_open_btn.set_valign(gtk4::Align::Center);
+    mp_open_btn.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["settings", "--tab", "magic-pointer"])
+            .spawn();
+    });
+    mp_link_sec.append(&mp_open_btn);
+    tab.append(&mp_link_sec);
+    tab
+}
+
+fn gdk_key_to_niri_token(key: gdk::Key) -> Option<String> {
+    if let Some(ch) = key.to_unicode() {
+        if ch.is_ascii_alphanumeric() {
+            return Some(ch.to_ascii_uppercase().to_string());
+        }
+    }
+    let name = key.name()?;
+    let raw = name.as_str();
+    match raw {
+        "Super_L" | "Super_R" | "Control_L" | "Control_R" | "Alt_L" | "Alt_R" | "Shift_L"
+        | "Shift_R" | "Meta_L" | "Meta_R" | "ISO_Level3_Shift" | "Caps_Lock" => None,
+        "space" => Some("Space".to_string()),
+        "Return" | "KP_Enter" => Some("Return".to_string()),
+        "Tab" | "ISO_Left_Tab" => Some("Tab".to_string()),
+        "Escape" => Some("Escape".to_string()),
+        "Print" => Some("Print".to_string()),
+        "comma" => Some("Comma".to_string()),
+        "period" => Some("Period".to_string()),
+        "slash" => Some("Slash".to_string()),
+        "minus" => Some("Minus".to_string()),
+        "equal" => Some("Equal".to_string()),
+        "grave" => Some("Grave".to_string()),
+        other if other.starts_with('F') && other[1..].parse::<u8>().is_ok() => {
+            Some(other.to_string())
+        }
+        other if other.len() == 1 && other.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            Some(other.to_ascii_uppercase())
+        }
+        _ => None,
+    }
+}
+
+fn build_magic_pointer_tab(fluid_cloud: FluidCloud) -> GtkBox {
+    let tab = GtkBox::new(Orientation::Vertical, 10);
+    tab.append(&build_page_header(
+        "Circle to Search",
+        t(
+            "Blaze Magic Pointer — ekranın herhangi bir yerini çember içine alıp Blaze AI Motion'a sorun, oyun korumasını ve özel kısayolunuzu yönetin",
+            "Blaze Magic Pointer — circle any region on screen to ask Blaze AI Motion, control game protection, and bind a conflict-checked shortcut",
+        ),
+    ));
 
     let mp_cfg = SolarConfig::load().magic_pointer;
 
-    let chk_mp_enabled = CheckButton::with_label(t(
-        "Blaze Magic Pointer etkin",
-        "Enable Blaze Magic Pointer",
-    ));
-    chk_mp_enabled.set_active(mp_cfg.enabled);
-    chk_mp_enabled.connect_toggled(|cb| {
-        let mut c = SolarConfig::load();
-        c.magic_pointer.enabled = cb.is_active();
-        let _ = c.save();
-    });
-    mp_sec.append(&chk_mp_enabled);
+    // ── Card 1: Master Switch, Optimization & Game/Mouse-Grab Guard ──────
+    let main_sec = GtkBox::new(Orientation::Vertical, 10);
+    main_sec.add_css_class("section-box");
 
-    let chk_mp_shake = CheckButton::with_label(t(
+    let hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let title = Label::new(Some(t(
+        "Genel Durum ve Oyun Koruması",
+        "Status & Gaming Protection",
+    )));
+    title.add_css_class("section-title");
+    title.set_hexpand(true);
+    title.set_halign(gtk4::Align::Start);
+    hdr.append(&title);
+
+    let status_pill = Label::new(Some(if mp_cfg.enabled {
+        t("Etkin", "Active")
+    } else {
+        t("Kapalı", "Disabled")
+    }));
+    status_pill.add_css_class(if mp_cfg.enabled { "status-ok" } else { "setting-subtext" });
+    status_pill.set_valign(gtk4::Align::Center);
+    hdr.append(&status_pill);
+
+    let try_btn = Button::with_label(t("Şimdi Dene", "Try Now"));
+    try_btn.add_css_class("action-btn");
+    try_btn.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["magic-pointer", "--force"])
+            .spawn();
+    });
+    hdr.append(&try_btn);
+    main_sec.append(&hdr);
+
+    let desc = Label::new(Some(t(
+        "İmleci hızlıca sallayarak veya belirlediğiniz boş kısayol ile ekrandan bölge seçip Blaze AI Motion'a sorabilirsiniz. Fare tuşu basılıyken (nişan alma, sürükleme, 3B kamera döndürme) veya oyun/tam ekran penceresi etkinken tetiklenmeyecek şekilde optimize edilmiştir.",
+        "Rapidly shake your pointer or press your custom shortcut to circle screen regions and ask Blaze AI Motion. Optimized to stay silent while holding mouse buttons (aiming, dragging, 3D camera) or during games and fullscreen apps.",
+    )));
+    desc.add_css_class("setting-subtext");
+    desc.set_wrap(true);
+    desc.set_xalign(0.0);
+    desc.set_halign(gtk4::Align::Start);
+    main_sec.append(&desc);
+
+    let chk_enabled = CheckButton::with_label(t(
+        "Circle to Search (Blaze Magic Pointer) etkin",
+        "Enable Circle to Search (Blaze Magic Pointer)",
+    ));
+    chk_enabled.set_active(mp_cfg.enabled);
+    {
+        let pill_c = status_pill.clone();
+        let cloud_c = fluid_cloud.clone();
+        chk_enabled.connect_toggled(move |cb| {
+            let active = cb.is_active();
+            let mut c = SolarConfig::load();
+            c.magic_pointer.enabled = active;
+            let _ = c.save();
+            crate::magic_pointer_evdev::sync_magic_pointer_daemon_state();
+            pill_c.set_text(if active {
+                t("Etkin", "Active")
+            } else {
+                t("Kapalı", "Disabled")
+            });
+            if active {
+                pill_c.remove_css_class("setting-subtext");
+                pill_c.add_css_class("status-ok");
+            } else {
+                pill_c.remove_css_class("status-ok");
+                pill_c.add_css_class("setting-subtext");
+            }
+            cloud_c.pulse(
+                if active {
+                    t("Circle to Search etkinleştirildi", "Circle to Search enabled")
+                } else {
+                    t("Circle to Search kapatıldı", "Circle to Search disabled")
+                },
+                FluidCloudTone::Success,
+                false,
+            );
+        });
+    }
+    main_sec.append(&chk_enabled);
+
+    let chk_shake = CheckButton::with_label(t(
         "İmleci hızlıca sallayınca otomatik başlat",
         "Activate automatically when shaking the pointer",
     ));
-    chk_mp_shake.set_active(mp_cfg.shake_trigger_enabled);
-    chk_mp_shake.connect_toggled(|cb| {
+    chk_shake.set_active(mp_cfg.shake_trigger_enabled);
+    chk_shake.connect_toggled(|cb| {
         let mut c = SolarConfig::load();
         c.magic_pointer.shake_trigger_enabled = cb.is_active();
         let _ = c.save();
-        if cb.is_active() {
-            let _ = Command::new("solar-shell").arg("magic-pointer-daemon").spawn();
-        }
+        crate::magic_pointer_evdev::sync_magic_pointer_daemon_state();
     });
-    mp_sec.append(&chk_mp_shake);
+    main_sec.append(&chk_shake);
 
-    let chk_mp_fs = CheckButton::with_label(t(
-        "Tam ekran uygulama ve oyunlarda sallama tetiğini kapat",
-        "Disable shake trigger in fullscreen apps and games",
+    let chk_game_guard = CheckButton::with_label(t(
+        "Oyunlarda, tam ekranda ve fare yakalayan uygulamalarda (Steam/Proton/Wine/3B) otomatik duraklat",
+        "Automatically pause in games, fullscreen apps, and mouse-grab apps (Steam/Proton/Wine/3D)",
     ));
-    chk_mp_fs.set_active(mp_cfg.ignore_fullscreen);
-    chk_mp_fs.connect_toggled(|cb| {
+    chk_game_guard.set_active(mp_cfg.ignore_fullscreen);
+    chk_game_guard.connect_toggled(|cb| {
         let mut c = SolarConfig::load();
         c.magic_pointer.ignore_fullscreen = cb.is_active();
         let _ = c.save();
     });
-    mp_sec.append(&chk_mp_fs);
+    main_sec.append(&chk_game_guard);
+
+    let notice_row = GtkBox::new(Orientation::Horizontal, 10);
+    let chk_game_notice = CheckButton::with_label(t(
+        "Oyuna giriş yaparken Circle to Search durum ve hızlı kapatma bildirimini göster",
+        "Show Circle to Search status & quick-disable notification when entering a game",
+    ));
+    chk_game_notice.set_active(mp_cfg.notify_on_game_launch);
+    chk_game_notice.set_hexpand(true);
+    chk_game_notice.connect_toggled(|cb| {
+        let mut c = SolarConfig::load();
+        c.magic_pointer.notify_on_game_launch = cb.is_active();
+        let _ = c.save();
+        crate::magic_pointer_evdev::sync_magic_pointer_daemon_state();
+    });
+    notice_row.append(&chk_game_notice);
+
+    let btn_preview_notice = Button::with_label(t("Bildirimi Önizle", "Preview Notice"));
+    btn_preview_notice.add_css_class("secondary-btn");
+    btn_preview_notice.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["magic-pointer", "--test-game-notice"])
+            .spawn();
+    });
+    notice_row.append(&btn_preview_notice);
+    main_sec.append(&notice_row);
 
     let sens_row = GtkBox::new(Orientation::Horizontal, 12);
-    let sens_lbl = Label::new(Some(t(
-        "Sallama hassasiyeti",
-        "Shake sensitivity",
-    )));
+    let sens_lbl = Label::new(Some(t("Sallama hassasiyeti", "Shake sensitivity")));
     sens_lbl.add_css_class("setting-label");
     sens_lbl.set_hexpand(true);
     sens_lbl.set_halign(gtk4::Align::Start);
@@ -6569,9 +6723,249 @@ fn build_omnibar_tab() -> GtkBox {
         let _ = c.save();
     });
     sens_row.append(&sens_drop);
-    mp_sec.append(&sens_row);
+    main_sec.append(&sens_row);
+    tab.append(&main_sec);
 
-    tab.append(&mp_sec);
+    // ── Card 2: Optional Conflict-Checked Keyboard Shortcut ──────────────
+    let sc_sec = GtkBox::new(Orientation::Vertical, 10);
+    sc_sec.add_css_class("section-box");
+
+    let sc_hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let sc_title = Label::new(Some(t(
+        "İsteğe Bağlı Kısayol Tuşu (Çakışma Denetimli)",
+        "Optional Keyboard Shortcut (Conflict-Checked)",
+    )));
+    sc_title.add_css_class("section-title");
+    sc_title.set_hexpand(true);
+    sc_title.set_halign(gtk4::Align::Start);
+    sc_hdr.append(&sc_title);
+
+    let active_sc_lbl = Label::new(Some(&format!(
+        "{}: {}",
+        t("Etkin", "Active"),
+        crate::magic_pointer_shortcut::display_shortcut_label(&mp_cfg.shortcut, ui_lang().is_tr())
+    )));
+    active_sc_lbl.add_css_class("lf-keycap");
+    sc_hdr.append(&active_sc_lbl);
+    sc_sec.append(&sc_hdr);
+
+    let sc_desc = Label::new(Some(t(
+        "Boş bir kısayol atayabilirsiniz (ör. Win+C). Sistem bu kısayolun masaüstünde başka bir eylemi tetikleyip tetiklemediğini Niri yapılandırmasından denetler; çakışma yoksa onaylar ve anında etkinleştirir.",
+        "Assign any free shortcut (e.g. Win+C). SolarUI verifies against your live Niri keybinds that nothing else is triggered by that combo before approving and activating it.",
+    )));
+    sc_desc.add_css_class("setting-subtext");
+    sc_desc.set_wrap(true);
+    sc_desc.set_xalign(0.0);
+    sc_desc.set_halign(gtk4::Align::Start);
+    sc_sec.append(&sc_desc);
+
+    let sc_input_row = GtkBox::new(Orientation::Horizontal, 8);
+    let sc_entry = Entry::new();
+    sc_entry.set_hexpand(true);
+    sc_entry.set_placeholder_text(Some(t(
+        "Örn: Win+C, Win+Shift+M veya boş bırakın",
+        "e.g. Win+C, Win+Shift+M, or leave empty",
+    )));
+    if !mp_cfg.shortcut.trim().is_empty() {
+        sc_entry.set_text(&crate::magic_pointer_shortcut::display_shortcut_label(
+            &mp_cfg.shortcut,
+            ui_lang().is_tr(),
+        ));
+    }
+    sc_input_row.append(&sc_entry);
+
+    let capture_btn = gtk4::ToggleButton::with_label(t("Tuş Yakala", "Capture Key"));
+    capture_btn.add_css_class("secondary-btn");
+    sc_input_row.append(&capture_btn);
+
+    let apply_sc_btn = Button::with_label(t("Kontrol Et ve Onayla", "Check & Approve"));
+    apply_sc_btn.add_css_class("action-btn");
+    sc_input_row.append(&apply_sc_btn);
+    sc_sec.append(&sc_input_row);
+
+    let sc_feedback = Label::new(None);
+    sc_feedback.add_css_class("setting-subtext");
+    sc_feedback.set_wrap(true);
+    sc_feedback.set_xalign(0.0);
+    sc_feedback.set_halign(gtk4::Align::Start);
+    sc_sec.append(&sc_feedback);
+
+    let run_apply = {
+        let entry_c = sc_entry.clone();
+        let active_c = active_sc_lbl.clone();
+        let fb_c = sc_feedback.clone();
+        let cloud_c = fluid_cloud.clone();
+        std::rc::Rc::new(move |raw: String| {
+            let is_tr = ui_lang().is_tr();
+            match crate::magic_pointer_shortcut::apply_magic_pointer_shortcut(&raw) {
+                Ok(outcome) => {
+                    let disp = crate::magic_pointer_shortcut::display_shortcut_label(
+                        &outcome.canonical,
+                        is_tr,
+                    );
+                    if outcome.canonical.is_empty() {
+                        entry_c.set_text("");
+                    } else {
+                        entry_c.set_text(&disp);
+                    }
+                    active_c.set_text(&format!("{}: {}", t("Etkin", "Active"), disp));
+                    fb_c.remove_css_class("status-err");
+                    fb_c.add_css_class("status-ok");
+                    let msg = if is_tr {
+                        outcome.message_tr
+                    } else {
+                        outcome.message_en
+                    };
+                    fb_c.set_text(&msg);
+                    cloud_c.pulse(&msg, FluidCloudTone::Success, false);
+                }
+                Err((err_tr, err_en)) => {
+                    fb_c.remove_css_class("status-ok");
+                    fb_c.add_css_class("status-err");
+                    let msg = if is_tr { err_tr } else { err_en };
+                    fb_c.set_text(&msg);
+                    cloud_c.pulse(&msg, FluidCloudTone::Warning, false);
+                }
+            }
+        })
+    };
+
+    {
+        let entry_c = sc_entry.clone();
+        let apply_fn = run_apply.clone();
+        apply_sc_btn.connect_clicked(move |_| {
+            apply_fn(entry_c.text().to_string());
+        });
+    }
+    {
+        let apply_fn = run_apply.clone();
+        sc_entry.connect_activate(move |e| {
+            apply_fn(e.text().to_string());
+        });
+    }
+
+    // Live keyboard capture controller on the Capture button
+    {
+        let cap_ctrl = gtk4::EventControllerKey::new();
+        let cap_btn_c = capture_btn.clone();
+        let entry_c = sc_entry.clone();
+        let fb_c = sc_feedback.clone();
+        cap_ctrl.connect_key_pressed(move |_, key, _, state| {
+            if !cap_btn_c.is_active() {
+                return glib::Propagation::Proceed;
+            }
+            if key == gdk::Key::Escape {
+                cap_btn_c.set_active(false);
+                cap_btn_c.set_label(t("Tuş Yakala", "Capture Key"));
+                return glib::Propagation::Stop;
+            }
+            let Some(k_tok) = gdk_key_to_niri_token(key) else {
+                return glib::Propagation::Stop;
+            };
+            let mut parts: Vec<String> = Vec::new();
+            if state.contains(gdk::ModifierType::SUPER_MASK)
+                || state.contains(gdk::ModifierType::META_MASK)
+            {
+                parts.push("Win".to_string());
+            }
+            if state.contains(gdk::ModifierType::CONTROL_MASK) {
+                parts.push("Ctrl".to_string());
+            }
+            if state.contains(gdk::ModifierType::ALT_MASK) {
+                parts.push("Alt".to_string());
+            }
+            if state.contains(gdk::ModifierType::SHIFT_MASK) {
+                parts.push("Shift".to_string());
+            }
+            parts.push(k_tok);
+            let combo = parts.join("+");
+            entry_c.set_text(&combo);
+            cap_btn_c.set_active(false);
+            cap_btn_c.set_label(t("Tuş Yakala", "Capture Key"));
+
+            // Instant live conflict preview before approving
+            let is_tr = ui_lang().is_tr();
+            match crate::magic_pointer_shortcut::check_current_shortcut(&combo) {
+                crate::magic_pointer_shortcut::ShortcutCheckResult::Free { canonical } => {
+                    let pretty =
+                        crate::magic_pointer_shortcut::display_shortcut_label(&canonical, is_tr);
+                    fb_c.remove_css_class("status-err");
+                    fb_c.add_css_class("status-ok");
+                    fb_c.set_text(&if is_tr {
+                        format!("Uygun: {pretty} boşta. Onaylamak için 'Kontrol Et ve Onayla'ya tıklayın.")
+                    } else {
+                        format!("Available: {pretty} is free. Click 'Check & Approve' to apply.")
+                    });
+                }
+                crate::magic_pointer_shortcut::ShortcutCheckResult::Conflict {
+                    canonical,
+                    existing_action,
+                    ..
+                } => {
+                    let pretty =
+                        crate::magic_pointer_shortcut::display_shortcut_label(&canonical, is_tr);
+                    fb_c.remove_css_class("status-ok");
+                    fb_c.add_css_class("status-err");
+                    fb_c.set_text(&if is_tr {
+                        format!("Çakışma: {pretty} zaten '{existing_action}' için kullanılıyor.")
+                    } else {
+                        format!("Conflict: {pretty} is already bound to '{existing_action}'.")
+                    });
+                }
+                crate::magic_pointer_shortcut::ShortcutCheckResult::Invalid {
+                    reason_tr,
+                    reason_en,
+                } => {
+                    fb_c.remove_css_class("status-ok");
+                    fb_c.add_css_class("status-err");
+                    fb_c.set_text(if is_tr { &reason_tr } else { &reason_en });
+                }
+                crate::magic_pointer_shortcut::ShortcutCheckResult::Unbound => {}
+            }
+            glib::Propagation::Stop
+        });
+        capture_btn.add_controller(cap_ctrl);
+
+        let fb_t = sc_feedback.clone();
+        capture_btn.connect_toggled(move |tb| {
+            if tb.is_active() {
+                tb.set_label(t("Tuşa basın...", "Press keys..."));
+                fb_t.remove_css_class("status-err");
+                fb_t.remove_css_class("status-ok");
+                fb_t.set_text(t(
+                    "İstediğiniz tuş kombinasyonuna basın (ör. Win+C). İptal için Esc.",
+                    "Press your desired key combo (e.g. Win+C). Press Esc to cancel.",
+                ));
+            } else {
+                tb.set_label(t("Tuş Yakala", "Capture Key"));
+            }
+        });
+    }
+
+    // Quick-pick free shortcut suggestions
+    let quick_row = GtkBox::new(Orientation::Horizontal, 6);
+    let quick_lbl = Label::new(Some(t("Hızlı öneriler:", "Quick presets:")));
+    quick_lbl.add_css_class("setting-subtext");
+    quick_row.append(&quick_lbl);
+
+    for (label_tr, label_en, raw_val) in [
+        ("Win+C", "Win+C", "Win+C"),
+        ("Win+Shift+M", "Win+Shift+M", "Win+Shift+M"),
+        ("Alt+Shift+C", "Alt+Shift+C", "Alt+Shift+C"),
+        ("Kısayolu Kaldır", "Clear Shortcut", ""),
+    ] {
+        let b = Button::with_label(t(label_tr, label_en));
+        b.add_css_class("secondary-btn");
+        let apply_fn = run_apply.clone();
+        let val = raw_val.to_string();
+        b.connect_clicked(move |_| {
+            apply_fn(val.clone());
+        });
+        quick_row.append(&b);
+    }
+    sc_sec.append(&quick_row);
+
+    tab.append(&sc_sec);
     tab
 }
 
