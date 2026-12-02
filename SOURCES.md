@@ -14,6 +14,7 @@ GPL/LGPL bileşenler için kaynak kodu teklifi: upstream bağlantısı ve sürü
 | `blaze-house` | [BlazeHouse-](https://github.com/DarkMorpheus-pc/BlazeHouse-) (`modern-ui` + `src-tauri`) | GPL-3.0 | `npm run build && cargo build --release` |
 | `firehub` | [Blaze-Fire-Hub](https://github.com/DarkMorpheus-pc/Blaze-Fire-Hub) | Depo lisansı | `npm run dist` (Electron) |
 | Python/Bash araçları (`blaze-setup`, `blaze-style-center`, `blaze-ghost-overlay`, `blaze-death-screen`, `berp-recovery-gui`, `blazeos-*`) | Bu depo | GPL-3.0 | Kaynak betik |
+| Plymouth Nyan Cat güncelleme varlıkları (`plymouth/themes/blazeos/nyan/*.png`, `sounds/blazeos/nyan-cat.ogg`) | Bu depo (`scripts/generate_nyan_easter_assets.py`, deterministik 1. taraf piksel sprite ve 8-bit chiptune sentezi) | GPL-3.0 | `python3 scripts/generate_nyan_easter_assets.py` |
 
 ## Üçüncü taraf / Third-party
 

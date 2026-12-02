@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -43,6 +43,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-snapshot
 %attr(0755,root,root) /usr/libexec/blaze-style-center-first-run
 %attr(0755,root,root) /usr/libexec/blazeos-apply-logos
+%attr(0755,root,root) /usr/libexec/blazeos-offline-easter-ctl
 %attr(0755,root,root) /usr/libexec/blazeos-offline-progress-filter
 %attr(0755,root,root) /usr/libexec/blazeos-offline-update
 %attr(0755,root,root) /usr/libexec/blazeos-update
@@ -54,6 +55,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions
 
 %changelog
+* Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
+- Add passive evdev/ALSA easter egg controller (/usr/libexec/blazeos-offline-easter-ctl), offline-update integration, and blazeos-update easter egg configuration subcommands
 * Tue Dec 01 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
 - Reconcile canonical desktop wallpaper and SDDM wallpaper on Wayland session startup via solar-shell sync-wallpaper in blazeos-wayland-session-ready
 * Mon Nov 30 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5

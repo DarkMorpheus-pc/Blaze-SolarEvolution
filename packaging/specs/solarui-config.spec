@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        20%{?dist}
+Release:        21%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -250,6 +250,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-21
+- Add lazy-loaded Nyan Cat offline-update Plymouth theme renderer and sprites (/usr/share/plymouth/themes/blazeos/nyan/*.png, blazeos.script) with F2 themes, F3 audio hint, and deterministic GPL-3.0-or-later 8-bit chiptune (/usr/share/sounds/blazeos/nyan-cat.ogg)
+
 * Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-20
 - Replace animated plain-terminal fastfetch output with static Kitty-proportioned truecolor ASCII art (48x17 wide and 40x14 compact using real 2.12 monospace cell aspect correction so non-animation terminals such as Ptyxis, GNOME Console, Alacritty, and Tilix render the exact crisp static silhouette of Kitty's animated emblem)
 

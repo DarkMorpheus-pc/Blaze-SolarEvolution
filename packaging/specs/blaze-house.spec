@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-house
 Version:        2.1.0
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        BlazeHouse system control center
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -30,6 +30,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/icons/hicolor/*/apps/blaze-house.png
 
 %changelog
+* Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 2.1.0-3
+- Add 7-click secret Blaze the Cat offline update mode and trigger probability settings card in Updates view
 * Fri Nov 27 2026 Blaze Release <release@blazeos.com.tr> - 2.1.0-2
 - Pass --assumeyes and --refresh on Fedora DNF5 check-upgrade so repo_gpgcheck=1 imports local Blaze GPG keys cleanly for unprivileged users and forces fresh metadata when channel.json has newer packages
 * Mon Nov 23 2026 Blaze Release <release@blazeos.com.tr> - 2.1.0-1

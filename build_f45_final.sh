@@ -112,6 +112,7 @@ python3 -B -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-sddm-customize"'", e
 sh -n "$OVERLAY/usr/libexec/blazeos-sddm-compositor"
 python3 -c 'compile(open("'"$OVERLAY/usr/bin/blaze-setup"'", encoding="utf-8").read(), "blaze-setup", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-update-notifier"'", encoding="utf-8").read(), "blazeos-update-notifier", "exec")'
+python3 -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-offline-easter-ctl"'", encoding="utf-8").read(), "blazeos-offline-easter-ctl", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/libexec/blazeos-wallpaper-portal"'", encoding="utf-8").read(), "blazeos-wallpaper-portal", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/bin/berp-recovery-gui"'", encoding="utf-8").read(), "berp-recovery-gui", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/bin/blaze-style-center"'", encoding="utf-8").read(), "blaze-style-center", "exec")'
@@ -621,6 +622,7 @@ chmod 755 "$ROOTFS/usr/libexec/blazeos-wayland-session-ready" 2>/dev/null || tru
 chmod 755 "$ROOTFS/usr/libexec/blaze-oobe-session" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/libexec/blazeos-update" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/libexec/blazeos-offline-update" 2>/dev/null || true
+chmod 755 "$ROOTFS/usr/libexec/blazeos-offline-easter-ctl" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/libexec/blazeos-offline-progress-filter" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/libexec/blaze-style-center-first-run" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/blaze-style-center" 2>/dev/null || true
@@ -761,6 +763,7 @@ for bin_path in \
     "$ROOTFS/etc/kernel/install.d/05-blaze-identity.install" \
     "$ROOTFS/etc/kernel/install.d/95-blaze-bere-vault.install" \
     "$ROOTFS/etc/kernel/install.d/99-zz-blaze-identity.install" \
+    "$ROOTFS/usr/libexec/blazeos-offline-easter-ctl" \
     "$ROOTFS/usr/libexec/blazeos-provision-bere-vault" \
     "$ROOTFS/usr/libexec/blazeos-update-notifier" \
     "$ROOTFS/usr/libexec/blazeos-wallpaper-portal" \
@@ -780,6 +783,7 @@ setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm.c
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm.conf.d/10-blaze-theme.conf" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm/niri.kdl" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/sddm/weston.ini" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:etc_t:s0" "$ROOTFS/etc/blazeos/easter-eggs.conf" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/libexec/blazeos-sddm-compositor" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/libexec/blazeos-sddm-customize" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy" 2>/dev/null || true

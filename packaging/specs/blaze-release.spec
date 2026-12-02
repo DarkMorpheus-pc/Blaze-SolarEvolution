@@ -1,6 +1,6 @@
 Name:           blaze-release
 Version:        5.05.1
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        Blaze repository definition, GPG key and OS identity guard
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -116,9 +116,12 @@ fi
 %attr(0755,root,root) /etc/kernel/install.d/99-zz-blaze-identity.install
 /etc/systemd/system/blazeos-identity-guard.service
 /etc/anaconda/profile.d/blazeos-solarevolution.conf
+%config(noreplace) /etc/blazeos/easter-eggs.conf
 /etc/blazeos/update-channel.conf
 
 %changelog
+* Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
+- Ship /etc/blazeos/easter-eggs.conf (noreplace config) default configuration for offline update easter egg mode and trigger probability
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5
 - Add RPM file trigger on /usr/bin/newuidmap and /usr/bin/newgidmap using explicit /usr/sbin/setcap so shadow-utils upgrades never combine SUID 4755 with file capabilities
 * Fri Nov 27 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4

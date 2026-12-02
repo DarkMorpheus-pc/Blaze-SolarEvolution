@@ -96,6 +96,7 @@
    "/usr/bin/blaze-snapshot",
    "/usr/libexec/blaze-style-center-first-run",
    "/usr/libexec/blazeos-apply-logos",
+   "/usr/libexec/blazeos-offline-easter-ctl",
    "/usr/libexec/blazeos-offline-progress-filter",
    "/usr/libexec/blazeos-offline-update",
    "/usr/libexec/blazeos-update",
@@ -364,6 +365,7 @@
    "/etc/kernel/install.d/99-zz-blaze-identity.install",
    "/etc/systemd/system/blazeos-identity-guard.service",
    "/etc/anaconda/profile.d/blazeos-solarevolution.conf",
+   "/etc/blazeos/easter-eggs.conf",
    "/etc/blazeos/update-channel.conf"
   ],
   "req": []
