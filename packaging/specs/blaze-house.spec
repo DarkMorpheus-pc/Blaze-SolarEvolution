@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-house
 Version:        2.1.0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        BlazeHouse system control center
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -30,6 +30,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/icons/hicolor/*/apps/blaze-house.png
 
 %changelog
+* Thu Dec 03 2026 Blaze Release <release@blazeos.com.tr> - 2.1.0-4
+- Eliminate BlazeHouse startup lag and DNF5 repo lock contention: pass --skip-file-locks and bounded mirror timeouts (--setopt=timeout=12 --setopt=retries=2) with hard subprocess timeouts, batch rpm -q EVR comparison with targeted [blaze]-only refresh, decouple fast GitHub channel display from DNF5 checks, skip heavy recursive du scans and network dnf5 runs on app launch, and fix offline update progress freezes (race child exit against pipe readers to defeat orphan gpg-agent FDs, throttle IPC emits, and persist backend job status with periodic UI heartbeat)
 * Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 2.1.0-3
 - Add 7-click secret Blaze the Cat offline update mode and trigger probability settings card in Updates view
 * Fri Nov 27 2026 Blaze Release <release@blazeos.com.tr> - 2.1.0-2

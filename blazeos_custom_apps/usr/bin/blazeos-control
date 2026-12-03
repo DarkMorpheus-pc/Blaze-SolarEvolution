@@ -541,7 +541,12 @@ class BlazeControlWindow(Adw.PreferencesWindow):
         )
         btn_bh = Gtk.Button(label="Başlat" if self.is_tr else "Launch", valign=Gtk.Align.CENTER)
         btn_bh.add_css_class("suggested-action")
-        btn_bh.connect("clicked", lambda _: subprocess.Popen(["/usr/bin/blaze-house"]))
+        btn_bh.connect(
+            "clicked",
+            lambda _: subprocess.Popen(
+                ["/usr/bin/env", "WEBKIT_DISABLE_DMABUF_RENDERER=1", "/usr/bin/blaze-house"]
+            ),
+        )
         row_bh.add_suffix(btn_bh)
         pref_group.add(row_bh)
 

@@ -91,7 +91,7 @@ PanelWindow {
 
     readonly property var productivityTiles: [
         { wide: true,  title: "FireHub Mağaza",     sub: "Portadora & Flathub", bg: String(We10xState.accent), icon: "firehub",  fallback: "assets/icons/blaze-start.svg", cmd: ["firehub"] },
-        { wide: false, title: "BlazeHouse",          sub: "Sistem Merkezi",      bg: "#2D7D9A", icon: "preferences-desktop",     fallback: "assets/icons/computer.svg",    cmd: ["sh", "-c", "command -v blaze-house >/dev/null && exec blaze-house || exec solar-shell settings"] },
+        { wide: false, title: "BlazeHouse",          sub: "Sistem Merkezi",      bg: "#2D7D9A", icon: "preferences-desktop",     fallback: "assets/icons/computer.svg",    cmd: ["sh", "-c", "command -v blaze-house >/dev/null && exec env WEBKIT_DISABLE_DMABUF_RENDERER=1 blaze-house || exec solar-shell settings"] },
         { wide: false, title: "Web Tarayıcı",        sub: "İnternet",            bg: "#0063B1", icon: "web-browser",             fallback: "assets/icons/computer.svg",    cmd: ["sh", "-c", "command -v google-chrome-stable >/dev/null && exec google-chrome-stable || command -v firefox >/dev/null && exec firefox || exec xdg-open https://www.google.com"] },
         { wide: false, title: "Dosya Gezgini",       sub: "Bu Bilgisayar",       bg: "#CA5010", icon: "",                        fallback: "assets/icons/folder.svg",      cmd: ["nautilus"] },
         { wide: false, title: "SolarUI Ayarları",    sub: "Masaüstü & Kabuk",    bg: "#515C6B", icon: "preferences-system",      fallback: "assets/icons/computer.svg",    cmd: ["solar-shell", "settings"] }

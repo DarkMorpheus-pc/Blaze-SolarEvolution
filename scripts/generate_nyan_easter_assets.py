@@ -230,76 +230,77 @@ def _midi_to_hz(midi: int) -> float:
     return 440.0 * (2.0 ** ((midi - 69) / 12.0))
 
 
+# Exact 64-step 16th-note Nyan Cat main melody (Hz, 0.0 = rest) matching
+# the approved HTML preview (step = 105 ms, B major / F# major).
+NYAN_MELODY_HZ: tuple[float, ...] = (
+    622.25, 659.25, 739.99, 0.0,    987.77, 0.0,    659.25, 622.25,
+    659.25, 739.99, 987.77, 1108.73, 1244.51, 1108.73, 932.33, 987.77,
+    739.99, 0.0,    622.25, 659.25, 739.99, 0.0,    987.77, 0.0,
+    1108.73, 932.33, 987.77, 1108.73, 1318.51, 1244.51, 1318.51, 987.77,
+    739.99, 0.0,    739.99, 739.99, 622.25, 659.25, 739.99, 0.0,
+    659.25, 622.25, 554.37, 0.0,    554.37, 622.25, 659.25, 0.0,
+    659.25, 622.25, 554.37, 493.88, 554.37, 622.25, 739.99, 830.61,
+    622.25, 739.99, 554.37, 622.25, 493.88, 554.37, 493.88, 0.0,
+)
+
+
 def synthesize_chiptune_ogg(out_path: Path) -> None:
     """
-    Synthesize an original ~13.5s seamless 142 BPM 8-bit chiptune loop
-    (square lead + triangle bass + noise hi-hat ticks) to Ogg Vorbis.
+    Synthesize the exact ~13.44s seamless 8-bit Nyan Cat chiptune loop
+    (matching the HTML preview's 64-step 105ms square-wave melody repeated twice,
+    accompanied by a subtle harmonized B-major triangle bassline and crisp percussion)
+    to Ogg Vorbis.
     """
     sr = 22050
-    bpm = 142.0
-    step_s = 60.0 / bpm / 4.0  # 16th-note grid (~0.10563s)
-    total_steps = 128          # 8 bars of 4/4 = ~13.52s
+    step_s = 0.105             # Exact 105ms 16th-note step from the approved HTML preview
+    loops = 2
+    total_steps = len(NYAN_MELODY_HZ) * loops  # 128 steps = 13.44s
     n_samples = int(round(total_steps * step_s * sr))
 
-    # Original upbeat arcade melody in C major / A minor / F major / G major (MIDI, duration_steps)
-    # 4 bars (64 steps) repeated twice with subtle turnaround variation on bar 8.
-    phrase_a: list[tuple[int, int, int]] = [
-        # (start_step, length_steps, midi_note)
-        (0, 2, 72), (2, 2, 76), (4, 2, 79), (6, 2, 84),
-        (8, 2, 83), (10, 2, 79), (12, 2, 76), (14, 2, 79),
-        (16, 2, 69), (18, 2, 72), (20, 2, 76), (22, 2, 81),
-        (24, 2, 79), (26, 2, 76), (28, 2, 72), (30, 2, 76),
-        (32, 2, 77), (34, 2, 81), (36, 2, 84), (38, 2, 81),
-        (40, 2, 79), (42, 2, 76), (44, 2, 72), (46, 2, 74),
-        (48, 2, 79), (50, 2, 74), (52, 2, 71), (54, 2, 74),
-        (56, 2, 79), (58, 2, 83), (60, 2, 86), (62, 2, 83),
-    ]
-    phrase_b: list[tuple[int, int, int]] = [
-        (64, 2, 84), (66, 2, 79), (68, 2, 76), (70, 2, 84),
-        (72, 2, 83), (74, 2, 79), (76, 2, 76), (78, 2, 74),
-        (80, 2, 72), (82, 2, 76), (84, 2, 81), (86, 2, 84),
-        (88, 2, 83), (90, 2, 81), (92, 2, 79), (94, 2, 76),
-        (96, 2, 77), (98, 2, 81), (100, 2, 84), (102, 2, 86),
-        (104, 2, 84), (106, 2, 81), (108, 2, 77), (110, 2, 74),
-        (112, 2, 79), (114, 2, 83), (116, 2, 86), (118, 2, 83),
-        (120, 2, 84), (122, 2, 79), (124, 2, 76), (126, 2, 74),
-    ]
-    melody = phrase_a + phrase_b
-
-    # Bouncy octave-jumping bassline per bar: C3(48), A2(45), F2(41), G2(43)
-    bar_roots = (48, 45, 41, 43, 48, 45, 41, 43)
+    # Harmonized B-major / F#-major octave-jumping bass roots (1 chord per 4 steps = 16 chords/loop):
+    # E2(40), F#2(42), D#2(39), G#2(44), C#2(37), F#2(42), F#2(42), B2(47),
+    # B2(47), G#2(44), C#2(37), F#2(42), E2(40), G#2(44), F#2(42), B2(47)
+    chord_roots = (
+        40, 42, 39, 44, 37, 42, 42, 47,
+        47, 44, 37, 42, 40, 44, 42, 47,
+    )
     bass_notes: list[tuple[int, int, int]] = []
-    for bar, root in enumerate(bar_roots):
-        base_step = bar * 16
-        for sub in range(0, 16, 2):
-            midi = root if (sub % 4 == 0) else root + 12
-            bass_notes.append((base_step + sub, 2, midi))
+    for loop_idx in range(loops):
+        loop_offset = loop_idx * len(NYAN_MELODY_HZ)
+        for beat_idx, root in enumerate(chord_roots):
+            st = loop_offset + beat_idx * 4
+            bass_notes.append((st, 2, root))
+            bass_notes.append((st + 2, 2, root + 12))
 
     buf = [0.0] * n_samples
     step_samples = n_samples / total_steps
-
-    # Render square-wave lead (softly band-limited via fundamental + 3rd + 5th harmonics
-    # for classic NES pulse clarity without harsh aliasing at 22050 Hz)
     two_pi = 2.0 * math.pi
-    for st, dur_steps, midi in melody:
-        i0 = int(round(st * step_samples))
-        i1 = min(n_samples, int(round((st + dur_steps) * step_samples)))
-        freq = _midi_to_hz(midi)
-        dur_s = max(1e-4, (i1 - i0) / sr)
-        for i in range(i0, i1):
-            t = (i - i0) / sr
-            atk = min(1.0, t / 0.004)
-            rel = min(1.0, max(0.0, (dur_s - t) / 0.014))
-            env = atk * rel * (0.65 + 0.35 * math.exp(-t / 0.14))
-            ph = two_pi * freq * t
-            sq = (
-                math.sin(ph)
-                + (1.0 / 3.0) * math.sin(3.0 * ph)
-                + (1.0 / 5.0) * math.sin(5.0 * ph)
-            ) * (4.0 / math.pi)
-            buf[i] += 0.34 * env * sq
+    nyquist_guard = 0.45 * sr
 
-    # Render triangle bassline
+    # Render crisp band-limited square-wave lead matching the HTML preview's
+    # exact notes, 105ms tempo, and bouncy staccato decay.
+    for st in range(total_steps):
+        freq = NYAN_MELODY_HZ[st % len(NYAN_MELODY_HZ)]
+        if freq <= 0.0:
+            continue
+        i0 = int(round(st * step_samples))
+        # Match HTML preview's 100ms note gate inside the 105ms step grid
+        note_len = min(n_samples - i0, int(round(0.100 * sr)))
+        if note_len <= 0:
+            continue
+        dur_s = note_len / sr
+        harmonics = [h for h in (1, 3, 5, 7) if freq * h < nyquist_guard]
+        for k in range(note_len):
+            t = k / sr
+            atk = min(1.0, t / 0.0025)
+            rel = min(1.0, max(0.0, (dur_s - t) / 0.010))
+            decay = 0.28 + 0.72 * math.exp(-t / 0.042)
+            env = atk * rel * decay
+            ph = two_pi * freq * t
+            sq = sum(math.sin(h * ph) / h for h in harmonics) * (4.0 / math.pi)
+            buf[i0 + k] += 0.48 * env * sq
+
+    # Render supportive harmonized triangle bassline
     for st, dur_steps, midi in bass_notes:
         i0 = int(round(st * step_samples))
         i1 = min(n_samples, int(round((st + dur_steps) * step_samples)))
@@ -309,29 +310,27 @@ def synthesize_chiptune_ogg(out_path: Path) -> None:
             t = (i - i0) / sr
             atk = min(1.0, t / 0.003)
             rel = min(1.0, max(0.0, (dur_s - t) / 0.012))
-            env = atk * rel
+            env = atk * rel * (0.72 + 0.28 * math.exp(-t / 0.09))
             frac = (freq * t) % 1.0
             tri = 1.0 - 4.0 * abs(frac - 0.5)
-            buf[i] += 0.36 * env * tri
+            buf[i] += 0.22 * env * tri
 
-    # Render crisp short noise hi-hat ticks on off-beats and subtle kick/snare accents
-    rng = random.Random(20261202)
+    # Render crisp short noise hi-hat ticks on off-beats and subtle snare accents
+    rng = random.Random(20261203)
     for st in range(total_steps):
         i0 = int(round(st * step_samples))
-        # Closed hi-hat tick every 2 steps (8th-note groove)
         if st % 2 == 1:
-            hat_len = min(n_samples - i0, int(0.028 * sr))
+            hat_len = min(n_samples - i0, int(0.024 * sr))
             for k in range(hat_len):
                 t = k / sr
-                env = math.exp(-t / 0.006)
-                buf[i0 + k] += 0.14 * env * rng.uniform(-1.0, 1.0)
-        # Light snare burst on beats 2 and 4 (steps 4, 12 mod 16)
+                env = math.exp(-t / 0.0055)
+                buf[i0 + k] += 0.09 * env * rng.uniform(-1.0, 1.0)
         if st % 8 == 4:
-            snare_len = min(n_samples - i0, int(0.055 * sr))
+            snare_len = min(n_samples - i0, int(0.048 * sr))
             for k in range(snare_len):
                 t = k / sr
-                env = math.exp(-t / 0.014)
-                buf[i0 + k] += 0.18 * env * rng.uniform(-1.0, 1.0)
+                env = math.exp(-t / 0.012)
+                buf[i0 + k] += 0.12 * env * rng.uniform(-1.0, 1.0)
 
     # Zero-crossing loop boundary micro-fade (4 ms head/tail) for seamless loop
     fade_n = int(0.004 * sr)

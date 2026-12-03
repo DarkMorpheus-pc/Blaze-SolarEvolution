@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        27%{?dist}
+Release:        28%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -55,6 +55,9 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Thu Dec 03 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-28
+- Pass WEBKIT_DISABLE_DMABUF_RENDERER=1 when launching BlazeHouse from We10X StartMenu.qml to avoid double-exec cold startup latency
+
 * Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-27
 - Ship patched end4-pC Background.qml inside /usr/share/solarui/patches and sync it in %%posttrans so dnf-upgrade users keep all end4-pC desktop widgets visible over live SolarWallpaper Continuous Loop without WlrLayer.Bottom occlusion; fix Magic Pointer and SolarWallpaper fullscreen detection for Niri IPC (compare window/tile layout against focused-output logical geometry instead of nonexistent is_fullscreen field) and add Wine/Proton/Steam/Lutris/Gamescope/emulator/VM/3D mouse-grab classifier plus mouse-button hold suppression and dominant-axis purity in ShakeDetector; add zero-idle-CPU Niri event-stream game-launch notification banner with 1-click Open Settings and Disable actions; add dedicated Circle to Search tab in SolarUI Settings with master toggle, daemon lifecycle sync, and Niri keybind conflict-checked optional custom shortcut (e.g. Win+C) synced to both Niri and We10X profiles
 

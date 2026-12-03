@@ -91,6 +91,51 @@ class TestNyanEasterAssets(unittest.TestCase):
         )
         self.assertGreaterEqual(dur, 10.0)
 
+    def test_chiptune_ogg_matches_nyan_preview_lead_pitches(self):
+        """Verify decoded PCM lead frequencies match the HTML preview D#5-E5-F#5-B5 opening."""
+        import cmath
+        import math
+        import struct
+
+        sr = 22050
+        raw = subprocess.check_output(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(AUDIO_PATH),
+                "-f",
+                "s16le",
+                "-ac",
+                "1",
+                "-ar",
+                str(sr),
+                "-",
+            ]
+        )
+        samples = [s[0] / 32768.0 for s in struct.iter_unpack("<h", raw)]
+
+        def goertzel_power(window: list[float], freq: float) -> float:
+            w = 2.0 * math.pi * freq / sr
+            acc = sum(v * cmath.exp(-1j * w * idx) for idx, v in enumerate(window))
+            return abs(acc) / max(1, len(window))
+
+        # Steps 0, 1, 2, 4 in NYAN_MELODY_HZ are D#5(622.25), E5(659.25), F#5(739.99), B5(987.77).
+        # Old C-major arcade melody started on C5(523.25) -> must NOT dominate step 0.
+        expected_steps = [(0, 622.25), (1, 659.25), (2, 739.99), (4, 987.77)]
+        for step_idx, target_hz in expected_steps:
+            i0 = int(round((step_idx * 0.105 + 0.015) * sr))
+            i1 = int(round((step_idx * 0.105 + 0.085) * sr))
+            win = samples[i0:i1]
+            candidates = [523.25, 622.25, 659.25, 739.99, 987.77]
+            best = max(candidates, key=lambda f: goertzel_power(win, f))
+            self.assertEqual(
+                best,
+                target_hz,
+                f"Step {step_idx}: expected dominant {target_hz} Hz, got {best} Hz",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
