@@ -6602,14 +6602,32 @@ fn build_magic_pointer_tab(fluid_cloud: FluidCloud) -> GtkBox {
     main_sec.append(&hdr);
 
     let desc = Label::new(Some(t(
-        "İmleci hızlıca sallayarak veya belirlediğiniz boş kısayol ile ekrandan bölge seçip Blaze AI Motion'a sorabilirsiniz. Fare tuşu basılıyken (nişan alma, sürükleme, 3B kamera döndürme) veya oyun/tam ekran penceresi etkinken tetiklenmeyecek şekilde optimize edilmiştir.",
-        "Rapidly shake your pointer or press your custom shortcut to circle screen regions and ask Blaze AI Motion. Optimized to stay silent while holding mouse buttons (aiming, dragging, 3D camera) or during games and fullscreen apps.",
+        "İmleci hızlıca sallayarak veya belirlediğiniz boş kısayol ile ekrandan bölge seçip Blaze AI Motion'a sorabilirsiniz. Akıllı İmleç Yakalama Koruması (Niri kompozitör seviyesinde) imleç kilitlendiğinde, hapsedildiğinde, gizlendiğinde, sürüklenirken, kalem/tablet kullanımında veya kilit ekranında otomatik durur; Esc veya Alt+Tab ile imleç serbest kaldığı anda geri aktif olur.",
+        "Rapidly shake your pointer or press your custom shortcut to circle screen regions and ask Blaze AI Motion. Smart Pointer Capture Protection (at the Niri compositor level) automatically pauses whenever the cursor is locked, confined, hidden, dragged, using a stylus/tablet, or on the lock screen, and resumes immediately as soon as the cursor is released.",
     )));
     desc.add_css_class("setting-subtext");
     desc.set_wrap(true);
     desc.set_xalign(0.0);
     desc.set_halign(gtk4::Align::Start);
     main_sec.append(&desc);
+
+    let comp_live = crate::magic_pointer_evdev::read_compositor_pointer_state().is_some();
+    let comp_badge = Label::new(Some(if comp_live {
+        t(
+            "Niri İmleç Yakalama Koruması: Bağlı (gerçek zamanlı imleç kilidi, gizli imleç, kısayol engeli, sürükle-bırak ve kilit ekranı koruması etkin)",
+            "Niri Pointer Capture Guard: Connected (real-time pointer lock, hidden cursor, shortcuts inhibit, drag-and-drop, and lockscreen protection active)",
+        )
+    } else {
+        t(
+            "Niri İmleç Yakalama Koruması: Oturum yenilendiğinde etkinleşecek (şu an yedek pencere koruması devrede)",
+            "Niri Pointer Capture Guard: Activates on next session start (window fallback guard active now)",
+        )
+    }));
+    comp_badge.add_css_class(if comp_live { "status-ok" } else { "setting-subtext" });
+    comp_badge.set_wrap(true);
+    comp_badge.set_xalign(0.0);
+    comp_badge.set_halign(gtk4::Align::Start);
+    main_sec.append(&comp_badge);
 
     let chk_enabled = CheckButton::with_label(t(
         "Circle to Search (Blaze Magic Pointer) etkin",
@@ -6664,13 +6682,13 @@ fn build_magic_pointer_tab(fluid_cloud: FluidCloud) -> GtkBox {
     main_sec.append(&chk_shake);
 
     let chk_game_guard = CheckButton::with_label(t(
-        "Oyunlarda, tam ekranda ve fare yakalayan uygulamalarda (Steam/Proton/Wine/3B) otomatik duraklat",
-        "Automatically pause in games, fullscreen apps, and mouse-grab apps (Steam/Proton/Wine/3D)",
+        "Ek kalkan: İmleç serbest olsa bile oyun pencerelerinde duraklat (strateji, MOBA, pencereli oyunlar)",
+        "Extra shield: Also pause inside unlocked-cursor game windows (strategy, MOBA, windowed games)",
     ));
-    chk_game_guard.set_active(mp_cfg.ignore_fullscreen);
+    chk_game_guard.set_active(mp_cfg.pause_in_game_windows);
     chk_game_guard.connect_toggled(|cb| {
         let mut c = SolarConfig::load();
-        c.magic_pointer.ignore_fullscreen = cb.is_active();
+        c.magic_pointer.pause_in_game_windows = cb.is_active();
         let _ = c.save();
     });
     main_sec.append(&chk_game_guard);

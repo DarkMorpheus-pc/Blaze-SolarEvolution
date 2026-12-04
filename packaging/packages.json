@@ -119,6 +119,7 @@
   "desc": "Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), omnibar and settings GUI.",
   "lic": "GPL-3.0-or-later AND Apache-2.0",
   "files": [
+   "/usr/bin/niri",
    "/usr/bin/solar-shell",
    "/usr/bin/solar-session",
    "/usr/bin/solar-session-wrapper",

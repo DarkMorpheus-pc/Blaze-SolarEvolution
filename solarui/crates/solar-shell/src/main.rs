@@ -721,8 +721,15 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             let mp_cfg = SolarConfig::load().magic_pointer;
-            if !force && !demo_select && !mp_cfg.enabled {
-                return Ok(());
+            if !force && !demo_select {
+                if !mp_cfg.enabled {
+                    return Ok(());
+                }
+                if magic_pointer_evdev::read_compositor_pointer_state()
+                    .is_some_and(|st| st.session_locked)
+                {
+                    return Ok(());
+                }
             }
             tokio::task::block_in_place(|| {
                 magic_pointer_gui::launch_magic_pointer_overlay(demo_select);
@@ -731,6 +738,10 @@ async fn main() -> Result<()> {
         }
         "magic-pointer-daemon" => {
             tokio::task::block_in_place(|| magic_pointer_evdev::run_magic_pointer_daemon())
+        }
+        "magic-pointer-status" => {
+            println!("{}", magic_pointer_evdev::format_magic_pointer_status_json());
+            Ok(())
         }
         "magic-pointer-shortcut" => {
             let sub = args.get(2).map(|s| s.as_str()).unwrap_or("check");

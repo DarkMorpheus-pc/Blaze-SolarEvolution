@@ -88,7 +88,9 @@ use smithay::wayland::keyboard_shortcuts_inhibit::{
     KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
 };
 use smithay::wayland::output::OutputManagerState;
-use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraintsState};
+use smithay::wayland::pointer_constraints::{
+    with_pointer_constraint, PointerConstraint, PointerConstraintsState,
+};
 use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::presentation::PresentationState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
@@ -423,6 +425,124 @@ pub struct Niri {
 
     #[cfg(feature = "xdp-gnome-screencast")]
     pub casting: Screencasting,
+
+    pub pointer_capture_publisher: PointerCapturePublisher,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PointerCaptureSnapshot {
+    pub pointer_locked: bool,
+    pub pointer_confined: bool,
+    pub cursor_hidden: bool,
+    pub pointer_grabbed: bool,
+    pub dnd_active: bool,
+    pub shortcuts_inhibited: bool,
+    pub session_locked: bool,
+    pub overview_open: bool,
+    pub screenshot_ui_open: bool,
+    pub tablet_active: bool,
+    pub exclusive_layer_focus: bool,
+}
+
+impl PointerCaptureSnapshot {
+    pub fn is_captured(&self) -> bool {
+        self.pointer_locked
+            || self.pointer_confined
+            || self.cursor_hidden
+            || self.pointer_grabbed
+            || self.dnd_active
+            || self.shortcuts_inhibited
+            || self.session_locked
+            || self.overview_open
+            || self.screenshot_ui_open
+            || self.tablet_active
+            || self.exclusive_layer_focus
+    }
+}
+
+pub struct PointerCapturePublisher {
+    state_path: Option<PathBuf>,
+    tmp_path: Option<PathBuf>,
+    last_snapshot: Option<PointerCaptureSnapshot>,
+    seq: u64,
+}
+
+impl PointerCapturePublisher {
+    pub fn new(enabled: bool) -> Self {
+        if !enabled {
+            return Self {
+                state_path: None,
+                tmp_path: None,
+                last_snapshot: None,
+                seq: 0,
+            };
+        }
+        let base_dir = env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .map(|p| p.join("solar"));
+        let Some(dir) = base_dir else {
+            return Self {
+                state_path: None,
+                tmp_path: None,
+                last_snapshot: None,
+                seq: 0,
+            };
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let state_path = dir.join("niri-pointer-state.json");
+        let tmp_path = dir.join(format!(".niri-pointer-state.{}.tmp", std::process::id()));
+        let mut publisher = Self {
+            state_path: Some(state_path),
+            tmp_path: Some(tmp_path),
+            last_snapshot: None,
+            seq: 0,
+        };
+        publisher.publish(PointerCaptureSnapshot::default());
+        publisher
+    }
+
+    pub fn publish(&mut self, snap: PointerCaptureSnapshot) {
+        if self.last_snapshot == Some(snap) {
+            return;
+        }
+        let (Some(state_path), Some(tmp_path)) = (&self.state_path, &self.tmp_path) else {
+            return;
+        };
+        self.last_snapshot = Some(snap);
+        self.seq = self.seq.wrapping_add(1);
+        let payload = format!(
+            "{{\"pid\":{},\"seq\":{},\"captured\":{},\"pointer_locked\":{},\"pointer_confined\":{},\"cursor_hidden\":{},\"pointer_grabbed\":{},\"dnd_active\":{},\"shortcuts_inhibited\":{},\"session_locked\":{},\"overview_open\":{},\"screenshot_ui_open\":{},\"tablet_active\":{},\"exclusive_layer_focus\":{}}}\n",
+            std::process::id(),
+            self.seq,
+            snap.is_captured(),
+            snap.pointer_locked,
+            snap.pointer_confined,
+            snap.cursor_hidden,
+            snap.pointer_grabbed,
+            snap.dnd_active,
+            snap.shortcuts_inhibited,
+            snap.session_locked,
+            snap.overview_open,
+            snap.screenshot_ui_open,
+            snap.tablet_active,
+            snap.exclusive_layer_focus,
+        );
+        if std::fs::write(tmp_path, payload.as_bytes()).is_ok() {
+            let _ = std::fs::rename(tmp_path, state_path);
+        }
+    }
+}
+
+impl Drop for PointerCapturePublisher {
+    fn drop(&mut self) {
+        if let Some(tmp_path) = &self.tmp_path {
+            let _ = std::fs::remove_file(tmp_path);
+        }
+        if let Some(state_path) = &self.state_path {
+            let _ = std::fs::remove_file(state_path);
+        }
+    }
 }
 
 smithay::delegate_dispatch2!(State);
@@ -825,6 +945,7 @@ impl State {
         self.niri.global_space.refresh();
         self.niri.refresh_idle_inhibit();
         self.refresh_pointer_contents();
+        self.niri.publish_pointer_capture_state();
         foreign_toplevel::refresh(self);
         ext_workspace::refresh(self);
 
@@ -2667,6 +2788,8 @@ impl Niri {
 
             #[cfg(feature = "xdp-gnome-screencast")]
             casting: screencasting,
+
+            pointer_capture_publisher: PointerCapturePublisher::new(create_wayland_socket),
         };
 
         niri.reset_pointer_inactivity_timer();
@@ -6259,6 +6382,77 @@ impl Niri {
     /// Activates the pointer constraint if necessary according to the current pointer contents.
     ///
     /// Make sure the pointer location and contents are up to date before calling this.
+    pub fn compute_pointer_capture_snapshot(&self) -> PointerCaptureSnapshot {
+        let mut pointer_locked = false;
+        let mut pointer_confined = false;
+        let mut pointer_grabbed = self.popup_grab.is_some();
+
+        if let Some(pointer) = self.seat.get_pointer() {
+            if pointer.is_grabbed() {
+                pointer_grabbed = true;
+            }
+            let focus_surface = pointer.current_focus();
+            let contents_surface = self.pointer_contents.surface.as_ref().map(|(s, _)| s);
+            let mut inspect_surface = |surface: &WlSurface| {
+                with_pointer_constraint(surface, &pointer, |constraint| {
+                    let Some(constraint) = constraint else { return };
+                    if !constraint.is_active() {
+                        return;
+                    }
+                    match &*constraint {
+                        PointerConstraint::Locked(_) => pointer_locked = true,
+                        PointerConstraint::Confined(_) => pointer_confined = true,
+                    }
+                });
+            };
+            if let Some(s) = focus_surface.as_ref() {
+                inspect_surface(s);
+            }
+            if let Some(s) = contents_surface {
+                if focus_surface.as_ref() != Some(s) {
+                    inspect_surface(s);
+                }
+            }
+        }
+
+        let shortcuts_inhibited = self
+            .keyboard_focus
+            .surface()
+            .and_then(|surface| self.keyboard_shortcuts_inhibiting_surfaces.get(surface))
+            .is_some_and(KeyboardShortcutsInhibitor::is_active);
+
+        let exclusive_layer_focus = matches!(
+            &self.keyboard_focus,
+            KeyboardFocus::LayerShell { surface }
+                if self.mapped_layer_surfaces.keys().any(|ls| {
+                    ls.wl_surface() == surface
+                        && ls.cached_state().keyboard_interactivity
+                            == wlr_layer::KeyboardInteractivity::Exclusive
+                })
+        );
+
+        PointerCaptureSnapshot {
+            pointer_locked,
+            pointer_confined,
+            cursor_hidden: self.cursor_manager.is_cursor_hidden(),
+            pointer_grabbed,
+            dnd_active: self.dnd_icon.is_some(),
+            shortcuts_inhibited,
+            session_locked: self.is_locked(),
+            overview_open: self.layout.is_overview_open()
+                || self.window_mru_ui.is_open()
+                || self.exit_confirm_dialog.is_open(),
+            screenshot_ui_open: self.screenshot_ui.is_open(),
+            tablet_active: self.tablet_cursor_location.is_some(),
+            exclusive_layer_focus,
+        }
+    }
+
+    pub fn publish_pointer_capture_state(&mut self) {
+        let snap = self.compute_pointer_capture_snapshot();
+        self.pointer_capture_publisher.publish(snap);
+    }
+
     pub fn maybe_activate_pointer_constraint(&self) {
         let Some((surface, surface_loc)) = &self.pointer_contents.surface else {
             return;

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        28%{?dist}
+Release:        29%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -26,6 +26,7 @@ cp -a . %{buildroot}/
 rm -f %{buildroot}/%{name}-%{version}.tar
 
 %files
+/usr/bin/niri
 /usr/bin/solar-shell
 /usr/bin/solar-session
 /usr/bin/solar-session-wrapper
@@ -55,6 +56,9 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Fri Dec 04 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-29
+- Implement compositor-level Smart Pointer Capture Protection for Circle to Search (Blaze Magic Pointer): ship patched BlazeOS Niri (/usr/bin/niri) publishing real-time pointer_locked, pointer_confined, cursor_hidden (including NULL/1x1/all-transparent SHM blank cursors), pointer_grabbed, dnd_active, shortcuts_inhibited, session_locked, overview_open, screenshot_ui_open, tablet_active, and exclusive_layer_focus state to $XDG_RUNTIME_DIR/solar/niri-pointer-state.json; watch transitions via zero-idle-CPU inotify in magic-pointer-daemon with automatic resume on cursor release (320ms hard-capture grace, 0ms soft cursor-unhide), graphics tablet/stylus exclusion (BTN_TOOL_PEN/BTN_STYLUS), high-CPS rapid-click and wheel-scroll suppression, real XWayland (xwayland-satellite) client PID/WM_CLASS unwrapping, optional unlocked-cursor game window extra shield (pause_in_game_windows), and magic-pointer-status JSON diagnostics
+
 * Thu Dec 03 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-28
 - Pass WEBKIT_DISABLE_DMABUF_RENDERER=1 when launching BlazeHouse from We10X StartMenu.qml to avoid double-exec cold startup latency
 

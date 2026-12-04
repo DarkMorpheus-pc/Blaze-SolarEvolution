@@ -1971,9 +1971,13 @@ pub struct MagicPointerConfig {
     /// Shake trigger sensitivity: 1 (relaxed) .. 5 (high), default 3 (balanced)
     #[serde(default = "default_magic_pointer_sensitivity")]
     pub shake_sensitivity: u8,
-    /// Suppress mouse-shake activation while a fullscreen window, game, or mouse-grab app is active
+    /// Legacy fallback fullscreen suppression when compositor pointer-capture telemetry is unavailable
     #[serde(default = "default_true")]
     pub ignore_fullscreen: bool,
+    /// Optional extra shield: also pause shake whenever a game window is focused even if the cursor is free
+    /// (useful for unlocked-cursor strategy/RTS/MOBA games; pointer capture/lock/hide always pauses automatically)
+    #[serde(default)]
+    pub pause_in_game_windows: bool,
     /// Show a non-intrusive status notice when entering a game explaining how to toggle Circle to Search
     #[serde(default = "default_true")]
     pub notify_on_game_launch: bool,
@@ -1997,6 +2001,7 @@ impl Default for MagicPointerConfig {
             shake_trigger_enabled: true,
             shake_sensitivity: 3,
             ignore_fullscreen: true,
+            pause_in_game_windows: false,
             notify_on_game_launch: true,
             shortcut: default_magic_pointer_shortcut(),
         }

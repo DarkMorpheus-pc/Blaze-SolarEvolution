@@ -8,10 +8,13 @@ use std::rc::Rc;
 use anyhow::{anyhow, Context};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
+use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData};
+use smithay::reexports::wayland_server::protocol::wl_shm::Format as ShmFormat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Physical, Point, Transform};
 use smithay::wayland::compositor::with_states;
+use smithay::wayland::shm;
 use xcursor::parser::{parse_xcursor, Image};
 use xcursor::CursorTheme;
 
@@ -24,6 +27,7 @@ pub struct CursorManager {
     theme: CursorTheme,
     size: u8,
     current_cursor: CursorImageStatus,
+    current_cursor_hidden: bool,
     named_cursor_cache: RefCell<XCursorCache>,
 }
 
@@ -37,6 +41,7 @@ impl CursorManager {
             theme,
             size,
             current_cursor: CursorImageStatus::default_named(),
+            current_cursor_hidden: false,
             named_cursor_cache: Default::default(),
         }
     }
@@ -54,8 +59,74 @@ impl CursorManager {
         if let CursorImageStatus::Surface(surface) = &self.current_cursor {
             if !surface.alive() {
                 self.current_cursor = CursorImageStatus::default_named();
+                self.current_cursor_hidden = false;
             }
         }
+    }
+
+    /// Returns true when the active client hid the cursor explicitly (`Hidden`),
+    /// attached a NULL or 1x1 dummy cursor surface, or committed a fully-transparent
+    /// blank ARGB8888 cursor buffer (common in SDL2/Wine/XWayland games).
+    pub fn is_cursor_hidden(&self) -> bool {
+        self.current_cursor_hidden
+    }
+
+    /// Recomputes `current_cursor_hidden` on cursor image changes or surface commits.
+    pub fn refresh_cursor_hidden_cache(&mut self) {
+        self.current_cursor_hidden = match &self.current_cursor {
+            CursorImageStatus::Hidden => true,
+            CursorImageStatus::Named(_) => false,
+            CursorImageStatus::Surface(surface) => Self::surface_looks_hidden(surface),
+        };
+    }
+
+    fn surface_looks_hidden(surface: &WlSurface) -> bool {
+        if !surface.alive() {
+            return false;
+        }
+        with_renderer_surface_state(surface, |state| {
+            let Some(buffer) = state.buffer() else {
+                // Wayland spec: null buffer on cursor surface hides the cursor.
+                return true;
+            };
+            if let Some(sz) = state.buffer_size() {
+                if sz.w <= 1 && sz.h <= 1 {
+                    return true;
+                }
+            }
+            // Detect small (<=128x128) fully-transparent ARGB8888 SHM blank cursors.
+            shm::with_buffer_contents(buffer, |ptr, len, data| {
+                if data.format != ShmFormat::Argb8888 {
+                    return false;
+                }
+                if data.width <= 0 || data.height <= 0 || data.width > 128 || data.height > 128 {
+                    return false;
+                }
+                let stride = data.stride as usize;
+                let row_bytes = (data.width as usize) * 4;
+                if stride < row_bytes {
+                    return false;
+                }
+                let offset = data.offset as usize;
+                let needed = offset.saturating_add(stride.saturating_mul(data.height as usize));
+                if needed > len {
+                    return false;
+                }
+                // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes
+                // for the duration of this closure, and we bounds-checked `needed <= len`.
+                let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+                for y in 0..(data.height as usize) {
+                    let row_start = offset + y * stride;
+                    let row = &slice[row_start..row_start + row_bytes];
+                    if row.chunks_exact(4).any(|px| px[3] != 0) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .unwrap_or(false)
+        })
+        .unwrap_or(false)
     }
 
     /// Get the current rendering cursor.
@@ -152,6 +223,7 @@ impl CursorManager {
     /// Set new cursor image provider.
     pub fn set_cursor_image(&mut self, cursor: CursorImageStatus) {
         self.current_cursor = cursor;
+        self.refresh_cursor_hidden_cache();
     }
 
     /// Load the cursor with the given `name` from the file system picking the closest
