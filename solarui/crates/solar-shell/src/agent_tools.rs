@@ -752,6 +752,12 @@ pub fn apply_approved_file_proposal(
         return Err("Önerilen dosya boyutu 256 KiB sınırını aşıyor".to_string());
     }
     let target = validate_safe_user_path(&proposal.display_path, home_dir)?;
+    crate::workspace_agent::validate_project_invariants_pre_write(
+        &target,
+        &proposal.content,
+        None,
+        home_dir,
+    )?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Klasör oluşturulamadı: {}", e))?;
     }

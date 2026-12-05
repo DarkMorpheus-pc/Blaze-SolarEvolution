@@ -1175,6 +1175,29 @@ pub fn delete_ollama_model(base_url: &str, model_tag: &str) -> Result<(), String
     Ok(())
 }
 
+/// Recommends an optimal Ollama `keep_alive` window based on host RAM/VRAM capacity and
+/// whether subagent roles are swapping distinct models (prevents VRAM thrashing on <= 8 GB GPUs
+/// while preserving warm KV-cache prefixes for 15 minutes on >= 12 GB VRAM / >= 24 GB RAM hosts).
+pub fn recommend_cache_aware_keep_alive(
+    ram_mb: u64,
+    vram_mb: u64,
+    switching_models: bool,
+) -> &'static str {
+    if switching_models {
+        if vram_mb >= 16_000 {
+            "5m"
+        } else {
+            "30s"
+        }
+    } else if vram_mb >= 12_000 || ram_mb >= 24_000 {
+        "15m"
+    } else if ram_mb >= 12_000 {
+        "8m"
+    } else {
+        "3m"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1279,5 +1302,8 @@ mod tests {
         let mf = build_gguf_modelfile(Path::new("/tmp/my-model.gguf"), Some("Test prompt")).unwrap();
         assert!(mf.contains("FROM \"/tmp/my-model.gguf\""));
         assert!(mf.contains("SYSTEM \"\"\"Test prompt\"\"\""));
+
+        assert_eq!(recommend_cache_aware_keep_alive(8_192, 4_096, true), "30s");
+        assert_eq!(recommend_cache_aware_keep_alive(32_768, 12_288, false), "15m");
     }
 }

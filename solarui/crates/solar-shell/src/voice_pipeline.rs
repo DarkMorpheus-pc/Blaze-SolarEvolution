@@ -1074,13 +1074,50 @@ impl ActiveRecording {
         self.stop_and_transcribe_with_fallback(stt_model, "")
     }
 
+    /// Privacy-enforced stop & transcribe entry point: always stops capture and deletes the temp WAV,
+    /// re-checks KVKK/Privacy consent (blocking mid-recording revocations before even local Whisper),
+    /// and permits Gemini audio cloud fallback strictly when `cfg.allows_cloud_ai()` is true.
+    pub fn stop_and_transcribe_for_cfg(
+        self,
+        cfg: &solar_common::OmnibarConfig,
+        secrets: &crate::blazeai::BlazeAiSecrets,
+    ) -> Result<String, String> {
+        if let Err(err) = crate::ai_privacy::ensure_ai_request_allowed(cfg) {
+            self.cancel();
+            return Err(err);
+        }
+        let stt_model = cfg.ai_voice_stt_model.clone();
+        let gemini_key = crate::ai_privacy::effective_gemini_stt_key(cfg, secrets);
+        let allow_cloud = cfg.allows_cloud_ai();
+        self.stop_and_transcribe_internal(&stt_model, &gemini_key, allow_cloud)
+    }
+
     /// Transcribes recorded 16kHz audio offline via `whisper-cli` + `ggml-base.bin`,
     /// or transparently falls back to Gemini native audio STT when `whisper-cli` is not yet
     /// installed and a Gemini API key is configured. Temp WAV is always deleted immediately.
     pub fn stop_and_transcribe_with_fallback(
+        self,
+        stt_model: &str,
+        gemini_api_key: &str,
+    ) -> Result<String, String> {
+        let cfg = solar_common::SolarConfig::load().omnibar;
+        if let Err(err) = crate::ai_privacy::ensure_ai_request_allowed(&cfg) {
+            self.cancel();
+            return Err(err);
+        }
+        let allowed_key = if cfg.allows_cloud_ai() {
+            gemini_api_key
+        } else {
+            ""
+        };
+        self.stop_and_transcribe_internal(stt_model, allowed_key, cfg.allows_cloud_ai())
+    }
+
+    fn stop_and_transcribe_internal(
         mut self,
         stt_model: &str,
         gemini_api_key: &str,
+        allow_cloud_fallback: bool,
     ) -> Result<String, String> {
         if let Some(ref flag) = self.stop_flag {
             flag.store(true, Ordering::SeqCst);
@@ -1143,8 +1180,12 @@ impl ActiveRecording {
             }
         }
 
-        // Fallback: native Gemini audio transcription when local whisper-cli isn't installed yet
-        let clean_key = gemini_api_key.trim().replace(['\r', '\n'], "");
+        // Fallback: native Gemini audio transcription strictly when Cloud consent is granted
+        let clean_key = if allow_cloud_fallback {
+            gemini_api_key.trim().replace(['\r', '\n'], "")
+        } else {
+            String::new()
+        };
         if !clean_key.is_empty() && is_valid_downloaded_file(&wav, 2000) {
             let res = transcribe_wav_via_gemini(&wav, &clean_key);
             cleanup();
@@ -1153,11 +1194,19 @@ impl ActiveRecording {
 
         cleanup();
         if whisper_binary_path().is_none() {
-            Err(t(
-                "Çevrimdışı dinleme için Ses & Beyin sekmesinden 'whisper-cpp kur' veya Gemini API anahtarı ekleyin",
-                "Install 'whisper-cpp' in the Voice & Brain tab or add a Gemini API key for speech recognition",
-            )
-            .to_string())
+            if allow_cloud_fallback {
+                Err(t(
+                    "Çevrimdışı dinleme için Ses & Beyin sekmesinden 'whisper-cpp kur' veya Gemini API anahtarı ekleyin",
+                    "Install 'whisper-cpp' in the Voice & Brain tab or add a Gemini API key for speech recognition",
+                )
+                .to_string())
+            } else {
+                Err(t(
+                    "Yalnızca Yerel gizlilik modunda çevrimdışı dinleme için Ses & Beyin sekmesinden 'whisper-cpp kur' seçeneğini kullanın (bulut ses dökümü kapalı)",
+                    "In Local-Only privacy mode, install 'whisper-cpp' in the Voice & Brain tab for offline speech recognition (cloud audio fallback is disabled)",
+                )
+                .to_string())
+            }
         } else {
             Err(t(
                 "Whisper Türkçe modeli indirilmemiş (Ses & Beyin sekmesinden indirin)",

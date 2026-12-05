@@ -629,6 +629,14 @@ impl VoiceStageHandle {
     }
 
     pub fn start_listening(&self) {
+        let cfg_check = SolarConfig::load().omnibar;
+        if let Err(err) = crate::ai_privacy::ensure_ai_request_allowed(&cfg_check) {
+            self.set_phase(VoiceStagePhase::Idle);
+            self.assistant_caption_lbl.set_text(&err);
+            self.fluid_cloud
+                .pulse(&err, FluidCloudTone::Warning, false);
+            return;
+        }
         self.bump_gen();
         self.voice_speaker.stop();
         if let Some(old) = self.active_rec.borrow_mut().take() {
@@ -690,11 +698,11 @@ impl VoiceStageHandle {
         self.user_caption_lbl
             .set_text(t("Ses metne dönüştürülüyor...", "Transcribing speech..."));
 
-        let stt_model = SolarConfig::load().omnibar.ai_voice_stt_model;
-        let gemini_key = BlazeAiSecrets::load().gemini_key;
+        let omnibar_cfg = SolarConfig::load().omnibar;
+        let secrets = BlazeAiSecrets::load();
         let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(rec.stop_and_transcribe_with_fallback(&stt_model, &gemini_key));
+            let _ = tx.send_blocking(rec.stop_and_transcribe_for_cfg(&omnibar_cfg, &secrets));
         });
 
         let h_done = self.clone();

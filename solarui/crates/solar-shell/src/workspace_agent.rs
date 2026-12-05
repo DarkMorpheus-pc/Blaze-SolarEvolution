@@ -1145,6 +1145,91 @@ pub fn compute_file_diff(
     }
 }
 
+fn read_invariants_file_nofollow(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let mut buf = String::new();
+    file.take(16 * 1024).read_to_string(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Validates Trust Harness pre-write invariants (`PreTool` layer):
+/// 1. Protects `.blaze-invariants.md` itself against agent modification or deletion of rules.
+/// 2. Blocks hardcoded developer `$HOME` paths inside distributable OS sources (`solarui/crates/`, `packaging/specs/`, `blazeos_custom_apps/`).
+/// 3. Enforces `FORBID: <pattern>` rules declared in `<project_dir>/.blaze-invariants.md` (or ancestor up to `home_dir`).
+pub fn validate_project_invariants_pre_write(
+    target_path: &Path,
+    new_content: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<(), String> {
+    if target_path.file_name().and_then(|n| n.to_str()) == Some(".blaze-invariants.md") {
+        return Err(t(
+            "Trust Harness kilidi: .blaze-invariants.md dosyasi ajan tarafindan degistirilemez",
+            "Trust Harness lock: .blaze-invariants.md is write-protected against agent mutation",
+        )
+        .to_string());
+    }
+
+    let target_str = target_path.to_string_lossy();
+    let home_prefix = format!("{}/", home_dir.to_string_lossy().trim_end_matches('/'));
+    let is_distro_src = target_str.contains("/solarui/crates/")
+        || target_str.contains("/packaging/specs/")
+        || target_str.contains("/blazeos_custom_apps/");
+    if is_distro_src && home_prefix.len() > 4 && new_content.contains(&home_prefix) {
+        return Err(t(
+            "Trust Harness kisiti: dagitilabilir paket/kaynak dosyasina sabit ev dizini yolu yazilamaz",
+            "Trust Harness invariant: hardcoded developer home directory path is forbidden in distributable sources",
+        )
+        .to_string());
+    }
+
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(proj) = project_dir {
+        candidate_dirs.push(proj.to_path_buf());
+    }
+    let mut cur = target_path.parent();
+    while let Some(dir) = cur {
+        if !candidate_dirs.iter().any(|d| d == dir) {
+            candidate_dirs.push(dir.to_path_buf());
+        }
+        if dir == home_dir {
+            break;
+        }
+        cur = dir.parent();
+    }
+
+    for dir in candidate_dirs {
+        let inv_file = dir.join(".blaze-invariants.md");
+        if let Some(inv_raw) = read_invariants_file_nofollow(&inv_file) {
+            for line in inv_raw.lines() {
+                if let Some(pat) = line.trim().strip_prefix("FORBID:") {
+                    let pat = pat.trim();
+                    if !pat.is_empty() && new_content.contains(pat) {
+                        return Err(format!(
+                            "{}: '{}'",
+                            t(
+                                ".blaze-invariants.md tarafindan yasaklanan desen tespit edildi",
+                                "Forbidden pattern blocked by .blaze-invariants.md"
+                            ),
+                            pat
+                        ));
+                    }
+                }
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Writes an auto-approved file cleanly using existing `validate_safe_user_path` + `O_NOFOLLOW`,
 /// returning both the canonical written path and a unified `ChangedFileDiff`.
 pub fn tool_write_file_auto_with_diff(
@@ -1168,6 +1253,17 @@ pub fn tool_write_file_auto_with_diff(
         applied: false,
     };
     let validated = validate_safe_user_path(&prop.display_path, home_dir)?;
+    if let Err(reason) =
+        validate_project_invariants_pre_write(&validated, content, project_dir, home_dir)
+    {
+        let _ = BrainStore::open_default().append_harness_trace(
+            "PreToolBlocked",
+            "write_file",
+            raw_path.trim(),
+            &reason,
+        );
+        return Err(reason);
+    }
     let old_text = fs::read_to_string(&validated).ok();
     let saved = apply_approved_file_proposal(&prop, home_dir)?;
     let short_label = project_dir
@@ -1175,6 +1271,12 @@ pub fn tool_write_file_auto_with_diff(
         .map(|r| r.to_string_lossy().to_string())
         .unwrap_or_else(|| raw_path.trim().to_string());
     let diff = compute_file_diff(&short_label, old_text.as_deref(), content);
+    let _ = BrainStore::open_default().append_harness_trace(
+        "PostToolWrite",
+        "write_file",
+        &short_label,
+        &format!("+{} -{}", diff.added, diff.removed),
+    );
     Ok((saved, diff))
 }
 
@@ -1210,6 +1312,12 @@ pub fn tool_edit_file_auto(
     })?;
     let match_count = old_text.matches(search).count();
     if match_count == 0 {
+        let _ = BrainStore::open_default().append_harness_trace(
+            "PostToolError",
+            "edit_file",
+            raw_path.trim(),
+            "target block not found",
+        );
         return Err(format!(
             "{} ({})",
             t(
@@ -1220,6 +1328,17 @@ pub fn tool_edit_file_auto(
         ));
     }
     let updated = old_text.replacen(search, replace, 1);
+    if let Err(reason) =
+        validate_project_invariants_pre_write(&resolved, &updated, project_dir, home_dir)
+    {
+        let _ = BrainStore::open_default().append_harness_trace(
+            "PreToolBlocked",
+            "edit_file",
+            raw_path.trim(),
+            &reason,
+        );
+        return Err(reason);
+    }
     let prop = PendingFileProposal {
         display_path: resolved.to_string_lossy().to_string(),
         content: updated.clone(),
@@ -1231,6 +1350,12 @@ pub fn tool_edit_file_auto(
         .map(|r| r.to_string_lossy().to_string())
         .unwrap_or_else(|| raw_path.trim().to_string());
     let diff = compute_file_diff(&short_label, Some(&old_text), &updated);
+    let _ = BrainStore::open_default().append_harness_trace(
+        "PostToolWrite",
+        "edit_file",
+        &short_label,
+        &format!("+{} -{}", diff.added, diff.removed),
+    );
     Ok((saved, diff))
 }
 
@@ -1475,6 +1600,50 @@ pub fn available_slash_commands(brain: &BrainStore) -> Vec<SlashCommandDef> {
             prompt_directive: String::new(),
             is_custom: false,
         },
+        SlashCommandDef {
+            command: "/wiki".to_string(),
+            title_tr: t("LLM-Wiki Derleyici", "LLM-Wiki Compiler").to_string(),
+            description_tr: t(
+                "Ham notları ve görevleri brain/wiki/ altında bağlantılı Markdown sayfalarına derler",
+                "Compiles raw notes and tasks into interlinked Markdown pages under brain/wiki/",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/phoenix".to_string(),
+            title_tr: t("Phoenix Yeniden Üretim Modu", "Phoenix Regeneration Mode").to_string(),
+            description_tr: t(
+                "Yamama yerine specs/, invariants ve evals üzerinden temiz modül yeniden üretir",
+                "Regenerates a module cleanly from specs/, invariants, and eval contracts",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/caveman".to_string(),
+            title_tr: t("Caveman Yoğun Çıktı Modu", "Caveman Dense Output Mode").to_string(),
+            description_tr: t(
+                "Dolgu kelimeleri keserek %65 daha az token ile yoğun teknik yanıt üretir",
+                "Cuts conversational filler for ~65% lower output tokens and maximum density",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/retro".to_string(),
+            title_tr: t("Trust Harness Retro Raporu", "Trust Harness Retro Report").to_string(),
+            description_tr: t(
+                "Engellenen ihlalleri, araç hatalarını ve yüksek mutasyonlu Phoenix adaylarını analiz eder",
+                "Analyzes blocked hazards, tool errors, and high-mutation Phoenix candidates",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
     ];
 
     let cmd_dir = brain.root_dir.join("commands");
@@ -1559,6 +1728,52 @@ pub fn parse_slash_invocation(prompt: &str, brain: &BrainStore) -> ParsedSlashIn
         "/agentloop" | "/altajan" | "/subagents" => ParsedSlashInvocation::AgentLoop(rest),
         "/gorsel" | "/imagine" | "/resim" | "/draw" | "/ciz" => {
             ParsedSlashInvocation::ImageGen(rest)
+        }
+        "/caveman" | "/yogun" | "/ters" => ParsedSlashInvocation::Custom {
+            name: "/caveman".to_string(),
+            directive: crate::prompt_enhancer::caveman_surface_directive().to_string(),
+            rest,
+        },
+        "/phoenix" | "/regenerate" => ParsedSlashInvocation::Custom {
+            name: "/phoenix".to_string(),
+            directive: t(
+                "AKTİF MOD — /phoenix (Phoenix Yeniden Üretim Mimarisi): Kodu yerinde yamamak (mutation) yerine önce modülün specs/, contracts/, invariants.md (.blaze-invariants.md) ve evals/ (test) dosyalarını oku. Davranış kontratını eksiksiz koruyacak temiz yeniden üretim planını veya kodunu yaz ve mutlaka eval/test komutuyla doğrula.",
+                "ACTIVE MODE — /phoenix (Phoenix Regenerative Architecture): Instead of patching code in place, first inspect specs/, contracts/, invariants.md (.blaze-invariants.md), and evals/. Synthesize a clean replacement strictly honoring every contract and verify against executable evals/tests.",
+            )
+            .to_string(),
+            rest,
+        },
+        "/wiki" | "/wiki-derle" | "/llm-wiki" => {
+            let idx_preview = brain.read_wiki_index_preview(1200);
+            let dir_text = format!(
+                "{}\n\nMevcut Wiki İndeksi:\n{}",
+                t(
+                    "AKTİF MOD — /wiki (Karpathy İki Katmanlı LLM-Wiki Derleyici): brain/raw/ altındaki değişmez kaynaklara dokunmadan, yeni bilgileri ve mimari kararları [WIKI_YAZ: concepts | Başlık]\\n...[[baglanti]]...\\n[/WIKI_YAZ] (kategori: concepts, decisions veya projects) etiketiyle doğrudan derle.",
+                    "ACTIVE MODE — /wiki (Karpathy Two-Layer LLM-Wiki Compiler): Keep brain/raw/ immutable while compiling synthesized pages via [WIKI_YAZ: concepts | Title]\\n...[[slug]]...\\n[/WIKI_YAZ] (category: concepts, decisions, or projects).",
+                ),
+                idx_preview
+            );
+            ParsedSlashInvocation::Custom {
+                name: "/wiki".to_string(),
+                directive: dir_text,
+                rest,
+            }
+        }
+        "/retro" | "/harness-retro" => {
+            let report = brain.build_harness_retro_report();
+            let dir_text = format!(
+                "{}\n\n{}",
+                t(
+                    "AKTİF MOD — /retro (Katman 06 Trust Harness Retrospektifi): Aşağıdaki yerel araç izi raporunu analiz et; engellenen ihlalleri, sık değişen Phoenix adayı dosyaları ve eklenecek yeni .blaze-invariants.md / hafıza kurallarını somut maddelerle öner.",
+                    "ACTIVE MODE — /retro (Layer 06 Trust Harness Retrospective): Analyze the local harness trace summary below; highlight blocked violations, high-mutation Phoenix candidates, and concrete .blaze-invariants.md rule improvements.",
+                ),
+                report
+            );
+            ParsedSlashInvocation::Custom {
+                name: "/retro".to_string(),
+                directive: dir_text,
+                rest,
+            }
         }
         _ => {
             for cmd in available_slash_commands(brain) {
@@ -1898,7 +2113,46 @@ pub fn extract_learned_tags_from_reply(
         cursor = end_idx + 1;
     }
     cleaned.push_str(&reply[cursor..]);
-    (cleaned.trim().to_string(), saved_notes)
+    let (cleaned2, wiki_saved) = extract_wiki_tags_from_reply(&cleaned, brain);
+    saved_notes.extend(wiki_saved);
+    (cleaned2.trim().to_string(), saved_notes)
+}
+
+/// Extracts `[WIKI_YAZ: category | title]\n...\n[/WIKI_YAZ]` blocks emitted in `/wiki` mode,
+/// persists them via `BrainStore::save_wiki_page`, and refreshes `brain/wiki/index.md`.
+pub fn extract_wiki_tags_from_reply(reply: &str, brain: &BrainStore) -> (String, Vec<String>) {
+    let mut cleaned = String::with_capacity(reply.len());
+    let mut saved_pages = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(rel) = reply[cursor..].find("[WIKI_YAZ:") {
+        let start = cursor + rel;
+        let Some(hdr_end_rel) = reply[start..].find(']') else {
+            break;
+        };
+        let hdr_end = start + hdr_end_rel;
+        let header = reply[start + "[WIKI_YAZ:".len()..hdr_end].trim();
+        let body_start = hdr_end + 1;
+        let Some(close_rel) = reply[body_start..].find("[/WIKI_YAZ]") else {
+            break;
+        };
+        let close_idx = body_start + close_rel;
+        let body = reply[body_start..close_idx].trim();
+        cleaned.push_str(&reply[cursor..start]);
+
+        let (cat, title) = header
+            .split_once('|')
+            .map(|(c, t)| (c.trim(), t.trim()))
+            .unwrap_or(("concepts", header));
+        if !title.is_empty() && !body.is_empty() {
+            if let Ok(path) = brain.save_wiki_page(cat, title, body) {
+                saved_pages.push(format!("wiki: {}", path.file_name().unwrap_or_default().to_string_lossy()));
+            }
+        }
+        cursor = close_idx + "[/WIKI_YAZ]".len();
+    }
+    cleaned.push_str(&reply[cursor..]);
+    (cleaned, saved_pages)
 }
 
 fn parse_edit_search_replace_block(body: &str) -> Option<(String, String)> {
@@ -2513,5 +2767,78 @@ Soru: Arayuz modu ne olsun?\n\
         assert!(cards[0].questions[0].options[0].recommended);
         assert_eq!(cards[0].questions[0].options[0].label, "SQLite yerel dosya");
         assert!(!cards[0].questions[0].options[1].recommended);
+    }
+
+    #[test]
+    fn trust_harness_invariants_and_devfest_slash_modes_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home_user");
+        let proj = home.join("Proj");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join(".blaze-invariants.md"), "FORBID: unsafe_legacy_api(\n").unwrap();
+
+        // 1. .blaze-invariants.md FORBID pattern blocks write before touching disk
+        let err = validate_project_invariants_pre_write(
+            &proj.join("src/lib.rs"),
+            "fn run() { unsafe_legacy_api(); }",
+            Some(&proj),
+            &home,
+        )
+        .unwrap_err();
+        assert!(err.contains("unsafe_legacy_api("));
+
+        // 1b. .blaze-invariants.md itself is write-protected against agent tampering
+        assert!(validate_project_invariants_pre_write(
+            &proj.join(".blaze-invariants.md"),
+            "# wiped",
+            Some(&proj),
+            &home,
+        )
+        .is_err());
+
+        // 1c. Approval-card path (`apply_approved_file_proposal`, used in Default/RequestReview) also enforces invariants
+        let bad_prop = PendingFileProposal {
+            display_path: proj.join("src/bypass.rs").to_string_lossy().to_string(),
+            content: "fn x() { unsafe_legacy_api(); }".to_string(),
+            applied: false,
+        };
+        assert!(apply_approved_file_proposal(&bad_prop, &home).is_err());
+
+        // 2. Hardcoded developer $HOME blocked inside distributable solarui/crates/ path
+        let distro_file = home.join("BlazeFedora/solarui/crates/solar-shell/src/demo.rs");
+        let bad_code = format!("let p = \"{}/secret.txt\";", home.display());
+        assert!(validate_project_invariants_pre_write(
+            &distro_file,
+            &bad_code,
+            Some(&proj),
+            &home
+        )
+        .is_err());
+
+        // 3. /wiki, /phoenix, /caveman, and /retro slash invocations resolve cleanly
+        let brain = BrainStore::open_in_dir(tmp.path().join("brain"));
+        assert!(matches!(
+            parse_slash_invocation("/phoenix odeme modulu", &brain),
+            ParsedSlashInvocation::Custom { ref name, .. } if name == "/phoenix"
+        ));
+        assert!(matches!(
+            parse_slash_invocation("/wiki yeni mimari notlar", &brain),
+            ParsedSlashInvocation::Custom { ref name, .. } if name == "/wiki"
+        ));
+        assert!(matches!(
+            parse_slash_invocation("/caveman kisa ozet", &brain),
+            ParsedSlashInvocation::Custom { ref name, .. } if name == "/caveman"
+        ));
+        assert!(matches!(
+            parse_slash_invocation("/retro", &brain),
+            ParsedSlashInvocation::Custom { ref name, .. } if name == "/retro"
+        ));
+
+        // 4. [WIKI_YAZ] block compiles directly into brain/wiki/ and updates index.md
+        let wiki_reply = "Derlendi:\n[WIKI_YAZ: decisions | ADR Test Karari]\nBaglanti: [[phoenix]]\n[/WIKI_YAZ]";
+        let (clean_w, saved_w) = extract_learned_tags_from_reply(wiki_reply, &brain);
+        assert_eq!(clean_w, "Derlendi:");
+        assert_eq!(saved_w.len(), 1);
+        assert!(brain.read_wiki_index_preview(500).contains("[[adr-test-karari]]"));
     }
 }

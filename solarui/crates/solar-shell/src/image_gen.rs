@@ -213,11 +213,12 @@ pub fn expand_image_prompt_art_director(
         clean_subj
     };
 
-    let can_call_llm = if cfg.ai_provider == BlazeAiProvider::Ollama {
-        probe_ollama_models(&cfg.effective_ai_base_url()).is_ok()
-    } else {
-        secrets.has_key_for(cfg.ai_provider)
-    };
+    let can_call_llm = crate::ai_privacy::ensure_ai_request_allowed(cfg).is_ok()
+        && if cfg.ai_provider == BlazeAiProvider::Ollama {
+            probe_ollama_models(&cfg.effective_ai_base_url()).is_ok()
+        } else {
+            secrets.has_key_for(cfg.ai_provider)
+        };
 
     if can_call_llm {
         let mut art_cfg = cfg.clone();
@@ -582,6 +583,7 @@ pub fn generate_studio_image(
     style: ImageStylePreset,
     seed_override: Option<u64>,
 ) -> Result<GeneratedImageItem, String> {
+    crate::ai_privacy::ensure_ai_request_allowed(cfg)?;
     let subject = clean_visual_subject(raw_user_prompt);
     if subject.is_empty() {
         return Err(t(
@@ -611,21 +613,39 @@ pub fn generate_studio_image(
                 )
                 .to_string()
             })?,
-        ImageBackendPref::CloudApi => try_cloud_api_image(cfg, secrets, &enhanced_prompt)
-            .or_else(|| try_free_flux_synthesis(&enhanced_prompt, &negative_prompt, seed).ok())
-            .ok_or_else(|| {
-                t(
-                    "Kayıtlı bulut görsel API anahtarı bulunamadı veya yanıt vermedi",
-                    "Configured cloud image API key was not found or did not respond",
-                )
-                .to_string()
-            })?,
+        ImageBackendPref::CloudApi => {
+            crate::ai_privacy::ensure_cloud_feature_allowed(
+                cfg,
+                "Bulut görsel üretimi",
+                "Cloud image generation",
+            )?;
+            try_cloud_api_image(cfg, secrets, &enhanced_prompt)
+                .or_else(|| try_free_flux_synthesis(&enhanced_prompt, &negative_prompt, seed).ok())
+                .ok_or_else(|| {
+                    t(
+                        "Kayıtlı bulut görsel API anahtarı bulunamadı veya yanıt vermedi",
+                        "Configured cloud image API key was not found or did not respond",
+                    )
+                    .to_string()
+                })?
+        }
         ImageBackendPref::FreeFlux => {
+            crate::ai_privacy::ensure_cloud_feature_allowed(
+                cfg,
+                "Çevrimiçi FLUX görsel üretimi",
+                "Online FLUX image generation",
+            )?;
             try_free_flux_synthesis(&enhanced_prompt, &negative_prompt, seed)?
         }
         ImageBackendPref::AutoHybrid => {
             if let Some(local_hit) = try_local_diffusion_server(&enhanced_prompt, &negative_prompt, seed) {
                 local_hit
+            } else if !cfg.allows_cloud_ai() {
+                return Err(t(
+                    "Yalnızca Yerel gizlilik modu etkin: yerel difüzyon sunucusu (127.0.0.1:7860/:8080) bulunamadı ve çevrimiçi bulut/FLUX görsel üretimi engellendi.",
+                    "Local-Only privacy mode is active: no local diffusion server (127.0.0.1:7860/:8080) was found and cloud/FLUX image synthesis is blocked.",
+                )
+                .to_string());
             } else if let Ok(free_hit) = try_free_flux_synthesis(&enhanced_prompt, &negative_prompt, seed) {
                 free_hit
             } else if let Some(cloud_hit) = try_cloud_api_image(cfg, secrets, &enhanced_prompt) {
@@ -682,5 +702,58 @@ mod tests {
         let png_hdr_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ";
         let decoded = decode_base64_simple(png_hdr_b64).unwrap();
         assert_eq!(detect_image_extension(&decoded), Some("png"));
+    }
+
+    #[test]
+    fn generate_studio_image_enforces_kvkk_consent_and_blocks_cloud_fallback_in_local_only() {
+        let mut cfg = OmnibarConfig::default();
+        let secrets = BlazeAiSecrets::default();
+        let err_missing = generate_studio_image(
+            &cfg,
+            &secrets,
+            "siberpunk kedi",
+            ImageStylePreset::Cyberpunk,
+            Some(7),
+        )
+        .unwrap_err();
+        assert!(
+            err_missing.contains("KVKK") || err_missing.contains("consent") || err_missing.contains("gizlilik"),
+            "Expected consent error, got: {}",
+            err_missing
+        );
+
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-05T17:30:00Z",
+        );
+        cfg.ai_image_backend = ImageBackendPref::FreeFlux;
+        let err_flux = generate_studio_image(
+            &cfg,
+            &secrets,
+            "siberpunk kedi",
+            ImageStylePreset::Cyberpunk,
+            Some(7),
+        )
+        .unwrap_err();
+        assert!(
+            err_flux.contains("Yerel") || err_flux.contains("Local-Only"),
+            "Expected LocalOnly block for FreeFlux, got: {}",
+            err_flux
+        );
+
+        cfg.ai_image_backend = ImageBackendPref::CloudApi;
+        let err_cloud = generate_studio_image(
+            &cfg,
+            &secrets,
+            "siberpunk kedi",
+            ImageStylePreset::Cyberpunk,
+            Some(7),
+        )
+        .unwrap_err();
+        assert!(
+            err_cloud.contains("Yerel") || err_cloud.contains("Local-Only"),
+            "Expected LocalOnly block for CloudApi, got: {}",
+            err_cloud
+        );
     }
 }

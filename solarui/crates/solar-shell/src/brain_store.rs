@@ -43,6 +43,12 @@ impl BrainStore {
         let _ = ensure_private_dir(&root_dir);
         let _ = ensure_private_dir(&root_dir.join("tasks"));
         let _ = ensure_private_dir(&root_dir.join("knowledge"));
+        let _ = ensure_private_dir(&root_dir.join("raw"));
+        let _ = ensure_private_dir(&root_dir.join("wiki"));
+        let _ = ensure_private_dir(&root_dir.join("wiki").join("concepts"));
+        let _ = ensure_private_dir(&root_dir.join("wiki").join("decisions"));
+        let _ = ensure_private_dir(&root_dir.join("wiki").join("projects"));
+        let _ = ensure_private_dir(&root_dir.join("state"));
         let store = Self { root_dir };
         if !store.memory_md_path().exists() {
             let _ = write_private_atomic(
@@ -63,6 +69,201 @@ impl BrainStore {
 
     pub fn knowledge_dir(&self) -> PathBuf {
         self.root_dir.join("knowledge")
+    }
+
+    pub fn raw_dir(&self) -> PathBuf {
+        self.root_dir.join("raw")
+    }
+
+    pub fn wiki_dir(&self) -> PathBuf {
+        self.root_dir.join("wiki")
+    }
+
+    pub fn state_dir(&self) -> PathBuf {
+        self.root_dir.join("state")
+    }
+
+    /// Saves an immutable ground-truth source capture under `brain/raw/` (`0600`, never overwrites).
+    pub fn save_immutable_raw_source(&self, title: &str, content: &str) -> io::Result<PathBuf> {
+        ensure_private_dir(&self.raw_dir())?;
+        let ts = Local::now().format("%Y%m%d-%H%M%S");
+        let seq = BRAIN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let slug = slugify(title);
+        let path = self.raw_dir().join(format!("{}-{}-{}.md", ts, seq, slug));
+        let full = format!("# {}\n\n{}\n", title.trim(), content.trim());
+        write_private_atomic(&path, full.as_bytes())?;
+        Ok(path)
+    }
+
+    /// Compiles/updates an LLM-Wiki Markdown page under `brain/wiki/<category>/<slug>.md` (`0600`)
+    /// and automatically regenerates `brain/wiki/index.md` with `[[slug]]` cross-links.
+    pub fn save_wiki_page(&self, category: &str, title: &str, content: &str) -> io::Result<PathBuf> {
+        let cat = match category.trim().to_ascii_lowercase().as_str() {
+            "decisions" | "decision" | "adr" => "decisions",
+            "projects" | "project" => "projects",
+            _ => "concepts",
+        };
+        let dir = self.wiki_dir().join(cat);
+        ensure_private_dir(&dir)?;
+        let slug = slugify(title);
+        let path = dir.join(format!("{}.md", slug));
+        let body = if content.trim_start().starts_with('#') {
+            format!("{}\n", content.trim())
+        } else {
+            format!("# {}\n\n{}\n", title.trim(), content.trim())
+        };
+        write_private_atomic(&path, body.as_bytes())?;
+        let _ = self.rebuild_wiki_index();
+        Ok(path)
+    }
+
+    /// Safely reads `brain/wiki/index.md` via `O_NOFOLLOW` and truncates to `max_chars`.
+    pub fn read_wiki_index_preview(&self, max_chars: usize) -> String {
+        read_private_file(&self.wiki_dir().join("index.md"))
+            .map(|s| s.chars().take(max_chars).collect())
+            .unwrap_or_else(|_| String::from("(brain/wiki/index.md henuz bos)"))
+    }
+
+    /// Rebuilds `brain/wiki/index.md` from all compiled pages under `concepts/`, `decisions/`, `projects/`.
+    pub fn rebuild_wiki_index(&self) -> io::Result<PathBuf> {
+        ensure_private_dir(&self.wiki_dir())?;
+        let mut out = String::from(
+            "# Blaze LLM-Wiki Ana Indeksi\n\n> Degismez ham kaynaklar `../raw/` altindadir.\n",
+        );
+        for (heading, sub) in [
+            ("Kavramlar (`concepts/`)", "concepts"),
+            ("Mimari Kararlar (`decisions/`)", "decisions"),
+            ("Projeler (`projects/`)", "projects"),
+        ] {
+            let sub_dir = self.wiki_dir().join(sub);
+            let Ok(entries) = fs::read_dir(&sub_dir) else {
+                continue;
+            };
+            let mut items: Vec<(String, String)> = Vec::new();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("md") {
+                    continue;
+                }
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if stem == "index" {
+                    continue;
+                }
+                let text = read_private_file(&p).unwrap_or_default();
+                let title_line = text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(stem)
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_string();
+                items.push((stem.to_string(), title_line));
+            }
+            if !items.is_empty() {
+                items.sort_by(|a, b| a.0.cmp(&b.0));
+                out.push_str(&format!("\n## {}\n", heading));
+                for (slug, ttl) in items {
+                    out.push_str(&format!("- [[{}]] — {}\n", slug, ttl));
+                }
+            }
+        }
+        let idx_path = self.wiki_dir().join("index.md");
+        write_private_atomic(&idx_path, out.as_bytes())?;
+        Ok(idx_path)
+    }
+
+    /// Appends a Trust Harness telemetry record (`PreToolBlocked`, `PostToolWrite`, `PostToolError`)
+    /// into `brain/state/harness_trace.jsonl` (`0600`, `O_NOFOLLOW`).
+    pub fn append_harness_trace(
+        &self,
+        event: &str,
+        tool: &str,
+        target: &str,
+        detail: &str,
+    ) -> io::Result<()> {
+        ensure_private_dir(&self.state_dir())?;
+        let trace_path = self.state_dir().join("harness_trace.jsonl");
+        reject_if_symlink(&trace_path)?;
+        let record = serde_json::json!({
+            "ts": Local::now().to_rfc3339(),
+            "event": event,
+            "tool": tool,
+            "target": target.chars().take(180).collect::<String>(),
+            "detail": detail.chars().take(200).collect::<String>(),
+        });
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&trace_path)?;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        writeln!(f, "{}", record)?;
+        Ok(())
+    }
+
+    /// Layer 06 Retrospective Analyzer (`/retro`): summarizes `harness_trace.jsonl` into actionable
+    /// reliability stats, blocked violations, and high-mutation Phoenix regeneration candidates.
+    pub fn build_harness_retro_report(&self) -> String {
+        let trace_path = self.state_dir().join("harness_trace.jsonl");
+        let Ok(raw) = read_private_file(&trace_path) else {
+            return String::from(
+                "Blaze Trust Harness Retro: Henuz kayitli arac izi (harness_trace.jsonl) bulunmuyor.",
+            );
+        };
+        let mut total_writes = 0usize;
+        let mut blocked = Vec::new();
+        let mut errors = Vec::new();
+        let mut file_touches: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+
+        for line in raw.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let ev = v.get("event").and_then(|s| s.as_str()).unwrap_or("");
+            let target = v.get("target").and_then(|s| s.as_str()).unwrap_or("");
+            let detail = v.get("detail").and_then(|s| s.as_str()).unwrap_or("");
+            match ev {
+                "PreToolBlocked" => blocked.push(format!("{} ({})", target, detail)),
+                "PostToolError" => errors.push(format!("{} ({})", target, detail)),
+                "PostToolWrite" => {
+                    total_writes += 1;
+                    if !target.is_empty() {
+                        *file_touches.entry(target.to_string()).or_insert(0) += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut phoenix_candidates: Vec<(String, usize)> = file_touches
+            .into_iter()
+            .filter(|(_, c)| *c >= 4)
+            .collect();
+        phoenix_candidates.sort_by(|a, b| b.1.cmp(&a.1));
+
+        let mut out = format!(
+            "[BLAZE TRUST HARNESS RETRO OZETI]\n- Toplam yazma/duzenleme adimi: {}\n- PreTool tarafindan engellenen ihlaller: {}\n- Arac hatalari: {}",
+            total_writes,
+            blocked.len(),
+            errors.len()
+        );
+        if !phoenix_candidates.is_empty() {
+            out.push_str("\n- Yuksek mutasyonlu dosyalar (/phoenix ile yeniden uretim adaylari):");
+            for (f, c) in phoenix_candidates.into_iter().take(5) {
+                out.push_str(&format!("\n  * {} ({} duzenleme)", f, c));
+            }
+        }
+        if !blocked.is_empty() {
+            out.push_str("\n- Son engellenen guvenlik/kisit ihlalleri:");
+            for b in blocked.into_iter().rev().take(5) {
+                out.push_str(&format!("\n  * {}", b));
+            }
+        }
+        out
     }
 
     /// Synchronizes `LocalMemoryStore` facts bidirectionally with `brain/memory.md`
@@ -201,10 +402,14 @@ impl BrainStore {
             }
         }
 
-        // 2. tasks/ and knowledge/ markdown files
-        for (dir_label, dir_path) in [
-            ("brain/tasks", self.tasks_dir()),
-            ("brain/knowledge", self.knowledge_dir()),
+        // 2. Compiled LLM-Wiki pages (boosted +2 so synthesized truth ranks above raw logs),
+        //    plus tasks/ and knowledge/ markdown files.
+        for (dir_label, dir_path, bonus) in [
+            ("brain/wiki/concepts", self.wiki_dir().join("concepts"), 2usize),
+            ("brain/wiki/decisions", self.wiki_dir().join("decisions"), 2usize),
+            ("brain/wiki/projects", self.wiki_dir().join("projects"), 2usize),
+            ("brain/knowledge", self.knowledge_dir(), 1usize),
+            ("brain/tasks", self.tasks_dir(), 0usize),
         ] {
             let Ok(entries) = fs::read_dir(&dir_path) else {
                 continue;
@@ -233,7 +438,7 @@ impl BrainStore {
                     hits.push(BrainSearchHit {
                         source: format!("{}/{}", dir_label, fname),
                         snippet,
-                        score,
+                        score: score + bonus,
                     });
                 }
             }
@@ -415,5 +620,37 @@ mod tests {
 
         let ctx = brain.build_brain_context_block("Niri Noctalia kabuk nedir?");
         assert!(ctx.contains("Noctalia"));
+
+        // Two-layer LLM-Wiki & Layer 06 Harness Retro checks
+        let raw_p = brain
+            .save_immutable_raw_source("DevFest Izmir Notu", "Phoenix mimarisi ve llm-d notlari")
+            .unwrap();
+        assert!(raw_p.is_file());
+        let wiki_p = brain
+            .save_wiki_page(
+                "concepts",
+                "Phoenix Mimarisi",
+                "Kod tuketilebilir bir ciktidir; specs ve evals kalicidir. Bkz: [[agent-harness]].",
+            )
+            .unwrap();
+        assert!(wiki_p.is_file());
+        let idx = fs::read_to_string(brain.wiki_dir().join("index.md")).unwrap();
+        assert!(idx.contains("[[phoenix-mimarisi]]"));
+
+        let wiki_hits = brain.search_brain("Phoenix mimarisi evals", 5);
+        assert!(!wiki_hits.is_empty());
+        assert!(wiki_hits[0].source.starts_with("brain/wiki/concepts/"));
+
+        for _ in 0..4 {
+            brain
+                .append_harness_trace("PostToolWrite", "write_file", "src/legacy.rs", "+12 -4")
+                .unwrap();
+        }
+        brain
+            .append_harness_trace("PreToolBlocked", "write_file", ".blaze-signing", "secret guard")
+            .unwrap();
+        let retro = brain.build_harness_retro_report();
+        assert!(retro.contains("src/legacy.rs"));
+        assert!(retro.contains(".blaze-signing"));
     }
 }

@@ -9,8 +9,8 @@
 // ==============================================================================
 
 use crate::blazeai::{
-    curated_models_for_provider, probe_ollama_models, probe_provider_models, validate_http_url,
-    BlazeAiSecrets, LocalMemoryStore,
+    curated_models_for_provider, probe_ollama_models, probe_provider_models_for_cfg,
+    validate_http_url, BlazeAiSecrets, LocalMemoryStore,
 };
 use crate::brain_store::BrainStore;
 use crate::browser_cdp::{
@@ -2245,13 +2245,27 @@ pub fn build_studio_providers_view(
                 probe_btn.connect_clicked(move |_| {
                     let key = ke.text().to_string();
                     let url = ue.text().to_string();
+                    let cur_cfg = SolarConfig::load().omnibar;
+                    if let Err(err) = crate::ai_privacy::ensure_provider_probe_allowed(
+                        &cur_cfg,
+                        current_sel,
+                        &url,
+                    ) {
+                        sl.set_text(&err);
+                        return;
+                    }
                     sl.set_text(t(
                         "Sağlayıcıdan desteklenen modeller sorgulanıyor...",
                         "Querying supported models from provider...",
                     ));
                     let (tx, rx) = async_channel::bounded::<Result<Vec<String>, String>>(1);
                     std::thread::spawn(move || {
-                        let _ = tx.send_blocking(probe_provider_models(current_sel, &key, &url));
+                        let _ = tx.send_blocking(probe_provider_models_for_cfg(
+                            &cur_cfg,
+                            current_sel,
+                            &key,
+                            &url,
+                        ));
                     });
                     let sl2 = sl.clone();
                     glib::spawn_future_local(async move {
@@ -2539,6 +2553,69 @@ pub fn build_studio_usage_view(
                 win_grid.attach(&card, idx as i32, 0, 1, 1);
             }
             out_c.append(&win_grid);
+
+            // Token Economy & KV-Cache Efficiency Card
+            let budget_card = GtkBox::new(Orientation::Vertical, 10);
+            budget_card.add_css_class("studio-card");
+            let b_top = GtkBox::new(Orientation::Horizontal, 10);
+            let b_left = GtkBox::new(Orientation::Vertical, 2);
+            b_left.set_hexpand(true);
+            let b_title = Label::new(Some(t(
+                "Token Ekonomisi ve Önbellek Verimliliği",
+                "Token Economy & Cache Efficiency",
+            )));
+            b_title.add_css_class("studio-card-title");
+            b_title.set_halign(gtk4::Align::Start);
+            let b_sub = Label::new(Some(t(
+                "Günlük bütçe tavanı, KV-Cache prefix yeniden kullanımı ve Caveman alt-ajan tasarrufu",
+                "Daily budget ceiling, KV-Cache prefix reuse, and Caveman subagent compression savings",
+            )));
+            b_sub.add_css_class("studio-kbd-hint");
+            b_sub.set_halign(gtk4::Align::Start);
+            b_left.append(&b_title);
+            b_left.append(&b_sub);
+            b_top.append(&b_left);
+
+            let budget_pct = ((snap.today_tokens_est as f64)
+                / (snap.daily_budget_tokens.max(1) as f64))
+                .clamp(0.0, 1.0);
+            let b_badge = Label::new(Some(&format!(
+                "{} / {}",
+                format_compact_tokens(snap.today_tokens_est),
+                format_compact_tokens(snap.daily_budget_tokens)
+            )));
+            b_badge.add_css_class("studio-kpi-accent");
+            b_top.append(&b_badge);
+            budget_card.append(&b_top);
+
+            let b_bar = ProgressBar::new();
+            b_bar.set_fraction(budget_pct.max(0.02));
+            budget_card.append(&b_bar);
+
+            let b_foot = GtkBox::new(Orientation::Horizontal, 8);
+            let saved_lbl = Label::new(Some(&if ui_lang().is_tr() {
+                format!(
+                    "Tahmini tasarruf (KV-Cache + Caveman): ~{} token",
+                    format_compact_tokens(snap.estimated_saved_tokens)
+                )
+            } else {
+                format!(
+                    "Estimated savings (KV-Cache + Caveman): ~{} tokens",
+                    format_compact_tokens(snap.estimated_saved_tokens)
+                )
+            }));
+            saved_lbl.add_css_class("studio-kbd-hint");
+            saved_lbl.set_hexpand(true);
+            saved_lbl.set_halign(gtk4::Align::Start);
+            let route_lbl = Label::new(Some(t(
+                "Dinamik Efor ve Complexity Router Aktif",
+                "Dynamic Effort & Complexity Router Active",
+            )));
+            route_lbl.add_css_class("studio-kbd-hint");
+            b_foot.append(&saved_lbl);
+            b_foot.append(&route_lbl);
+            budget_card.append(&b_foot);
+            out_c.append(&budget_card);
 
             // 52-Week Cairo Heatmap Card
             let heat_card = GtkBox::new(Orientation::Vertical, 12);
@@ -4120,14 +4197,23 @@ pub fn open_studio_settings_modal(
         let oc = on_state_changed.clone();
         let cl_m = fluid_cloud.clone();
         clear_mem_btn.connect_clicked(move |_| {
-            let _ = st_cl.borrow_mut().clear_all_memory();
-            reb();
-            oc();
-            cl_m.pulse(
-                t("Hafıza ve sohbetler temizlendi", "Memory and sessions cleared"),
-                FluidCloudTone::Info,
+            match crate::ai_privacy::purge_all_local_ai_data(
+                Some(&mut *st_cl.borrow_mut()),
                 false,
-            );
+            ) {
+                Ok(_) => {
+                    reb();
+                    oc();
+                    cl_m.pulse(
+                        t("Tüm yerel AI verileri temizlendi", "All local AI data cleared"),
+                        FluidCloudTone::Info,
+                        false,
+                    );
+                }
+                Err(err) => {
+                    cl_m.pulse(&err, FluidCloudTone::Danger, false);
+                }
+            }
         });
     }
     mem_scroll.set_child(Some(&mem_box));
@@ -4592,9 +4678,349 @@ pub fn open_studio_settings_modal(
     sub_scroll.set_child(Some(&sub_box));
     stack.add_named(&sub_scroll, Some("subagents"));
 
+    // --- TAB 7: GİZLİLİK & KVKK / PRIVACY & KVKK ---
+    let priv_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .vexpand(true)
+        .build();
+    let priv_box = GtkBox::new(Orientation::Vertical, 14);
+    priv_box.set_margin_start(22);
+    priv_box.set_margin_end(22);
+    priv_box.set_margin_bottom(22);
+
+    let priv_sub = Label::new(Some(t(
+        "Blaze AI Motion ve Circle to Search için KVKK/Gizlilik onay kaydınızı, aktif Bulut/Yerel veri yolunu ve yerel veri temizliğini yönetin.",
+        "Manage your KVKK/Privacy consent record, active Cloud/Local data route, and local AI data erasure for Blaze AI Motion and Circle to Search.",
+    )));
+    priv_sub.add_css_class("studio-view-sub");
+    priv_sub.set_halign(gtk4::Align::Start);
+    priv_sub.set_wrap(true);
+    priv_sub.set_xalign(0.0);
+    priv_box.append(&priv_sub);
+
+    let priv_status_card = GtkBox::new(Orientation::Vertical, 10);
+    priv_status_card.add_css_class("studio-card");
+    let priv_top_row = GtkBox::new(Orientation::Horizontal, 10);
+    let priv_card_title = Label::new(Some(t(
+        "Aktif Veri Yolu ve Onay Kaydı",
+        "Active Data Route & Consent Record",
+    )));
+    priv_card_title.add_css_class("blazeai-msg-speaker");
+    priv_card_title.set_hexpand(true);
+    priv_card_title.set_halign(gtk4::Align::Start);
+    priv_top_row.append(&priv_card_title);
+
+    let (priv_badge_btn, priv_badge_lbl) =
+        crate::ai_privacy::build_route_badge_button(&cfg0.omnibar);
+    priv_top_row.append(&priv_badge_btn);
+    priv_status_card.append(&priv_top_row);
+
+    let priv_record_lbl = Label::new(Some(&crate::ai_privacy::format_consent_status_line(
+        &cfg0.omnibar,
+    )));
+    priv_record_lbl.add_css_class("companion-opt-lbl");
+    priv_record_lbl.set_halign(gtk4::Align::Start);
+    priv_record_lbl.set_wrap(true);
+    priv_record_lbl.set_xalign(0.0);
+    priv_status_card.append(&priv_record_lbl);
+
+    let priv_route_desc = Label::new(None);
+    priv_route_desc.add_css_class("studio-view-sub");
+    priv_route_desc.set_halign(gtk4::Align::Start);
+    priv_route_desc.set_wrap(true);
+    priv_route_desc.set_xalign(0.0);
+    priv_status_card.append(&priv_route_desc);
+
+    let priv_actions_row = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_view_notice = Button::with_label(t(
+        "Aydınlatma Metnini Gör",
+        "View Privacy Notice",
+    ));
+    btn_view_notice.add_css_class("studio-secondary-btn");
+    let btn_local_only = Button::with_label(t(
+        "Yalnızca Yerel Moda Geç (Ollama)",
+        "Switch to Local-Only (Ollama)",
+    ));
+    btn_local_only.add_css_class("studio-secondary-btn");
+    let btn_upgrade_cloud = Button::with_label(t(
+        "Bulut + Yerel Onayını Aç",
+        "Enable Cloud + Local Consent",
+    ));
+    btn_upgrade_cloud.add_css_class("studio-accent-btn");
+    let btn_revoke_consent = Button::with_label(t(
+        "Onayı Geri Çek",
+        "Revoke Consent",
+    ));
+    btn_revoke_consent.add_css_class("danger-btn");
+    priv_actions_row.append(&btn_view_notice);
+    priv_actions_row.append(&btn_local_only);
+    priv_actions_row.append(&btn_upgrade_cloud);
+    priv_actions_row.append(&btn_revoke_consent);
+    priv_status_card.append(&priv_actions_row);
+    priv_box.append(&priv_status_card);
+
+    // Card 2: KVKK Local AI Data Erasure
+    let priv_wipe_card = GtkBox::new(Orientation::Vertical, 10);
+    priv_wipe_card.add_css_class("studio-card");
+    let wipe_title = Label::new(Some(t(
+        "Yerel AI Verilerini Temizleme (Silme Hakkı)",
+        "Local AI Data Erasure (Right to Erase)",
+    )));
+    wipe_title.add_css_class("blazeai-msg-speaker");
+    wipe_title.set_halign(gtk4::Align::Start);
+    priv_wipe_card.append(&wipe_title);
+
+    let wipe_desc = Label::new(None);
+    wipe_desc.add_css_class("studio-view-sub");
+    wipe_desc.set_halign(gtk4::Align::Start);
+    wipe_desc.set_wrap(true);
+    wipe_desc.set_xalign(0.0);
+    priv_wipe_card.append(&wipe_desc);
+
+    let wipe_btns_row = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_wipe_data = Button::with_label(t(
+        "Tüm Yerel AI Verilerini Sil",
+        "Delete All Local AI Data",
+    ));
+    btn_wipe_data.add_css_class("danger-btn");
+    let btn_wipe_keys = Button::with_label(t(
+        "Kayıtlı API Anahtarlarını Sil",
+        "Delete Saved API Keys",
+    ));
+    btn_wipe_keys.add_css_class("danger-btn");
+    wipe_btns_row.append(&btn_wipe_data);
+    wipe_btns_row.append(&btn_wipe_keys);
+    priv_wipe_card.append(&wipe_btns_row);
+    priv_box.append(&priv_wipe_card);
+
+    let sync_privacy_tab: Rc<dyn Fn()> = {
+        let pb = priv_badge_btn.clone();
+        let pl = priv_badge_lbl.clone();
+        let rl = priv_record_lbl.clone();
+        let rd = priv_route_desc.clone();
+        let wd = wipe_desc.clone();
+        let b_loc = btn_local_only.clone();
+        let b_cld = btn_upgrade_cloud.clone();
+        let b_rev = btn_revoke_consent.clone();
+        Rc::new(move || {
+            let cur = SolarConfig::load().omnibar;
+            crate::ai_privacy::update_route_badge(&pb, &pl, &cur);
+            rl.set_text(&crate::ai_privacy::format_consent_status_line(&cur));
+            let badge = crate::ai_privacy::compute_route_badge_info(&cur);
+            rd.set_text(&badge.detail_tooltip);
+            let bytes = crate::ai_privacy::personal_local_ai_data_bytes(
+                &LocalMemoryStore::default_data_dir(),
+            );
+            let kb = (bytes as f64) / 1024.0;
+            let size_txt = if kb >= 1024.0 {
+                format!("{:.1} MB", kb / 1024.0)
+            } else {
+                format!("{:.0} KB", kb.max(0.0))
+            };
+            wd.set_text(&if ui_lang().is_tr() {
+                format!(
+                    "Sohbet geçmişi, yerel hafıza (memory.md), görev/bilgi/karakter notları, üretilen görseller ve izole BlazeAI Chrome profili (~{}) kalıcı olarak silinir. İndirilen çevrimdışı Ollama/Whisper modelleri korunur.",
+                    size_txt
+                )
+            } else {
+                format!(
+                    "Permanently removes chat sessions, local memory (memory.md), task/knowledge/character brain files, generated images, and isolated BlazeAI Chrome profile (~{}). Downloaded offline Ollama/Whisper models are preserved.",
+                    size_txt
+                )
+            });
+            // Never allow skipping the unchecked KVKK checkbox when unconsented!
+            // `btn_local_only` is strictly a downgrade from already-consented CloudAndLocal -> LocalOnly.
+            b_loc.set_visible(
+                cur.has_valid_ai_consent()
+                    && cur.ai_privacy_consent_scope != solar_common::AiPrivacyConsentScope::LocalOnly,
+            );
+            b_cld.set_label(if cur.has_valid_ai_consent() {
+                t("Bulut + Yerel Onayını Aç", "Enable Cloud + Local Consent")
+            } else {
+                t(
+                    "KVKK Aydınlatmasını Oku ve Onayla",
+                    "Review & Accept KVKK Notice",
+                )
+            });
+            b_cld.set_visible(!cur.allows_cloud_ai());
+            b_rev.set_sensitive(cur.has_valid_ai_consent());
+        })
+    };
+    sync_privacy_tab();
+
+    {
+        let mw = modal.downgrade();
+        let sp = sync_privacy_tab.clone();
+        let oc = on_state_changed.clone();
+        let open_viewer = Rc::new(move || {
+            let sp_c = sp.clone();
+            let oc_c = oc.clone();
+            let mode = if SolarConfig::load().omnibar.has_valid_ai_consent() {
+                crate::ai_privacy::ConsentGateMode::ReadOnlyViewer
+            } else {
+                crate::ai_privacy::ConsentGateMode::FullCard
+            };
+            crate::ai_privacy::open_ai_privacy_notice_modal(
+                mw.upgrade().as_ref(),
+                mode,
+                Some(Rc::new(move || {
+                    sp_c();
+                    oc_c();
+                })),
+            );
+        });
+        let ov1 = open_viewer.clone();
+        btn_view_notice.connect_clicked(move |_| ov1());
+        priv_badge_btn.connect_clicked(move |_| open_viewer());
+    }
+    {
+        let sp = sync_privacy_tab.clone();
+        let oc = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        btn_local_only.connect_clicked(move |_| {
+            if crate::ai_privacy::record_ai_privacy_consent(
+                solar_common::AiPrivacyConsentScope::LocalOnly,
+            )
+            .is_ok()
+            {
+                sp();
+                oc();
+                cl.pulse(
+                    t(
+                        "Yalnızca Yerel (Ollama) gizlilik modu etkinleştirildi",
+                        "Local-Only (Ollama) privacy mode enabled",
+                    ),
+                    FluidCloudTone::Success,
+                    false,
+                );
+            }
+        });
+    }
+    {
+        let mw = modal.downgrade();
+        let sp = sync_privacy_tab.clone();
+        let oc = on_state_changed.clone();
+        btn_upgrade_cloud.connect_clicked(move |_| {
+            let sp_c = sp.clone();
+            let oc_c = oc.clone();
+            let mode = if SolarConfig::load().omnibar.has_valid_ai_consent() {
+                crate::ai_privacy::ConsentGateMode::UpgradeToCloud
+            } else {
+                crate::ai_privacy::ConsentGateMode::FullCard
+            };
+            crate::ai_privacy::open_ai_privacy_notice_modal(
+                mw.upgrade().as_ref(),
+                mode,
+                Some(Rc::new(move || {
+                    sp_c();
+                    oc_c();
+                })),
+            );
+        });
+    }
+    {
+        let sp = sync_privacy_tab.clone();
+        let oc = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        let mw = modal.downgrade();
+        btn_revoke_consent.connect_clicked(move |_| {
+            if crate::ai_privacy::revoke_ai_privacy_consent().is_ok() {
+                sp();
+                oc();
+                cl.pulse(
+                    t(
+                        "AI gizlilik onayı geri çekildi · AI erişimi kilitlendi",
+                        "AI privacy consent revoked · AI access locked",
+                    ),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+                if let Some(w) = mw.upgrade() {
+                    w.close();
+                }
+            }
+        });
+    }
+    {
+        let st_w = store_rc.clone();
+        let sp = sync_privacy_tab.clone();
+        let oc = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        btn_wipe_data.connect_clicked(move |_| {
+            match crate::ai_privacy::purge_all_local_ai_data(
+                Some(&mut *st_w.borrow_mut()),
+                false,
+            ) {
+                Ok(_) => {
+                    sp();
+                    oc();
+                    cl.pulse(
+                        t(
+                            "Tüm yerel AI verileri (sohbet, beyin, görseller, tarayıcı profili) silindi",
+                            "All local AI data (chats, brain, images, browser profile) deleted",
+                        ),
+                        FluidCloudTone::Info,
+                        false,
+                    );
+                }
+                Err(err) => {
+                    cl.pulse(&err, FluidCloudTone::Danger, false);
+                }
+            }
+        });
+    }
+    {
+        let sp = sync_privacy_tab.clone();
+        let oc = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        btn_wipe_keys.connect_clicked(move |_| {
+            let path = crate::blazeai::BlazeAiSecrets::secrets_path();
+            if !path.exists() {
+                cl.pulse(
+                    t("Silinecek kayıtlı API anahtarı yok", "No saved API keys to delete"),
+                    FluidCloudTone::Info,
+                    false,
+                );
+                return;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    sp();
+                    oc();
+                    cl.pulse(
+                        t(
+                            "Kayıtlı bulut API anahtarları silindi",
+                            "Saved cloud API keys deleted",
+                        ),
+                        FluidCloudTone::Warning,
+                        false,
+                    );
+                }
+                Err(err) => {
+                    cl.pulse(
+                        &format!("{}: {}", t("API anahtarları silinemedi", "Failed to delete API keys"), err),
+                        FluidCloudTone::Danger,
+                        false,
+                    );
+                }
+            }
+        });
+    }
+
+    priv_scroll.set_child(Some(&priv_box));
+    stack.add_named(&priv_scroll, Some("privacy"));
+
     // Wire left rail buttons
-    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 6] = [
+    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 7] = [
         ("general", t("Genel", "General"), &["emblem-system-symbolic"]),
+        (
+            "privacy",
+            t("Gizlilik & KVKK", "Privacy & KVKK"),
+            &["security-high-symbolic", "dialog-information-symbolic"],
+        ),
         (
             "subagents",
             t("Alt Ajanlar & Beyinler", "Subagents & Brains"),
@@ -4767,6 +5193,13 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
             t(
                 "Genel Ayarlar, Dil ve İzinler",
                 "General Settings, Language & Permissions",
+            ),
+        ),
+        (
+            "privacy",
+            t(
+                "Gizlilik, KVKK Onayı ve Yerel Veri Temizleme",
+                "Privacy, KVKK Consent & Local Data Erasure",
             ),
         ),
         (

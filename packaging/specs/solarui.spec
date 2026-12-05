@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        29%{?dist}
+Release:        30%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -56,6 +56,10 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Sat Dec 05 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-30
+- Implement unified bilingual (TR/EN) KVKK/Privacy & AI Usage consent gate across Blaze AI Motion, Classic Omnibar AI pane, Circle to Search, and SolarUI Settings: versioned consent persistence (CURRENT_AI_PRIVACY_CONSENT_VERSION = 1) with explicit None / LocalOnly / CloudAndLocal scopes and timestamps; strict backend enforcement in chat, subagent router, group chat, image generation, voice STT fallback, model probes, web research, and Chrome CDP; always-visible clickable Cloud/Local/Blocked data-route badges; one-click consent revocation and symlink-safe full local AI data erasure (all sessions, memory, brain/*, generated images, isolated browser profile) preserving downloaded offline Ollama/Whisper models, plus ai-privacy-status JSON diagnostics
+- Add DevFest 2026 Agentic Trust Harness, Karpathy Two-Layer LLM-Wiki (brain/raw + brain/wiki + [WIKI_YAZ]), Dual-Layer Caveman inter-agent wire compression with REVIEW blocker=N parser, System-1 Complexity Router, Dynamic Effort (<think> gating preserving slash modes), deterministic KV-Cache prefix ordering with blaze-kv FNV-1a session affinity, O_NOFOLLOW write-protected .blaze-invariants.md enforcement across all 4 permission tiers, /wiki /phoenix /caveman /retro slash modes, and Studio Usage Token Economy & Cache Efficiency card
+
 * Fri Dec 04 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-29
 - Implement compositor-level Smart Pointer Capture Protection for Circle to Search (Blaze Magic Pointer): ship patched BlazeOS Niri (/usr/bin/niri) publishing real-time pointer_locked, pointer_confined, cursor_hidden (including NULL/1x1/all-transparent SHM blank cursors), pointer_grabbed, dnd_active, shortcuts_inhibited, session_locked, overview_open, screenshot_ui_open, tablet_active, and exclusive_layer_focus state to $XDG_RUNTIME_DIR/solar/niri-pointer-state.json; watch transitions via zero-idle-CPU inotify in magic-pointer-daemon with automatic resume on cursor release (320ms hard-capture grace, 0ms soft cursor-unhide), graphics tablet/stylus exclusion (BTN_TOOL_PEN/BTN_STYLUS), high-CPS rapid-click and wheel-scroll suppression, real XWayland (xwayland-satellite) client PID/WM_CLASS unwrapping, optional unlocked-cursor game window extra shield (pause_in_game_windows), and magic-pointer-status JSON diagnostics
 

@@ -108,7 +108,7 @@ EXPECTED_CORE_RPMS = (
     "blaze-scap-compat-5.05.1-1.blaze.noarch.rpm",
     "blaze-sentinel-0.3.1-3.blaze.x86_64.rpm",
     "blaze-tools-5.05.1-8.blaze.noarch.rpm",
-    "solarui-5.05.1-29.blaze.x86_64.rpm",
+    "solarui-5.05.1-30.blaze.x86_64.rpm",
     "solarui-config-5.05.1-22.blaze.noarch.rpm",
 )
 EXPECTED_8_RPMS = EXPECTED_CORE_RPMS

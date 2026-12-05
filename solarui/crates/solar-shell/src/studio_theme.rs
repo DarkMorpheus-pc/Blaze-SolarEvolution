@@ -1267,6 +1267,9 @@ pub struct LocalUsageSnapshot {
     pub total_messages: usize,
     pub input_tokens_est: u64,
     pub output_tokens_est: u64,
+    pub today_tokens_est: u64,
+    pub daily_budget_tokens: u64,
+    pub estimated_saved_tokens: u64,
     pub last_5h_messages: usize,
     pub last_7d_messages: usize,
     pub heatmap: Vec<HeatmapDayCell>,
@@ -1304,19 +1307,29 @@ pub fn compute_local_usage_snapshot(
 
     let mut seen_sessions = 0usize;
     let mut active_counted = false;
+    let mut subagent_steps_count = 0u64;
+    let mut cached_followup_turns = 0u64;
 
     let mut process_messages = |msgs: &[ChatMessage]| {
         if !msgs.is_empty() {
             seen_sessions += 1;
         }
+        let mut user_turns_in_session = 0u64;
         for m in msgs {
             if m.role == ChatRole::SystemNote {
                 continue;
             }
             total_messages += 1;
+            subagent_steps_count += m.subagent_steps.len() as u64;
             let tok = ((m.content.chars().count() as u64) / 4).max(1);
             match m.role {
-                ChatRole::User => input_tokens_est += tok,
+                ChatRole::User => {
+                    input_tokens_est += tok;
+                    if user_turns_in_session > 0 {
+                        cached_followup_turns += 1;
+                    }
+                    user_turns_in_session += 1;
+                }
                 ChatRole::Assistant => output_tokens_est += tok,
                 ChatRole::SystemNote => {}
             }
@@ -1410,6 +1423,10 @@ pub fn compute_local_usage_snapshot(
         }
     }
 
+    let today_tokens_est = daily_counts.get(&today).map(|(_, t)| *t).unwrap_or(0);
+    let daily_budget_tokens = 250_000_u64;
+    let estimated_saved_tokens = cached_followup_turns * 620 + subagent_steps_count * 240;
+
     LocalUsageSnapshot {
         project_count: cfg.ai_recent_projects.len(),
         installed_local_models,
@@ -1418,6 +1435,9 @@ pub fn compute_local_usage_snapshot(
         total_messages,
         input_tokens_est,
         output_tokens_est,
+        today_tokens_est,
+        daily_budget_tokens,
+        estimated_saved_tokens,
         last_5h_messages,
         last_7d_messages,
         heatmap,

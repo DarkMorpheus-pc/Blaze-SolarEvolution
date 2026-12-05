@@ -34,6 +34,110 @@ pub enum PromptTaskArchetype {
     GeneralKnowledge,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffortLevel {
+    /// Trivial greetings or tiny acknowledgements: suppress <think> overhead
+    Minimal,
+    /// Standard single-pass queries and system commands
+    Balanced,
+    /// Multi-step coding, debugging, project architecture, or math proofs
+    Deep,
+}
+
+/// Computes dynamic reasoning effort (`Minimal`, `Balanced`, `Deep`) from the user prompt
+/// so trivial turns do not burn reasoning tokens or latency on local/cloud models.
+pub fn compute_effort_level(prompt: &str, has_project_dir: bool) -> EffortLevel {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return EffortLevel::Minimal;
+    }
+    if trimmed.starts_with('/') {
+        let (head, rest) = match trimmed.split_once(char::is_whitespace) {
+            Some((h, r)) => (h.trim(), r.trim()),
+            None => (trimmed, ""),
+        };
+        let norm_head = normalize_turkish(head);
+        match norm_head.as_str() {
+            "/plan" | "/phoenix" | "/regenerate" | "/incele" | "/review" | "/code" | "/kod"
+            | "/agentloop" | "/altajan" | "/subagents" | "/usedeepseekbrain" | "/deepseek"
+            | "/usemathbrain" | "/math" | "/matematik" | "/usehybridbrain" | "/hybrid"
+            | "/hibrit" | "/usemimobrain" | "/mimo" => return EffortLevel::Deep,
+            "/caveman" | "/yogun" | "/ters" => {
+                if rest.is_empty() {
+                    return EffortLevel::Balanced;
+                }
+                let inner = compute_effort_level(rest, has_project_dir);
+                return if inner == EffortLevel::Minimal {
+                    EffortLevel::Balanced
+                } else {
+                    inner
+                };
+            }
+            "/temizle" | "/clear" => return EffortLevel::Minimal,
+            _ => {
+                if rest.is_empty() {
+                    return EffortLevel::Balanced;
+                }
+                let inner = compute_effort_level(rest, has_project_dir);
+                return if inner == EffortLevel::Minimal {
+                    EffortLevel::Balanced
+                } else {
+                    inner
+                };
+            }
+        }
+    }
+    let archetype = classify_prompt_archetype(trimmed, has_project_dir);
+    let words = trimmed.split_whitespace().count();
+    match archetype {
+        PromptTaskArchetype::GreetingOrShort => EffortLevel::Minimal,
+        PromptTaskArchetype::CodeGenerationOrFix
+        | PromptTaskArchetype::MathAndLogic
+        | PromptTaskArchetype::ProjectComprehension => EffortLevel::Deep,
+        PromptTaskArchetype::WebResearchAndAnalysis | PromptTaskArchetype::LinuxSystemAdmin => {
+            if words > 35 || trimmed.contains("```") {
+                EffortLevel::Deep
+            } else {
+                EffortLevel::Balanced
+            }
+        }
+        PromptTaskArchetype::GeneralKnowledge => {
+            if words <= 5 && !trimmed.contains('?') {
+                EffortLevel::Minimal
+            } else if words > 45 {
+                EffortLevel::Deep
+            } else {
+                EffortLevel::Balanced
+            }
+        }
+    }
+}
+
+/// Parses leading `/caveman` or `/yogun` user-invoked ultra-dense output mode.
+/// Returns the remaining user prompt when matched.
+pub fn is_caveman_mode_requested(prompt: &str) -> Option<String> {
+    let trimmed = prompt.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let (head, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((h, r)) => (h.trim(), r.trim().to_string()),
+        None => (trimmed, String::new()),
+    };
+    match normalize_turkish(head).as_str() {
+        "/caveman" | "/yogun" | "/ters" => Some(rest),
+        _ => None,
+    }
+}
+
+/// User-requested surface Caveman directive (only injected when `/caveman` is explicitly used).
+pub fn caveman_surface_directive() -> &'static str {
+    t(
+        "[CAVEMAN YOĞUN ÇIKTI MODU AÇIK]: Sıfır giriş/nezaket/dolgu cümlesi. Soruyu tekrar etme. Gereksiz bağlaçları at; ok işaretleri (->, =) ve doğrudan teknik maddeler/kod blokları ile minimum token harcayarak tam anlamı ver.",
+        "[CAVEMAN DENSE OUTPUT MODE ON]: Zero pleasantries, zero filler, never restate the prompt. Drop glue words; use arrows (->, =), crisp bullets, and exact code blocks for maximum signal in minimum tokens.",
+    )
+}
+
 /// Classifies the active provider + model tag into `UltraCompact` (1.5B–3B),
 /// `CompactMid` (4B–9B), or `LargeOrCloud` (12B+ / Cloud API).
 pub fn detect_model_scale(provider: BlazeAiProvider, model_tag: &str) -> ModelScaleClass {
@@ -456,6 +560,22 @@ aze_ollama(),
         assert!(enh.contains(user_msg));
         assert!(enh.contains("Cargo.toml okuyalım mı?"));
         assert!(enh.contains("sadece"));
+
+        // Dynamic effort level & /caveman detection (including slash command preservation)
+        assert_eq!(compute_effort_level("merhaba", false), EffortLevel::Minimal);
+        assert_eq!(compute_effort_level("tamam tesekkurler", false), EffortLevel::Minimal);
+        assert_eq!(compute_effort_level("/plan yeni modul tasarla", false), EffortLevel::Deep);
+        assert_eq!(compute_effort_level("/phoenix", false), EffortLevel::Deep);
+        assert_eq!(compute_effort_level("/usemathbrain integral", false), EffortLevel::Deep);
+        assert_eq!(compute_effort_level("/wiki notlari derle", false), EffortLevel::Balanced);
+        assert_eq!(
+            compute_effort_level("Rust async kanalda deadlock hatasını düzelt", false),
+            EffortLevel::Deep
+        );
+        assert_eq!(
+            is_caveman_mode_requested("/caveman dnf5 cache temizleme komutu"),
+            Some("dnf5 cache temizleme komutu".to_string())
+        );
     }
 
     fn aze_ollama() -> BlazeAiProvider {

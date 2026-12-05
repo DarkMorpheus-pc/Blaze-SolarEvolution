@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod agent_stream;
 pub mod agent_tools;
+pub mod ai_privacy;
 pub mod appearance_sync;
 pub mod apps;
 pub mod bar;
@@ -741,6 +742,10 @@ async fn main() -> Result<()> {
         }
         "magic-pointer-status" => {
             println!("{}", magic_pointer_evdev::format_magic_pointer_status_json());
+            Ok(())
+        }
+        "ai-privacy-status" => {
+            println!("{}", ai_privacy::format_ai_privacy_status_json());
             Ok(())
         }
         "magic-pointer-shortcut" => {

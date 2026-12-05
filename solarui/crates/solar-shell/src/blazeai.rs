@@ -1110,6 +1110,7 @@ impl LocalMemoryStore {
         }
         self.messages.clear();
         self.memory_facts.clear();
+        self.active_participants.clear();
         self.session_index.sessions.clear();
         let fresh = generate_session_id();
         self.active_session_id = fresh.clone();
@@ -1871,7 +1872,7 @@ pub fn persona_temperature(cfg: &OmnibarConfig) -> f64 {
 /// Automatically enables live web + Flathub research for any character when the user asks
 /// to download/install an app, find official links, research online, or when Stolas teaches exams.
 pub fn should_auto_web_research(cfg: &OmnibarConfig, prompt: &str) -> bool {
-    if !cfg.ai_web_research_enabled {
+    if !cfg.ai_web_research_enabled || !cfg.allows_cloud_ai() {
         return false;
     }
     if should_auto_research_for_stolas(cfg, prompt) || looks_like_app_install_query(prompt) {
@@ -1908,7 +1909,10 @@ pub fn should_auto_web_research(cfg: &OmnibarConfig, prompt: &str) -> bool {
 /// Automatically enables live web research when Stolas (the encyclopedic teacher)
 /// is asked about exams, country curricula, official syllabi, or research topics.
 pub fn should_auto_research_for_stolas(cfg: &OmnibarConfig, prompt: &str) -> bool {
-    if cfg.active_character() != Some(CompanionCharacter::Stolas) || !cfg.ai_web_research_enabled {
+    if cfg.active_character() != Some(CompanionCharacter::Stolas)
+        || !cfg.ai_web_research_enabled
+        || !cfg.allows_cloud_ai()
+    {
         return false;
     }
     let norm = prompt
@@ -2162,20 +2166,9 @@ KRİTİK KURAL: Web sayfası, JSON API veya GitHub organizasyonu/deposu inceleme
         parts.push(blazeos_system_guide().to_string());
     }
 
-    if cfg.ai_local_memory_enabled && !memory_facts.is_empty() {
-        let mut mem_block = String::from(t("Yerel kullanıcı hafızası:", "Local user memory:"));
-        for fact in memory_facts {
-            mem_block.push_str("\n- ");
-            mem_block.push_str(&fact.text);
-        }
-        parts.push(mem_block);
-    }
-
-    if cfg.ai_local_memory_enabled && !brain_context.trim().is_empty() {
-        parts.push(brain_context.trim().to_string());
-    }
-
-    // Layer 2: Character-specific behavioral engine + active facial expression nuance
+    // Layer 2 (100% Static Prefix): Character-specific behavioral engine + soul.md + acquired skills.
+    // Kept strictly BEFORE dynamic memory_facts / growth / brain_context so Ollama, llama-server,
+    // vLLM/llm-d, and Cloud APIs achieve maximum left-to-right KV-Cache Prefix Reuse across turns.
     let name = cfg.effective_companion_name();
     let expr = cfg.companion_expression;
     let expr_title = localized_expression_title(expr);
@@ -2305,12 +2298,42 @@ Ek ifade tonu ({}): {}",
     parts.push(persona_block);
 
     let char_brain = CharacterBrainStore::open_default();
-    let deep_char_block = char_brain.build_deep_character_prompt(cfg, brain_context);
-    if !deep_char_block.trim().is_empty() {
-        parts.push(deep_char_block);
+    let static_char_block = char_brain.build_static_character_prefix(cfg);
+    if !static_char_block.trim().is_empty() {
+        parts.push(static_char_block);
+    }
+
+    // Layer 3 (Dynamic Tail Only): User memory facts, query-matched character growth, and turn brain context
+    if cfg.ai_local_memory_enabled && !memory_facts.is_empty() {
+        let mut mem_block = String::from(t("Yerel kullanıcı hafızası:", "Local user memory:"));
+        for fact in memory_facts {
+            mem_block.push_str("\n- ");
+            mem_block.push_str(&fact.text);
+        }
+        parts.push(mem_block);
+    }
+
+    let dynamic_growth = char_brain.build_dynamic_character_growth(cfg, brain_context);
+    if !dynamic_growth.trim().is_empty() {
+        parts.push(dynamic_growth);
+    }
+
+    if !brain_context.trim().is_empty() {
+        parts.push(brain_context.trim().to_string());
     }
 
     parts.join("\n\n")
+}
+
+/// Deterministic 64-bit FNV-1a hash of the static system prompt prefix (first 1,024 bytes)
+/// used for KV-cache locality / `llm-d` prefix-affinity routing on OpenAI-compatible clusters.
+pub fn fnv1a_64_prefix_hash(system_prompt: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in system_prompt.as_bytes().iter().take(1024) {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 /// Suggests safe, strictly allowlisted 1-click desktop launcher buttons relevant
@@ -2457,7 +2480,11 @@ pub fn resolve_dispatch_mode(
     secrets: &BlazeAiSecrets,
     query: &str,
 ) -> AiDispatchMode {
-    if !cfg.ai_provider.requires_api_key() || secrets.has_key_for(cfg.ai_provider) {
+    if !cfg.ai_provider.requires_api_key()
+        || secrets.has_key_for(cfg.ai_provider)
+        || !cfg.allows_cloud_ai()
+        || !cfg.enable_web_search
+    {
         AiDispatchMode::ApiCall
     } else {
         AiDispatchMode::FallbackToWebSearch {
@@ -2753,6 +2780,18 @@ pub fn probe_gemini_models(api_key: &str) -> Result<Vec<String>, String> {
         return Err(format!("HTTP {}: {}", http_code, api_err));
     }
     Ok(parse_gemini_models_list(&body))
+}
+
+/// Privacy-enforced wrapper around `probe_provider_models`: blocks unconsented model probes
+/// and blocks off-device cloud probes while in `LocalOnly` privacy scope.
+pub fn probe_provider_models_for_cfg(
+    cfg: &OmnibarConfig,
+    provider: BlazeAiProvider,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Vec<String>, String> {
+    crate::ai_privacy::ensure_provider_probe_allowed(cfg, provider, base_url)?;
+    probe_provider_models(provider, api_key, base_url)
 }
 
 /// Probes live supported models for any configured provider using its real `/models` or `/api/tags` endpoint.
@@ -3337,17 +3376,23 @@ fn build_provider_request_payload_with_overrides(
                 "model": model,
                 "messages": msgs
             });
-            if cfg.ai_provider == BlazeAiProvider::OpenAiCompatible && !loras.is_empty() {
-                let lora_arr: Vec<serde_json::Value> = loras
-                    .iter()
-                    .map(|l| {
-                        serde_json::json!({
-                            "id": l.id,
-                            "scale": l.scale
+            if cfg.ai_provider == BlazeAiProvider::OpenAiCompatible {
+                body["user"] = serde_json::Value::String(format!(
+                    "blaze-kv-{:016x}",
+                    fnv1a_64_prefix_hash(system_prompt)
+                ));
+                if !loras.is_empty() {
+                    let lora_arr: Vec<serde_json::Value> = loras
+                        .iter()
+                        .map(|l| {
+                            serde_json::json!({
+                                "id": l.id,
+                                "scale": l.scale
+                            })
                         })
-                    })
-                    .collect();
-                body["lora"] = serde_json::Value::Array(lora_arr);
+                        .collect();
+                    body["lora"] = serde_json::Value::Array(lora_arr);
+                }
             }
             body
         }
@@ -3424,8 +3469,19 @@ fn build_provider_request_payload_with_overrides(
                 "messages": msgs
             });
             if !overrides.force_no_think && ollama_accepts_native_think_param(&model) {
+                let last_user_text = history
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == ChatRole::User)
+                    .map(|m| m.content.as_str())
+                    .unwrap_or("");
+                let effort = crate::prompt_enhancer::compute_effort_level(
+                    last_user_text,
+                    !cfg.ai_active_project_dir.trim().is_empty(),
+                );
                 let want_think = cfg.ai_thinking_mode
-                    && cfg.active_character() != Some(CompanionCharacter::Kivilcim);
+                    && cfg.active_character() != Some(CompanionCharacter::Kivilcim)
+                    && effort != crate::prompt_enhancer::EffortLevel::Minimal;
                 body["think"] = serde_json::Value::Bool(want_think);
             }
             body
@@ -3980,6 +4036,7 @@ pub(crate) fn execute_single_model_call(
     visions: &[VisionAttachment],
     loras: &[LoraRequestSpec],
 ) -> Result<(String, String), String> {
+    crate::ai_privacy::ensure_ai_request_allowed(cfg)?;
     if cfg.ai_provider == BlazeAiProvider::Ollama {
         let base_url = cfg.effective_ai_base_url();
         if probe_ollama_models(&base_url).is_err() {
@@ -4379,6 +4436,7 @@ pub fn send_chat_completion_with_session_streaming(
     live_tx: Option<async_channel::Sender<LiveTurnEvent>>,
 ) -> Result<ChatCompletionOutcome, String> {
     let turn_started = std::time::Instant::now();
+    crate::ai_privacy::ensure_ai_request_allowed(cfg)?;
     let emit_phase = |label: &str| {
         if let Some(ref tx) = live_tx {
             let _ = tx.try_send(LiveTurnEvent::PhaseChanged(label.to_string()));
@@ -4393,10 +4451,11 @@ pub fn send_chat_completion_with_session_streaming(
     }
 
     // If Ollama is selected, auto-start user-space Ollama if installed; otherwise fall back cleanly
+    // (NEVER leak private prompts to external web search in LocalOnly privacy scope!)
     if cfg.ai_provider == BlazeAiProvider::Ollama {
         let base_url = cfg.effective_ai_base_url();
         if probe_ollama_models(&base_url).is_err() && ensure_ollama_serving(&base_url).is_err() {
-            if cfg.enable_web_search {
+            if cfg.enable_web_search && cfg.allows_cloud_ai() {
                 return Ok(ChatCompletionOutcome::FallbackToWebSearch {
                     url: build_web_search_url(&cfg.search_engine, latest_prompt),
                     engine: cfg.search_engine.clone(),
@@ -4602,6 +4661,7 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
     // Natural-language Chrome CDP activation when user explicitly mentions their browser / Chrome
     if !matches!(slash_mode, ParsedSlashInvocation::Browser(_))
         && cfg.ai_agent_tools_enabled
+        && cfg.allows_cloud_ai()
         && wants_browser_cdp(latest_prompt)
     {
         ctx_parts.push(
@@ -4622,7 +4682,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
 
     // Automatically read explicit http(s):// URLs mentioned in the prompt (including GitHub REST API
     // for orgs/users/repos) so the model receives real live data immediately without fragile bash hacks.
-    if cfg.ai_web_research_enabled {
+    if cfg.ai_web_research_enabled && cfg.allows_cloud_ai() {
         let prompt_urls = extract_urls_from_prompt(latest_prompt);
         for url in prompt_urls {
             if !collected_links.iter().any(|l| l.url == url) {
@@ -4672,7 +4732,8 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
 
     let want_initial_web = !matches!(slash_mode, ParsedSlashInvocation::Browser(_))
         && (force_web_research || should_auto_web_research(cfg, latest_prompt))
-        && cfg.ai_web_research_enabled;
+        && cfg.ai_web_research_enabled
+        && cfg.allows_cloud_ai();
     if want_initial_web {
         if let Ok(results) = execute_web_research(latest_prompt, 5) {
             for r in results.iter().take(4) {
@@ -5240,76 +5301,92 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                         }
                     }
                     AgentToolCall::Browser { action, arg } => {
-                        match execute_browser_cdp_action(&action, &arg) {
-                            Ok(outcome) => {
-                                if let Some(shot) = outcome.screenshot {
-                                    if dynamic_visions.len() < 4 {
-                                        dynamic_visions.push(shot);
+                        if !cfg.allows_cloud_ai() {
+                            tool_feedback = t(
+                                "[TARAYICI ENGELLENDİ]: Yalnızca Yerel gizlilik modunda tarayıcı otomasyonu kapalıdır.",
+                                "[BROWSER BLOCKED]: Browser CDP automation is disabled in Local-Only privacy mode.",
+                            )
+                            .to_string();
+                        } else {
+                            match execute_browser_cdp_action(&action, &arg) {
+                                Ok(outcome) => {
+                                    if let Some(shot) = outcome.screenshot {
+                                        if dynamic_visions.len() < 4 {
+                                            dynamic_visions.push(shot);
+                                        }
                                     }
+                                    let st = if outcome.paused_for_user {
+                                        t("Kullanıcı bekleniyor", "Waiting for user")
+                                    } else {
+                                        t("Tamamlandı", "Completed")
+                                    };
+                                    tool_steps.push(AgentToolStepLog {
+                                        tool: t("Tarayıcı CDP", "Browser CDP").to_string(),
+                                        target: target_label,
+                                        status: st.to_string(),
+                                        preview: compact_snippet(&outcome.summary, 140),
+                                    });
+                                    tool_feedback = format!("[TARAYICI CDP SONUCU]\n{}", outcome.summary);
                                 }
-                                let st = if outcome.paused_for_user {
-                                    t("Kullanıcı bekleniyor", "Waiting for user")
-                                } else {
-                                    t("Tamamlandı", "Completed")
-                                };
-                                tool_steps.push(AgentToolStepLog {
-                                    tool: t("Tarayıcı CDP", "Browser CDP").to_string(),
-                                    target: target_label,
-                                    status: st.to_string(),
-                                    preview: compact_snippet(&outcome.summary, 140),
-                                });
-                                tool_feedback = format!("[TARAYICI CDP SONUCU]\n{}", outcome.summary);
-                            }
-                            Err(err) => {
-                                tool_steps.push(AgentToolStepLog {
-                                    tool: t("Tarayıcı CDP", "Browser CDP").to_string(),
-                                    target: target_label,
-                                    status: t("Hata", "Error").to_string(),
-                                    preview: err.clone(),
-                                });
-                                tool_feedback = format!("[TARAYICI CDP HATA]: {}", err);
+                                Err(err) => {
+                                    tool_steps.push(AgentToolStepLog {
+                                        tool: t("Tarayıcı CDP", "Browser CDP").to_string(),
+                                        target: target_label,
+                                        status: t("Hata", "Error").to_string(),
+                                        preview: err.clone(),
+                                    });
+                                    tool_feedback = format!("[TARAYICI CDP HATA]: {}", err);
+                                }
                             }
                         }
                     }
                     AgentToolCall::FetchUrl { url } => {
-                        if !collected_links.iter().any(|l| l.url == url) {
-                            let short_title = url
-                                .strip_prefix("https://")
-                                .or_else(|| url.strip_prefix("http://"))
-                                .unwrap_or(&url)
-                                .trim_end_matches('/')
-                                .to_string();
-                            collected_links.push(WebLinkItem {
-                                title: short_title,
-                                url: url.clone(),
-                            });
-                        }
-                        match fetch_url_readable_content(&url) {
-                            Ok(content) => {
-                                tool_steps.push(AgentToolStepLog {
-                                    tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
-                                    target: url.clone(),
-                                    status: t("Tamamlandı", "Completed").to_string(),
-                                    preview: compact_snippet(&content, 140),
+                        if !cfg.allows_cloud_ai() {
+                            tool_feedback = t(
+                                "[WEB_OKU ENGELLENDİ]: Yalnızca Yerel gizlilik modunda dış web sayfaları okunamaz.",
+                                "[WEB_READ BLOCKED]: External web page fetches are blocked in Local-Only privacy mode.",
+                            )
+                            .to_string();
+                        } else {
+                            if !collected_links.iter().any(|l| l.url == url) {
+                                let short_title = url
+                                    .strip_prefix("https://")
+                                    .or_else(|| url.strip_prefix("http://"))
+                                    .unwrap_or(&url)
+                                    .trim_end_matches('/')
+                                    .to_string();
+                                collected_links.push(WebLinkItem {
+                                    title: short_title,
+                                    url: url.clone(),
                                 });
-                                tool_feedback = format!("[WEB_OKU SONUCU: {}]\n{}", url, content);
                             }
-                            Err(err) => {
-                                tool_steps.push(AgentToolStepLog {
-                                    tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
-                                    target: url.clone(),
-                                    status: t("Hata", "Error").to_string(),
-                                    preview: err.clone(),
-                                });
-                                tool_feedback = format!("[WEB_OKU HATA: {}]: {}", url, err);
+                            match fetch_url_readable_content(&url) {
+                                Ok(content) => {
+                                    tool_steps.push(AgentToolStepLog {
+                                        tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
+                                        target: url.clone(),
+                                        status: t("Tamamlandı", "Completed").to_string(),
+                                        preview: compact_snippet(&content, 140),
+                                    });
+                                    tool_feedback = format!("[WEB_OKU SONUCU: {}]\n{}", url, content);
+                                }
+                                Err(err) => {
+                                    tool_steps.push(AgentToolStepLog {
+                                        tool: t("Web / GitHub Oku", "Read Web / GitHub").to_string(),
+                                        target: url.clone(),
+                                        status: t("Hata", "Error").to_string(),
+                                        preview: err.clone(),
+                                    });
+                                    tool_feedback = format!("[WEB_OKU HATA: {}]: {}", url, err);
+                                }
                             }
                         }
                     }
                     AgentToolCall::WebSearch { query } => {
-                        if !cfg.ai_web_research_enabled {
+                        if !cfg.ai_web_research_enabled || !cfg.allows_cloud_ai() {
                             tool_feedback = t(
-                                "[WEB_ARA KAPALI]: Web araştırması kullanıcı ayarlarında kapalı.",
-                                "[WEB_SEARCH OFF]: Web research is disabled in user settings.",
+                                "[WEB_ARA KAPALI]: Web araştırması gizlilik veya kullanıcı ayarlarında kapalı.",
+                                "[WEB_SEARCH OFF]: Web research is disabled by privacy scope or user settings.",
                             )
                             .to_string();
                         } else {
@@ -5512,7 +5589,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
     }
 
     // Fallback grounded web-research follow-up when model still emits [WEB_ARA: query] (even if initial web ran!)
-    if cfg.ai_web_research_enabled {
+    if cfg.ai_web_research_enabled && cfg.allows_cloud_ai() {
         if let Some(web_query) = extract_web_search_tag(&raw_reply) {
             if let Ok(results) = execute_web_research(&web_query, 5) {
                 for r in results.iter().take(4) {
@@ -5705,6 +5782,7 @@ pub fn send_group_participant_turn(
     is_debate_round: bool,
 ) -> Result<(ChatMessage, Vec<String>), String> {
     let p_cfg = build_cfg_for_participant(base_cfg, participant, swaps_local_models);
+    crate::ai_privacy::ensure_ai_request_allowed(&p_cfg)?;
     if p_cfg.ai_provider.requires_api_key() && !secrets.has_key_for(p_cfg.ai_provider) {
         return Err(format!(
             "{} ({}): {}",
@@ -6192,6 +6270,10 @@ mod tests {
     #[test]
     fn missing_api_key_dispatches_to_configured_web_search_engine() {
         let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::CloudAndLocal,
+            "2026-12-05T17:30:00Z",
+        );
         cfg.ai_provider = BlazeAiProvider::Gemini;
         cfg.search_engine = "Google".to_string();
         let secrets = BlazeAiSecrets::default();
@@ -6280,6 +6362,10 @@ mod tests {
         });
 
         let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-05T17:30:00Z",
+        );
         cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
         cfg.ai_model = "test-model".to_string();
         cfg.ai_custom_base_url = format!("http://127.0.0.1:{}/v1", port);
@@ -6341,10 +6427,14 @@ mod tests {
             assert!(leftovers.is_empty(), "Leftover temp payload files: {:?}", leftovers);
         }
 
-        // Closed Ollama port with enable_web_search = true falls back cleanly
+        // Closed Ollama port with CloudAndLocal + enable_web_search = true falls back cleanly
         let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_port = closed_listener.local_addr().unwrap().port();
         drop(closed_listener);
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::CloudAndLocal,
+            "2026-12-05T17:30:00Z",
+        );
         cfg.ai_provider = BlazeAiProvider::Ollama;
         cfg.ai_custom_base_url = format!("http://127.0.0.1:{}", closed_port);
         cfg.search_engine = "DuckDuckGo".to_string();
@@ -6571,6 +6661,10 @@ mod tests {
         }
 
         let mut stolas_cfg = OmnibarConfig::default();
+        stolas_cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::CloudAndLocal,
+            "2026-12-05T17:30:00Z",
+        );
         stolas_cfg.apply_character_preset(CompanionCharacter::Stolas);
         assert!(should_auto_research_for_stolas(
             &stolas_cfg,
@@ -6910,7 +7004,138 @@ mod tests {
         );
         assert_eq!(lora_pay["lora"][0]["id"], "mimo_brain.gguf");
         assert_eq!(lora_pay["lora"][1]["scale"], 0.5);
+        assert!(lora_pay["user"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("blaze-kv-"));
+
+        // Deterministic KV-cache prefix invariant across distinct turn contexts
+        let s_turn1 = build_system_prompt_with_brain(&lora_cfg, &[], "Dinamik baglam 1: Cargo.toml");
+        let s_turn2 = build_system_prompt_with_brain(&lora_cfg, &[], "Dinamik baglam 2: baska soru");
+        let prefix_len = s_turn1.find("Dinamik baglam 1").unwrap();
+        assert!(prefix_len > 1200);
+        assert_eq!(&s_turn1[..prefix_len], &s_turn2[..prefix_len]);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn send_chat_completion_enforces_kvkk_consent_and_local_only_privacy_shield() {
+        let mut cfg = OmnibarConfig::default();
+        let secrets = BlazeAiSecrets::default();
+        assert!(
+            send_chat_completion(&cfg, &secrets, &[], &[], "Merhaba").is_err(),
+            "Unconsented default config must be blocked at backend"
+        );
+        assert!(
+            !should_auto_web_research(&cfg, "resmi site linki bul"),
+            "Auto web research must stay off until CloudAndLocal consent is granted"
+        );
+
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-05T17:30:00Z",
+        );
+        cfg.ai_web_research_enabled = true;
+        assert!(
+            !should_auto_web_research(&cfg, "resmi site linki bul"),
+            "LocalOnly scope must suppress auto web research even if flag is flipped"
+        );
+        cfg.ai_provider = BlazeAiProvider::Gemini;
+        let cloud_err = send_chat_completion(&cfg, &secrets, &[], &[], "Merhaba").unwrap_err();
+        assert!(
+            cloud_err.contains("Yerel") || cloud_err.contains("Local-Only"),
+            "Unexpected error for LocalOnly cloud attempt: {}",
+            cloud_err
+        );
+
+        // Multi-character group participant pinned to Cloud must also be blocked under LocalOnly
+        let mut local_base = OmnibarConfig::default();
+        local_base.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-05T17:30:00Z",
+        );
+        let cloud_participant = ChatParticipant {
+            id: "p-cloud-1".to_string(),
+            character: CompanionCharacter::Stolas,
+            provider: Some(BlazeAiProvider::Gemini),
+            model: "gemini-3.8-flash".to_string(),
+            custom_name: String::new(),
+        };
+        let grp_err = send_group_participant_turn(
+            &local_base,
+            &secrets,
+            &[],
+            &[],
+            "Merhaba",
+            &[],
+            &cloud_participant,
+            &[cloud_participant.clone()],
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            grp_err.contains("Yerel") || grp_err.contains("Local-Only"),
+            "Group participant cloud leak under LocalOnly: {}",
+            grp_err
+        );
+
+        // LocalOnly MUST NEVER exfiltrate private prompts to external web search when Ollama is offline
+        // or when loopback OpenAiCompatible has no API key
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let mut offline_local = OmnibarConfig::default();
+        offline_local.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-05T17:30:00Z",
+        );
+        offline_local.enable_web_search = true;
+        offline_local.ai_provider = BlazeAiProvider::Ollama;
+        offline_local.ai_custom_base_url = format!("http://127.0.0.1:{}", closed_port);
+        assert!(
+            send_chat_completion(&offline_local, &secrets, &[], &[], "Gizli finans notum").is_err(),
+            "Offline Ollama in LocalOnly must return Err, never FallbackToWebSearch"
+        );
+
+        offline_local.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        offline_local.ai_custom_base_url = format!("http://127.0.0.1:{}/v1", closed_port);
+        assert_eq!(
+            resolve_dispatch_mode(&offline_local, &secrets, "Gizli finans notum"),
+            AiDispatchMode::ApiCall,
+            "Keyless loopback OpenAiCompatible in LocalOnly must never resolve to FallbackToWebSearch"
+        );
+
+        // Model probe wrapper must reject unconsented & LocalOnly cloud probes
+        let unconsented = OmnibarConfig::default();
+        assert!(probe_provider_models_for_cfg(&unconsented, BlazeAiProvider::Gemini, "AIza-fake", "").is_err());
+        assert!(probe_provider_models_for_cfg(&offline_local, BlazeAiProvider::Gemini, "AIza-fake", "").is_err());
+
+        // Cloud-pinned subagent role under LocalOnly must be hard-blocked by execute_single_model_call
+        let mut sub_cfg = OmnibarConfig::default();
+        sub_cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-05T17:30:00Z",
+        );
+        sub_cfg.subagent_router.coder_mimo.provider = Some(BlazeAiProvider::Gemini);
+        sub_cfg.subagent_router.coder_mimo.model = "gemini-3.8-flash".to_string();
+        let sub_res = crate::subagent_router::execute_subagent_route(
+            &sub_cfg,
+            &secrets,
+            &[],
+            "",
+            &[],
+            "Rust fonksiyon yaz",
+            &[],
+            &crate::subagent_router::SubagentRoutePlan::SingleBrain {
+                brain: solar_common::AiBrainMode::MiMo,
+                role: crate::subagent_router::SubagentRole::Coder,
+            },
+        );
+        assert!(
+            sub_res.is_err(),
+            "Cloud-pinned subagent role must be blocked under LocalOnly"
+        );
     }
 }

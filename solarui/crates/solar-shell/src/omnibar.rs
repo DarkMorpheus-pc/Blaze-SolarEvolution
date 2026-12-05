@@ -35,7 +35,8 @@ use crate::apps::{scan_desktop_applications, AppInfo};
 use crate::blazeai::{
     build_web_search_url, execute_suggested_action, extract_implicit_personal_facts,
     extract_user_memory_command, migrate_legacy_api_key_if_needed, pick_preferred_live_model,
-    probe_ollama_models, probe_provider_models, resolve_dispatch_mode, resolve_group_turn_targets,
+    probe_ollama_models, probe_provider_models_for_cfg, resolve_dispatch_mode,
+    resolve_group_turn_targets,
     send_chat_completion_with_session_streaming, send_group_participant_turn, AiDispatchMode,
     BlazeAiSecrets, ChatCompletionOutcome, ChatMessage, ChatRole, LocalMemoryStore,
 };
@@ -2504,7 +2505,7 @@ fn build_omnibar_ui_with_studio(
     studio_topbar_mid_scroll.add_css_class("studio-topbar-scroll");
     studio_topbar_mid_scroll.set_valign(gtk4::Align::Center);
 
-    let studio_topbar_mid = GtkBox::new(Orientation::Horizontal, 6);
+    let studio_topbar_mid = GtkBox::new(Orientation::Horizontal, 4);
     studio_topbar_mid.set_valign(gtk4::Align::Center);
     studio_topbar_mid.set_hexpand(true);
 
@@ -2606,8 +2607,12 @@ fn build_omnibar_ui_with_studio(
     let top_model_lbl = Label::new(Some(&initial_cfg.omnibar.effective_ai_model()));
     top_model_lbl.add_css_class("studio-model-readout");
     top_model_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    top_model_lbl.set_max_width_chars(24);
+    top_model_lbl.set_max_width_chars(18);
     studio_topbar_mid.append(&top_model_lbl);
+
+    let (studio_route_badge_btn, studio_route_badge_lbl) =
+        crate::ai_privacy::build_route_badge_button(&initial_cfg.omnibar);
+    studio_topbar_mid.append(&studio_route_badge_btn);
 
     let top_voice_btn = Button::new();
     top_voice_btn.add_css_class("studio-secondary-btn");
@@ -2645,7 +2650,7 @@ fn build_omnibar_ui_with_studio(
     studio_topbar_mid_scroll.set_child(Some(&studio_topbar_mid));
     studio_topbar.append(&studio_topbar_mid_scroll);
 
-    let return_classic_btn = Button::with_label(t("Klasik Omnibar", "Classic Omnibar"));
+    let return_classic_btn = Button::with_label(t("Klasik", "Classic"));
     return_classic_btn.add_css_class("studio-secondary-btn");
     return_classic_btn.set_tooltip_text(Some(t(
         "Klasik Omnibar (AI + Uygulama Arama) görünümüne dön (Ctrl+Shift+E)",
@@ -2946,6 +2951,10 @@ fn build_omnibar_ui_with_studio(
     ));
     model_btn.set_child(Some(&model_btn_box));
     sub_model_row.append(&model_btn);
+
+    let (classic_route_badge_btn, classic_route_badge_lbl) =
+        crate::ai_privacy::build_route_badge_button(&initial_cfg.omnibar);
+    sub_model_row.append(&classic_route_badge_btn);
 
     meta_col.append(&sub_model_row);
     left_top.append(&meta_col);
@@ -3337,7 +3346,25 @@ fn build_omnibar_ui_with_studio(
     left_pane.append(&composer_card);
 
     studio_stack.add_named(&left_pane, Some(StudioViewId::Workspace.as_str()));
-    studio_stack.set_visible_child_name(StudioViewId::Workspace.as_str());
+
+    let consent_gate_host = GtkBox::new(Orientation::Vertical, 0);
+    consent_gate_host.set_hexpand(true);
+    consent_gate_host.set_vexpand(true);
+    consent_gate_host.set_valign(gtk4::Align::Center);
+    consent_gate_host.set_halign(gtk4::Align::Fill);
+    consent_gate_host.set_margin_top(14);
+    consent_gate_host.set_margin_bottom(14);
+    consent_gate_host.set_margin_start(14);
+    consent_gate_host.set_margin_end(14);
+    studio_stack.add_named(&consent_gate_host, Some("consent"));
+    let rebuild_consent_gate_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> =
+        Rc::new(RefCell::new(None));
+
+    if initial_cfg.omnibar.has_valid_ai_consent() {
+        studio_stack.set_visible_child_name(StudioViewId::Workspace.as_str());
+    } else {
+        studio_stack.set_visible_child_name("consent");
+    }
     root_box.append(&studio_canvas_frame);
 
     // =========================================================================
@@ -3524,9 +3551,30 @@ fn build_omnibar_ui_with_studio(
         let brain_lbl_c = brain_mode_lbl.clone();
         let img_lbl_c = image_gen_lbl.clone();
         let sub_auto_c = subagent_auto_toggle.clone();
+        let st_badge_b = studio_route_badge_btn.clone();
+        let st_badge_l = studio_route_badge_lbl.clone();
+        let cl_badge_b = classic_route_badge_btn.clone();
+        let cl_badge_l = classic_route_badge_lbl.clone();
+        let stack_priv = studio_stack.clone();
+        let gate_host_priv = consent_gate_host.clone();
+        let reb_gate_slot = rebuild_consent_gate_slot.clone();
         Rc::new(move || {
             let cfg = SolarConfig::load();
             let secrets = BlazeAiSecrets::load();
+            crate::ai_privacy::update_route_badge(&st_badge_b, &st_badge_l, &cfg.omnibar);
+            crate::ai_privacy::update_route_badge(&cl_badge_b, &cl_badge_l, &cfg.omnibar);
+            if !cfg.omnibar.has_valid_ai_consent() {
+                if stack_priv.visible_child_name().as_deref() != Some("consent")
+                    || gate_host_priv.first_child().is_none()
+                {
+                    if let Some(ref reb) = *reb_gate_slot.borrow() {
+                        reb();
+                    }
+                }
+                stack_priv.set_visible_child_name("consent");
+            } else if stack_priv.visible_child_name().as_deref() == Some("consent") {
+                stack_priv.set_visible_child_name(StudioViewId::Workspace.as_str());
+            }
             let eff_name = cfg.omnibar.effective_companion_name();
             let eff_model = cfg.omnibar.effective_ai_model();
             name_lbl.set_text(&eff_name);
@@ -4207,9 +4255,16 @@ fn build_omnibar_ui_with_studio(
     mem_add_row.append(&mem_add_btn);
     gear_box.append(&mem_add_row);
 
+    let gear_privacy_btn = Button::with_label(t(
+        "Gizlilik, KVKK Onayı ve Veri Temizleme...",
+        "Privacy, KVKK Consent & Data Purge...",
+    ));
+    gear_privacy_btn.add_css_class("companion-reset-btn");
+    gear_box.append(&gear_privacy_btn);
+
     let clear_all_btn = Button::with_label(t(
-        "Sohbeti ve yerel hafızayı temizle",
-        "Clear chat & local memory",
+        "Tüm yerel AI verilerini temizle",
+        "Clear all local AI data",
     ));
     clear_all_btn.add_css_class("danger-btn");
     gear_box.append(&clear_all_btn);
@@ -4538,7 +4593,8 @@ fn build_omnibar_ui_with_studio(
                 }
             }
             let vp = VoicePackStatus::probe(&cfg.omnibar.ai_voice_stt_model);
-            let has_gemini = secrets.has_key_for(BlazeAiProvider::Gemini);
+            let has_gemini =
+                cfg.omnibar.allows_cloud_ai() && secrets.has_key_for(BlazeAiProvider::Gemini);
             w_bin_btn.set_visible(!vp.whisper_ready);
             v_lbl.set_text(&if ui_lang().is_tr() {
                 format!(
@@ -4864,6 +4920,14 @@ fn build_omnibar_ui_with_studio(
                 }
 
                 let base_url = cfg.omnibar.effective_ai_base_url();
+                if let Err(err) = crate::ai_privacy::ensure_provider_probe_allowed(
+                    &cfg.omnibar,
+                    provider,
+                    &base_url,
+                ) {
+                    status_in.set_text(&err);
+                    return;
+                }
                 status_in.set_text(&if ui_lang().is_tr() {
                     format!(
                         "{} destekli modelleri sorgulanıyor...",
@@ -4877,8 +4941,9 @@ fn build_omnibar_ui_with_studio(
                 });
 
                 let (tx, rx) = async_channel::bounded::<Result<Vec<String>, String>>(1);
+                let probe_cfg = cfg.omnibar.clone();
                 std::thread::spawn(move || {
-                    let res = probe_provider_models(provider, &key, &base_url);
+                    let res = probe_provider_models_for_cfg(&probe_cfg, provider, &key, &base_url);
                     let _ = tx.send_blocking(res);
                 });
 
@@ -6961,6 +7026,11 @@ fn build_omnibar_ui_with_studio(
             if view != StudioViewId::Voice {
                 vs_nav.cancel_active_capture();
             }
+            if !SolarConfig::load().omnibar.has_valid_ai_consent() {
+                st_stack.set_visible_child_name("consent");
+                bc_lbl.set_text(t("Gizlilik & KVKK Onayı", "Privacy & KVKK Consent"));
+                return;
+            }
             if record_history {
                 nav_hist.borrow_mut().push(view);
             }
@@ -7285,6 +7355,88 @@ fn build_omnibar_ui_with_studio(
     };
     *open_settings_slot.borrow_mut() = Some(open_studio_settings_tab.clone());
 
+    let rebuild_consent_gate: Rc<dyn Fn()> = {
+        let host = consent_gate_host.clone();
+        let st_stack = studio_stack.clone();
+        let studio_flag = is_studio_mode.clone();
+        let canvas_frame = studio_canvas_frame.clone();
+        let win_vbox_g = window_vbox.clone();
+        let win_w = window.downgrade();
+        let b_ent = blazeai_entry.clone();
+        let r_ent = entry.clone();
+        let on_ch = on_studio_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        Rc::new(move || {
+            while let Some(child) = host.first_child() {
+                host.remove(&child);
+            }
+            let mode = if studio_flag.get() {
+                crate::ai_privacy::ConsentGateMode::FullCard
+            } else {
+                crate::ai_privacy::ConsentGateMode::CompactInline
+            };
+            let st_ok = st_stack.clone();
+            let on_ch_ok = on_ch.clone();
+            let cl_ok = cl.clone();
+            let b_ok = b_ent.clone();
+            let on_accepted: Rc<dyn Fn(solar_common::AiPrivacyConsentScope)> = Rc::new(move |scope| {
+                st_ok.set_visible_child_name(StudioViewId::Workspace.as_str());
+                on_ch_ok();
+                let msg = match scope {
+                    solar_common::AiPrivacyConsentScope::LocalOnly => t(
+                        "KVKK onayı kaydedildi · Yalnızca Yerel (Ollama) modu etkin",
+                        "Privacy consent saved · Local-Only (Ollama) mode active",
+                    ),
+                    _ => t(
+                        "KVKK ve gizlilik onayı kaydedildi",
+                        "Privacy & KVKK consent saved",
+                    ),
+                };
+                cl_ok.pulse(msg, FluidCloudTone::Success, false);
+                b_ok.grab_focus();
+            });
+            let st_flag_c = studio_flag.clone();
+            let win_c = win_w.clone();
+            let cf_c = canvas_frame.clone();
+            let wv_c = win_vbox_g.clone();
+            let r_ent_c = r_ent.clone();
+            let on_cancel: Rc<dyn Fn()> = Rc::new(move || {
+                if st_flag_c.get() {
+                    if let Some(w) = win_c.upgrade() {
+                        w.close();
+                    }
+                } else {
+                    cf_c.set_visible(false);
+                    let (w, h) = window_dimensions_for_panel_state(false);
+                    wv_c.set_size_request(w, h);
+                    if let Some(win) = win_c.upgrade() {
+                        win.set_default_size(w, h);
+                    }
+                    let _ = SolarConfig::update(|c| {
+                        c.omnibar.companion_panel_open = false;
+                    });
+                    r_ent_c.grab_focus();
+                }
+            });
+            let card = crate::ai_privacy::build_ai_consent_gate_panel(
+                mode,
+                on_accepted,
+                Some(on_cancel),
+            );
+            if studio_flag.get() {
+                card.set_halign(gtk4::Align::Center);
+                card.set_valign(gtk4::Align::Center);
+                card.set_size_request(660, -1);
+            } else {
+                card.set_halign(gtk4::Align::Fill);
+                card.set_size_request(332, -1);
+            }
+            host.append(&card);
+        })
+    };
+    *rebuild_consent_gate_slot.borrow_mut() = Some(rebuild_consent_gate.clone());
+    rebuild_consent_gate();
+
     // Studio-only Fullscreen State Synchronizer & Toggle (STRICTLY disabled in Classic Omnibar)
     let sync_studio_fullscreen_chrome: Rc<dyn Fn(bool)> = {
         let fs_flag = studio_fullscreen.clone();
@@ -7382,8 +7534,12 @@ fn build_omnibar_ui_with_studio(
         let ref_ui = refresh_ui_state.clone();
         let reb_sb = rebuild_studio_sidebar.clone();
         let nav_go = navigate_studio_view.clone();
+        let reb_gate = rebuild_consent_gate.clone();
         Rc::new(move |studio: bool| {
             studio_flag.set(studio);
+            if !SolarConfig::load().omnibar.has_valid_ai_consent() {
+                reb_gate();
+            }
             if studio {
                 win_vbox.remove_css_class("omnibar-card");
                 win_vbox.add_css_class("studio-shell-window");
@@ -7434,7 +7590,9 @@ fn build_omnibar_ui_with_studio(
                 }
                 reb_sb();
                 ref_ui();
-                b_ent.grab_focus();
+                if SolarConfig::load().omnibar.has_valid_ai_consent() {
+                    b_ent.grab_focus();
+                }
             } else {
                 if let Some(win) = win_w.upgrade() {
                     if win.is_fullscreen() {
@@ -7448,7 +7606,11 @@ fn build_omnibar_ui_with_studio(
                 sb_rev.set_reveal_child(false);
                 sb_rev.set_visible(false);
                 nav_go(StudioViewId::Workspace, false);
-                st_stack.set_visible_child_name(StudioViewId::Workspace.as_str());
+                if SolarConfig::load().omnibar.has_valid_ai_consent() {
+                    st_stack.set_visible_child_name(StudioViewId::Workspace.as_str());
+                } else {
+                    st_stack.set_visible_child_name("consent");
+                }
                 classic_top.set_visible(true);
                 canvas_frame.remove_css_class("studio-main-canvas");
                 canvas_frame.add_css_class("omnibar-left-pane");
@@ -7597,6 +7759,22 @@ fn build_omnibar_ui_with_studio(
         studio_settings_btn.connect_clicked(move |_| open_set("general"));
     }
     {
+        let open_set = open_studio_settings_tab.clone();
+        studio_route_badge_btn.connect_clicked(move |_| open_set("privacy"));
+    }
+    {
+        let open_set = open_studio_settings_tab.clone();
+        classic_route_badge_btn.connect_clicked(move |_| open_set("privacy"));
+    }
+    {
+        let open_set = open_studio_settings_tab.clone();
+        let pop_priv = gear_popover.clone();
+        gear_privacy_btn.connect_clicked(move |_| {
+            pop_priv.popdown();
+            open_set("privacy");
+        });
+    }
+    {
         let st_new = store_rc.clone();
         let refresh_c = refresh_ui_state.clone();
         let reb_sb = rebuild_studio_sidebar.clone();
@@ -7666,15 +7844,24 @@ fn build_omnibar_ui_with_studio(
         let reb_sb = rebuild_studio_sidebar.clone();
         let cloud_clr = fluid_cloud.clone();
         clear_all_btn.connect_clicked(move |_| {
-            let _ = st_clr.borrow_mut().clear_all_memory();
-            rebuild_mem();
-            refresh_c();
-            reb_sb();
-            cloud_clr.pulse(
-                t("Sohbet ve hafıza temizlendi", "Chat and memory cleared"),
-                FluidCloudTone::Info,
+            match crate::ai_privacy::purge_all_local_ai_data(
+                Some(&mut *st_clr.borrow_mut()),
                 false,
-            );
+            ) {
+                Ok(_) => {
+                    rebuild_mem();
+                    refresh_c();
+                    reb_sb();
+                    cloud_clr.pulse(
+                        t("Tüm yerel AI verileri temizlendi", "All local AI data cleared"),
+                        FluidCloudTone::Info,
+                        false,
+                    );
+                }
+                Err(err) => {
+                    cloud_clr.pulse(&truncate_chars(&err, 52), FluidCloudTone::Danger, false);
+                }
+            }
         });
     }
 
@@ -7965,7 +8152,7 @@ fn build_omnibar_ui_with_studio(
             let cfg = SolarConfig::load();
             let secrets = BlazeAiSecrets::load();
 
-            // Build targets strictly for providers with configured API keys (+ Ollama auto-detection)
+            // Build targets strictly for providers allowed by KVKK/Privacy scope with configured API keys (+ local Ollama)
             let mut targets: Vec<(BlazeAiProvider, String, String)> = Vec::new();
             for p in BlazeAiProvider::ALL {
                 if p.requires_api_key() {
@@ -7976,7 +8163,11 @@ fn build_omnibar_ui_with_studio(
                         } else {
                             p.default_base_url().to_string()
                         };
-                        targets.push((p, key, base));
+                        if crate::ai_privacy::ensure_provider_probe_allowed(&cfg.omnibar, p, &base)
+                            .is_ok()
+                        {
+                            targets.push((p, key, base));
+                        }
                     } else {
                         cache_rc.borrow_mut().remove(&p);
                     }
@@ -7989,7 +8180,15 @@ fn build_omnibar_ui_with_studio(
             } else {
                 BlazeAiProvider::Ollama.default_base_url().to_string()
             };
-            targets.push((BlazeAiProvider::Ollama, String::new(), ollama_url));
+            if crate::ai_privacy::ensure_provider_probe_allowed(
+                &cfg.omnibar,
+                BlazeAiProvider::Ollama,
+                &ollama_url,
+            )
+            .is_ok()
+            {
+                targets.push((BlazeAiProvider::Ollama, String::new(), ollama_url));
+            }
 
             // Always refresh any uncached or previously errored configured provider
             let pending_targets: Vec<(BlazeAiProvider, String, String)> = {
@@ -8009,10 +8208,11 @@ fn build_omnibar_ui_with_studio(
 
             let (tx, rx) =
                 async_channel::bounded::<Vec<(BlazeAiProvider, Result<Vec<String>, String>)>>(1);
+            let probe_cfg = cfg.omnibar.clone();
             std::thread::spawn(move || {
                 let mut results = Vec::with_capacity(pending_targets.len());
                 for (p, key, base) in pending_targets {
-                    let res = probe_provider_models(p, &key, &base);
+                    let res = probe_provider_models_for_cfg(&probe_cfg, p, &key, &base);
                     results.push((p, res));
                 }
                 let _ = tx.send_blocking(results);
@@ -8063,9 +8263,15 @@ fn build_omnibar_ui_with_studio(
         });
     }
 
-    // Quietly warm up live supported models on startup when a key is already saved
-    if !initial_cfg.omnibar.ai_provider.requires_api_key()
-        || initial_secrets.has_key_for(initial_cfg.omnibar.ai_provider)
+    // Quietly warm up live supported models on startup ONLY when consent & scope permit the probe
+    if crate::ai_privacy::ensure_provider_probe_allowed(
+        &initial_cfg.omnibar,
+        initial_cfg.omnibar.ai_provider,
+        &initial_cfg.omnibar.effective_ai_base_url(),
+    )
+    .is_ok()
+        && (!initial_cfg.omnibar.ai_provider.requires_api_key()
+            || initial_secrets.has_key_for(initial_cfg.omnibar.ai_provider))
     {
         schedule_active_provider_probe(150);
     }
@@ -8083,8 +8289,8 @@ fn build_omnibar_ui_with_studio(
         let reb_sb = rebuild_studio_sidebar.clone();
         let rebuild_mem = rebuild_gear_memory_list.clone();
         let cloud_c = fluid_cloud.clone();
-        let left_p = left_pane.clone();
-        let root_b = root_box.clone();
+        let canvas_d = studio_canvas_frame.clone();
+        let win_vbox_d = window_vbox.clone();
         let win_w = window.downgrade();
         let spk_d = voice_speaker.clone();
         let stop_b_d = stop_speak_btn.clone();
@@ -8098,6 +8304,8 @@ fn build_omnibar_ui_with_studio(
         let live_p_d = live_panel.clone();
         let diff_dr_d = diff_drawer.clone();
         let bg_dr_d = bg_drawer.clone();
+        let stack_d = studio_stack.clone();
+        let reb_gate_d = rebuild_consent_gate.clone();
 
         Rc::new(move |raw_prompt: String| {
             sug_pop_d.popdown();
@@ -8122,6 +8330,57 @@ fn build_omnibar_ui_with_studio(
             // Instant barge-in: stop ongoing speech whenever user sends a new prompt
             spk_d.stop();
             stop_b_d.set_visible(false);
+
+            // Ensure left AI pane (`studio_canvas_frame`) is open if triggered from right pane AiQuery
+            if !canvas_d.is_visible() {
+                canvas_d.set_visible(true);
+                let (w, h) = window_dimensions_for_panel_state(true);
+                win_vbox_d.set_size_request(w, h);
+                if let Some(win) = win_w.upgrade() {
+                    win.set_default_size(w, h);
+                }
+                let _ = SolarConfig::update(|c| {
+                    c.omnibar.companion_panel_open = true;
+                });
+            }
+
+            // Enforce KVKK/Privacy consent BEFORE any AI slash command (/temizle, /use*brain) or dispatch!
+            let cfg = SolarConfig::load();
+            let secrets = BlazeAiSecrets::load();
+            match crate::ai_privacy::check_ai_request_consent(&cfg.omnibar) {
+                crate::ai_privacy::AiConsentVerdict::Allowed => {}
+                crate::ai_privacy::AiConsentVerdict::MissingConsent
+                | crate::ai_privacy::AiConsentVerdict::OutdatedConsent { .. } => {
+                    reb_gate_d();
+                    stack_d.set_visible_child_name("consent");
+                    cloud_c.pulse(
+                        t(
+                            "Devam etmek için KVKK / Gizlilik onayını tamamlayın",
+                            "Complete the Privacy / KVKK consent to continue",
+                        ),
+                        FluidCloudTone::Warning,
+                        false,
+                    );
+                    return;
+                }
+                crate::ai_privacy::AiConsentVerdict::CloudConsentRequired { .. } => {
+                    let ref_up = refresh_c.clone();
+                    crate::ai_privacy::open_ai_privacy_notice_modal(
+                        win_w.upgrade().as_ref(),
+                        crate::ai_privacy::ConsentGateMode::UpgradeToCloud,
+                        Some(Rc::new(move || ref_up())),
+                    );
+                    cloud_c.pulse(
+                        t(
+                            "Bulut model için açık veri aktarım onayı gerekli",
+                            "Explicit cloud data transfer consent required for cloud models",
+                        ),
+                        FluidCloudTone::Warning,
+                        false,
+                    );
+                    return;
+                }
+            }
 
             // Handle instant /temizle slash command locally (non-destructive archive!)
             if matches!(
@@ -8193,22 +8452,6 @@ fn build_omnibar_ui_with_studio(
                     return;
                 }
             }
-
-            // Ensure left panel is open if triggered from right pane AiQuery
-            if !left_p.is_visible() {
-                left_p.set_visible(true);
-                let (w, h) = window_dimensions_for_panel_state(true);
-                root_b.set_size_request(w, h);
-                if let Some(win) = win_w.upgrade() {
-                    win.set_default_size(w, h);
-                }
-                let _ = SolarConfig::update(|c| {
-                    c.omnibar.companion_panel_open = true;
-                });
-            }
-
-            let cfg = SolarConfig::load();
-            let secrets = BlazeAiSecrets::load();
 
             // 1. Check explicit local memory command ("hatırla: ...", "not al: ...")
             if let Some(fact) = extract_user_memory_command(&prompt) {
@@ -9212,13 +9455,11 @@ fn build_omnibar_ui_with_studio(
                     FluidCloudTone::Info,
                     false,
                 );
-                let stt_model = SolarConfig::load().omnibar.ai_voice_stt_model;
-                let gemini_key = BlazeAiSecrets::load().gemini_key;
+                let omnibar_cfg = SolarConfig::load().omnibar;
+                let secrets = BlazeAiSecrets::load();
                 let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
                 std::thread::spawn(move || {
-                    let _ = tx.send_blocking(
-                        rec.stop_and_transcribe_with_fallback(&stt_model, &gemini_key),
-                    );
+                    let _ = tx.send_blocking(rec.stop_and_transcribe_for_cfg(&omnibar_cfg, &secrets));
                 });
                 let btn_u = btn.clone();
                 let disp_u = dispatch_m.clone();
@@ -9241,6 +9482,11 @@ fn build_omnibar_ui_with_studio(
                     }
                 });
             } else {
+                let cfg_check = SolarConfig::load().omnibar;
+                if let Err(err) = crate::ai_privacy::ensure_ai_request_allowed(&cfg_check) {
+                    cloud_m.pulse(&truncate_chars(&err, 52), FluidCloudTone::Warning, false);
+                    return;
+                }
                 match ActiveRecording::start() {
                     Ok(rec) => {
                         *rec_rc.borrow_mut() = Some(rec);
@@ -9774,6 +10020,8 @@ fn build_omnibar_ui_with_studio(
 
     if start_in_studio {
         apply_studio_mode(true);
+    } else {
+        refresh_ui_state();
     }
     window.present();
     if start_in_studio {

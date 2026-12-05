@@ -721,6 +721,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 gtk4::STYLE_PROVIDER_PRIORITY_USER + 10,
             );
         }
+        crate::ai_privacy::attach_shared_privacy_css();
 
         let win = ApplicationWindow::builder()
             .application(app)
@@ -850,6 +851,10 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         model_btn_box.append(&model_caret);
         model_btn.set_child(Some(&model_btn_box));
         selector_row.append(&model_btn);
+
+        let (route_badge_btn, route_badge_lbl) =
+            crate::ai_privacy::build_route_badge_button(&SolarConfig::load().omnibar);
+        selector_row.append(&route_badge_btn);
         pill_card.append(&selector_row);
 
         // Quick smart action chips
@@ -876,11 +881,13 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         input_row.append(&send_btn);
         pill_card.append(&input_row);
 
-        // Sync active character avatar, name, model label, and placeholder from SolarConfig
+        // Sync active character avatar, name, model label, route badge, and placeholder from SolarConfig
         let sync_ai_selectors: Rc<dyn Fn()> = {
             let char_avatar_slot = char_avatar_slot.clone();
             let char_name_lbl = char_name_lbl.clone();
             let model_name_lbl = model_name_lbl.clone();
+            let route_b = route_badge_btn.clone();
+            let route_l = route_badge_lbl.clone();
             let prompt_entry = prompt_entry.clone();
             Rc::new(move || {
                 let cfg = SolarConfig::load().omnibar;
@@ -895,6 +902,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
 
                 let model_text = format_compact_model_label(&cfg);
                 model_name_lbl.set_text(&model_text);
+                crate::ai_privacy::update_route_badge(&route_b, &route_l, &cfg);
 
                 let placeholder = t(
                     "Bu seçimi {} ile sor...",
@@ -905,6 +913,117 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             })
         };
         sync_ai_selectors();
+
+        // Centered KVKK / Privacy Consent Gate overlay (shown before any AI interaction if unconsented)
+        let consent_overlay_wrap = GtkBox::new(Orientation::Vertical, 0);
+        consent_overlay_wrap.set_halign(Align::Center);
+        consent_overlay_wrap.set_valign(Align::Center);
+        consent_overlay_wrap.set_size_request(640, -1);
+        consent_overlay_wrap.set_visible(false);
+        if let Some(default_cur) = gdk::Cursor::from_name("default", None) {
+            consent_overlay_wrap.set_cursor(Some(&default_cur));
+        }
+        {
+            let hover_gate = EventControllerMotion::new();
+            let st_e = state.clone();
+            let cv_e = canvas.clone();
+            hover_gate.connect_enter(move |_, _, _| {
+                st_e.borrow_mut().hovering_pill = true;
+                cv_e.queue_draw();
+            });
+            consent_overlay_wrap.add_controller(hover_gate);
+        }
+
+        let pending_cloud_selection: Rc<RefCell<Option<(BlazeAiProvider, String)>>> =
+            Rc::new(RefCell::new(None));
+
+        let show_consent_gate: Rc<dyn Fn(crate::ai_privacy::ConsentGateMode)> = {
+            let wrap = consent_overlay_wrap.clone();
+            let st_g = state.clone();
+            let cv_g = canvas.clone();
+            let sync_g = sync_ai_selectors.clone();
+            let win_g = win.clone();
+            let pill_g = pill_card.clone();
+            let pend_g = pending_cloud_selection.clone();
+            Rc::new(move |mode: crate::ai_privacy::ConsentGateMode| {
+                while let Some(ch) = wrap.first_child() {
+                    wrap.remove(&ch);
+                }
+                let wrap_ok = wrap.clone();
+                let st_ok = st_g.clone();
+                let cv_ok = cv_g.clone();
+                let sync_ok = sync_g.clone();
+                let pill_ok = pill_g.clone();
+                let pend_ok = pend_g.clone();
+                let on_accepted: Rc<dyn Fn(solar_common::AiPrivacyConsentScope)> = Rc::new(move |scope| {
+                    if let Some((prov, model_id)) = pend_ok.borrow_mut().take() {
+                        if scope == solar_common::AiPrivacyConsentScope::CloudAndLocal {
+                            let _ = SolarConfig::update(|c| {
+                                c.omnibar.ai_provider = prov;
+                                c.omnibar.ai_model = model_id;
+                            });
+                        }
+                    }
+                    wrap_ok.set_visible(false);
+                    st_ok.borrow_mut().hovering_pill = false;
+                    if !st_ok.borrow().regions.is_empty() {
+                        pill_ok.set_visible(true);
+                    }
+                    sync_ok();
+                    cv_ok.queue_draw();
+                });
+                let wrap_c = wrap.clone();
+                let st_c = st_g.clone();
+                let cv_c = cv_g.clone();
+                let win_c = win_g.clone();
+                let pend_c = pend_g.clone();
+                let is_upgrade_or_view = matches!(
+                    mode,
+                    crate::ai_privacy::ConsentGateMode::UpgradeToCloud
+                        | crate::ai_privacy::ConsentGateMode::ReadOnlyViewer
+                );
+                let on_cancel: Rc<dyn Fn()> = Rc::new(move || {
+                    pend_c.borrow_mut().take();
+                    if is_upgrade_or_view {
+                        wrap_c.set_visible(false);
+                        st_c.borrow_mut().hovering_pill = false;
+                        cv_c.queue_draw();
+                    } else {
+                        win_c.close();
+                    }
+                });
+                let card = crate::ai_privacy::build_ai_consent_gate_panel(
+                    mode,
+                    on_accepted,
+                    Some(on_cancel),
+                );
+                wrap.append(&card);
+                if mode == crate::ai_privacy::ConsentGateMode::FullCard {
+                    pill_g.set_visible(false);
+                }
+                st_g.borrow_mut().hovering_pill = true;
+                wrap.set_visible(true);
+                cv_g.queue_draw();
+            })
+        };
+
+        {
+            let show_g = show_consent_gate.clone();
+            route_badge_btn.connect_clicked(move |_| {
+                let cfg = SolarConfig::load().omnibar;
+                match crate::ai_privacy::check_ai_request_consent(&cfg) {
+                    crate::ai_privacy::AiConsentVerdict::Allowed => {
+                        show_g(crate::ai_privacy::ConsentGateMode::ReadOnlyViewer);
+                    }
+                    crate::ai_privacy::AiConsentVerdict::CloudConsentRequired { .. } => {
+                        show_g(crate::ai_privacy::ConsentGateMode::UpgradeToCloud);
+                    }
+                    _ => {
+                        show_g(crate::ai_privacy::ConsentGateMode::FullCard);
+                    }
+                }
+            });
+        }
 
         // Character selector popover (mirrors Blaze AI Motion companion roster & customizations)
         let char_pop = Popover::new();
@@ -1044,6 +1163,8 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             let pbox = model_pop_box.clone();
             let pop = model_pop.clone();
             let sync_cb = sync_ai_selectors.clone();
+            let show_consent_gate = show_consent_gate.clone();
+            let pending_cloud_selection = pending_cloud_selection.clone();
             model_btn.connect_clicked(move |_| {
                 while let Some(ch) = pbox.first_child() {
                     pbox.remove(&ch);
@@ -1104,12 +1225,29 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     let pop_c = pop.clone();
                     let sync_c = sync_cb.clone();
                     let m_sel = m_id.clone();
+                    let show_up = show_consent_gate.clone();
+                    let pend_sel = pending_cloud_selection.clone();
                     b.connect_clicked(move |_| {
+                        let cur_omn = SolarConfig::load().omnibar;
+                        let target_is_cloud = crate::ai_privacy::is_cloud_provider_target(
+                            prov,
+                            if cur_omn.ai_provider == prov {
+                                &cur_omn.ai_custom_base_url
+                            } else {
+                                ""
+                            },
+                        );
+                        pop_c.popdown();
+                        if target_is_cloud && !cur_omn.allows_cloud_ai() {
+                            // Do NOT mutate SolarConfig before Cloud consent is explicitly accepted!
+                            *pend_sel.borrow_mut() = Some((prov, m_sel.clone()));
+                            show_up(crate::ai_privacy::ConsentGateMode::UpgradeToCloud);
+                            return;
+                        }
                         let _ = SolarConfig::update(|c| {
                             c.omnibar.ai_provider = prov;
                             c.omnibar.ai_model = m_sel.clone();
                         });
-                        pop_c.popdown();
                         sync_c();
                     });
                     pbox.append(&b);
@@ -1130,7 +1268,17 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 } else {
                     BlazeAiProvider::Ollama.default_base_url().to_string()
                 };
-                let locals = probe_ollama_models(&ollama_url).unwrap_or_default();
+                let locals = if crate::ai_privacy::ensure_provider_probe_allowed(
+                    &cfg.omnibar,
+                    BlazeAiProvider::Ollama,
+                    &ollama_url,
+                )
+                .is_ok()
+                {
+                    probe_ollama_models(&ollama_url).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 if locals.is_empty() {
                     let emp = Label::new(Some(t(
                         "Yerel Ollama modeli bulunamadı.",
@@ -1222,6 +1370,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         pill_card.append(&answer_wrap);
 
         overlay.add_overlay(&pill_card);
+        overlay.add_overlay(&consent_overlay_wrap);
         win.set_child(Some(&overlay));
 
         // Helper to refresh thumbnails and pill anchor position
@@ -1314,8 +1463,21 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             let answer_wrap = answer_wrap.clone();
             let answer_lbl = answer_lbl.clone();
             let send_btn = send_btn.clone();
+            let show_g = show_consent_gate.clone();
 
             Rc::new(move |prompt_text: String| {
+                let cfg_now = SolarConfig::load().omnibar;
+                match crate::ai_privacy::check_ai_request_consent(&cfg_now) {
+                    crate::ai_privacy::AiConsentVerdict::Allowed => {}
+                    crate::ai_privacy::AiConsentVerdict::CloudConsentRequired { .. } => {
+                        show_g(crate::ai_privacy::ConsentGateMode::UpgradeToCloud);
+                        return;
+                    }
+                    _ => {
+                        show_g(crate::ai_privacy::ConsentGateMode::FullCard);
+                        return;
+                    }
+                }
                 let prompt = prompt_text.trim().to_string();
                 if prompt.is_empty() {
                     return;
@@ -1455,7 +1617,11 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             let drag = GestureDrag::new();
             let st_begin = state.clone();
             let cv_begin = canvas.clone();
+            let gate_begin = consent_overlay_wrap.clone();
             drag.connect_drag_begin(move |_, sx, sy| {
+                if gate_begin.is_visible() {
+                    return;
+                }
                 let mut s = st_begin.borrow_mut();
                 s.dragging = true;
                 s.mouse_x = sx;
@@ -1467,11 +1633,18 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
 
             let st_upd = state.clone();
             let cv_upd = canvas.clone();
+            let gate_upd = consent_overlay_wrap.clone();
             drag.connect_drag_update(move |g, ox, oy| {
+                if gate_upd.is_visible() {
+                    return;
+                }
                 if let Some((sx, sy)) = g.start_point() {
                     let px = sx + ox;
                     let py = sy + oy;
                     let mut s = st_upd.borrow_mut();
+                    if !s.dragging {
+                        return;
+                    }
                     s.mouse_x = px;
                     s.mouse_y = py;
                     s.active_points.push((px, py));
@@ -1483,7 +1656,11 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             let scr_end = frozen_screen.clone();
             let refresh_end = refresh_pill.clone();
             let cv_end = canvas.clone();
+            let gate_end = consent_overlay_wrap.clone();
             drag.connect_drag_end(move |g, ox, oy| {
+                if gate_end.is_visible() {
+                    return;
+                }
                 let (pts, cw, ch) = {
                     let mut s = st_end.borrow_mut();
                     if let Some((sx, sy)) = g.start_point() {
@@ -1519,12 +1696,16 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             canvas.add_controller(drag);
         }
 
-        // Escape key dismisses open popovers first, then closes overlay instantly
+        // Escape key dismisses open popovers / viewer overlay first, then closes overlay instantly
         {
             let key_ctrl = EventControllerKey::new();
             let w = win.clone();
             let cp = char_pop.clone();
             let mp = model_pop.clone();
+            let gate_esc = consent_overlay_wrap.clone();
+            let st_esc = state.clone();
+            let cv_esc = canvas.clone();
+            let pend_esc = pending_cloud_selection.clone();
             key_ctrl.connect_key_pressed(move |_, key, _, _| {
                 if key == gdk::Key::Escape {
                     if cp.is_visible() {
@@ -1533,6 +1714,13 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     }
                     if mp.is_visible() {
                         mp.popdown();
+                        return glib::Propagation::Stop;
+                    }
+                    if gate_esc.is_visible() && SolarConfig::load().omnibar.has_valid_ai_consent() {
+                        pend_esc.borrow_mut().take();
+                        gate_esc.set_visible(false);
+                        st_esc.borrow_mut().hovering_pill = false;
+                        cv_esc.queue_draw();
                         return glib::Propagation::Stop;
                     }
                     w.close();
@@ -1703,7 +1891,9 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         }
 
         // Optional deterministic multi-region demo preview (used by QEMU visual verification)
-        if demo_select {
+        if !SolarConfig::load().omnibar.has_valid_ai_consent() {
+            show_consent_gate(crate::ai_privacy::ConsentGateMode::FullCard);
+        } else if demo_select {
             let st_demo = state.clone();
             let scr_demo = frozen_screen.clone();
             let ref_demo = refresh_pill.clone();

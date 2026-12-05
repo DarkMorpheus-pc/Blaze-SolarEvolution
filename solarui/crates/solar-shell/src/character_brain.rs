@@ -325,6 +325,73 @@ impl CharacterBrainStore {
         Ok(removed)
     }
 
+    /// Builds only the 100% query-invariant static character identity (`soul.md` + acquired `skills/`
+    /// + static self-evolution rule) so `blazeai.rs` can place it inside the deterministic KV-cache prefix.
+    pub fn build_static_character_prefix(&self, cfg: &OmnibarConfig) -> String {
+        let slug = Self::character_slug(cfg);
+        let name = cfg.effective_companion_name();
+        let soul = self.read_soul(&slug, &name);
+        let skills = self.list_skills(&slug);
+        let is_en = ui_lang().is_en();
+
+        let mut sections = Vec::new();
+        sections.push(soul.trim().to_string());
+
+        if !skills.is_empty() {
+            let mut sblock = String::from(if is_en {
+                "Character's acquired skills (reusable playbooks learned from this user):"
+            } else {
+                "Karakterin edindiği özel yetenekler (kullanıcıyla birlikte öğrendiği çalışma reçeteleri):"
+            });
+            for (_, title, body) in skills.iter().take(8) {
+                sblock.push_str(&format!("\n- {}: {}", title, clip_chars(body, 220)));
+            }
+            sections.push(sblock);
+        }
+
+        if cfg.ai_local_memory_enabled {
+            sections.push(
+                t(
+                    "Karakter kendini geliştirme yeteneği (AÇIK): Bu sohbette kullanıcı sana kalıcı bir çalışma tarzı, teknik ders, yeni bir beceri, kod tercihi veya aranızda kalıcı olacak önemli bir detay öğrettiyse \
+yanıtının en sonuna en fazla 2 kısa etiket ekleyebilirsin: \
+[KARAKTER_OGREN: tek cümlelik kalıcı ders] veya yeniden kullanılabilir bir adım dizisi için [YETENEK_OGREN: Kısa Başlık | adım adım reçete]. \
+Sıradan geçici sohbetlerde bu etiketi ekleme; yalnızca gerçekten seni geliştirecek kalıcı bilgilerde kullan.",
+                    "Character self-evolution (ON): Whenever the user teaches you a lasting workflow, technical lesson, coding preference, reusable playbook, or meaningful personal dynamic during this chat, \
+you may append at most 2 concise tags at the very end of your reply: \
+[CHAR_LEARN: single-sentence lasting lesson] or [SKILL_LEARN: Short Title | concise reusable playbook]. \
+Omit on routine small talk; emit only for genuinely lasting growth.",
+                )
+                .to_string(),
+            );
+        }
+
+        sections.join("\n\n")
+    }
+
+    /// Builds only the query-dependent character growth recall block (`growth.md` relevance hits),
+    /// kept at the tail of the system prompt so earlier static tokens remain warm in KV-cache.
+    pub fn build_dynamic_character_growth(&self, cfg: &OmnibarConfig, latest_prompt: &str) -> String {
+        let slug = Self::character_slug(cfg);
+        let growth = self.read_growth_entries(&slug);
+        if growth.is_empty() {
+            return String::new();
+        }
+        let selected = select_relevant_and_recent(&growth, latest_prompt, 12);
+        if selected.is_empty() {
+            return String::new();
+        }
+        let mut gblock = String::from(if ui_lang().is_en() {
+            "Character's evolved personal memory (lessons, habits, and workflows learned from past chats with this user):"
+        } else {
+            "Karakterin kendi gelişen hafızası (kullanıcıyla yapılan sohbetlerden öğrendiği dersler, alışkanlıklar ve iş akışları):"
+        });
+        for (_, body) in selected {
+            gblock.push_str("\n- ");
+            gblock.push_str(&body);
+        }
+        gblock
+    }
+
     /// Builds the deep character identity + evolved growth + acquired skills prompt section.
     pub fn build_deep_character_prompt(&self, cfg: &OmnibarConfig, latest_prompt: &str) -> String {
         let slug = Self::character_slug(cfg);

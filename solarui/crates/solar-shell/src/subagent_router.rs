@@ -200,6 +200,101 @@ pub fn prompt_needs_math_brain(prompt: &str) -> bool {
     math_signals.iter().any(|sig| lower.contains(sig))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComplexityTier {
+    /// Greetings, short questions, or general non-code chat -> Direct single pass
+    Trivial,
+    /// Focused single-function snippet or math problem -> Single specialist brain (1 call)
+    SingleSpecialist,
+    /// Multi-step debugging, architecture, concurrency, or security -> Coder + Critic loop
+    MultiStepLoop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComplexityAssessment {
+    pub score: f64,
+    pub tier: ComplexityTier,
+}
+
+/// System-1 fast complexity scorer (inspired by calibrated decision routing): evaluates
+/// prompt density, bug/architecture risk signals, and code fences in microseconds so
+/// simple snippets use 1 model call while high-risk engineering tasks trigger Coder->Critic.
+pub fn score_prompt_complexity(prompt: &str) -> ComplexityAssessment {
+    let lower = normalize_turkish(prompt);
+    let words = lower.split_whitespace().count();
+    if words < 4 && !lower.contains("```") {
+        return ComplexityAssessment {
+            score: 0.05,
+            tier: ComplexityTier::Trivial,
+        };
+    }
+
+    let mut score = 0.0_f64;
+    if words >= 4 {
+        score += 0.15;
+    }
+    if words >= 18 {
+        score += 0.15;
+    }
+    if words >= 40 {
+        score += 0.15;
+    }
+    if lower.contains("```") {
+        score += 0.25;
+    }
+
+    let high_risk_cues = [
+        "refactor",
+        "debug",
+        "hata",
+        "bug",
+        "duzelt",
+        "fix",
+        "optimize",
+        "mimari",
+        "architecture",
+        "algoritma",
+        "algorithm",
+        "deadlock",
+        "memory leak",
+        "bellek sizintisi",
+        "async",
+        "guvenlik",
+        "security",
+        "kodu incele",
+        "review code",
+        "compile",
+        "derleme",
+    ];
+    if high_risk_cues.iter().any(|c| lower.contains(c)) {
+        score += 0.50;
+    } else if prompt_needs_coding_loop(prompt) || prompt_needs_math_brain(prompt) {
+        score += 0.30;
+    }
+
+    let clamped = score.clamp(0.0, 1.0);
+    let tier = if clamped >= 0.60 {
+        ComplexityTier::MultiStepLoop
+    } else if clamped >= 0.35 {
+        ComplexityTier::SingleSpecialist
+    } else {
+        ComplexityTier::Trivial
+    };
+    ComplexityAssessment {
+        score: clamped,
+        tier,
+    }
+}
+
+/// Caveman internal wire directive for inter-agent critique (ADR-001: cuts subagent-to-subagent
+/// output tokens by ~65% without altering the companion persona on the final user-facing turn).
+pub fn caveman_subagent_wire_directive() -> &'static str {
+    t(
+        "[CAVEMAN ALT-AJAN TELGRAF PROTOKOLÜ]: Bu çıktı ara denetim içindir; sıfır selamlama, sıfır nezaket cümlesi, sıfır dolgu kelime. Yalnızca ilk satırda 'ONAYLANDI' veya 'REVIZYON:' ve ardından madde madde 'dosya/konum -> sorun -> net düzeltme' yaz; en alt satıra 'REVIEW blocker=<N> note=<M>' ekle.",
+        "[CAVEMAN INTER-AGENT WIRE PROTOCOL]: Internal audit pass only; zero pleasantries, zero preamble, zero filler prose. Output 'APPROVED' or 'REVISION:' on line 1, telegraphic 'location -> defect -> exact fix' bullets, and end with 'REVIEW blocker=<N> note=<M>'.",
+    )
+}
+
 /// Computes the execution plan given the active `AiBrainMode`, auto-subagent flag, and prompt.
 pub fn decide_subagent_route(
     prompt: &str,
@@ -234,9 +329,17 @@ pub fn decide_subagent_route(
             if !auto_subagents_enabled {
                 return SubagentRoutePlan::Direct;
             }
+            let cx = score_prompt_complexity(prompt);
             if prompt_needs_coding_loop(prompt) {
-                SubagentRoutePlan::CoderCriticLoop {
-                    include_math: prompt_needs_math_brain(prompt),
+                if cx.tier == ComplexityTier::MultiStepLoop {
+                    SubagentRoutePlan::CoderCriticLoop {
+                        include_math: prompt_needs_math_brain(prompt),
+                    }
+                } else {
+                    SubagentRoutePlan::SingleBrain {
+                        brain: AiBrainMode::MiMo,
+                        role: SubagentRole::Coder,
+                    }
                 }
             } else if prompt_needs_math_brain(prompt) {
                 SubagentRoutePlan::SingleBrain {
@@ -353,7 +456,11 @@ pub fn resolve_target_for_role(
         && cfg.subagent_router.sequential_vram_guard
         && switching_between_local_models
     {
-        Some("30s".to_string())
+        let hw = crate::local_ai::HardwareProfile::probe();
+        Some(
+            crate::local_ai::recommend_cache_aware_keep_alive(hw.ram_mb, hw.vram_mb, true)
+                .to_string(),
+        )
     } else {
         None
     };
@@ -440,8 +547,30 @@ fn compact_step_summary(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn critic_requested_revision(critic_reply: &str) -> bool {
-    let first_line = normalize_turkish(critic_reply.lines().next().unwrap_or(""));
+pub(crate) fn critic_requested_revision(critic_reply: &str) -> bool {
+    // 1. Honor deterministic Caveman / Trust Harness verdict line (`REVIEW blocker=<N> note=<M>`)
+    for line in critic_reply.lines().rev() {
+        let norm_line = normalize_turkish(line).trim().to_string();
+        if let Some(idx) = norm_line.find("blocker=") {
+            let tail = &norm_line[idx + "blocker=".len()..];
+            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(blockers) = digits.parse::<usize>() {
+                if blockers > 0 {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 2. Strip leading Markdown punctuation (`**REVISION:**`, `# ONAYLANDI`, etc.) on line 1
+    let raw_first = critic_reply
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    let cleaned_first = raw_first
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '*' | '#' | '_' | '`' | '>' | '-' | ' '));
+    let first_line = normalize_turkish(cleaned_first);
     if first_line.starts_with("onaylandi") || first_line.starts_with("approved") {
         return false;
     }
@@ -666,15 +795,21 @@ fn run_coder_critic_stages(
 
     // Step 2: Critic (DeepSeek-R1 / DeepSeek-Math) audits draft for bugs, security & edge cases
     let critic_cfg = clone_cfg_for_target(cfg, &critic_target);
-    let critic_directive = if is_hybrid_mode {
+    let critic_directive_owned = if is_hybrid_mode {
         t(
             "HİBRİT ELEŞTİRMEN & SENTEZ (DeepSeek): Aşağıdaki MiMo taslağını denetle; hata veya eksikleri doğrudan düzelterek kullanıcıya sunulacak temiz, doğrulanmış nihai çözümü yaz. Eğer taslak zaten kusursuzsa ilk satıra 'ONAYLANDI' yazıp temizleştirilmiş nihai cevabı ver.",
             "HYBRID CRITIC & SYNTHESIS (DeepSeek): Audit the MiMo draft below; fix any defects directly and output the clean, verified final answer for the user. If the draft is already sound, start line 1 with 'APPROVED' followed by the polished answer.",
         )
+        .to_string()
     } else {
-        role_brain_directive(critic_role)
+        format!(
+            "{}\n\n{}",
+            role_brain_directive(critic_role),
+            caveman_subagent_wire_directive()
+        )
     };
-    let critic_sys = build_system_prompt_with_brain(&critic_cfg, memory_facts, critic_directive);
+    let critic_sys =
+        build_system_prompt_with_brain(&critic_cfg, memory_facts, &critic_directive_owned);
     let critic_prompt = if ui_lang().is_tr() {
         format!(
             "Kullanıcı isteği:\n{}\n\nKod Yazıcı ({}) taslağı:\n{}\n\nLütfen bu çözümü denetle.",
@@ -776,11 +911,16 @@ fn run_coder_critic_stages(
         character_learnings: Vec::new(),
         duration_secs: 0,
         }];
-        let synth_sys = build_system_prompt_with_brain(
-            &coder_cfg,
-            memory_facts,
-            role_brain_directive(SubagentRole::Synthesizer),
-        );
+        let synth_ctx = if extra_context.trim().is_empty() {
+            role_brain_directive(SubagentRole::Synthesizer).to_string()
+        } else {
+            format!(
+                "{}\n\n{}",
+                extra_context,
+                role_brain_directive(SubagentRole::Synthesizer)
+            )
+        };
+        let synth_sys = build_system_prompt_with_brain(&coder_cfg, memory_facts, &synth_ctx);
         let t_rev = Instant::now();
         let (fixed_reply, rev_think) = execute_single_model_call(
             &coder_cfg,
@@ -913,6 +1053,29 @@ mod tests {
             ),
             SubagentRoutePlan::Direct
         );
+        // Simple 1-function snippet uses 1-pass SingleSpecialist instead of burning 3 turns
+        assert_eq!(
+            decide_subagent_route(
+                "Rust ile kısa toplama fonksiyonu yaz",
+                AiBrainMode::Auto,
+                true,
+                false
+            ),
+            SubagentRoutePlan::SingleBrain {
+                brain: AiBrainMode::MiMo,
+                role: SubagentRole::Coder
+            }
+        );
+        assert!(caveman_subagent_wire_directive().contains("REVIEW blocker="));
+        assert!(critic_requested_revision(
+            "**REVISION:** missing bounds check\nREVIEW blocker=1 note=0"
+        ));
+        assert!(critic_requested_revision(
+            "APPROVED\nREVIEW blocker=2 note=1"
+        ));
+        assert!(!critic_requested_revision(
+            "**ONAYLANDI**\nREVIEW blocker=0 note=2"
+        ));
     }
 
     #[test]
@@ -929,7 +1092,7 @@ mod tests {
 
         let coder = resolve_target_for_role(&cfg, SubagentRole::Coder, &installed, true);
         assert_eq!(coder.model, "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M");
-        assert_eq!(coder.keep_alive_override.as_deref(), Some("30s"));
+        assert!(matches!(coder.keep_alive_override.as_deref(), Some("30s" | "5m")));
 
         let critic = resolve_target_for_role(&cfg, SubagentRole::Critic, &installed, true);
         assert_eq!(critic.model, "deepseek-r1:7b");

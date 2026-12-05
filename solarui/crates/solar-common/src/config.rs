@@ -1623,6 +1623,107 @@ impl ImageBackendPref {
     }
 }
 
+/// Current version of the Blaze AI KVKK / Privacy & Usage disclosure text.
+/// Incrementing this constant forces all existing users to re-acknowledge updated terms
+/// before any AI request executes.
+pub const CURRENT_AI_PRIVACY_CONSENT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiPrivacyConsentScope {
+    /// User has not accepted the current AI privacy & liability notice yet (all AI blocked).
+    #[default]
+    None,
+    /// User accepted the notice strictly for local on-device AI (Ollama, local Whisper, local diffusion).
+    /// Outbound cloud AI, cloud audio fallback, cloud image synthesis, and auto web research are blocked.
+    LocalOnly,
+    /// User accepted the notice including explicit consent for cross-border transfer to chosen cloud AI providers.
+    CloudAndLocal,
+}
+
+impl AiPrivacyConsentScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AiPrivacyConsentScope::None => "none",
+            AiPrivacyConsentScope::LocalOnly => "local_only",
+            AiPrivacyConsentScope::CloudAndLocal => "cloud_and_local",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            AiPrivacyConsentScope::None => crate::t("Onay verilmedi", "Not consented"),
+            AiPrivacyConsentScope::LocalOnly => {
+                crate::t("Yalnızca Yerel (Ollama)", "Local Only (Ollama)")
+            }
+            AiPrivacyConsentScope::CloudAndLocal => {
+                crate::t("Bulut + Yerel AI", "Cloud + Local AI")
+            }
+        }
+    }
+}
+
+/// Returns `true` strictly when `url` is an `http://` or `https://` URL whose host is a
+/// loopback address (`localhost`, `127.0.0.0/8`, or `[::1]`). Rejects userinfo (`@`),
+/// backslash host-confusion (`\`), invalid ports, and lookalike hostnames such as
+/// `localhost.evil.com` or `127.0.0.1.evil.com`.
+pub fn is_loopback_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let rest = if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    // Reject empty authority, userinfo (`@`), or backslash right after authority (curl host confusion)
+    if authority.is_empty()
+        || authority.contains('@')
+        || rest.as_bytes().get(authority_end) == Some(&b'\\')
+    {
+        return false;
+    }
+    if authority.starts_with('[') {
+        let Some(end_bracket) = authority.find(']') else {
+            return false;
+        };
+        let ipv6_host = &authority[1..end_bracket];
+        let after = &authority[end_bracket + 1..];
+        if !after.is_empty() {
+            let Some(port) = after.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+        }
+        return ipv6_host
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" {
+        return true;
+    }
+    lower
+        .parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OmnibarConfig {
     #[serde(default = "default_true")]
@@ -1697,6 +1798,12 @@ pub struct OmnibarConfig {
     pub ai_image_style: ImageStylePreset,
     #[serde(default)]
     pub ai_image_backend: ImageBackendPref,
+    #[serde(default)]
+    pub ai_privacy_consent_version: u32,
+    #[serde(default)]
+    pub ai_privacy_consent_scope: AiPrivacyConsentScope,
+    #[serde(default)]
+    pub ai_privacy_consent_accepted_at: String,
 }
 
 fn default_search_engine() -> String {
@@ -1762,6 +1869,9 @@ impl Default for OmnibarConfig {
             ai_prompt_enhancer_enabled: true,
             ai_image_style: ImageStylePreset::default(),
             ai_image_backend: ImageBackendPref::default(),
+            ai_privacy_consent_version: 0,
+            ai_privacy_consent_scope: AiPrivacyConsentScope::None,
+            ai_privacy_consent_accepted_at: String::new(),
         }
     }
 }
@@ -1901,6 +2011,68 @@ impl OmnibarConfig {
         } else {
             trimmed.to_string()
         }
+    }
+
+    pub fn has_valid_ai_consent(&self) -> bool {
+        self.ai_privacy_consent_version >= CURRENT_AI_PRIVACY_CONSENT_VERSION
+            && self.ai_privacy_consent_scope != AiPrivacyConsentScope::None
+    }
+
+    pub fn allows_local_ai(&self) -> bool {
+        self.has_valid_ai_consent()
+    }
+
+    pub fn allows_cloud_ai(&self) -> bool {
+        self.ai_privacy_consent_version >= CURRENT_AI_PRIVACY_CONSENT_VERSION
+            && self.ai_privacy_consent_scope == AiPrivacyConsentScope::CloudAndLocal
+    }
+
+    /// Returns `true` when the currently selected provider + base URL sends requests off-device.
+    pub fn is_current_provider_cloud(&self) -> bool {
+        match self.ai_provider {
+            BlazeAiProvider::Gemini | BlazeAiProvider::OpenAi | BlazeAiProvider::Anthropic => true,
+            BlazeAiProvider::Ollama => {
+                let url = self.effective_ai_base_url();
+                !is_loopback_http_url(&url)
+            }
+            BlazeAiProvider::OpenAiCompatible => {
+                let url = self.effective_ai_base_url();
+                !is_loopback_http_url(&url)
+            }
+        }
+    }
+
+    /// Records versioned KVKK/Privacy consent. Choosing `LocalOnly` also pins the provider to
+    /// local Ollama, turns off automatic web research, and restricts image generation to local diffusion.
+    pub fn grant_ai_privacy_consent(&mut self, scope: AiPrivacyConsentScope, accepted_at_iso: &str) {
+        match scope {
+            AiPrivacyConsentScope::None => {
+                self.revoke_ai_privacy_consent();
+            }
+            AiPrivacyConsentScope::LocalOnly => {
+                self.ai_privacy_consent_version = CURRENT_AI_PRIVACY_CONSENT_VERSION;
+                self.ai_privacy_consent_scope = AiPrivacyConsentScope::LocalOnly;
+                self.ai_privacy_consent_accepted_at = accepted_at_iso.trim().to_string();
+                self.ai_provider = BlazeAiProvider::Ollama;
+                if !is_loopback_http_url(&self.ai_custom_base_url) {
+                    self.ai_custom_base_url.clear();
+                }
+                self.ai_web_research_enabled = false;
+                self.ai_image_backend = ImageBackendPref::LocalDiffusion;
+            }
+            AiPrivacyConsentScope::CloudAndLocal => {
+                self.ai_privacy_consent_version = CURRENT_AI_PRIVACY_CONSENT_VERSION;
+                self.ai_privacy_consent_scope = AiPrivacyConsentScope::CloudAndLocal;
+                self.ai_privacy_consent_accepted_at = accepted_at_iso.trim().to_string();
+            }
+        }
+    }
+
+    /// Revokes recorded AI privacy consent immediately, returning all AI features to gated state.
+    pub fn revoke_ai_privacy_consent(&mut self) {
+        self.ai_privacy_consent_version = 0;
+        self.ai_privacy_consent_scope = AiPrivacyConsentScope::None;
+        self.ai_privacy_consent_accepted_at.clear();
     }
 
     /// Resolves the active Turkish Voice Gallery profile ID (`aura`, `poyraz`, `atlas`,
@@ -2351,5 +2523,96 @@ enable_web_search = false
         assert_eq!(cfg2.omnibar.studio_theme.border_contrast, 48);
         assert!(cfg2.omnibar.ai_layout_engineering);
         assert!(!cfg2.omnibar.ai_send_with_ctrl_enter);
+    }
+
+    #[test]
+    fn ai_privacy_consent_versioning_scopes_and_loopback_classification() {
+        assert_eq!(CURRENT_AI_PRIVACY_CONSENT_VERSION, 1);
+
+        // Fresh default config starts unconsented
+        let mut cfg = OmnibarConfig::default();
+        assert_eq!(cfg.ai_privacy_consent_version, 0);
+        assert_eq!(cfg.ai_privacy_consent_scope, AiPrivacyConsentScope::None);
+        assert!(cfg.ai_privacy_consent_accepted_at.is_empty());
+        assert!(!cfg.has_valid_ai_consent());
+        assert!(!cfg.allows_local_ai());
+        assert!(!cfg.allows_cloud_ai());
+        assert!(cfg.is_current_provider_cloud());
+
+        // Legacy TOML missing consent fields deserializes cleanly as unconsented
+        let legacy: SolarConfig = toml::from_str("[omnibar]\nai_provider = \"ollama\"\n").unwrap();
+        assert_eq!(legacy.omnibar.ai_privacy_consent_version, 0);
+        assert_eq!(legacy.omnibar.ai_privacy_consent_scope, AiPrivacyConsentScope::None);
+        assert!(!legacy.omnibar.has_valid_ai_consent());
+        assert!(!legacy.omnibar.is_current_provider_cloud());
+
+        // LocalOnly consent enforces Ollama + disables cloud research & cloud image fallback
+        cfg.ai_provider = BlazeAiProvider::Gemini;
+        cfg.ai_web_research_enabled = true;
+        cfg.ai_image_backend = ImageBackendPref::AutoHybrid;
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::LocalOnly, "2026-12-05T17:00:00Z");
+        assert_eq!(cfg.ai_privacy_consent_version, CURRENT_AI_PRIVACY_CONSENT_VERSION);
+        assert_eq!(cfg.ai_privacy_consent_scope, AiPrivacyConsentScope::LocalOnly);
+        assert_eq!(cfg.ai_privacy_consent_accepted_at, "2026-12-05T17:00:00Z");
+        assert_eq!(cfg.ai_provider, BlazeAiProvider::Ollama);
+        assert!(!cfg.ai_web_research_enabled);
+        assert_eq!(cfg.ai_image_backend, ImageBackendPref::LocalDiffusion);
+        assert!(cfg.has_valid_ai_consent());
+        assert!(cfg.allows_local_ai());
+        assert!(!cfg.allows_cloud_ai());
+        assert!(!cfg.is_current_provider_cloud());
+
+        // Upgrade to CloudAndLocal unlocks cloud providers
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::CloudAndLocal, "2026-12-05T17:05:00Z");
+        assert!(cfg.has_valid_ai_consent());
+        assert!(cfg.allows_local_ai());
+        assert!(cfg.allows_cloud_ai());
+
+        // Outdated version invalidates consent even if scope is set
+        cfg.ai_privacy_consent_version = 0;
+        assert!(!cfg.has_valid_ai_consent());
+        assert!(!cfg.allows_local_ai());
+        assert!(!cfg.allows_cloud_ai());
+
+        // Revoke resets everything
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::CloudAndLocal, "2026-12-05T17:05:00Z");
+        cfg.revoke_ai_privacy_consent();
+        assert_eq!(cfg.ai_privacy_consent_version, 0);
+        assert_eq!(cfg.ai_privacy_consent_scope, AiPrivacyConsentScope::None);
+        assert!(cfg.ai_privacy_consent_accepted_at.is_empty());
+        assert!(!cfg.has_valid_ai_consent());
+
+        // Loopback vs remote endpoint classification (no spoofing / host-confusion)
+        assert!(is_loopback_http_url("http://127.0.0.1:11434"));
+        assert!(is_loopback_http_url("http://localhost:8080/v1"));
+        assert!(is_loopback_http_url("http://[::1]:11434"));
+        assert!(!is_loopback_http_url("https://openrouter.ai/api/v1"));
+        assert!(!is_loopback_http_url("http://192.168.1.50:11434"));
+        assert!(!is_loopback_http_url("http://127.0.0.1.evil.com/v1"));
+        assert!(!is_loopback_http_url("http://localhost.evil.com/v1"));
+        assert!(!is_loopback_http_url(r"http://evil.com\@127.0.0.1"));
+        assert!(!is_loopback_http_url("http://user@127.0.0.1:11434"));
+        assert!(!is_loopback_http_url("http://[::1]:bad"));
+        assert!(!is_loopback_http_url("http://[::1]:99999"));
+        assert!(!is_loopback_http_url(r"http://127.0.0.1\evil.com"));
+
+        cfg.ai_provider = BlazeAiProvider::Ollama;
+        cfg.ai_custom_base_url = "http://192.168.1.50:11434".to_string();
+        assert!(cfg.is_current_provider_cloud());
+
+        cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg.ai_custom_base_url = "http://127.0.0.1:8080/v1".to_string();
+        assert!(!cfg.is_current_provider_cloud());
+        cfg.ai_custom_base_url = "https://openrouter.ai/api/v1".to_string();
+        assert!(cfg.is_current_provider_cloud());
+
+        // TOML round-trip
+        let mut sc = SolarConfig::default();
+        sc.omnibar.grant_ai_privacy_consent(AiPrivacyConsentScope::LocalOnly, "2026-12-05T17:10:00Z");
+        let serialized = toml::to_string(&sc).unwrap();
+        let parsed: SolarConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed.omnibar.ai_privacy_consent_version, 1);
+        assert_eq!(parsed.omnibar.ai_privacy_consent_scope, AiPrivacyConsentScope::LocalOnly);
+        assert_eq!(parsed.omnibar.ai_privacy_consent_accepted_at, "2026-12-05T17:10:00Z");
     }
 }

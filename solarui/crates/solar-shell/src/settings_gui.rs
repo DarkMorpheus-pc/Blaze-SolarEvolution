@@ -6476,9 +6476,8 @@ fn build_omnibar_tab() -> GtkBox {
     {
         let status_c = clear_status_lbl.clone();
         clear_mem_btn.connect_clicked(move |_| {
-            let mut store = crate::blazeai::LocalMemoryStore::load(true);
-            if store.clear_all_memory().is_ok() {
-                status_c.set_text(t("Yerel veriler temizlendi", "Local data cleared"));
+            if crate::ai_privacy::purge_all_local_ai_data(None, false).is_ok() {
+                status_c.set_text(t("Tüm yerel AI verileri temizlendi", "All local AI data cleared"));
             } else {
                 status_c.set_text(t(
                     "Temizleme sırasında hata oluştu",
@@ -6984,6 +6983,152 @@ fn build_magic_pointer_tab(fluid_cloud: FluidCloud) -> GtkBox {
     sc_sec.append(&quick_row);
 
     tab.append(&sc_sec);
+
+    // ── Card 3: Blaze AI Privacy & KVKK Consent Controls ─────────────────
+    let priv_sec = GtkBox::new(Orientation::Vertical, 10);
+    priv_sec.add_css_class("section-box");
+
+    let cur_ai_cfg = SolarConfig::load().omnibar;
+    let p_hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let p_title = Label::new(Some(t(
+        "Blaze AI Gizlilik, KVKK Onayı ve Veri Temizleme",
+        "Blaze AI Privacy, KVKK Consent & Data Erasure",
+    )));
+    p_title.add_css_class("section-title");
+    p_title.set_hexpand(true);
+    p_title.set_halign(gtk4::Align::Start);
+    p_hdr.append(&p_title);
+
+    let (p_badge_btn, p_badge_lbl) = crate::ai_privacy::build_route_badge_button(&cur_ai_cfg);
+    p_hdr.append(&p_badge_btn);
+    priv_sec.append(&p_hdr);
+
+    let p_status_lbl = Label::new(Some(&crate::ai_privacy::format_consent_status_line(
+        &cur_ai_cfg,
+    )));
+    p_status_lbl.add_css_class(if cur_ai_cfg.has_valid_ai_consent() {
+        "status-ok"
+    } else {
+        "setting-subtext"
+    });
+    p_status_lbl.set_wrap(true);
+    p_status_lbl.set_xalign(0.0);
+    p_status_lbl.set_halign(gtk4::Align::Start);
+    priv_sec.append(&p_status_lbl);
+
+    let p_desc = Label::new(Some(t(
+        "BlazeOS sohbetlerinizi, ekran kırpmalarınızı veya API anahtarlarınızı toplamaz. Bulut model seçtiğinizde veriler doğrudan seçtiğiniz üçüncü taraf sağlayıcıya gider; Yalnızca Yerel (Ollama) modunda tüm bulut akışları arka uçta engellenir.",
+        "BlazeOS collects zero telemetry, chats, crops, or API keys. Cloud providers receive requests directly under their own privacy policy; Local-Only (Ollama) hard-blocks all cloud AI traffic in the backend.",
+    )));
+    p_desc.add_css_class("setting-subtext");
+    p_desc.set_wrap(true);
+    p_desc.set_xalign(0.0);
+    p_desc.set_halign(gtk4::Align::Start);
+    priv_sec.append(&p_desc);
+
+    let p_btns = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_open_notice = Button::with_label(t(
+        "KVKK Aydınlatma Metnini Gör / Yönet",
+        "View / Manage KVKK Privacy Notice",
+    ));
+    btn_open_notice.add_css_class("action-btn");
+    let btn_revoke_ai = Button::with_label(t("AI Onayını Geri Çek", "Revoke AI Consent"));
+    btn_revoke_ai.add_css_class("secondary-btn");
+    let btn_wipe_ai = Button::with_label(t(
+        "Yerel AI Verilerini Sil",
+        "Delete Local AI Data",
+    ));
+    btn_wipe_ai.add_css_class("secondary-btn");
+    p_btns.append(&btn_open_notice);
+    p_btns.append(&btn_revoke_ai);
+    p_btns.append(&btn_wipe_ai);
+    priv_sec.append(&p_btns);
+
+    let sync_settings_priv: Rc<dyn Fn()> = {
+        let pb = p_badge_btn.clone();
+        let pl = p_badge_lbl.clone();
+        let sl = p_status_lbl.clone();
+        let rev = btn_revoke_ai.clone();
+        Rc::new(move || {
+            let c = SolarConfig::load().omnibar;
+            crate::ai_privacy::update_route_badge(&pb, &pl, &c);
+            sl.set_text(&crate::ai_privacy::format_consent_status_line(&c));
+            sl.remove_css_class("status-ok");
+            sl.remove_css_class("setting-subtext");
+            sl.add_css_class(if c.has_valid_ai_consent() {
+                "status-ok"
+            } else {
+                "setting-subtext"
+            });
+            rev.set_sensitive(c.has_valid_ai_consent());
+        })
+    };
+    sync_settings_priv();
+
+    {
+        let sp = sync_settings_priv.clone();
+        let open_fn = Rc::new(move |w_opt: Option<gtk4::Window>| {
+            let c = SolarConfig::load().omnibar;
+            let mode = if !c.has_valid_ai_consent() {
+                crate::ai_privacy::ConsentGateMode::FullCard
+            } else if !c.allows_cloud_ai() {
+                crate::ai_privacy::ConsentGateMode::UpgradeToCloud
+            } else {
+                crate::ai_privacy::ConsentGateMode::ReadOnlyViewer
+            };
+            crate::ai_privacy::open_ai_privacy_notice_modal(w_opt.as_ref(), mode, Some(sp.clone()));
+        });
+        let of1 = open_fn.clone();
+        btn_open_notice.connect_clicked(move |b| {
+            let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            of1(parent);
+        });
+        p_badge_btn.connect_clicked(move |b| {
+            let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            open_fn(parent);
+        });
+    }
+    {
+        let sp = sync_settings_priv.clone();
+        let cl = fluid_cloud.clone();
+        btn_revoke_ai.connect_clicked(move |_| {
+            if crate::ai_privacy::revoke_ai_privacy_consent().is_ok() {
+                sp();
+                cl.pulse(
+                    t(
+                        "Blaze AI gizlilik onayı geri çekildi",
+                        "Blaze AI privacy consent revoked",
+                    ),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+            }
+        });
+    }
+    {
+        let sp = sync_settings_priv.clone();
+        let cl = fluid_cloud.clone();
+        btn_wipe_ai.connect_clicked(move |_| {
+            match crate::ai_privacy::purge_all_local_ai_data(None, false) {
+                Ok(_) => {
+                    sp();
+                    cl.pulse(
+                        t(
+                            "Tüm yerel AI verileri temizlendi",
+                            "All local AI data cleared",
+                        ),
+                        FluidCloudTone::Info,
+                        false,
+                    );
+                }
+                Err(err) => {
+                    cl.pulse(&err, FluidCloudTone::Danger, false);
+                }
+            }
+        });
+    }
+
+    tab.append(&priv_sec);
     tab
 }
 
