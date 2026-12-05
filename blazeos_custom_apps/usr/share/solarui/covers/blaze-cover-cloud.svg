@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640" width="480" height="640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="55%" stop-color="#134e4a"/>
+      <stop offset="100%" stop-color="#06090f"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="42%" r="45%">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="480" height="640" fill="url(#bg)"/>
+  <rect width="480" height="640" fill="url(#glow)"/>
+  <rect x="24" y="24" width="432" height="592" rx="26" fill="none" stroke="#14b8a6" stroke-opacity="0.32" stroke-width="2"/>
+  <path d="M172 332h148a54 54 0 0 0 12-106 74 74 0 0 0-142-16 62 62 0 0 0-18 122z" fill="#14b8a6" fill-opacity="0.22" stroke="#14b8a6" stroke-width="6" stroke-linejoin="round"/>
+  <text x="240" y="456" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="34" font-weight="800" letter-spacing="2">CLOUD GAMING</text>
+  <text x="240" y="494" text-anchor="middle" fill="#cbd5e1" font-family="sans-serif" font-size="18" font-weight="500">Instant Browser Streaming</text>
+  <text x="240" y="576" text-anchor="middle" fill="#14b8a6" font-family="monospace" font-size="14" letter-spacing="3">BLAZE GAMEZONE</text>
+</svg>

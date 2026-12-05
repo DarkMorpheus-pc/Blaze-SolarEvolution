@@ -1,0 +1,29 @@
+BlazeOS / Blaze SolarEvolution 5.05.1
+Copyright (c) 2025-2026 Bulut Ars. E. (DarkMorpheus) — Morpheus Studio
+
+This distribution and its first-party components (SolarUI, BlazeHouse, Akrep,
+FireHub, BERP/BERE, Blaze OOBE, and Blaze Tools) are free software licensed
+under the GNU General Public License v3.0 or later (GPL-3.0-or-later) and/or
+MIT / Apache-2.0 as indicated in each package's RPM metadata and source tree.
+
+NO WARRANTY ("AS IS"):
+In accordance with GNU GPL-3.0 Sections 15 and 16, this software is provided
+"AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR
+PURPOSE. Disk partitioning, dual-boot configuration, recovery operations, and
+system updates carry inherent risk of data loss; users are solely responsible
+for backing up important data prior to installation or modification.
+
+UPSTREAM ACKNOWLEDGMENTS:
+- Fedora Project & upstream Linux/GNU/Wayland/Rust ecosystems
+- Niri Wayland Compositor (GPL-3.0) — modified for BlazeOS SolarUI integration;
+  see niri-src/BLAZEOS-CHANGES.md
+- Noctalia Shell, Caelestia Shell (GPL-3.0), end4-pC, and We10XOS-kde (GPL-3.0)
+- Complete upstream inventory: SOURCES.md & /usr/share/doc/blazeos/THIRD-PARTY-SOURCES.md
+
+OFFICIAL RESOURCES:
+- Website:  https://blazeos.com.tr/
+- Privacy:  https://blazeos.com.tr/privacy/
+- Terms:    https://blazeos.com.tr/terms/
+- Wiki/Hub: https://blazeos.online/
+- Contact:  contact@blazeos.com.tr · kvkk@blazeos.com.tr · security@blazeos.com.tr

@@ -35,7 +35,7 @@ Section: x11
 Priority: optional
 Architecture: amd64
 Depends: niri, pipewire, wireplumber, network-manager, upower, systemd, brightnessctl
-Maintainer: BlazeOS Core Team <team@blazeos.org>
+Maintainer: BlazeOS Core Team <contact@blazeos.com.tr>
 Description: SolarUI - Material 3 Next-Gen Wayland Desktop for BlazeOS
  High-performance, lightweight, and crash-resilient desktop environment
  powered by Niri compositor, Rust system broker, and Material 3 design.

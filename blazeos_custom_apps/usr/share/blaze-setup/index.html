@@ -253,11 +253,13 @@
                     <div class="shell-card" data-engine="we10x">
                         <div class="shell-badge win-badge" data-i18n="badge_win_switchers">WINDOWS'TAN GEÇENLER İÇİN</div>
                         <div class="shell-icon-row">
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none">
-                                <path d="M3 5.6L10.5 4.5V11.3H3V5.6Z" fill="#0078D7"/>
-                                <path d="M11.8 4.3L21 3V11.3H11.8V4.3Z" fill="#0078D7"/>
-                                <path d="M3 12.7H10.5V19.5L3 18.4V12.7Z" fill="#0078D7"/>
-                                <path d="M11.8 12.7H21V21L11.8 19.7V12.7Z" fill="#0078D7"/>
+                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="2.5" y="3.5" width="19" height="17" rx="3" fill="#38bdf8" fill-opacity="0.14"/>
+                                <line x1="2.5" y1="16" x2="21.5" y2="16"/>
+                                <rect x="5" y="17.5" width="3" height="1.6" rx="0.6" fill="#38bdf8" stroke="none"/>
+                                <rect x="9.5" y="17.5" width="5" height="1.6" rx="0.6" fill="#38bdf8" fill-opacity="0.6" stroke="none"/>
+                                <rect x="5.5" y="6.5" width="5.5" height="6.5" rx="1.2"/>
+                                <rect x="13" y="6.5" width="5.5" height="6.5" rx="1.2"/>
                             </svg>
                             <span class="shell-title">We10X</span>
                         </div>
@@ -353,6 +355,13 @@
 
                 <div class="appearance-info-text" data-i18n="appearance_info">
                     Seçtiğiniz kabuk ve renk modu SolarUI, GTK/Qt uygulamalarını ve SDDM giriş ekranını kapsayacak şekilde tüm sisteme uygulanır.
+                </div>
+
+                <div class="account-toggles" style="margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03);">
+                    <label class="macos-checkbox-label" style="align-items: flex-start;">
+                        <input type="checkbox" id="chk-oobe-legal" style="margin-top: 3px;" />
+                        <span data-i18n="chk_legal_label" style="font-size: 12px; line-height: 1.45;">BlazeOS'un bağımsız açık kaynak yazılım olarak GNU GPL-3.0 ("OLDUĞU GİBİ / AS IS") koşullarıyla sunulduğunu, varsayılan olarak sistem telemetrisi toplamadığını ve isteğe bağlı bulut yapay zeka özelliklerinin ayrı KVKK onayına tabi olduğunu okudum (blazeos.com.tr/privacy · /terms).</span>
+                    </label>
                 </div>
             </div>
 

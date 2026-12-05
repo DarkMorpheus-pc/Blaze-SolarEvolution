@@ -98,15 +98,15 @@ fi
 %attr(0644,root,root) /usr/share/applications/tr.com.blazeos.Akrep.desktop
 
 %changelog
-* Mon Nov 30 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-5.blaze
+* Mon Nov 30 2026 BlazeOS Team <contact@blazeos.com.tr> - 1.0.0-5.blaze
 - Raise akrep-ui GTK4 CssProvider priority to STYLE_PROVIDER_PRIORITY_USER + 10 so user-level ~/.config/gtk-4.0/gtk.css system theming never collides with Akrep surfaces
-* Mon Nov 30 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-4.blaze
+* Mon Nov 30 2026 BlazeOS Team <contact@blazeos.com.tr> - 1.0.0-4.blaze
 - Connect akrep-ui to the unified solar-common appearance engine (4 Dark, 2 Light with Better-UI 3-layer shadows, 2 Real Niri Frosted Glass themes) with 600ms live hot-reload and add a theme-aware Cairo Security Posture Ring plus live defense status strip on the Overview page
-* Fri Nov 27 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-3.blaze
+* Fri Nov 27 2026 BlazeOS Team <contact@blazeos.com.tr> - 1.0.0-3.blaze
 - Guard GTK4 icon theme resolution in akrep-ui so symbolic navigation icons fall back to Adwaita when configured theme is not installed
-* Thu Nov 26 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-2.blaze
+* Thu Nov 26 2026 BlazeOS Team <contact@blazeos.com.tr> - 1.0.0-2.blaze
 - Add timed and persistent flexible protection overrides, Android ROM/gaming compatibility helpers, Secure Boot/MOK card, and UI unslop polish
-* Wed Nov 25 2026 BlazeOS Team <contact@blazeos.org> - 1.0.0-1.blaze
+* Wed Nov 25 2026 BlazeOS Team <contact@blazeos.com.tr> - 1.0.0-1.blaze
 - Promote Akrep to v1.0 with akrep-privd Polkit transaction engine, 4 TOML security profiles, ClamAV Suggests, and 10-tab GTK4 Security Center UI
-* Wed Nov 25 2026 BlazeOS Team <contact@blazeos.org> - 0.1.0-1.blaze
+* Wed Nov 25 2026 BlazeOS Team <contact@blazeos.com.tr> - 0.1.0-1.blaze
 - Initial strictly read-only Akrep v0.1 daemon, UI, D-Bus & Polkit skeleton split

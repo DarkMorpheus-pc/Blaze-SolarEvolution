@@ -85,6 +85,8 @@ document.addEventListener("DOMContentLoaded", () => {
             mode_dark: "Koyu",
             mode_auto: "Otomatik",
             appearance_info: "Seçtiğiniz kabuk ve renk modu SolarUI, GTK/Qt uygulamalarını ve SDDM giriş ekranını kapsayacak şekilde tüm sisteme uygulanır.",
+            chk_legal_label: "BlazeOS'un bağımsız açık kaynak yazılım olarak GNU GPL-3.0 (\"OLDUĞU GİBİ / AS IS\") koşullarıyla sunulduğunu, varsayılan olarak sistem telemetrisi toplamadığını ve isteğe bağlı bulut yapay zeka özelliklerinin ayrı KVKK onayına tabi olduğunu okudum (blazeos.com.tr/privacy · /terms).",
+            alert_legal_required: "Kurulumu tamamlamak için açık kaynak lisans ve gizlilik bildirimini onaylamanız gerekir.",
             slide4_title: "BlazeOS Hazırlanıyor",
             slide4_subtitle: "Ayarlarınız kaydediliyor ve masaüstü ortamınız hazırlanıyor. Lütfen bekleyin...",
             task_keymap: "Dil ve klavye düzeni işleniyor",
@@ -175,6 +177,8 @@ document.addEventListener("DOMContentLoaded", () => {
             mode_dark: "Dark",
             mode_auto: "Auto",
             appearance_info: "Your chosen shell and color mode will be applied across SolarUI, GTK/Qt applications and SDDM login.",
+            chk_legal_label: "I acknowledge that BlazeOS is independent open-source software provided 'AS IS' under GNU GPL-3.0, collects zero OS telemetry by default, and requires separate KVKK/privacy consent before enabling optional cloud AI features (blazeos.com.tr/privacy · /terms).",
+            alert_legal_required: "Please accept the open-source license and privacy notice to complete setup.",
             slide4_title: "Setting Up BlazeOS",
             slide4_subtitle: "Your settings are being applied and your desktop is being prepared. Please wait...",
             task_keymap: "Configuring language and keyboard layout",
@@ -912,7 +916,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     btnNext.addEventListener("click", async () => {
-        const dict = OOBE_I18N[currentLang] || OOBE_I18N["en"];
+        const dict = { ...(OOBE_I18N["en"] || {}), ...(OOBE_I18N[currentLang] || {}) };
         // Validation on Account slide (Slide 2)
         if (currentSlide === 2) {
             const u = inUsername.value.trim().toLowerCase();
@@ -963,6 +967,12 @@ document.addEventListener("DOMContentLoaded", () => {
             currentSlide++;
             updateSlideUI();
         } else if (currentSlide === totalSlides - 2) {
+            const chkLegal = document.getElementById("chk-oobe-legal");
+            if (chkLegal && !chkLegal.checked) {
+                alert(dict.alert_legal_required || "Kurulumu tamamlamak için lisans ve gizlilik bildirimini onaylayın.");
+                chkLegal.focus();
+                return;
+            }
             // Move to final slide and execute setup sequence
             currentSlide++;
             updateSlideUI();
@@ -983,9 +993,12 @@ document.addEventListener("DOMContentLoaded", () => {
     async function callBackend(action, data = {}) {
         try {
             const apiToken = new URLSearchParams(window.location.search).get("token") || "";
+            const headers = { "Content-Type": "application/json" };
+            if (apiToken) headers["X-Blaze-Token"] = apiToken;
             const res = await fetch("/api/action", {
                 method: "POST",
-                headers: { "Content-Type": "application/json", "X-Blaze-Token": apiToken },
+                credentials: "same-origin",
+                headers,
                 body: JSON.stringify({ action, data })
             });
             const payload = await res.json().catch(() => ({}));

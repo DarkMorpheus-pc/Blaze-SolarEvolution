@@ -193,7 +193,7 @@ Once the build is complete, your ISO image will be available in the repository r
 
 Official Checksum (SHA-256):
 ```text
-714735197c8f206ce4bbe51d56b87b65fca0109f3f8d1d47d7210b9d2c32b36f  Blaze-SolarEvolution-5-x86_64.iso
+e2ce4f35f9113f60f6ed3b90fb47bd4757c921bd4487b2751d094354104bbec8  Blaze-SolarEvolution-5.05.1-RC-x86_64.iso
 ```
 
 ---
@@ -214,9 +214,14 @@ Official Checksum (SHA-256):
 
 ---
 
-## License & Contributing (Lisans ve Katki)
+## License, Privacy, Security & Trademarks
 
-This project is released under the **GPL-3.0** license. You can contribute by opening a pull request or reporting an issue.
+This project is released under the **GNU GPL-3.0-or-later** license and provided **"AS IS"** without warranty (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
+- **Privacy & KVKK Disclosure:** [PRIVACY.md](PRIVACY.md) · https://blazeos.com.tr/privacy/ · `kvkk@blazeos.com.tr`
+- **Terms & Trademark Non-Affiliation:** [TRADEMARK.md](TRADEMARK.md) · https://blazeos.com.tr/terms/ (BlazeOS is an independent open-source project and is not affiliated with Red Hat, Inc. or the Fedora Project.)
+- **Security Policy & EdDSA Key:** [SECURITY.md](SECURITY.md) · `security@blazeos.com.tr` · GPG Fingerprint `B4F0 0B95 EEFF 80C8 3731 3708 51A9 C9F8 30E0 24EE`
+- **Official Contact:** `contact@blazeos.com.tr` · Maintainer: **Bulut Ars. E. (DarkMorpheus) — Morpheus Studio**
 
 ### Tesekkurler ve Katkilar
 

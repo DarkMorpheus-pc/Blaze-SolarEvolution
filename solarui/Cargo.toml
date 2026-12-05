@@ -19,7 +19,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
-authors = ["BlazeOS Team <contact@blazeos.org>"]
+authors = ["BlazeOS Team <contact@blazeos.com.tr>"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/DarkMorpheus-pc/SolarUI"
 

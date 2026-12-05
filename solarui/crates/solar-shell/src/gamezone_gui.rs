@@ -2925,7 +2925,7 @@ fn build_gamezone_ui(main_loop: glib::MainLoop) {
                         deck_desc,
                         false,
                         None,
-                        Some("/usr/share/solarui/covers/steam-deck.jpg".to_string()),
+                        Some("/usr/share/solarui/covers/blaze-cover-console.svg".to_string()),
                         None,
                         None,
                         Some("https://store.steampowered.com/".to_string()),
@@ -2972,7 +2972,7 @@ fn build_gamezone_ui(main_loop: glib::MainLoop) {
                         deck_desc,
                         false,
                         None,
-                        Some("/usr/share/solarui/covers/steam-deck.jpg".to_string()),
+                        Some("/usr/share/solarui/covers/blaze-cover-console.svg".to_string()),
                         None,
                         None,
                         Some("https://store.steampowered.com/".to_string()),
@@ -4469,7 +4469,7 @@ fn create_game_cover_image(game: &GameEntry) -> Picture {
         load_picture_file(&pic, Path::new(&p));
     } else {
         let bundled = [
-            "/usr/share/solarui/covers/steam-deck.jpg",
+            "/usr/share/solarui/covers/blaze-cover-console.svg",
         ];
         for b in bundled {
             if Path::new(b).exists() {
@@ -4664,7 +4664,7 @@ pub fn discover_store_showcase_for_lang(lang: Language) -> Vec<GameEntry> {
         deck_desc,
         false,
         None,
-        Some("/usr/share/solarui/covers/steam-deck.jpg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-console.svg".to_string()),
         None,
         None,
         Some("https://store.steampowered.com/".to_string()),
@@ -4683,11 +4683,11 @@ pub fn discover_store_showcase_for_lang(lang: Language) -> Vec<GameEntry> {
         beam_desc,
         true,
         Some("284160".to_string()),
-        Some("/usr/share/solarui/covers/beamng.jpg".to_string()),
-        Some("/usr/share/solarui/covers/beamng.jpg".to_string()),
-        Some("/usr/share/solarui/covers/beamng-screenshot.jpg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-physics.svg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-physics.svg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-physics.svg".to_string()),
         Some("https://store.steampowered.com/app/284160/BeamNGdrive/".to_string()),
-        Some("/usr/share/solarui/covers/beamng-trailer.mp4".to_string()),
+        None,
     ));
 
     let (dota_cat, dota_desc) = match lang {
@@ -4702,7 +4702,7 @@ pub fn discover_store_showcase_for_lang(lang: Language) -> Vec<GameEntry> {
         dota_desc,
         true,
         Some("570".to_string()),
-        Some("/usr/share/solarui/covers/dota-2.jpg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-strategy.svg".to_string()),
         None,
         None,
         Some("https://store.steampowered.com/app/570/Dota_2/".to_string()),
@@ -4721,7 +4721,7 @@ pub fn discover_store_showcase_for_lang(lang: Language) -> Vec<GameEntry> {
         cp_desc,
         true,
         Some("1091500".to_string()),
-        Some("/usr/share/solarui/covers/cyberpunk-2077.jpg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-rpg.svg".to_string()),
         None,
         None,
         Some("https://store.steampowered.com/app/1091500/Cyberpunk_2077/".to_string()),
@@ -4740,7 +4740,7 @@ pub fn discover_store_showcase_for_lang(lang: Language) -> Vec<GameEntry> {
         sd_desc,
         true,
         Some("413150".to_string()),
-        Some("/usr/share/solarui/covers/stardew-valley.jpg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-indie.svg".to_string()),
         None,
         None,
         Some("https://store.steampowered.com/app/413150/Stardew_Valley/".to_string()),
@@ -4759,7 +4759,7 @@ pub fn discover_store_showcase_for_lang(lang: Language) -> Vec<GameEntry> {
         wh_desc,
         true,
         Some("673880".to_string()),
-        Some("/usr/share/solarui/covers/mechanicus.jpg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-tactics.svg".to_string()),
         None,
         None,
         Some("https://store.steampowered.com/app/673880/Warhammer_40000_Mechanicus/".to_string()),
@@ -4778,7 +4778,7 @@ pub fn discover_store_showcase_for_lang(lang: Language) -> Vec<GameEntry> {
         xb_desc,
         false,
         None,
-        Some("/usr/share/solarui/covers/xbox-cloud.jpg".to_string()),
+        Some("/usr/share/solarui/covers/blaze-cover-cloud.svg".to_string()),
         None,
         None,
         Some("https://www.xbox.com/play".to_string()),

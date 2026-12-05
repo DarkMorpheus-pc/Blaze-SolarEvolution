@@ -1765,25 +1765,39 @@ fn handle_preserve_and_reset(app: &mut BerpApp) -> Result<()> {
     }
 }
 
-/// Enforces strict permissions on `/home/preserved_data` (`0755`) and any `.ssh` (`0700`, files `0600`)
-/// or `.gnupg` (`0700`) directories inside it. Never sets `0777`.
+fn is_non_symlink_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+fn is_non_symlink_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .unwrap_or(false)
+}
+
+/// Enforces strict permissions on `/home/preserved_data` (`0700`) and per-user subdirectories (`0700`)
+/// as well as any `.ssh` (`0700`, files `0600`) or `.gnupg` (`0700`) directories inside it.
+/// Uses `symlink_metadata()` before every `chmod` so attacker-planted symlinks inside restored user
+/// trees can never redirect root `chmod` onto system files such as `/etc/shadow`.
 pub fn secure_preserved_data_permissions(dest_preserved: &Path) {
-    if !dest_preserved.exists() {
+    if !is_non_symlink_dir(dest_preserved) {
         return;
     }
-    let _ = fs::set_permissions(dest_preserved, fs::Permissions::from_mode(0o755));
+    let _ = fs::set_permissions(dest_preserved, fs::Permissions::from_mode(0o700));
     if let Ok(users) = fs::read_dir(dest_preserved) {
         for u in users.flatten() {
             let user_dir = u.path();
-            if user_dir.is_dir() {
-                let _ = fs::set_permissions(&user_dir, fs::Permissions::from_mode(0o755));
+            if is_non_symlink_dir(&user_dir) {
+                let _ = fs::set_permissions(&user_dir, fs::Permissions::from_mode(0o700));
                 let ssh_dir = user_dir.join(".ssh");
-                if ssh_dir.is_dir() {
+                if is_non_symlink_dir(&ssh_dir) {
                     let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
                     if let Ok(files) = fs::read_dir(&ssh_dir) {
                         for f in files.flatten() {
                             let fp = f.path();
-                            if fp.is_file() {
+                            if is_non_symlink_file(&fp) {
                                 let fname = fp.file_name().unwrap_or_default().to_string_lossy();
                                 let mode = if fname.ends_with(".pub") { 0o644 } else { 0o600 };
                                 let _ = fs::set_permissions(&fp, fs::Permissions::from_mode(mode));
@@ -1792,12 +1806,12 @@ pub fn secure_preserved_data_permissions(dest_preserved: &Path) {
                     }
                 }
                 let gnupg_dir = user_dir.join(".gnupg");
-                if gnupg_dir.is_dir() {
+                if is_non_symlink_dir(&gnupg_dir) {
                     let _ = fs::set_permissions(&gnupg_dir, fs::Permissions::from_mode(0o700));
                     if let Ok(files) = fs::read_dir(&gnupg_dir) {
                         for f in files.flatten() {
                             let fp = f.path();
-                            if fp.is_file() {
+                            if is_non_symlink_file(&fp) {
                                 let _ = fs::set_permissions(&fp, fs::Permissions::from_mode(0o600));
                             }
                         }
@@ -1877,7 +1891,7 @@ fn execute_preserved_reset(target_root: &Path, folders: &[PreservedFolder]) -> R
                     out.flush()?;
                     let dest_preserved = target_root.join("home/preserved_data");
                     let _ = fs::create_dir_all(&dest_preserved);
-                    let _ = fs::set_permissions(&dest_preserved, fs::Permissions::from_mode(0o755));
+                    let _ = fs::set_permissions(&dest_preserved, fs::Permissions::from_mode(0o700));
                     let _ = Command::new("cp")
                         .args([
                             "-a",
@@ -2772,6 +2786,52 @@ mod tests {
         .unwrap();
         assert_eq!(verify_admin_password_at(&tmp, root_pw).as_deref(), Some("root"));
         assert_eq!(verify_admin_password_at(&tmp, wheel_pw).as_deref(), Some("blazeuser"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_secure_preserved_data_permissions_skips_symlinks_and_enforces_0700() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "blaze-recovery-perm-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let preserved = tmp.join("preserved_data");
+        let user_dir = preserved.join("alice");
+        let ssh_dir = user_dir.join(".ssh");
+        let gnupg_dir = user_dir.join(".gnupg");
+        let victim = tmp.join("victim_shadow");
+
+        fs::create_dir_all(&ssh_dir).unwrap();
+        fs::create_dir_all(&gnupg_dir).unwrap();
+        fs::write(&victim, "secret").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let priv_key = ssh_dir.join("id_ed25519");
+        let pub_key = ssh_dir.join("id_ed25519.pub");
+        let evil_pub_link = ssh_dir.join("evil.pub");
+        let gpg_key = gnupg_dir.join("trustdb.gpg");
+        fs::write(&priv_key, "priv").unwrap();
+        fs::write(&pub_key, "pub").unwrap();
+        fs::write(&gpg_key, "gpg").unwrap();
+        fs::set_permissions(&priv_key, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&gpg_key, fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&victim, &evil_pub_link).unwrap();
+
+        secure_preserved_data_permissions(&preserved);
+
+        assert_eq!(fs::metadata(&preserved).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&user_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&ssh_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&priv_key).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&pub_key).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(fs::metadata(&gnupg_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&gpg_key).unwrap().permissions().mode() & 0o777, 0o600);
+        // Symlink target must NOT have been chmodded to 0644!
+        assert_eq!(fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o600);
 
         let _ = fs::remove_dir_all(&tmp);
     }

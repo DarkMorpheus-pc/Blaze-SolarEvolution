@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640" width="480" height="640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="55%" stop-color="#7c2d12"/>
+      <stop offset="100%" stop-color="#06090f"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="42%" r="45%">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="480" height="640" fill="url(#bg)"/>
+  <rect width="480" height="640" fill="url(#glow)"/>
+  <rect x="24" y="24" width="432" height="592" rx="26" fill="none" stroke="#f97316" stroke-opacity="0.32" stroke-width="2"/>
+  <path d="M110 310l42-88h176l42 88H110zm64 26a26 26 0 1 0 0-52 26 26 0 0 0 0 52zm132 0a26 26 0 1 0 0-52 26 26 0 0 0 0 52z" fill="#f97316" fill-opacity="0.22" stroke="#f97316" stroke-width="6" stroke-linejoin="round"/>
+  <text x="240" y="456" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="34" font-weight="800" letter-spacing="2">PHYSICS SIM</text>
+  <text x="240" y="494" text-anchor="middle" fill="#cbd5e1" font-family="sans-serif" font-size="18" font-weight="500">Soft-Body Simulation &amp; Telemetry</text>
+  <text x="240" y="576" text-anchor="middle" fill="#f97316" font-family="monospace" font-size="14" letter-spacing="3">BLAZE GAMEZONE</text>
+</svg>

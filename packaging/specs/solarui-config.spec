@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        22%{?dist}
+Release:        23%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -133,10 +133,10 @@ PY
 /usr/share/blazeos/icons
 /usr/share/blazeos/overlay
 /usr/share/blazeos/wallpapers
-/usr/share/doc/blazeos
+%doc /usr/share/doc/blazeos
 /usr/share/doc/blaze-style-center
 /usr/share/fonts/blazeos
-/usr/share/licenses/blazeos-control
+%license /usr/share/licenses/blazeos-control
 /usr/share/glib-2.0/schemas/99_blazeos-appearance.gschema.override
 /usr/share/glib-2.0/schemas/99_blazeos-background.gschema.override
 /usr/share/glib-2.0/schemas/99_blazeos-cursor.gschema.override
@@ -250,6 +250,10 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Sat Dec 05 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-23
+- Disable automatic plaintext http://ip-api.com/json geolocation fallback in Caelestia services/Weather.qml so weather lookups run only when weatherLocation is explicitly configured
+- Ship PRIVACY.md, TRADEMARK.md, SECURITY.md, NOTICE, and GNU GPL-3.0 LICENSE in /usr/share/doc/blazeos and /usr/share/licenses/blazeos-control with explicit RPM %%doc and %%license directives, plus GPL-3.0 Section 5(a) BLAZEOS-CHANGES.md in Caelestia
+
 * Thu Dec 03 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-22
 - Replace Nyan Cat offline-update audio (/usr/share/sounds/blazeos/nyan-cat.ogg) with the exact 64-step 105ms B-major/F#-major square-wave melody from the approved HTML preview, accompanied by harmonized triangle bass and crisp chiptune percussion
 

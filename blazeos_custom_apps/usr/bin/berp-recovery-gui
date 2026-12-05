@@ -2299,8 +2299,23 @@ def _redact_audit_value(val, key_hint=""):
             val,
         )
         scrubbed = _re.sub(
-            r"(?i)\b(password|passwd|pass|token|secret)=([^\s&;]+)",
+            r"(?i)\b(password|passwd|pass|token|secret|psk)=([^\s&;]+)",
             r"\1=[REDACTED]",
+            scrubbed,
+        )
+        scrubbed = _re.sub(
+            r"\$(?:y|yescrypt|6|5|2[aby]|argon2[id]+)\$[A-Za-z0-9./$+=,_-]{8,}",
+            "[REDACTED_HASH]",
+            scrubbed,
+        )
+        scrubbed = _re.sub(
+            r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}",
+            r"\1[REDACTED]",
+            scrubbed,
+        )
+        scrubbed = _re.sub(
+            r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+            "[REDACTED_KEY]",
             scrubbed,
         )
         return scrubbed[:512]
@@ -2341,7 +2356,8 @@ def _append_json_line_0600(path, json_line):
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
         os.write(fd, (json_line + "\n").encode("utf-8"))
@@ -2702,7 +2718,32 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+    def _is_valid_local_origin(self):
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host and host not in (
+            f"127.0.0.1:{PORT}",
+            f"localhost:{PORT}",
+            f"[::1]:{PORT}",
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+        ):
+            return False
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site and fetch_site not in ("same-origin", "none"):
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin and origin not in (
+            f"http://127.0.0.1:{PORT}",
+            f"http://localhost:{PORT}",
+            f"http://[::1]:{PORT}",
+        ):
+            return False
+        return True
+
     def _is_authorized(self):
+        if not self._is_valid_local_origin():
+            return False
         hdr_token = self.headers.get("X-BERP-Token", "")
         if hdr_token and secrets.compare_digest(hdr_token, API_TOKEN):
             return True
@@ -2736,8 +2777,8 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/api/bootstrap"):
-            # Localhost-only bootstrap token endpoint so API_TOKEN is never leaked on /proc/<pid>/cmdline
-            if self.client_address[0] in ("127.0.0.1", "::1"):
+            # Localhost + same-origin bootstrap token endpoint (blocks DNS rebinding / cross-origin tabs)
+            if self.client_address[0] in ("127.0.0.1", "::1") and self._is_valid_local_origin():
                 self._send_json({
                     "status": "ok",
                     "token": API_TOKEN,
@@ -2749,7 +2790,7 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             return
 
         if self.path.split("?", 1)[0] == "/api/theme":
-            if self.client_address[0] in ("127.0.0.1", "::1"):
+            if self.client_address[0] in ("127.0.0.1", "::1") and self._is_valid_local_origin():
                 payload = resolve_recovery_theme()
                 payload["status"] = "ok"
                 self._send_json(payload)
@@ -2766,6 +2807,9 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
             code = res.pop("_http_status", 200) if isinstance(res, dict) else 200
             self._send_json(res, status_code=code)
         else:
+            if not self._is_valid_local_origin():
+                self.send_error(403, "Forbidden")
+                return
             clean_path = self.path.split("?", 1)[0]
             if clean_path in ("/", "/index.html"):
                 idx_path = os.path.join(STATIC_DIR, "index.html")

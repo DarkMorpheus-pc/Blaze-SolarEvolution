@@ -1127,8 +1127,8 @@ fn populate_settings_window(
     about_titles.append(&a_name);
 
     let a_sig = Label::new(Some(t(
-        "Blaze SolarEvolution 5.05 masaüstü ortamı",
-        "Blaze SolarEvolution 5.05 desktop environment",
+        "Blaze SolarEvolution 5.05.1 masaüstü ortamı",
+        "Blaze SolarEvolution 5.05.1 desktop environment",
     )));
     a_sig.add_css_class("setting-subtext");
     a_sig.set_halign(gtk4::Align::Start);
@@ -1143,13 +1143,25 @@ fn populate_settings_window(
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "7.2.x".to_string());
 
-    a_sec.append(&build_kv_row(t("Sürüm", "Version"), "1.1.0"));
+    a_sec.append(&build_kv_row(t("Sürüm", "Version"), "5.05.1"));
     a_sec.append(&build_kv_row(t("Çekirdek", "Kernel"), &format!("Linux {}", kern_ver)));
     a_sec.append(&build_kv_row(t("Altyapı", "Stack"), "Rust, GTK4, Niri Wayland"));
-    a_sec.append(&build_kv_row(t("Paket sistemi", "Package system"), "Portadora (.blz), Flathub"));
+    a_sec.append(&build_kv_row(t("Paket sistemi", "Package system"), "DNF5 / EdDSA RPM, Flathub"));
     a_sec.append(&build_kv_row(
         t("Geliştirici", "Developer"),
-        "Bulut Ars. E. (DarkMorpheus), BlazeOS Project",
+        "Bulut Ars. E. (DarkMorpheus) — Morpheus Studio",
+    ));
+    a_sec.append(&build_kv_row(
+        t("Lisans", "License"),
+        "GNU GPL-3.0-or-later (AS IS / Garantisiz)",
+    ));
+    a_sec.append(&build_kv_row(
+        t("Gizlilik & Koşullar", "Privacy & Terms"),
+        "blazeos.com.tr/privacy · blazeos.com.tr/terms",
+    ));
+    a_sec.append(&build_kv_row(
+        t("İletişim", "Contact"),
+        "contact@blazeos.com.tr · kvkk@blazeos.com.tr",
     ));
     about_tab.append(&a_sec);
 

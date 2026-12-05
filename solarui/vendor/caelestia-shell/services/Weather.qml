@@ -16,8 +16,6 @@ Singleton {
     property list<var> forecast
     property list<var> hourlyForecast
 
-    property bool ipApiRequestPending: false
-    property double ipApiBlockedUntil: 0
     property bool citiesLoaded: false
     property string pendingCoords
 
@@ -46,64 +44,11 @@ Singleton {
             } else {
                 fetchCoordsFromCity(configLocation);
             }
-        } else if ((!loc || timer.elapsed() > 900) && !ipApiRequestPending && Date.now() >= ipApiBlockedUntil) {
-            ipApiRequestPending = true;
-
-            Requests.get("http://ip-api.com/json?fields=status,message,city,lat,lon", (text, metadata) => {
-                ipApiRequestPending = false;
-                recordIpApiRateLimit(metadata);
-
-                // Protect against stale responses overwriting the manually-set location,
-                // in case the config was updated while this request was in-flight.
-                if (GlobalConfig.services.weatherLocation)
-                    return;
-
-                let response;
-                try {
-                    response = JSON.parse(text);
-                } catch (error) {
-                    console.warn(lc, `Unable to parse response from ip-api: ${error}`);
-                    return;
-                }
-
-                const lat = Number(response.lat);
-                const lon = Number(response.lon);
-
-                if (response.status !== "success" || !Number.isFinite(lat) || !Number.isFinite(lon)) {
-                    console.warn(lc, `ip-api lookup failed: ${response.message ?? "invalid response"}`);
-                    return;
-                }
-
-                city = fixCityName(response.city ?? "");
-                timer.restart();
-                loc = `${lat},${lon}`;
-            }, (error, metadata) => {
-                ipApiRequestPending = false;
-
-                if (!recordIpApiRateLimit(metadata))
-                    console.warn(lc, `ip-api request failed: ${error}`);
-            });
+        } else {
+            // Privacy invariant: do NOT perform silent plaintext http://ip-api.com geolocation.
+            // Weather queries only run when the user explicitly configures services.weatherLocation.
+            return;
         }
-    }
-
-    function recordIpApiRateLimit(metadata: var): bool {
-        const remainingHeader = metadata?.headers?.["x-rl"];
-        const exhausted = remainingHeader !== undefined && Number(remainingHeader) === 0;
-
-        if (metadata?.statusCode !== 429 && !exhausted)
-            return false;
-
-        const ttlHeader = metadata?.headers?.["x-ttl"];
-        const ttl = Number(ttlHeader);
-
-        const delaySeconds = Number.isFinite(ttl) ? Math.max(1, Math.ceil(ttl) + 1) : 61;
-
-        const delayMs = delaySeconds * 1000;
-        ipApiBlockedUntil = Date.now() + delayMs;
-        ipApiRetryTimer.interval = delayMs;
-        ipApiRetryTimer.restart();
-
-        return true;
     }
 
     function fixCityName(cityName: string): string {
@@ -212,14 +157,20 @@ Singleton {
         const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityName)}&count=1&language=${lang}&format=json`;
 
         Requests.get(url, text => {
-            const json = JSON.parse(text);
-            if (json.results && json.results.length > 0) {
+            let json;
+            try {
+                json = JSON.parse(text);
+            } catch (error) {
+                console.warn(lc, `Unable to parse geocoding response: ${error}`);
+                return;
+            }
+            if (json && json.results && json.results.length > 0) {
                 const result = json.results[0];
                 loc = result.latitude + "," + result.longitude;
                 city = fixCityName(result.name);
             } else {
                 loc = "";
-                reload();
+                console.warn(lc, `No geocoding result for city: ${cityName}`);
             }
         });
     }
@@ -230,9 +181,22 @@ Singleton {
             return;
 
         Requests.get(url, text => {
-            const json = JSON.parse(text);
-            if (!json.current || !json.daily)
+            let json;
+            try {
+                json = JSON.parse(text);
+            } catch (error) {
+                console.warn(lc, `Unable to parse weather response: ${error}`);
                 return;
+            }
+            if (!json || !json.current || !json.daily)
+                return;
+
+            const sunriseStr = Array.isArray(json.daily.sunrise) && typeof json.daily.sunrise[0] === "string"
+                ? json.daily.sunrise[0].replace("T", " ")
+                : "";
+            const sunsetStr = Array.isArray(json.daily.sunset) && typeof json.daily.sunset[0] === "string"
+                ? json.daily.sunset[0].replace("T", " ")
+                : "";
 
             cc = {
                 weatherCode: json.current.weather_code,
@@ -242,36 +206,49 @@ Singleton {
                 humidity: json.current.relative_humidity_2m,
                 windSpeed: json.current.wind_speed_10m,
                 isDay: json.current.is_day,
-                sunrise: json.daily.sunrise[0].replace("T", " "),
-                sunset: json.daily.sunset[0].replace("T", " ")
+                sunrise: sunriseStr,
+                sunset: sunsetStr
             };
 
             const forecastList = [];
-            for (let i = 0; i < json.daily.time.length; i++)
+            const dailyTimes = Array.isArray(json.daily.time) ? json.daily.time : [];
+            const dailyMax = Array.isArray(json.daily.temperature_2m_max) ? json.daily.temperature_2m_max : [];
+            const dailyMin = Array.isArray(json.daily.temperature_2m_min) ? json.daily.temperature_2m_min : [];
+            const dailyCode = Array.isArray(json.daily.weather_code) ? json.daily.weather_code : [];
+            for (let i = 0; i < dailyTimes.length; i++) {
+                if (typeof dailyTimes[i] !== "string")
+                    continue;
                 forecastList.push({
-                    date: json.daily.time[i].replace(/-/g, "/"),
-                    maxTempC: json.daily.temperature_2m_max[i],
-                    minTempC: json.daily.temperature_2m_min[i],
-                    weatherCode: json.daily.weather_code[i],
-                    icon: Icons.getWeatherIcon(json.daily.weather_code[i])
+                    date: dailyTimes[i].replace(/-/g, "/"),
+                    maxTempC: dailyMax[i],
+                    minTempC: dailyMin[i],
+                    weatherCode: dailyCode[i],
+                    icon: Icons.getWeatherIcon(dailyCode[i])
                 });
+            }
             forecast = forecastList;
 
             const hourlyList = [];
             const now = new Date();
-            for (let i = 0; i < json.hourly.time.length; i++) {
-                const time = new Date(json.hourly.time[i].replace("T", " "));
+            const hourlyTimes = json.hourly && Array.isArray(json.hourly.time) ? json.hourly.time : [];
+            const hourlyTemp = json.hourly && Array.isArray(json.hourly.temperature_2m) ? json.hourly.temperature_2m : [];
+            const hourlyPrecip = json.hourly && Array.isArray(json.hourly.precipitation_probability) ? json.hourly.precipitation_probability : [];
+            const hourlyCode = json.hourly && Array.isArray(json.hourly.weather_code) ? json.hourly.weather_code : [];
+            for (let i = 0; i < hourlyTimes.length; i++) {
+                if (typeof hourlyTimes[i] !== "string")
+                    continue;
+                const time = new Date(hourlyTimes[i].replace("T", " "));
 
                 if (time < now)
                     continue;
 
                 hourlyList.push({
-                    timestamp: json.hourly.time[i],
+                    timestamp: hourlyTimes[i],
                     hour: time.getHours(),
-                    tempC: Math.round(json.hourly.temperature_2m[i]),
-                    precipChance: json.hourly.precipitation_probability[i],
-                    weatherCode: json.hourly.weather_code[i],
-                    icon: Icons.getWeatherIcon(json.hourly.weather_code[i])
+                    tempC: Math.round(hourlyTemp[i]),
+                    precipChance: hourlyPrecip[i],
+                    weatherCode: hourlyCode[i],
+                    icon: Icons.getWeatherIcon(hourlyCode[i])
                 });
             }
             hourlyForecast = hourlyList;
@@ -350,23 +327,6 @@ Singleton {
         running: true
         repeat: true
         onTriggered: fetchWeatherData()
-    }
-
-    Timer {
-        id: ipApiRetryTimer
-
-        repeat: false
-
-        onTriggered: {
-            const remaining = root.ipApiBlockedUntil - Date.now();
-
-            if (remaining > 0) {
-                interval = Math.ceil(remaining);
-                restart();
-            } else {
-                root.reload();
-            }
-        }
     }
 
     Timer {

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-continuum
 Version:        0.1.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Blaze Continuum stateful session teleportation (experimental)
 License:        MIT or GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -32,5 +32,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-ghost-overlay
 
 %changelog
+* Sat Dec 05 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-2
+- Rebuild stripped blaze-continuum binary with --remap-path-prefix to remove developer home paths from panic/debug symbols
 * Mon Oct 26 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-1
 - Initial RPM packaging of blaze-continuum for the Blaze repository
