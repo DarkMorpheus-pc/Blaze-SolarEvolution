@@ -174,6 +174,7 @@ impl SolarShellSupervisor {
         // Ensure existing users receive the Mod+R stock shell launcher shortcut
         // (so Super+Space opens Solar Omnibar everywhere and Super+R opens end4-pC / shell search).
         Self::ensure_mod_r_launcher_keybind(&solar_cfg);
+        Self::ensure_live_companion_keybinds(&solar_cfg);
 
         if let Ok(meta) = std::fs::symlink_metadata(&std_cfg) {
             if !meta.file_type().is_symlink() {
@@ -224,6 +225,69 @@ impl SolarShellSupervisor {
             }
         }
         if inserted && std::fs::write(niri_kdl_path, out).is_ok() {
+            let _ = std::process::Command::new("niri")
+                .args(["msg", "action", "load-config-file"])
+                .status();
+            return true;
+        }
+        false
+    }
+
+    /// Conservatively migrates untouched stock `niri.kdl` files to enable native
+    /// `Mod+Space` hold-for-Live and `Mod+Alt+Space` (`allow-inhibiting=false`) kill-switch.
+    /// Never overwrites custom user `Mod+Alt+Space` or `mod-space-hold-spawn` directives.
+    pub fn migrate_live_companion_binds(content: &str) -> Option<String> {
+        let has_hold = content
+            .lines()
+            .any(|l| !l.trim_start().starts_with("//") && l.trim_start().starts_with("mod-space-hold-spawn"));
+        let has_stock_omnibar = content.lines().any(|l| {
+            let t = l.trim();
+            t.starts_with("Mod+Space") && t.contains("\"solar-shell\"") && t.contains("\"omnibar\"")
+        });
+
+        let mut changed = false;
+        let mut out = String::with_capacity(content.len() + 220);
+        let mut hold_inserted = false;
+
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("Mod+Alt+Space")
+                && trimmed.contains("\"solar-shell\"")
+                && trimmed.contains("\"route\"")
+                && trimmed.contains("\"launcher\"")
+            {
+                out.push_str(
+                    "    Mod+Alt+Space allow-inhibiting=false { spawn \"solar-shell\" \"live\" \"--stop\"; }\n",
+                );
+                changed = true;
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+            if !has_hold
+                && has_stock_omnibar
+                && !hold_inserted
+                && trimmed == "spawn-at-startup \"solar-shell\" \"autostart\""
+            {
+                out.push_str("\n// Super+Space tap (<350ms) opens Solar Omnibar; hold (>=350ms) toggles Blaze Live Companion\n");
+                out.push_str("mod-space-tap-spawn \"solar-shell\" \"omnibar\"\n");
+                out.push_str("mod-space-hold-spawn \"solar-shell\" \"live\" \"--toggle\"\n");
+                out.push_str("mod-space-hold-ms 350\n");
+                hold_inserted = true;
+                changed = true;
+            }
+        }
+        if changed { Some(out) } else { None }
+    }
+
+    pub fn ensure_live_companion_keybinds(niri_kdl_path: &std::path::Path) -> bool {
+        let Ok(content) = std::fs::read_to_string(niri_kdl_path) else {
+            return false;
+        };
+        let Some(updated) = Self::migrate_live_companion_binds(&content) else {
+            return false;
+        };
+        if solar_common::persistence::atomic_write(niri_kdl_path, updated.as_bytes()).is_ok() {
             let _ = std::process::Command::new("niri")
                 .args(["msg", "action", "load-config-file"])
                 .status();
@@ -418,5 +482,31 @@ mod tests {
             ShellEngine::Noctalia,
             &ActualEngine::None
         ));
+    }
+
+    #[test]
+    fn test_migrate_live_companion_binds_is_idempotent_and_preserves_custom_binds() {
+        let stock = r#"spawn-at-startup "solar-shell" "autostart"
+binds {
+    Mod+Space           { spawn "solar-shell" "omnibar"; }
+    Mod+Alt+Space       { spawn "solar-shell" "route" "launcher"; }
+}
+"#;
+        let migrated = SolarShellSupervisor::migrate_live_companion_binds(stock)
+            .expect("stock niri.kdl should migrate");
+        assert!(migrated.contains("mod-space-hold-spawn \"solar-shell\" \"live\" \"--toggle\""));
+        assert!(migrated.contains("Mod+Alt+Space allow-inhibiting=false { spawn \"solar-shell\" \"live\" \"--stop\"; }"));
+        // Idempotent second pass returns None
+        assert!(SolarShellSupervisor::migrate_live_companion_binds(&migrated).is_none());
+
+        // Custom user Mod+Alt+Space is preserved untouched
+        let custom = r#"spawn-at-startup "solar-shell" "autostart"
+mod-space-hold-spawn "my-custom-tool"
+binds {
+    Mod+Space           { spawn "solar-shell" "omnibar"; }
+    Mod+Alt+Space       { spawn "my-launcher"; }
+}
+"#;
+        assert!(SolarShellSupervisor::migrate_live_companion_binds(custom).is_none());
     }
 }

@@ -967,6 +967,14 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 pub fn launch_omnibar_window() {
+    launch_omnibar_window_with_options(false, None, false);
+}
+
+pub fn launch_omnibar_window_with_options(
+    start_in_studio: bool,
+    initial_session_id: Option<String>,
+    open_privacy_on_start: bool,
+) {
     refresh_ui_lang();
     glib::set_prgname(Some("solar-omnibar"));
     glib::set_application_name("SolarUI Omnibar");
@@ -987,7 +995,13 @@ pub fn launch_omnibar_window() {
     let studio_css_mgr = LiveStudioCssManager::attach(&init_appearance);
 
     let main_loop = glib::MainLoop::new(None, false);
-    build_omnibar_ui_with_studio(main_loop.clone(), studio_css_mgr, false);
+    build_omnibar_ui_with_studio(
+        main_loop.clone(),
+        studio_css_mgr,
+        start_in_studio,
+        initial_session_id,
+        open_privacy_on_start,
+    );
     main_loop.run();
 
     let _ = std::fs::remove_file(&pid_file);
@@ -2392,6 +2406,8 @@ fn build_omnibar_ui_with_studio(
     main_loop: glib::MainLoop,
     studio_css_mgr: LiveStudioCssManager,
     start_in_studio: bool,
+    initial_session_id: Option<String>,
+    open_privacy_on_start: bool,
 ) {
     let _migrated_secrets = migrate_legacy_api_key_if_needed();
     let initial_cfg = SolarConfig::load();
@@ -2399,9 +2415,11 @@ fn build_omnibar_ui_with_studio(
     let panel_open_init = initial_cfg.omnibar.companion_panel_open;
     let (init_w, init_h) = window_dimensions_for_panel_state(panel_open_init);
 
-    let store_rc = Rc::new(RefCell::new(LocalMemoryStore::load(
-        initial_cfg.omnibar.ai_persist_chat,
-    )));
+    let mut initial_store = LocalMemoryStore::load(initial_cfg.omnibar.ai_persist_chat);
+    if let Some(ref sid) = initial_session_id {
+        let _ = initial_store.switch_to_session(sid, initial_cfg.omnibar.ai_persist_chat);
+    }
+    let store_rc = Rc::new(RefCell::new(initial_store));
     let is_sending = Rc::new(Cell::new(false));
     let speaking_participant: Rc<RefCell<Option<ChatParticipant>>> = Rc::new(RefCell::new(None));
     let refresh_ui_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
@@ -2609,10 +2627,6 @@ fn build_omnibar_ui_with_studio(
     top_model_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     top_model_lbl.set_max_width_chars(18);
     studio_topbar_mid.append(&top_model_lbl);
-
-    let (studio_route_badge_btn, studio_route_badge_lbl) =
-        crate::ai_privacy::build_route_badge_button(&initial_cfg.omnibar);
-    studio_topbar_mid.append(&studio_route_badge_btn);
 
     let top_voice_btn = Button::new();
     top_voice_btn.add_css_class("studio-secondary-btn");
@@ -2951,10 +2965,6 @@ fn build_omnibar_ui_with_studio(
     ));
     model_btn.set_child(Some(&model_btn_box));
     sub_model_row.append(&model_btn);
-
-    let (classic_route_badge_btn, classic_route_badge_lbl) =
-        crate::ai_privacy::build_route_badge_button(&initial_cfg.omnibar);
-    sub_model_row.append(&classic_route_badge_btn);
 
     meta_col.append(&sub_model_row);
     left_top.append(&meta_col);
@@ -3551,18 +3561,12 @@ fn build_omnibar_ui_with_studio(
         let brain_lbl_c = brain_mode_lbl.clone();
         let img_lbl_c = image_gen_lbl.clone();
         let sub_auto_c = subagent_auto_toggle.clone();
-        let st_badge_b = studio_route_badge_btn.clone();
-        let st_badge_l = studio_route_badge_lbl.clone();
-        let cl_badge_b = classic_route_badge_btn.clone();
-        let cl_badge_l = classic_route_badge_lbl.clone();
         let stack_priv = studio_stack.clone();
         let gate_host_priv = consent_gate_host.clone();
         let reb_gate_slot = rebuild_consent_gate_slot.clone();
         Rc::new(move || {
             let cfg = SolarConfig::load();
             let secrets = BlazeAiSecrets::load();
-            crate::ai_privacy::update_route_badge(&st_badge_b, &st_badge_l, &cfg.omnibar);
-            crate::ai_privacy::update_route_badge(&cl_badge_b, &cl_badge_l, &cfg.omnibar);
             if !cfg.omnibar.has_valid_ai_consent() {
                 if stack_priv.visible_child_name().as_deref() != Some("consent")
                     || gate_host_priv.first_child().is_none()
@@ -7320,7 +7324,7 @@ fn build_omnibar_ui_with_studio(
                 }
                 OMNIBAR_REBUILDING_FOR_LANG.store(false, Ordering::SeqCst);
                 refresh_ui_lang();
-                build_omnibar_ui_with_studio(loop_in, css_in, was_studio);
+                build_omnibar_ui_with_studio(loop_in, css_in, was_studio, None, false);
             });
         })
     };
@@ -7536,7 +7540,11 @@ fn build_omnibar_ui_with_studio(
         let nav_go = navigate_studio_view.clone();
         let reb_gate = rebuild_consent_gate.clone();
         Rc::new(move |studio: bool| {
+            let was_studio = studio_flag.get();
             studio_flag.set(studio);
+            if studio && !was_studio && !OMNIBAR_REBUILDING_FOR_LANG.load(Ordering::SeqCst) {
+                crate::live_companion::trigger_edge_aurora_pulse();
+            }
             if !SolarConfig::load().omnibar.has_valid_ai_consent() {
                 reb_gate();
             }
@@ -7757,14 +7765,6 @@ fn build_omnibar_ui_with_studio(
     {
         let open_set = open_studio_settings_tab.clone();
         studio_settings_btn.connect_clicked(move |_| open_set("general"));
-    }
-    {
-        let open_set = open_studio_settings_tab.clone();
-        studio_route_badge_btn.connect_clicked(move |_| open_set("privacy"));
-    }
-    {
-        let open_set = open_studio_settings_tab.clone();
-        classic_route_badge_btn.connect_clicked(move |_| open_set("privacy"));
     }
     {
         let open_set = open_studio_settings_tab.clone();
@@ -10024,6 +10024,14 @@ fn build_omnibar_ui_with_studio(
         refresh_ui_state();
     }
     window.present();
+    if open_privacy_on_start {
+        let open_priv_slot = open_settings_slot.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(ref open_tab) = *open_priv_slot.borrow() {
+                open_tab("privacy");
+            }
+        });
+    }
     if start_in_studio {
         blazeai_entry.grab_focus();
     } else {

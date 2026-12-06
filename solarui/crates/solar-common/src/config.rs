@@ -1804,6 +1804,99 @@ pub struct OmnibarConfig {
     pub ai_privacy_consent_scope: AiPrivacyConsentScope,
     #[serde(default)]
     pub ai_privacy_consent_accepted_at: String,
+    #[serde(default = "default_true")]
+    pub ai_edge_glow_animation: bool,
+    #[serde(default)]
+    pub live_onboarding_seen: bool,
+    #[serde(default)]
+    pub live_vision_mode: LiveVisionMode,
+    #[serde(default = "default_live_proactive_cooldown_sec")]
+    pub live_proactive_cooldown_sec: u64,
+    #[serde(default)]
+    pub live_sensitive_app_blocklist: Vec<String>,
+}
+
+/// Vision capture cadence and proactivity mode for Blaze Live Companion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveVisionMode {
+    /// Captures the active monitor only when the user speaks, sends text, or clicks "Look Now".
+    #[default]
+    EventDriven,
+    /// Keeps a silent 3-frame RAM ring buffer (~1 Hz, dHash-filtered) without proactive interruptions.
+    ContinuousSilent,
+    /// Opt-in continuous 1 Hz watch that may proactively comment/point after cooldown.
+    ContinuousProactive,
+}
+
+impl LiveVisionMode {
+    pub const ALL: [Self; 3] = [
+        Self::EventDriven,
+        Self::ContinuousSilent,
+        Self::ContinuousProactive,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::EventDriven => "event_driven",
+            Self::ContinuousSilent => "continuous_silent",
+            Self::ContinuousProactive => "continuous_proactive",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "continuous_silent" | "silent" | "continuous" | "surekli_sessiz" => {
+                Self::ContinuousSilent
+            }
+            "continuous_proactive" | "proactive" | "proaktif" => Self::ContinuousProactive,
+            _ => Self::EventDriven,
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            Self::EventDriven => Self::ContinuousSilent,
+            Self::ContinuousSilent => Self::ContinuousProactive,
+            Self::ContinuousProactive => Self::EventDriven,
+        }
+    }
+
+    pub fn label_tr(&self) -> &'static str {
+        match self {
+            Self::EventDriven => "İsteğe Bağlı",
+            Self::ContinuousSilent => "Sürekli Sessiz",
+            Self::ContinuousProactive => "Sürekli Proaktif",
+        }
+    }
+
+    pub fn label_en(&self) -> &'static str {
+        match self {
+            Self::EventDriven => "On-Demand",
+            Self::ContinuousSilent => "Continuous Silent",
+            Self::ContinuousProactive => "Continuous Proactive",
+        }
+    }
+
+    pub fn description_tr(&self) -> &'static str {
+        match self {
+            Self::EventDriven => "Yalnızca konuştuğunuzda, yazdığınızda veya Şimdi Bak dediğinizde ekranı görür.",
+            Self::ContinuousSilent => "Sizi bölmeden RAM'de son kareleri güncel tutar; sorduğunuzda anında bağlamı bilir.",
+            Self::ContinuousProactive => "Sürekli izler ve bekleme süresi dolduğunda kendiliğinden ipucu veya işaret verebilir.",
+        }
+    }
+
+    pub fn description_en(&self) -> &'static str {
+        match self {
+            Self::EventDriven => "Captures screen only when you speak, type, or trigger Look Now.",
+            Self::ContinuousSilent => "Quietly keeps recent frames in RAM without interrupting you.",
+            Self::ContinuousProactive => "Continuously watches and may offer proactive callouts after cooldown.",
+        }
+    }
+}
+
+fn default_live_proactive_cooldown_sec() -> u64 {
+    12
 }
 
 fn default_search_engine() -> String {
@@ -1872,11 +1965,20 @@ impl Default for OmnibarConfig {
             ai_privacy_consent_version: 0,
             ai_privacy_consent_scope: AiPrivacyConsentScope::None,
             ai_privacy_consent_accepted_at: String::new(),
+            ai_edge_glow_animation: true,
+            live_onboarding_seen: false,
+            live_vision_mode: LiveVisionMode::EventDriven,
+            live_proactive_cooldown_sec: default_live_proactive_cooldown_sec(),
+            live_sensitive_app_blocklist: Vec::new(),
         }
     }
 }
 
 impl OmnibarConfig {
+    pub fn effective_live_proactive_cooldown_sec(&self) -> u64 {
+        self.live_proactive_cooldown_sec.clamp(5, 120)
+    }
+
     pub fn set_active_project_dir(&mut self, dir: &str) {
         let cleaned = dir.trim().trim_end_matches('/').to_string();
         self.ai_active_project_dir = cleaned.clone();
@@ -2614,5 +2716,64 @@ enable_web_search = false
         assert_eq!(parsed.omnibar.ai_privacy_consent_version, 1);
         assert_eq!(parsed.omnibar.ai_privacy_consent_scope, AiPrivacyConsentScope::LocalOnly);
         assert_eq!(parsed.omnibar.ai_privacy_consent_accepted_at, "2026-12-05T17:10:00Z");
+    }
+
+    #[test]
+    fn live_companion_config_defaults_clamping_and_roundtrip() {
+        // Legacy TOML missing all Live fields must deserialize cleanly with stock defaults
+        let legacy: SolarConfig = toml::from_str("[omnibar]\nai_provider = \"gemini\"\n").unwrap();
+        assert!(legacy.omnibar.ai_edge_glow_animation);
+        assert!(!legacy.omnibar.live_onboarding_seen);
+        assert_eq!(legacy.omnibar.live_vision_mode, LiveVisionMode::EventDriven);
+        assert_eq!(legacy.omnibar.live_proactive_cooldown_sec, 12);
+        assert_eq!(legacy.omnibar.effective_live_proactive_cooldown_sec(), 12);
+        assert!(legacy.omnibar.live_sensitive_app_blocklist.is_empty());
+
+        // Clamping checks
+        let mut cfg = OmnibarConfig::default();
+        cfg.live_proactive_cooldown_sec = 1;
+        assert_eq!(cfg.effective_live_proactive_cooldown_sec(), 5);
+        cfg.live_proactive_cooldown_sec = 999;
+        assert_eq!(cfg.effective_live_proactive_cooldown_sec(), 120);
+
+        // Mode cycling and lossy parsing
+        assert_eq!(LiveVisionMode::EventDriven.next(), LiveVisionMode::ContinuousSilent);
+        assert_eq!(
+            LiveVisionMode::ContinuousSilent.next(),
+            LiveVisionMode::ContinuousProactive
+        );
+        assert_eq!(
+            LiveVisionMode::ContinuousProactive.next(),
+            LiveVisionMode::EventDriven
+        );
+        assert_eq!(
+            LiveVisionMode::from_str_lossy("continuous_proactive"),
+            LiveVisionMode::ContinuousProactive
+        );
+        assert_eq!(
+            LiveVisionMode::from_str_lossy("unknown"),
+            LiveVisionMode::EventDriven
+        );
+
+        // Full TOML round-trip
+        let mut full = SolarConfig::default();
+        full.omnibar.ai_edge_glow_animation = false;
+        full.omnibar.live_onboarding_seen = true;
+        full.omnibar.live_vision_mode = LiveVisionMode::ContinuousProactive;
+        full.omnibar.live_proactive_cooldown_sec = 20;
+        full.omnibar.live_sensitive_app_blocklist = vec!["my-bank".to_string()];
+        let serialized = toml::to_string(&full).unwrap();
+        let reparsed: SolarConfig = toml::from_str(&serialized).unwrap();
+        assert!(!reparsed.omnibar.ai_edge_glow_animation);
+        assert!(reparsed.omnibar.live_onboarding_seen);
+        assert_eq!(
+            reparsed.omnibar.live_vision_mode,
+            LiveVisionMode::ContinuousProactive
+        );
+        assert_eq!(reparsed.omnibar.effective_live_proactive_cooldown_sec(), 20);
+        assert_eq!(
+            reparsed.omnibar.live_sensitive_app_blocklist,
+            vec!["my-bank".to_string()]
+        );
     }
 }

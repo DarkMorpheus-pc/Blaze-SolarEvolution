@@ -75,6 +75,9 @@ pub struct Config {
     pub layout: Layout,
     pub prefer_no_csd: bool,
     pub super_tap_spawn: Vec<String>,
+    pub mod_space_tap_spawn: Vec<String>,
+    pub mod_space_hold_spawn: Vec<String>,
+    pub mod_space_hold_ms: u64,
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
     pub clipboard: Clipboard,
@@ -107,6 +110,15 @@ impl std::fmt::Debug for Config {
         if !self.super_tap_spawn.is_empty() {
             s.field("super_tap_spawn", &self.super_tap_spawn);
         }
+        if !self.mod_space_tap_spawn.is_empty() {
+            s.field("mod_space_tap_spawn", &self.mod_space_tap_spawn);
+        }
+        if !self.mod_space_hold_spawn.is_empty() {
+            s.field("mod_space_hold_spawn", &self.mod_space_hold_spawn);
+        }
+        if self.mod_space_hold_ms != 0 {
+            s.field("mod_space_hold_ms", &self.mod_space_hold_ms);
+        }
         s.field("cursor", &self.cursor)
             .field("screenshot_path", &self.screenshot_path)
             .field("clipboard", &self.clipboard)
@@ -126,6 +138,18 @@ impl std::fmt::Debug for Config {
             .field("workspaces", &self.workspaces)
             .field("recent_windows", &self.recent_windows)
             .finish()
+    }
+}
+
+impl Config {
+    /// Returns the effective hold threshold (in ms) for distinguishing a short `Mod+Space` tap
+    /// from a sustained `Mod+Space` hold (default 350ms, clamped 150..=1500ms).
+    pub fn effective_mod_space_hold_ms(&self) -> u64 {
+        if self.mod_space_hold_ms == 0 {
+            350
+        } else {
+            self.mod_space_hold_ms.clamp(150, 1500)
+        }
     }
 }
 
@@ -276,6 +300,23 @@ where
                 "super-tap-spawn" => {
                     let part = SpawnAtStartup::decode_node(node, ctx)?;
                     config.borrow_mut().super_tap_spawn = part.command;
+                }
+
+                "mod-space-tap-spawn" => {
+                    let part = SpawnAtStartup::decode_node(node, ctx)?;
+                    config.borrow_mut().mod_space_tap_spawn = part.command;
+                }
+
+                "mod-space-hold-spawn" => {
+                    let part = SpawnAtStartup::decode_node(node, ctx)?;
+                    config.borrow_mut().mod_space_hold_spawn = part.command;
+                }
+
+                "mod-space-hold-ms" => {
+                    #[derive(knuffel::Decode)]
+                    struct HoldMs(#[knuffel(argument)] u64);
+                    let part = HoldMs::decode_node(node, ctx)?;
+                    config.borrow_mut().mod_space_hold_ms = part.0;
                 }
 
                 "screenshot-path" => {
@@ -2588,5 +2629,32 @@ mod tests {
             "##,
         );
         assert!(!parsed_default.layout.server_titlebar.allow_minimize);
+    }
+
+    #[test]
+    fn parse_mod_space_tap_and_hold_spawn() {
+        let parsed = do_parse(
+            r##"
+            mod-space-tap-spawn "solar-shell" "omnibar"
+            mod-space-hold-spawn "solar-shell" "live" "--toggle"
+            mod-space-hold-ms 400
+            "##,
+        );
+        assert_eq!(parsed.mod_space_tap_spawn, vec!["solar-shell", "omnibar"]);
+        assert_eq!(
+            parsed.mod_space_hold_spawn,
+            vec!["solar-shell", "live", "--toggle"]
+        );
+        assert_eq!(parsed.mod_space_hold_ms, 400);
+        assert_eq!(parsed.effective_mod_space_hold_ms(), 400);
+
+        let def = do_parse("");
+        assert_eq!(def.effective_mod_space_hold_ms(), 350);
+
+        let low = do_parse("mod-space-hold-ms 50");
+        assert_eq!(low.effective_mod_space_hold_ms(), 150);
+
+        let high = do_parse("mod-space-hold-ms 5000");
+        assert_eq!(high.effective_mod_space_hold_ms(), 1500);
     }
 }

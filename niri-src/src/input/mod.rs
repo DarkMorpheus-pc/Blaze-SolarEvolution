@@ -581,6 +581,122 @@ impl State {
                     }
                 }
 
+                // Native `Mod+Space` tap (< hold_ms -> Omnibar) vs hold (>= hold_ms -> Live Mode).
+                {
+                    let (hold_enabled, hold_ms, tap_cmd, hold_cmd) = {
+                        let cfg = this.niri.config.borrow();
+                        (
+                            !cfg.mod_space_hold_spawn.is_empty(),
+                            cfg.effective_mod_space_hold_ms(),
+                            cfg.mod_space_tap_spawn.clone(),
+                            cfg.mod_space_hold_spawn.clone(),
+                        )
+                    };
+                    if hold_enabled {
+                        let is_space = matches!(raw, Some(Keysym::space))
+                            || modified == Keysym::space;
+                        let mod_bit = mod_key.to_modifiers();
+                        let is_mod_key_sym = match mod_key {
+                            ModKey::Super => is_super_sym,
+                            ModKey::Alt => {
+                                matches!(modified, Keysym::Alt_L | Keysym::Alt_R)
+                                    || matches!(raw, Some(Keysym::Alt_L | Keysym::Alt_R))
+                            }
+                            _ => false,
+                        };
+                        let state_kind = match this.niri.mod_space_hold_state {
+                            crate::niri::ModSpaceHoldState::Idle => ModSpaceStateKind::Idle,
+                            crate::niri::ModSpaceHoldState::Pending { space_keycode, .. } => {
+                                ModSpaceStateKind::Pending(space_keycode)
+                            }
+                            crate::niri::ModSpaceHoldState::HeldFired { space_keycode } => {
+                                ModSpaceStateKind::HeldFired(space_keycode)
+                            }
+                        };
+                        let modal_ui_open = this.niri.screenshot_ui.is_open()
+                            || this.niri.window_mru_ui.is_open();
+                        let decision = decide_mod_space_transition(
+                            state_kind,
+                            pressed,
+                            key_code,
+                            is_space,
+                            is_mod_key_sym,
+                            modifiers == mod_bit,
+                            this.niri.is_locked() || modal_ui_open,
+                            is_inhibiting_shortcuts,
+                        );
+                        match decision {
+                            ModSpaceDecision::StartHoldTimer => {
+                                this.niri.super_tap_candidate = None;
+                                this.niri.suppressed_keys.insert(key_code);
+                                let timer = Timer::from_duration(Duration::from_millis(hold_ms));
+                                let cmd = hold_cmd;
+                                let token = this
+                                    .niri
+                                    .event_loop
+                                    .insert_source(timer, move |_, _, state| {
+                                        if state.niri.is_locked()
+                                            || state.is_inhibiting_shortcuts()
+                                            || state.niri.screenshot_ui.is_open()
+                                            || state.niri.window_mru_ui.is_open()
+                                        {
+                                            state.niri.mod_space_hold_state =
+                                                crate::niri::ModSpaceHoldState::Idle;
+                                            return TimeoutAction::Drop;
+                                        }
+                                        if let crate::niri::ModSpaceHoldState::Pending {
+                                            space_keycode,
+                                            ..
+                                        } = state.niri.mod_space_hold_state
+                                        {
+                                            state.niri.mod_space_hold_state =
+                                                crate::niri::ModSpaceHoldState::HeldFired {
+                                                    space_keycode,
+                                                };
+                                            if !cmd.is_empty() {
+                                                spawn(cmd.clone(), None);
+                                            }
+                                        }
+                                        TimeoutAction::Drop
+                                    })
+                                    .unwrap();
+                                this.niri.mod_space_hold_state =
+                                    crate::niri::ModSpaceHoldState::Pending {
+                                        space_keycode: key_code,
+                                        timer: token,
+                                    };
+                                return FilterResult::Intercept(None);
+                            }
+                            ModSpaceDecision::SuppressRepeat => {
+                                return FilterResult::Intercept(None);
+                            }
+                            ModSpaceDecision::FireTapAndConsumeSpace => {
+                                this.niri.cancel_mod_space_hold();
+                                this.niri.suppressed_keys.remove(&key_code);
+                                if !tap_cmd.is_empty() {
+                                    spawn(tap_cmd, None);
+                                }
+                                return FilterResult::Intercept(None);
+                            }
+                            ModSpaceDecision::FireTapOnModRelease => {
+                                this.niri.cancel_mod_space_hold();
+                                if !tap_cmd.is_empty() {
+                                    spawn(tap_cmd, None);
+                                }
+                            }
+                            ModSpaceDecision::FinishHeldAndConsumeSpace => {
+                                this.niri.cancel_mod_space_hold();
+                                this.niri.suppressed_keys.remove(&key_code);
+                                return FilterResult::Intercept(None);
+                            }
+                            ModSpaceDecision::CancelPending => {
+                                this.niri.cancel_mod_space_hold();
+                            }
+                            ModSpaceDecision::PassThrough => {}
+                        }
+                    }
+                }
+
                 let res = {
                     let config = this.niri.config.borrow();
                     let bindings =
@@ -2828,6 +2944,7 @@ impl State {
 
         if ButtonState::Pressed == button_state {
             self.niri.super_tap_candidate = None;
+            self.niri.cancel_mod_space_hold();
 
             let mut is_mru_open = false;
             if let Some(mru_output) = self.niri.window_mru_ui.output() {
@@ -5391,6 +5508,78 @@ fn make_binds_iter<'a>(
     general_binds.chain(mru_binds).chain(mru_open_binds)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModSpaceStateKind {
+    Idle,
+    Pending(Keycode),
+    HeldFired(Keycode),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModSpaceDecision {
+    StartHoldTimer,
+    SuppressRepeat,
+    FireTapAndConsumeSpace,
+    FireTapOnModRelease,
+    FinishHeldAndConsumeSpace,
+    CancelPending,
+    PassThrough,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decide_mod_space_transition(
+    state: ModSpaceStateKind,
+    pressed: bool,
+    key_code: Keycode,
+    is_space: bool,
+    is_mod_key_sym: bool,
+    exact_mod_only: bool,
+    is_locked: bool,
+    is_inhibiting_shortcuts: bool,
+) -> ModSpaceDecision {
+    match state {
+        ModSpaceStateKind::Idle => {
+            if pressed && is_space && exact_mod_only && !is_locked && !is_inhibiting_shortcuts {
+                ModSpaceDecision::StartHoldTimer
+            } else {
+                ModSpaceDecision::PassThrough
+            }
+        }
+        ModSpaceStateKind::Pending(space_kc) => {
+            if pressed {
+                if key_code == space_kc || is_space {
+                    ModSpaceDecision::SuppressRepeat
+                } else {
+                    ModSpaceDecision::CancelPending
+                }
+            } else if key_code == space_kc || is_space {
+                if is_locked || is_inhibiting_shortcuts {
+                    ModSpaceDecision::FinishHeldAndConsumeSpace
+                } else {
+                    ModSpaceDecision::FireTapAndConsumeSpace
+                }
+            } else if is_mod_key_sym {
+                if is_locked || is_inhibiting_shortcuts {
+                    ModSpaceDecision::CancelPending
+                } else {
+                    ModSpaceDecision::FireTapOnModRelease
+                }
+            } else {
+                ModSpaceDecision::PassThrough
+            }
+        }
+        ModSpaceStateKind::HeldFired(space_kc) => {
+            if pressed && (key_code == space_kc || is_space) {
+                ModSpaceDecision::SuppressRepeat
+            } else if !pressed && (key_code == space_kc || is_space) {
+                ModSpaceDecision::FinishHeldAndConsumeSpace
+            } else {
+                ModSpaceDecision::PassThrough
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -5766,6 +5955,111 @@ mod tests {
                 },
             ),
             None,
+        );
+    }
+
+    #[test]
+    fn mod_space_tap_hold_state_machine_decisions() {
+        let space_kc = Keycode::new(65);
+        let tab_kc = Keycode::new(23);
+        let super_kc = Keycode::new(133);
+
+        // 1. Exact Mod+Space press starts timer; Mod+Alt+Space (exact_mod_only=false) passes through
+        assert_eq!(
+            decide_mod_space_transition(
+                ModSpaceStateKind::Idle,
+                true,
+                space_kc,
+                true,
+                false,
+                true,
+                false,
+                false,
+            ),
+            ModSpaceDecision::StartHoldTimer
+        );
+        assert_eq!(
+            decide_mod_space_transition(
+                ModSpaceStateKind::Idle,
+                true,
+                space_kc,
+                true,
+                false,
+                false,
+                false,
+                false,
+            ),
+            ModSpaceDecision::PassThrough
+        );
+        // 2. Locked session never starts hold timer
+        assert_eq!(
+            decide_mod_space_transition(
+                ModSpaceStateKind::Idle,
+                true,
+                space_kc,
+                true,
+                false,
+                true,
+                true,
+                false,
+            ),
+            ModSpaceDecision::PassThrough
+        );
+        // 3. Releasing Space before hold fires -> tap spawn & consume Space
+        assert_eq!(
+            decide_mod_space_transition(
+                ModSpaceStateKind::Pending(space_kc),
+                false,
+                space_kc,
+                true,
+                false,
+                true,
+                false,
+                false,
+            ),
+            ModSpaceDecision::FireTapAndConsumeSpace
+        );
+        // 4. Releasing Super slightly before Space -> tap spawn on mod release
+        assert_eq!(
+            decide_mod_space_transition(
+                ModSpaceStateKind::Pending(space_kc),
+                false,
+                super_kc,
+                false,
+                true,
+                false,
+                false,
+                false,
+            ),
+            ModSpaceDecision::FireTapOnModRelease
+        );
+        // 5. Interrupting with Tab while Pending cancels cleanly without firing tap or hold
+        assert_eq!(
+            decide_mod_space_transition(
+                ModSpaceStateKind::Pending(space_kc),
+                true,
+                tab_kc,
+                false,
+                false,
+                true,
+                false,
+                false,
+            ),
+            ModSpaceDecision::CancelPending
+        );
+        // 6. After hold fired, releasing Space consumes Space silently (no tap)
+        assert_eq!(
+            decide_mod_space_transition(
+                ModSpaceStateKind::HeldFired(space_kc),
+                false,
+                space_kc,
+                true,
+                false,
+                true,
+                false,
+                false,
+            ),
+            ModSpaceDecision::FinishHeldAndConsumeSpace
         );
     }
 }

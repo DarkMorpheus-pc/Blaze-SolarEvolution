@@ -232,7 +232,7 @@ pub fn build_we10x_niri_kdl_with_options(
     let we10x_reserved = [
         "Mod+D", "Mod+Left", "Mod+Right", "Mod+Up", "Mod+Down", "Alt+Tab", "Mod+Tab", "Alt+F4",
         "Mod+Q", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete", "Mod+A", "Mod+S", "Mod+E", "Mod+I",
-        "Mod+R", "Mod+Space", "Mod+L", "Mod+G", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
+        "Mod+R", "Mod+Space", "Mod+Alt+Space", "Mod+L", "Mod+G", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
         "Ctrl+Alt+T", "Mod+B", "Mod+1", "Mod+2", "Mod+3", "Mod+4", "Mod+Ctrl+Left",
         "Mod+Ctrl+Right", "Print", "Mod+Shift+S", "Alt+Print", "Mod+Shift+E",
     ];
@@ -261,6 +261,9 @@ spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"
 spawn-at-startup "solar-shell" "autostart"
 
 super-tap-spawn "solar-shell" "route" "launcher"
+mod-space-tap-spawn "solar-shell" "omnibar" "--force"
+mod-space-hold-spawn "solar-shell" "live" "--toggle"
+mod-space-hold-ms 350
 
 hotkey-overlay {{
     skip-at-startup
@@ -494,6 +497,7 @@ binds {{
     Mod+I             {{ spawn "solar-shell" "settings"; }}
     Mod+R             {{ spawn "solar-shell" "omnibar" "--force"; }}
     Mod+Space         {{ spawn "solar-shell" "omnibar" "--force"; }}
+    Mod+Alt+Space allow-inhibiting=false {{ spawn "solar-shell" "live" "--stop"; }}
 {mp_bind_line}    Mod+L             {{ spawn "solar-lock"; }}
     Mod+G             {{ spawn "solar-shell" "gamezone"; }}
     Mod+H             {{ spawn "firehub"; }}

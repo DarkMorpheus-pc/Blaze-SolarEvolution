@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        23%{?dist}
+Release:        24%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -250,6 +250,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-24
+- Configure native Niri Mod+Space tap (solar-shell omnibar) vs hold (350ms -> solar-shell live --toggle) and Mod+Alt+Space (allow-inhibiting=false -> solar-shell live --stop) across default niri.kdl templates in /etc/solarui and /etc/skel/.config/solarui
+
 * Sat Dec 05 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-23
 - Disable automatic plaintext http://ip-api.com/json geolocation fallback in Caelestia services/Weather.qml so weather lookups run only when weatherLocation is explicitly configured
 - Ship PRIVACY.md, TRADEMARK.md, SECURITY.md, NOTICE, and GNU GPL-3.0 LICENSE in /usr/share/doc/blazeos and /usr/share/licenses/blazeos-control with explicit RPM %%doc and %%license directives, plus GPL-3.0 Section 5(a) BLAZEOS-CHANGES.md in Caelestia

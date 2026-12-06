@@ -7,6 +7,11 @@
 spawn-at-startup "/usr/libexec/blazeos-wayland-session-ready"
 spawn-at-startup "solar-shell" "autostart"
 
+// Super+Space tap (<350ms) opens Solar Omnibar; hold (>=350ms) toggles Blaze Live Companion
+mod-space-tap-spawn "solar-shell" "omnibar"
+mod-space-hold-spawn "solar-shell" "live" "--toggle"
+mod-space-hold-ms 350
+
 // Suppress unbranded raw compositor hotkey overlay in favor of SolarUI Welcome HUD
 hotkey-overlay {
     skip-at-startup
@@ -440,7 +445,7 @@ binds {
     Mod+Shift+M         { spawn "solar-shell" "magic-pointer"; }
     Mod+Shift+L         { spawn "solar-shell" "solar-wallpaper" "transition-out" "--action" "logout"; }
     Mod+R               { spawn "solar-shell" "route" "launcher"; }
-    Mod+Alt+Space       { spawn "solar-shell" "route" "launcher"; }
+    Mod+Alt+Space allow-inhibiting=false { spawn "solar-shell" "live" "--stop"; }
     Mod+G               { spawn "solar-shell" "gamezone"; }
     Mod+Alt+K           { spawn "solar-shell" "easter-egg" "konami"; }
     Mod+S               { spawn "solar-shell" "route" "control-center"; }

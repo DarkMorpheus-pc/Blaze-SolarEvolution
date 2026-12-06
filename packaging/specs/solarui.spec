@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        31%{?dist}
+Release:        32%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -39,6 +39,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-style-center
 /usr/bin/blaze-system-monitor
 /usr/share/solarui
+/usr/share/quickshell/blaze-live
 /usr/share/quickshell/we10x
 /usr/share/icons/We10X
 /usr/share/backgrounds/blazeos/we10x
@@ -56,6 +57,10 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-32
+- Add Phase 1 Blaze AI Motion Live Companion: native Niri Mod+Space tap-vs-hold (350ms -> solar-shell live --toggle) and Mod+Alt+Space (allow-inhibiting=false) universal kill-switch preserving Esc for games and browsers, Material You wallpaper-themed perimeter Edge Aurora (EdgeAurora.qml, default ON, toggleable in Settings) on both Blaze AI Motion and Live Mode launches, multi-monitor click-through Quickshell overlay (/usr/share/quickshell/blaze-live) rendering all 6 customizable BlazeAI characters (8 shapes, 16 expressions, glasses, roaming, point_at ring, floating chat bubble, 3-step TR/EN onboarding), and provider-agnostic solar-shell live daemon supporting Cloud and 100%% offline local Ollama vision/voice across 3 vision modes (EventDriven, ContinuousSilent, ContinuousProactive) with KVKK pre-flight/hot-watch, sensitive-window auto-pause, strict game-only Read-Only Co-Pilot, and Studio-parity live coding approvals
+- Remove redundant top-bar KVKK route pill from Blaze AI Motion Studio and Classic Omnibar while keeping Gizlilik & KVKK accessible in Settings and first-run consent gates
+
 * Sat Dec 05 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-31
 - Replace third-party commercial game covers, 20 MB trailer, and Microsoft Xbox icons in /usr/share/solarui/{covers,news} with original BlazeOS vector SVG showcase artwork
 - Update SolarUI Settings About page to display DNF5 / EdDSA RPM package system, Bulut Ars. E. (DarkMorpheus) — Morpheus Studio attribution, GNU GPL-3.0-or-later (AS IS) notice, and official blazeos.com.tr/privacy and /terms references

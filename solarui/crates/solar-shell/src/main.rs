@@ -16,6 +16,7 @@ pub mod engine;
 pub mod gui;
 pub mod ipc;
 pub mod image_gen;
+pub mod live_companion;
 pub mod local_ai;
 pub mod magic_pointer_evdev;
 pub mod magic_pointer_gui;
@@ -474,19 +475,28 @@ async fn main() -> Result<()> {
                 _ => {}
             }
 
-            let force = sub == "--force" || sub == "-f";
+            let force = args.iter().skip(2).any(|a| a == "--force" || a == "-f");
+            let start_studio = args.iter().skip(2).any(|a| a == "--studio");
+            let open_privacy = args.iter().skip(2).any(|a| a == "--open-privacy");
+            let initial_session = args
+                .windows(2)
+                .find(|w| w[0] == "--session")
+                .map(|w| w[1].clone());
 
-            // Toggle behavior: if Omnibar is already open, close it and return
-            if omnibar::close_running_omnibar() {
+            // Toggle behavior: if Omnibar is already open, close it and return (unless jumping into --studio/--session/--open-privacy)
+            if !start_studio && !open_privacy && initial_session.is_none() && omnibar::close_running_omnibar() {
                 info!("SolarUI Omnibar was already open; toggled closed.");
                 return Ok(());
+            } else if start_studio || open_privacy || initial_session.is_some() {
+                let _ = omnibar::close_running_omnibar();
             }
 
             let cfg = SolarConfig::load();
             // Super+Space always opens Solar Omnibar across ALL shells (Noctalia, Caelestia,
             // end4-pC, We10X) whenever Omnibar is enabled; Super+R routes directly to the
             // active shell's stock launcher (`solar-shell route launcher`).
-            let should_route_to_shell_launcher = !force && !cfg.omnibar.enabled;
+            let should_route_to_shell_launcher =
+                !force && !start_studio && !open_privacy && !cfg.omnibar.enabled;
 
             if should_route_to_shell_launcher {
                 info!(
@@ -498,9 +508,16 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
 
-            info!("Launching SolarUI Omnibar Command Hub...");
+            info!(
+                "Launching SolarUI Omnibar Command Hub (studio={}, open_privacy={})...",
+                start_studio, open_privacy
+            );
             tokio::task::block_in_place(|| {
-                omnibar::launch_omnibar_window();
+                omnibar::launch_omnibar_window_with_options(
+                    start_studio || open_privacy,
+                    initial_session,
+                    open_privacy,
+                );
             });
             Ok(())
         }
@@ -1049,8 +1066,9 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        "live" => live_companion::run_live_cli(&args).await,
         other => {
-            anyhow::bail!("Unknown command: '{}'. Valid: omnibar, magic-pointer, magic-pointer-daemon, solar-wallpaper, gamezone, route, switch, sync-noctalia, sync-appearance, play-startup-chime, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
+            anyhow::bail!("Unknown command: '{}'. Valid: omnibar, live, magic-pointer, magic-pointer-daemon, solar-wallpaper, gamezone, route, switch, sync-noctalia, sync-appearance, play-startup-chime, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
         }
     }
 }
@@ -1080,7 +1098,8 @@ async fn run_gamezone_shell_session() -> Result<()> {
         prev_engine
     );
 
-    // 2. Arka plan masaüstü kabuklarını (Noctalia, Caelestia, End4, We10x) durdurarak RAM ve GPU'yu tamamen oyuna aç
+    // 2. Arka plan masaüstü kabuklarını (Noctalia, Caelestia, End4, We10x) ve Live Companion katmanını durdurarak RAM/GPU'yu tamamen oyuna aç
+    live_companion::stop_live_companion_sync();
     let noctalia = providers::NoctaliaProvider::default();
     let _ = noctalia.stop().await;
 

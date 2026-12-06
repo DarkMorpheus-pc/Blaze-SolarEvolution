@@ -196,6 +196,20 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
 // should be ~1.995 seconds.
 const FRAME_CALLBACK_THROTTLE: Option<Duration> = Some(Duration::from_millis(995));
 
+/// State machine for distinguishing a short `Mod+Space` tap from a sustained hold.
+#[derive(Debug, Default)]
+pub enum ModSpaceHoldState {
+    #[default]
+    Idle,
+    Pending {
+        space_keycode: Keycode,
+        timer: RegistrationToken,
+    },
+    HeldFired {
+        space_keycode: Keycode,
+    },
+}
+
 pub struct Niri {
     pub config: Rc<RefCell<Config>>,
 
@@ -333,6 +347,8 @@ pub struct Niri {
     pub suppressed_buttons: HashSet<u32>,
     /// Lone Super tap candidate scancode for toggling the Start menu on release.
     pub super_tap_candidate: Option<Keycode>,
+    /// Tap-vs-hold state machine for `Mod+Space` (short tap = Omnibar, hold = Blaze Live).
+    pub mod_space_hold_state: ModSpaceHoldState,
     /// Original workspace IDs of windows parked on the `"background"` workspace.
     pub minimized_windows: HashMap<crate::window::mapped::MappedId, WorkspaceId>,
     pub bind_cooldown_timers: HashMap<Key, RegistrationToken>,
@@ -1580,6 +1596,7 @@ impl State {
         };
 
         self.niri.config_error_notification.hide();
+        self.niri.cancel_mod_space_hold();
 
         // Find & orphan removed named workspaces.
         let mut removed_workspaces: Vec<String> = vec![];
@@ -2712,6 +2729,7 @@ impl Niri {
             suppressed_keys: HashSet::new(),
             suppressed_buttons: HashSet::new(),
             super_tap_candidate: None,
+            mod_space_hold_state: ModSpaceHoldState::Idle,
             minimized_windows: HashMap::new(),
             bind_cooldown_timers: HashMap::new(),
             bind_repeat_timer: Option::default(),
@@ -6141,7 +6159,16 @@ impl Niri {
         }
     }
 
+    pub fn cancel_mod_space_hold(&mut self) {
+        if let ModSpaceHoldState::Pending { timer, .. } =
+            std::mem::take(&mut self.mod_space_hold_state)
+        {
+            self.event_loop.remove(timer);
+        }
+    }
+
     pub fn lock(&mut self, confirmation: SessionLocker) {
+        self.cancel_mod_space_hold();
         // Check if another client is in the process of locking.
         if matches!(
             self.lock_state,

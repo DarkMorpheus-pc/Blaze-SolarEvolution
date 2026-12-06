@@ -1619,6 +1619,111 @@ pub fn generate_system_gtk3_css(cfg: &BlazeAppearanceConfig) -> String {
     )
 }
 
+/// Four-color Material You palette driving the perimeter Edge Aurora glow animation
+/// on Blaze AI Motion and Blaze Live Companion launches.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EdgeAuroraPalette {
+    pub primary: String,
+    pub secondary: String,
+    pub tertiary: String,
+    pub container: String,
+}
+
+impl EdgeAuroraPalette {
+    pub fn from_seed_argb(seed_argb_u32: u32) -> Self {
+        let m3 = M3Theme::from_seed_color(seed_argb_u32);
+        Self {
+            primary: m3.primary,
+            secondary: m3.secondary,
+            tertiary: m3.tertiary,
+            container: m3.primary_container,
+        }
+    }
+
+    pub fn from_seed_hex(hex: &str) -> Self {
+        let (r, g, b) = hex_to_rgb(hex);
+        let argb = 0xFF00_0000u32 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+        Self::from_seed_argb(argb)
+    }
+
+    /// Parses live Material You palette JSON emitted by BlazeOS shells:
+    /// - Caelestia (`~/.local/state/caelestia/scheme.json` -> `colours.{primary, secondary, tertiary, primaryContainer}`)
+    /// - Noctalia (`~/.config/noctalia/colors.json` -> `mPrimary`, `mSecondary`, `mTertiary`, `mPrimaryContainer`)
+    /// - end4-pC (`~/.local/state/quickshell/user/generated/colors.json` -> `primary`, `secondary`, `tertiary`, `primary_container`)
+    pub fn parse_shell_palette_json(raw: &str) -> Option<Self> {
+        let root: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let obj = root
+            .get("colours")
+            .and_then(|v| v.as_object())
+            .or_else(|| root.get("colors").and_then(|v| v.as_object()))
+            .or_else(|| root.as_object())?;
+
+        let pick = |keys: &[&str]| -> Option<String> {
+            for k in keys {
+                if let Some(s) = obj.get(*k).and_then(|v| v.as_str()) {
+                    let trimmed = s.trim().trim_start_matches('#');
+                    if (trimmed.len() == 6 || trimmed.len() == 3)
+                        && trimmed.chars().all(|c| c.is_ascii_hexdigit())
+                    {
+                        return Some(normalize_hex_color(s));
+                    }
+                }
+            }
+            None
+        };
+
+        let primary = pick(&["mPrimary", "primary"])?;
+        let secondary = pick(&["mSecondary", "secondary"]).unwrap_or_else(|| primary.clone());
+        let tertiary = pick(&["mTertiary", "tertiary"]).unwrap_or_else(|| secondary.clone());
+        let container = pick(&["mPrimaryContainer", "primaryContainer", "primary_container"])
+            .unwrap_or_else(|| Self::from_seed_hex(&primary).container);
+
+        Some(Self {
+            primary,
+            secondary,
+            tertiary,
+            container,
+        })
+    }
+}
+
+/// Resolves the active Material You perimeter aurora palette for the user's current
+/// desktop wallpaper & shell, prioritizing the active shell's live generated palette
+/// and falling back to a Material 3 harmonic scheme derived from `cfg.effective_appearance().accent_hex`.
+pub fn resolve_edge_aurora_palette(cfg: &crate::config::SolarConfig) -> EdgeAuroraPalette {
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = std::path::PathBuf::from(home);
+        let noctalia = home_path.join(".config/noctalia/colors.json");
+        let caelestia = home_path.join(".local/state/caelestia/scheme.json");
+        let end4 = home_path.join(".local/state/quickshell/user/generated/colors.json");
+
+        let ordered_paths = match cfg.shell.engine {
+            crate::config::ShellEngine::Noctalia => [noctalia, caelestia, end4],
+            crate::config::ShellEngine::Caelestia => [caelestia, noctalia, end4],
+            crate::config::ShellEngine::End4Pc => [end4, noctalia, caelestia],
+            crate::config::ShellEngine::We10x => [noctalia, caelestia, end4],
+        };
+
+        for path in ordered_paths {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Some(palette) = EdgeAuroraPalette::parse_shell_palette_json(&raw) {
+                    return palette;
+                }
+            }
+        }
+    }
+
+    let appearance = cfg.effective_appearance();
+    let seed_hex = if !appearance.accent_hex.trim().is_empty() {
+        appearance.accent_hex
+    } else if !cfg.omnibar.studio_theme.accent_hex.trim().is_empty() {
+        cfg.omnibar.studio_theme.accent_hex.clone()
+    } else {
+        "#80d4ff".to_string()
+    };
+    EdgeAuroraPalette::from_seed_hex(&seed_hex)
+}
+
 #[cfg(test)]
 mod appearance_tests {
     use super::*;
@@ -1860,5 +1965,54 @@ configured = true
             resolve_system_icon_theme_name(&cfg, |n| n == "Adwaita"),
             "Adwaita"
         );
+    }
+
+    #[test]
+    fn edge_aurora_palette_derives_material_you_hex_and_parses_shell_jsons() {
+        let is_valid_hex = |s: &str| {
+            s.len() == 7
+                && s.starts_with('#')
+                && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+        };
+
+        let p_warm = EdgeAuroraPalette::from_seed_hex("#d97706");
+        assert!(is_valid_hex(&p_warm.primary));
+        assert!(is_valid_hex(&p_warm.secondary));
+        assert!(is_valid_hex(&p_warm.tertiary));
+        assert!(is_valid_hex(&p_warm.container));
+
+        let p_crimson = EdgeAuroraPalette::from_seed_hex("#e11d48");
+        assert!(is_valid_hex(&p_crimson.primary));
+        assert_ne!(p_warm.primary, p_crimson.primary);
+
+        // Caelestia unprefixed hex inside `colours`
+        let caelestia_json = r#"{"mode":"dark","colours":{"primary":"c2c1ff","secondary":"c6c4e0","tertiary":"f5b2e0","primaryContainer":"7171ac"}}"#;
+        let parsed_c = EdgeAuroraPalette::parse_shell_palette_json(caelestia_json).unwrap();
+        assert_eq!(parsed_c.primary, "#c2c1ff");
+        assert_eq!(parsed_c.secondary, "#c6c4e0");
+        assert_eq!(parsed_c.tertiary, "#f5b2e0");
+        assert_eq!(parsed_c.container, "#7171ac");
+
+        // Noctalia mPrimary/mSecondary/mTertiary
+        let noctalia_json = r##"{"mPrimary":"#e2c46d","mSecondary":"#a3c9e2","mTertiary":"#8eb57a"}"##;
+        let parsed_n = EdgeAuroraPalette::parse_shell_palette_json(noctalia_json).unwrap();
+        assert_eq!(parsed_n.primary, "#e2c46d");
+        assert_eq!(parsed_n.secondary, "#a3c9e2");
+        assert_eq!(parsed_n.tertiary, "#8eb57a");
+        assert!(is_valid_hex(&parsed_n.container));
+
+        // end4-pC snake_case
+        let end4_json = r##"{"primary":"#ffb2be","secondary":"#d9a7ff","tertiary":"#ff7a8a","primary_container":"#6b1f33"}"##;
+        let parsed_e = EdgeAuroraPalette::parse_shell_palette_json(end4_json).unwrap();
+        assert_eq!(parsed_e.primary, "#ffb2be");
+        assert_eq!(parsed_e.container, "#6b1f33");
+
+        // Fallback via SolarConfig
+        let cfg = SolarConfig::default();
+        let resolved = resolve_edge_aurora_palette(&cfg);
+        assert!(is_valid_hex(&resolved.primary));
+        assert!(is_valid_hex(&resolved.secondary));
+        assert!(is_valid_hex(&resolved.tertiary));
+        assert!(is_valid_hex(&resolved.container));
     }
 }

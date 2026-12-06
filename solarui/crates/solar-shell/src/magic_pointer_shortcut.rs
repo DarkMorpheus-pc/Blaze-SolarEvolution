@@ -225,6 +225,21 @@ fn parse_niri_binds(kdl_content: &str) -> Vec<ParsedBind> {
         }
 
         if !in_binds {
+            if code.starts_with("mod-space-tap-spawn ")
+                || code.starts_with("mod-space-hold-spawn ")
+            {
+                if !binds
+                    .iter()
+                    .any(|b: &ParsedBind| b.canonical_trigger.as_deref() == Some("Mod+Space"))
+                {
+                    binds.push(ParsedBind {
+                        raw_trigger: "Mod+Space".to_string(),
+                        canonical_trigger: Some("Mod+Space".to_string()),
+                        action: code.to_string(),
+                    });
+                }
+                continue;
+            }
             if (code.starts_with("binds ") || code == "binds{" || code == "binds {")
                 && code.contains('{')
             {

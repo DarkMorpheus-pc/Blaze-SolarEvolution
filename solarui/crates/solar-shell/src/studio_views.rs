@@ -48,8 +48,9 @@ use gtk4::{
 use solar_common::{
     normalize_hex_color, save_ui_language_pref, t, ui_lang, AgentPermissionMode, AiBrainMode,
     BlazeAiProvider, BlazeAppearanceConfig, BlazeThemeCategory, BlazeThemePreset, ChatParticipant,
-    CompanionCharacter, CompanionExpression, ImageBackendPref, OmnibarConfig, PerformanceProfile,
-    SolarConfig, StudioDensityMode, StudioRadiusScale, UiLanguagePref, BLAZE_ACCENT_SWATCHES,
+    CompanionCharacter, CompanionExpression, ImageBackendPref, LiveVisionMode, OmnibarConfig,
+    PerformanceProfile, SolarConfig, StudioDensityMode, StudioRadiusScale, UiLanguagePref,
+    BLAZE_ACCENT_SWATCHES,
 };
 use std::cell::{Cell, RefCell};
 use std::process::Command;
@@ -3798,6 +3799,176 @@ pub fn open_studio_settings_modal(
         );
     }
     gen_box.append(&beh_card);
+
+    // Blaze Live Mode & Material You Edge Aurora card
+    let live_lbl = Label::new(Some(t(
+        "Live Modu & Kenar Animasyonu",
+        "Live Mode & Edge Animation",
+    )));
+    live_lbl.add_css_class("studio-section-title");
+    live_lbl.set_halign(gtk4::Align::Start);
+    gen_box.append(&live_lbl);
+
+    let live_card = GtkBox::new(Orientation::Vertical, 10);
+    live_card.add_css_class("studio-card");
+    {
+        let oc = on_state_changed.clone();
+        add_switch_row(
+            &live_card,
+            t(
+                "Material You ekran kenarı ışığı animasyonu",
+                "Material You screen-edge aurora animation",
+            ),
+            t(
+                "Blaze AI Motion'a geçerken ve Live Modu açılırken duvar kağıdına uyumlu yumuşak çerçeve ışığı gösterir (varsayılan: açık).",
+                "Plays a soft wallpaper-themed Material You perimeter aurora when entering Blaze AI Motion or Live Mode (default: on).",
+            ),
+            cfg0.omnibar.ai_edge_glow_animation,
+            Box::new(move |v| {
+                let _ = SolarConfig::update(|c| c.omnibar.ai_edge_glow_animation = v);
+                oc();
+            }),
+        );
+    }
+
+    live_card.append(&Separator::new(Orientation::Horizontal));
+
+    // Default Live Vision Mode selector (On-Demand / Continuous Silent / Continuous Proactive)
+    let vm_row = GtkBox::new(Orientation::Horizontal, 12);
+    let vm_col = GtkBox::new(Orientation::Vertical, 2);
+    vm_col.set_hexpand(true);
+    let vm_t = Label::new(Some(t("Live Modu varsayılan görüş", "Live Mode default vision")));
+    vm_t.add_css_class("blazeai-msg-speaker");
+    vm_t.set_halign(gtk4::Align::Start);
+    let vm_d = Label::new(Some(t(
+        "Super+Boşluk basılı tutarak açılır; Super+Alt+Boşluk ile her uygulamada kapanır (Esc oyunlar için serbesttir).",
+        "Hold Super+Space to toggle Live Mode; Super+Alt+Space stops immediately in any app (Esc stays free for games).",
+    )));
+    vm_d.add_css_class("companion-opt-lbl");
+    vm_d.set_halign(gtk4::Align::Start);
+    vm_d.set_wrap(true);
+    vm_d.set_xalign(0.0);
+    vm_col.append(&vm_t);
+    vm_col.append(&vm_d);
+    vm_row.append(&vm_col);
+
+    let vm_btns_box = GtkBox::new(Orientation::Horizontal, 6);
+    vm_btns_box.set_valign(gtk4::Align::Center);
+    let vm_refs: Rc<RefCell<Vec<(LiveVisionMode, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for mode in LiveVisionMode::ALL {
+        let lbl = if ui_lang().is_tr() {
+            mode.label_tr()
+        } else {
+            mode.label_en()
+        };
+        let b = Button::with_label(lbl);
+        b.add_css_class("studio-secondary-btn");
+        b.set_tooltip_text(Some(if ui_lang().is_tr() {
+            mode.description_tr()
+        } else {
+            mode.description_en()
+        }));
+        if cfg0.omnibar.live_vision_mode == mode {
+            b.add_css_class("studio-pill-selected");
+        }
+        vm_btns_box.append(&b);
+        vm_refs.borrow_mut().push((mode, b));
+    }
+    for (mode, b) in vm_refs.borrow().iter().cloned() {
+        let all_vm = vm_refs.clone();
+        let oc = on_state_changed.clone();
+        b.connect_clicked(move |_| {
+            let _ = SolarConfig::update(|c| c.omnibar.live_vision_mode = mode);
+            for (m_i, b_i) in all_vm.borrow().iter() {
+                if *m_i == mode {
+                    b_i.add_css_class("studio-pill-selected");
+                } else {
+                    b_i.remove_css_class("studio-pill-selected");
+                }
+            }
+            oc();
+        });
+    }
+    vm_row.append(&vm_btns_box);
+    live_card.append(&vm_row);
+
+    live_card.append(&Separator::new(Orientation::Horizontal));
+
+    // Sensitive app custom blocklist
+    let sens_row = GtkBox::new(Orientation::Horizontal, 8);
+    let sens_entry = Entry::new();
+    sens_entry.set_hexpand(true);
+    sens_entry.add_css_class("studio-input");
+    sens_entry.set_placeholder_text(Some(t(
+        "Ek hassas uygulama adları (virgülle ayırın, örn: banka, cüzdan)",
+        "Extra sensitive app keywords (comma-separated, e.g. bank, wallet)",
+    )));
+    sens_entry.set_text(&cfg0.omnibar.live_sensitive_app_blocklist.join(", "));
+    let sens_save = Button::with_label(t("Kaydet", "Save"));
+    sens_save.add_css_class("studio-secondary-btn");
+    {
+        let se = sens_entry.clone();
+        let cl = fluid_cloud.clone();
+        let oc = on_state_changed.clone();
+        sens_save.connect_clicked(move |_| {
+            let list: Vec<String> = se
+                .text()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let _ = SolarConfig::update(|c| c.omnibar.live_sensitive_app_blocklist = list);
+            oc();
+            cl.pulse(
+                t(
+                    "Live Modu hassas pencere listesi kaydedildi",
+                    "Live Mode sensitive app list saved",
+                ),
+                FluidCloudTone::Success,
+                false,
+            );
+        });
+    }
+    sens_row.append(&sens_entry);
+    sens_row.append(&sens_save);
+    live_card.append(&sens_row);
+
+    // Replay onboarding + Preview Edge Aurora buttons
+    let live_act_row = GtkBox::new(Orientation::Horizontal, 8);
+    let replay_btn = Button::with_label(t(
+        "Live Eğitimini Tekrar Göster",
+        "Replay Live Tutorial",
+    ));
+    replay_btn.add_css_class("studio-secondary-btn");
+    {
+        let cl = fluid_cloud.clone();
+        replay_btn.connect_clicked(move |_| {
+            let _ = SolarConfig::update(|c| c.omnibar.live_onboarding_seen = false);
+            cl.pulse(
+                t(
+                    "Live Modu sonraki açılışta 3 adımlı eğitimi gösterecek",
+                    "Live Mode will show the 3-step guide on next launch",
+                ),
+                FluidCloudTone::Info,
+                false,
+            );
+        });
+    }
+
+    let preview_aurora_btn = Button::with_label(t(
+        "Kenar Işığını Önizle",
+        "Preview Edge Aurora",
+    ));
+    preview_aurora_btn.add_css_class("studio-secondary-btn");
+    preview_aurora_btn.connect_clicked(|_| {
+        crate::live_companion::trigger_edge_aurora_pulse();
+    });
+
+    live_act_row.append(&replay_btn);
+    live_act_row.append(&preview_aurora_btn);
+    live_card.append(&live_act_row);
+    gen_box.append(&live_card);
+
     gen_scroll.set_child(Some(&gen_box));
     stack.add_named(&gen_scroll, Some("general"));
 
