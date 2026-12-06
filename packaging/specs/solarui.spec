@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        33%{?dist}
+Release:        34%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -57,6 +57,9 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-34
+- Fix Blaze Live Companion overlay and Material You Edge Aurora failing silently on upgraded Fedora 45 installations by launching native /usr/bin/quickshell-fedora (via solar_wallpaper::find_quickshell_binary) with stripped legacy F44 Qt6/LD_LIBRARY_PATH environment overrides instead of invoking legacy /usr/bin/quickshell.bin wrapper, and add bounded overlay child watchdog respawn/clean-exit in run_live_daemon
+
 * Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-33
 - Add Phase 2 Blaze AI Motion Live Companion active driving motor engine (live_motor.rs): pure-Rust Linux /dev/uinput virtual Microsoft Xbox 360 controller (0x045e:0x028e, zero external crates) with compile-time kernel ABI checks, hard anti-cheat blocklist keeping NTE/EAC/BattlEye/Vanguard/VAC titles strictly Read-Only Co-Pilot, single-player sandbox allowlist (BeamNG.drive, ETS2, ATS, Assetto Corsa, DiRT Rally, Minecraft, Stardew Valley) excluding browsers/IDEs/terminals, 20 Hz slew-rate limited actuator with dead-man decay-to-center fail-safe and 2.8s stuck-wall reverse recovery, <1ms Turkish/English voice and chat reflex overrides (dur/fren/arabayi sifirla/kamerayi degistir/sola don/saga don), real-time Quickshell Telemetry HUD Strip and opt-in Take Wheel toggle in /usr/share/quickshell/blaze-live/shell.qml, Settings toggle (live_game_driver_enabled), and solar-shell live --uinput-probe / --drive-start / --drive-stop diagnostics
 

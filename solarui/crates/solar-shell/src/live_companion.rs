@@ -755,6 +755,48 @@ pub fn resolve_live_edge_aurora_palette(cfg: &SolarConfig) -> EdgeAuroraPalette 
     resolve_edge_aurora_palette(cfg)
 }
 
+/// Builds a `Command` targeting Fedora 45's native `/usr/bin/quickshell-fedora`
+/// (via `solar_wallpaper::find_quickshell_binary()`) with legacy F44 Qt6/Caelestia
+/// `LD_LIBRARY_PATH` / `QT_PLUGIN_PATH` / `QML*_IMPORT_PATH` overrides stripped so
+/// both fresh ISOs and upgraded BlazeOS systems never crash on `Qt_6_PRIVATE_API`.
+fn build_live_quickshell_command(qml_path: &str) -> Command {
+    let qs_bin = crate::solar_wallpaper::find_quickshell_binary();
+    let uid = solar_common::current_uid();
+    let rt_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", uid));
+
+    let mut cmd = Command::new(&qs_bin);
+    cmd.env_remove("LD_LIBRARY_PATH")
+        .env_remove("QT_PLUGIN_PATH")
+        .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
+        .env_remove("QML2_IMPORT_PATH")
+        .env_remove("QML_IMPORT_PATH")
+        .env("QT_QPA_PLATFORM", "wayland")
+        .env("QS_NO_RELOAD_POPUP", "1")
+        .env("QS_DROP_EXPENSIVE_FONTS", "1")
+        .env(
+            "XCURSOR_THEME",
+            std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "Moga-Cursor".to_string()),
+        )
+        .env(
+            "XCURSOR_SIZE",
+            std::env::var("XCURSOR_SIZE").unwrap_or_else(|_| "32".to_string()),
+        )
+        .env("XDG_RUNTIME_DIR", &rt_dir)
+        .args(["-p", qml_path]);
+
+    if let Ok(wd) = std::env::var("WAYLAND_DISPLAY") {
+        cmd.env("WAYLAND_DISPLAY", wd);
+    } else if let Ok(rd) = fs::read_dir(&rt_dir) {
+        if let Some(sock) = rd.flatten().find_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            (n.starts_with("wayland-") && !n.ends_with(".lock")).then_some(n)
+        }) {
+            cmd.env("WAYLAND_DISPLAY", sock);
+        }
+    }
+    cmd
+}
+
 /// Triggers the wallpaper-themed Material You Edge Aurora perimeter bloom once.
 /// Used by BOTH Blaze AI Motion (`omnibar.rs`) launch and `solar-shell live --edge-pulse`.
 /// Respects `cfg.omnibar.ai_edge_glow_animation` (default `true`; toggleable OFF in Settings).
@@ -785,8 +827,7 @@ pub fn trigger_edge_aurora_pulse() {
     }
 
     let active_output = query_niri_focused_output_sync().unwrap_or_default();
-    if let Ok(mut child) = Command::new("/usr/bin/quickshell")
-        .args(["-p", BLAZE_LIVE_EDGE_PULSE_QML])
+    if let Ok(mut child) = build_live_quickshell_command(BLAZE_LIVE_EDGE_PULSE_QML)
         .env("BLAZE_AURORA_PRIMARY", &palette.primary)
         .env("BLAZE_AURORA_SECONDARY", &palette.secondary)
         .env("BLAZE_AURORA_TERTIARY", &palette.tertiary)
@@ -1298,8 +1339,7 @@ fn spawn_quickshell_overlay() -> Option<Child> {
         return None;
     }
 
-    match Command::new("/usr/bin/quickshell")
-        .args(["-p", BLAZE_LIVE_OVERLAY_QML])
+    match build_live_quickshell_command(BLAZE_LIVE_OVERLAY_QML)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -1783,6 +1823,7 @@ async fn run_live_daemon() -> Result<()> {
     });
 
     let mut overlay_child = spawn_quickshell_overlay();
+    let mut overlay_respawns: u8 = 0;
 
     // SIGTERM / SIGINT handler -> graceful shutdown
     let sig_tx = cmd_tx.clone();
@@ -2162,6 +2203,25 @@ async fn run_live_daemon() -> Result<()> {
             }
 
             _ = ticker.tick() => {
+                // 0. Guard against crashed/exited Quickshell overlay so daemon never sits invisibly
+                let overlay_exited = match overlay_child.as_mut() {
+                    Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                    None => true,
+                };
+                if overlay_exited {
+                    if overlay_respawns < 2 {
+                        overlay_respawns += 1;
+                        warn!(
+                            "Blaze Live Quickshell overlay exited unexpectedly; respawning ({}/2).",
+                            overlay_respawns
+                        );
+                        overlay_child = spawn_quickshell_overlay();
+                    } else {
+                        warn!("Blaze Live Quickshell overlay failed repeatedly; exiting daemon cleanly.");
+                        break;
+                    }
+                }
+
                 // 1. Hot-watch config.toml for KVKK revocation or character/palette updates
                 let cfg_path = SolarConfig::config_path();
                 let current_mtime = fs::metadata(&cfg_path).ok().and_then(|m| m.modified().ok());
