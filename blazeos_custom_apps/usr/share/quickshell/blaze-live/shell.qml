@@ -33,6 +33,18 @@ ShellRoot {
     property string activeOutput: ""
     property bool sensitivePaused: false
     property bool copilotReadOnly: false
+    property string allowlistedGame: ""
+    property string driveGameName: ""
+    property bool anticheatBlocked: false
+    property bool liveGameDriverEnabled: true
+    property bool driveActive: false
+    property bool drivePausedUnfocused: false
+    property string driveGoal: ""
+    property real driveSteer: 0.0
+    property real driveThrottle: 0.0
+    property real driveBrake: 0.0
+    property bool driveHandbrake: false
+    property bool driveStallRecovery: false
     property string voiceState: "idle"
     property real voiceRms: 0.0
 
@@ -90,6 +102,22 @@ ShellRoot {
             if (ev.active_output !== undefined) activeOutput = String(ev.active_output)
             if (ev.sensitive_paused !== undefined) sensitivePaused = !!ev.sensitive_paused
             if (ev.copilot_readonly !== undefined) copilotReadOnly = !!ev.copilot_readonly
+            if (ev.allowlisted_game !== undefined) {
+                allowlistedGame = String(ev.allowlisted_game)
+                if (allowlistedGame !== "") driveGameName = allowlistedGame
+            }
+            if (ev.anticheat_blocked !== undefined) anticheatBlocked = !!ev.anticheat_blocked
+            if (ev.live_game_driver_enabled !== undefined) liveGameDriverEnabled = !!ev.live_game_driver_enabled
+            if (ev.drive_active !== undefined) {
+                var prevDriving = driveActive
+                driveActive = !!ev.drive_active
+                if (!prevDriving && driveActive && !bubbleOpen) {
+                    bubbleOpen = true
+                    sendIpc({ cmd: "bubble_state", open: true })
+                }
+                if (!driveActive) driveGameName = allowlistedGame
+            }
+            if (ev.drive_goal !== undefined) driveGoal = String(ev.drive_goal)
             if (typeof ev.avatar_x === "number") avatarNormX = Math.max(0.05, Math.min(0.95, ev.avatar_x))
             if (typeof ev.avatar_y === "number") avatarNormY = Math.max(0.05, Math.min(0.95, ev.avatar_y))
             if (ev.palette) {
@@ -153,6 +181,27 @@ ShellRoot {
         case "voice_state":
             if (ev.state) voiceState = String(ev.state)
             if (typeof ev.rms === "number") voiceRms = ev.rms
+            break
+
+        case "drive_telemetry":
+            var wasDriving = driveActive
+            if (ev.active !== undefined) driveActive = !!ev.active
+            if (ev.paused_unfocused !== undefined) drivePausedUnfocused = !!ev.paused_unfocused
+            if (ev.game_name !== undefined && String(ev.game_name) !== "") {
+                allowlistedGame = String(ev.game_name)
+                driveGameName = String(ev.game_name)
+            }
+            if (ev.goal !== undefined) driveGoal = String(ev.goal)
+            if (typeof ev.steer === "number") driveSteer = Math.max(-1.0, Math.min(1.0, ev.steer))
+            if (typeof ev.throttle === "number") driveThrottle = Math.max(0.0, Math.min(1.0, ev.throttle))
+            if (typeof ev.brake === "number") driveBrake = Math.max(0.0, Math.min(1.0, ev.brake))
+            if (ev.handbrake !== undefined) driveHandbrake = !!ev.handbrake
+            if (ev.stall_recovery !== undefined) driveStallRecovery = !!ev.stall_recovery
+            // Open bubble ONLY on false -> true drive activation so user can collapse freely while driving
+            if (!wasDriving && driveActive && !bubbleOpen) {
+                bubbleOpen = true
+                sendIpc({ cmd: "bubble_state", open: true })
+            }
             break
 
         case "shutdown":
@@ -440,12 +489,14 @@ ShellRoot {
             Rectangle {
                 id: chatBubble
                 visible: overlayWin.isActiveScreen && liveRoot.bubbleOpen
-                width: 356
-                height: Math.min(390, Math.max(180, bubbleLayout.implicitHeight + 24))
+                width: 372
+                height: Math.min(440, Math.max(180, bubbleLayout.implicitHeight + 24))
                 radius: 16
                 color: "#f211151d"
                 border.width: 1
-                border.color: Qt.rgba(liveRoot.auroraPrimary.r, liveRoot.auroraPrimary.g, liveRoot.auroraPrimary.b, 0.42)
+                border.color: liveRoot.driveActive
+                    ? "#9910b981"
+                    : Qt.rgba(liveRoot.auroraPrimary.r, liveRoot.auroraPrimary.g, liveRoot.auroraPrimary.b, 0.42)
                 z: 25
 
                 // Smart screen-edge clamping above or below character
@@ -472,16 +523,20 @@ ShellRoot {
                             font.weight: Font.Bold
                         }
 
-                        // Cloud / Local / Paused status pill
+                        // Cloud / Local / Paused / Active Driver status pill
                         Rectangle {
                             radius: 99
                             color: liveRoot.sensitivePaused
                                 ? "#3394a3b8"
-                                : (liveRoot.isCloud ? "#2bfbbf24" : "#2b34d399")
+                                : (liveRoot.driveActive
+                                    ? "#3310b981"
+                                    : (liveRoot.isCloud ? "#2bfbbf24" : "#2b34d399"))
                             border.width: 1
                             border.color: liveRoot.sensitivePaused
                                 ? "#64748b"
-                                : (liveRoot.isCloud ? "#70fbbf24" : "#7034d399")
+                                : (liveRoot.driveActive
+                                    ? "#8810b981"
+                                    : (liveRoot.isCloud ? "#70fbbf24" : "#7034d399"))
                             implicitWidth: routeTxt.implicitWidth + 12
                             implicitHeight: 20
 
@@ -490,12 +545,16 @@ ShellRoot {
                                 anchors.centerIn: parent
                                 text: liveRoot.sensitivePaused
                                     ? (liveRoot.isTr ? "Gizli Duraklatıldı" : "Privacy Paused")
-                                    : (liveRoot.copilotReadOnly
-                                        ? "Co-Pilot"
-                                        : (liveRoot.isCloud ? liveRoot.providerLabel : (liveRoot.isTr ? "Yerel" : "Local")))
+                                    : (liveRoot.driveActive
+                                        ? (liveRoot.isTr ? "Xbox Pilot" : "Xbox Pilot")
+                                        : (liveRoot.copilotReadOnly
+                                            ? "Co-Pilot"
+                                            : (liveRoot.isCloud ? liveRoot.providerLabel : (liveRoot.isTr ? "Yerel" : "Local"))))
                                 color: liveRoot.sensitivePaused
                                     ? "#cbd5e1"
-                                    : (liveRoot.isCloud ? "#fde68a" : "#6ee7b7")
+                                    : (liveRoot.driveActive
+                                        ? "#6ee7b7"
+                                        : (liveRoot.isCloud ? "#fde68a" : "#6ee7b7"))
                                 font.pixelSize: 11
                                 font.weight: Font.Bold
                             }
@@ -603,6 +662,221 @@ ShellRoot {
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: liveRoot.sendIpc({ cmd: "shutdown" })
+                            }
+                        }
+                    }
+
+                    // Phase 2 Dedicated Sandbox Driver Control Row (prevents header horizontal overflow)
+                    Rectangle {
+                        id: driveActionRow
+                        visible: liveRoot.liveGameDriverEnabled
+                            && !liveRoot.anticheatBlocked
+                            && (liveRoot.allowlistedGame !== "" || liveRoot.driveActive)
+                        Layout.fillWidth: true
+                        radius: 10
+                        color: liveRoot.driveActive ? "#1e10b981" : "#14ffffff"
+                        border.width: 1
+                        border.color: liveRoot.driveActive ? "#5510b981" : "#24ffffff"
+                        implicitHeight: 30
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 6
+                            spacing: 6
+
+                            Text {
+                                text: (liveRoot.driveGameName !== ""
+                                        ? liveRoot.driveGameName
+                                        : (liveRoot.allowlistedGame !== "" ? liveRoot.allowlistedGame : (liveRoot.isTr ? "Oyun" : "Game")))
+                                    + (liveRoot.driveActive
+                                        ? (liveRoot.isTr ? " · Xbox 360 Aktif" : " · Xbox 360 Live")
+                                        : (liveRoot.isTr ? " · Sürüş Hazır" : " · Ready to Drive"))
+                                color: liveRoot.driveActive ? "#6ee7b7" : "#cbd5e1"
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+
+                            Rectangle {
+                                radius: 7
+                                color: liveRoot.driveActive
+                                    ? (driveBtnMouse.containsMouse ? "#ef4444" : "#ccdc2626")
+                                    : (driveBtnMouse.containsMouse ? "#3810b981" : "#2610b981")
+                                border.width: 1
+                                border.color: liveRoot.driveActive ? "#fca5a5" : "#6610b981"
+                                implicitWidth: driveBtnTxt.implicitWidth + 14
+                                implicitHeight: 22
+
+                                Text {
+                                    id: driveBtnTxt
+                                    anchors.centerIn: parent
+                                    text: liveRoot.driveActive
+                                        ? (liveRoot.isTr ? "Sürüşü Durdur" : "Stop Driving")
+                                        : (liveRoot.isTr ? "Sürüşü Devral" : "Take Wheel")
+                                    color: liveRoot.driveActive ? "#fff1f2" : "#a7f3d0"
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                }
+
+                                MouseArea {
+                                    id: driveBtnMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: liveRoot.sendIpc({ cmd: "drive_toggle" })
+                                }
+                            }
+                        }
+                    }
+
+                    // Phase 2 Active Virtual Xbox 360 Controller Telemetry HUD Strip
+                    Rectangle {
+                        id: driveHudStrip
+                        visible: liveRoot.driveActive
+                        Layout.fillWidth: true
+                        radius: 10
+                        color: liveRoot.driveStallRecovery
+                            ? "#2cf59e0b"
+                            : (liveRoot.drivePausedUnfocused ? "#2294a3b8" : "#1c10b981")
+                        border.width: 1
+                        border.color: liveRoot.driveStallRecovery
+                            ? "#77f59e0b"
+                            : (liveRoot.drivePausedUnfocused ? "#5594a3b8" : "#5510b981")
+                        implicitHeight: driveHudCol.implicitHeight + 12
+
+                        ColumnLayout {
+                            id: driveHudCol
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 5
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    text: liveRoot.driveStallRecovery
+                                        ? (liveRoot.isTr ? "Engel Kurtarma (Geri)" : "Stall Recovery (Rev)")
+                                        : (liveRoot.drivePausedUnfocused
+                                            ? (liveRoot.isTr ? "Odak Bekleniyor (Nötr)" : "Waiting Focus (Neutral)")
+                                            : (liveRoot.driveGameName !== ""
+                                                ? liveRoot.driveGameName
+                                                : (liveRoot.allowlistedGame !== "" ? liveRoot.allowlistedGame : (liveRoot.isTr ? "Oyun" : "Game"))))
+                                    color: liveRoot.driveStallRecovery ? "#fde68a" : "#6ee7b7"
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Text {
+                                    text: liveRoot.driveHandbrake
+                                        ? (liveRoot.isTr ? "EL FRENİ" : "HANDBRAKE")
+                                        : (liveRoot.isTr ? "Xbox 360 · 20 Hz" : "Xbox 360 · 20 Hz")
+                                    color: liveRoot.driveHandbrake ? "#fca5a5" : "#94a3b8"
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+
+                            // Steering (-1..+1), Throttle (0..1), Brake (0..1) live telemetry bars
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                // Centered Steering bar
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text {
+                                        text: (liveRoot.isTr ? "Direksiyon " : "Steer ") + Math.round(liveRoot.driveSteer * 100) + "%"
+                                        color: "#cbd5e1"
+                                        font.pixelSize: 10
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 6
+                                        radius: 3
+                                        color: "#26ffffff"
+                                        clip: true
+
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Math.max(2, Math.abs(liveRoot.driveSteer) * (parent.width * 0.5))
+                                            height: parent.height
+                                            radius: 3
+                                            x: liveRoot.driveSteer >= 0
+                                                ? parent.width * 0.5
+                                                : (parent.width * 0.5 - width)
+                                            color: "#38bdf8"
+                                        }
+                                        Rectangle {
+                                            x: parent.width * 0.5 - 1
+                                            width: 2
+                                            height: parent.height
+                                            color: "#94a3b8"
+                                        }
+                                    }
+                                }
+
+                                // Throttle bar
+                                ColumnLayout {
+                                    Layout.preferredWidth: 88
+                                    spacing: 2
+                                    Text {
+                                        text: (liveRoot.isTr ? "Gaz " : "Gas ") + Math.round(liveRoot.driveThrottle * 100) + "%"
+                                        color: "#86efac"
+                                        font.pixelSize: 10
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 6
+                                        radius: 3
+                                        color: "#26ffffff"
+                                        clip: true
+                                        Rectangle {
+                                            width: parent.width * Math.max(0.0, Math.min(1.0, liveRoot.driveThrottle))
+                                            height: parent.height
+                                            radius: 3
+                                            color: "#22c55e"
+                                        }
+                                    }
+                                }
+
+                                // Brake bar
+                                ColumnLayout {
+                                    Layout.preferredWidth: 88
+                                    spacing: 2
+                                    Text {
+                                        text: (liveRoot.isTr ? "Fren " : "Brake ") + Math.round(liveRoot.driveBrake * 100) + "%"
+                                        color: "#fca5a5"
+                                        font.pixelSize: 10
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 6
+                                        radius: 3
+                                        color: "#26ffffff"
+                                        clip: true
+                                        Rectangle {
+                                            width: parent.width * Math.max(0.0, Math.min(1.0, liveRoot.driveBrake))
+                                            height: parent.height
+                                            radius: 3
+                                            color: "#ef4444"
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: liveRoot.driveGoal !== ""
+                                Layout.fillWidth: true
+                                text: (liveRoot.isTr ? "Hedef: " : "Goal: ") + liveRoot.driveGoal
+                                color: "#e2e8f0"
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
                             }
                         }
                     }

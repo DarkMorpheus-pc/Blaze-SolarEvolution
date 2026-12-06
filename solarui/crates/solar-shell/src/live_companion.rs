@@ -23,6 +23,11 @@ use crate::blazeai::{
     send_chat_completion_with_session_streaming, BlazeAiSecrets, ChatCompletionOutcome,
     ChatMessage, ChatRole, LocalMemoryStore,
 };
+use crate::live_motor::{
+    allowlisted_driver_game, is_anticheat_hard_blocked, parse_drive_action_json,
+    parse_instant_drive_override, run_uinput_probe, AppliedAxes, DriveCommand,
+    InstantDriveOverride, SmoothDriveController, UinputMotorExecutor,
+};
 use crate::studio_views::provider_display_name;
 use crate::voice_pipeline::{
     base64_encode, ActiveRecording, VisionAttachment, VoiceSpeaker,
@@ -452,6 +457,7 @@ pub struct ParsedLiveReply {
     pub move_target: Option<ParsedMoveTarget>,
     pub point_target: Option<ParsedPointTarget>,
     pub expression: Option<String>,
+    pub drive_cmd: Option<DriveCommand>,
     pub is_noop: bool,
 }
 
@@ -573,6 +579,9 @@ fn apply_live_action_json(json_str: &str, out: &mut ParsedLiveReply) {
         if let Some(valid) = is_known_expression(expr) {
             out.expression = Some(valid.to_string());
         }
+    }
+    if let Some(dcmd) = parse_drive_action_json(&val) {
+        out.drive_cmd = Some(dcmd);
     }
 }
 
@@ -813,6 +822,14 @@ pub fn capture_output_to_ram_jpeg(
     output_name: Option<&str>,
     exclude_rects: &[(f64, f64, f64, f64)],
 ) -> Result<CapturedFrame, String> {
+    capture_output_to_ram_jpeg_max_width(output_name, exclude_rects, 1280)
+}
+
+pub fn capture_output_to_ram_jpeg_max_width(
+    output_name: Option<&str>,
+    exclude_rects: &[(f64, f64, f64, f64)],
+    max_width: i32,
+) -> Result<CapturedFrame, String> {
     let mut cmd = Command::new("/usr/bin/grim");
     if let Some(out) = output_name.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.args(["-o", out]);
@@ -856,16 +873,17 @@ pub fn capture_output_to_ram_jpeg(
         .pixbuf()
         .ok_or_else(|| "Decoded pixbuf is empty".to_string())?;
 
-    let (final_pb, jpeg_bytes) = if pixbuf.width() > 1280 {
-        let target_w = 1280;
-        let target_h = ((pixbuf.height() as f64) * (1280.0 / pixbuf.width() as f64))
+    let clamp_w = max_width.clamp(320, 1920);
+    let (final_pb, jpeg_bytes) = if pixbuf.width() > clamp_w {
+        let target_w = clamp_w;
+        let target_h = ((pixbuf.height() as f64) * (clamp_w as f64 / pixbuf.width() as f64))
             .round()
             .max(1.0) as i32;
         let scaled = pixbuf
             .scale_simple(target_w, target_h, gdk_pixbuf::InterpType::Bilinear)
             .unwrap_or(pixbuf);
         let reencoded = scaled
-            .save_to_bufferv("jpeg", &[("quality", "80")])
+            .save_to_bufferv("jpeg", &[("quality", "78")])
             .unwrap_or(raw_jpeg);
         (scaled, reencoded)
     } else {
@@ -1016,6 +1034,18 @@ struct LiveDaemonState {
     focused_title: String,
     sensitive_paused: bool,
     copilot_readonly: bool,
+    allowlisted_game: Option<String>,
+    anticheat_blocked: bool,
+    drive_active: bool,
+    drive_paused_unfocused: bool,
+    drive_goal: String,
+    drive_frames: u64,
+    drive_in_flight: bool,
+    drive_generation: u64,
+    drive_controller: SmoothDriveController,
+    uinput_executor: Option<Arc<UinputMotorExecutor>>,
+    last_telemetry_sent: Instant,
+    last_pilot_tick: Instant,
     avatar_x: f64,
     avatar_y: f64,
     user_dragged_avatar: bool,
@@ -1036,6 +1066,47 @@ struct LiveDaemonState {
 }
 
 impl LiveDaemonState {
+    fn can_emit_drive_hid(&self) -> bool {
+        self.drive_active
+            && !self.drive_paused_unfocused
+            && !self.anticheat_blocked
+            && !self.sensitive_paused
+            && self.allowlisted_game.is_some()
+            && self.cfg.omnibar.live_game_driver_enabled
+            && check_ai_request_consent(&self.cfg.omnibar) == AiConsentVerdict::Allowed
+    }
+
+    fn stop_driving(&mut self, now: Instant) -> bool {
+        let was_active = self.drive_active || self.uinput_executor.is_some();
+        self.drive_generation = self.drive_generation.saturating_add(1);
+        self.drive_active = false;
+        self.drive_in_flight = false;
+        self.drive_paused_unfocused = false;
+        self.drive_controller.neutralize(now);
+        if let Some(exec) = self.uinput_executor.take() {
+            // Deterministically destroy kernel `/dev/uinput` immediately even if stale Arc clones exist
+            exec.destroy_sync();
+        }
+        self.motor_executor = Box::new(ReadOnlyCoPilotExecutor);
+        was_active
+    }
+
+    fn build_drive_telemetry_event(&self, axes: AppliedAxes) -> serde_json::Value {
+        serde_json::json!({
+            "type": "drive_telemetry",
+            "active": self.drive_active,
+            "paused_unfocused": self.drive_paused_unfocused,
+            "game_name": self.allowlisted_game.as_deref().unwrap_or(""),
+            "goal": self.drive_goal,
+            "steer": axes.steer,
+            "throttle": axes.throttle,
+            "brake": axes.brake,
+            "handbrake": axes.handbrake,
+            "stall_recovery": axes.stall_recovery,
+            "frames_processed": self.drive_frames,
+        })
+    }
+
     fn exclude_rects(&self) -> Vec<(f64, f64, f64, f64)> {
         let mut rects = vec![(
             (self.avatar_x - 0.06).clamp(0.0, 1.0),
@@ -1077,7 +1148,12 @@ impl LiveDaemonState {
             "active_output": self.active_output,
             "sensitive_paused": self.sensitive_paused,
             "copilot_readonly": self.copilot_readonly,
-            "motor_mode": self.motor_executor.name(),
+            "allowlisted_game": self.allowlisted_game.as_deref().unwrap_or(""),
+            "anticheat_blocked": self.anticheat_blocked,
+            "live_game_driver_enabled": omni.live_game_driver_enabled,
+            "drive_active": self.drive_active,
+            "drive_goal": self.drive_goal,
+            "motor_mode": if self.drive_active { "uinput_xbox360_v2" } else { self.motor_executor.name() },
             "avatar_x": self.avatar_x,
             "avatar_y": self.avatar_y,
             "palette": {
@@ -1102,14 +1178,59 @@ impl LiveDaemonState {
             "active_output": self.active_output,
             "sensitive_paused": self.sensitive_paused,
             "copilot_readonly": self.copilot_readonly,
+            "allowlisted_game": self.allowlisted_game,
+            "anticheat_blocked": self.anticheat_blocked,
+            "live_game_driver_enabled": self.cfg.omnibar.live_game_driver_enabled,
+            "drive_active": self.drive_active,
+            "drive_paused_unfocused": self.drive_paused_unfocused,
+            "drive_goal": self.drive_goal,
+            "drive_frames": self.drive_frames,
             "is_cloud": self.cfg.omnibar.is_current_provider_cloud(),
             "provider": self.cfg.omnibar.ai_provider.as_str(),
             "session_id": self.memory_store.active_session_id,
             "ring_frames": self.ring_frames.len(),
-            "motor_executor": self.motor_executor.name(),
-            "motor_read_only": self.motor_executor.is_read_only(),
+            "motor_executor": if self.drive_active { "uinput_xbox360_v2" } else { self.motor_executor.name() },
+            "motor_read_only": !self.drive_active,
             "palette": self.palette,
         })
+    }
+}
+
+fn build_drive_pilot_prompt(game_name: &str, goal: &str, is_tr: bool) -> String {
+    if is_tr {
+        format!(
+            "[BLAZE LIVE AKTİF SÜRÜŞ PİLOTU — {}]\n\
+            Sanal Microsoft Xbox 360 oyun kolu bağlı ve etkin. Kullanıcının hedefi: \"{}\".\n\
+            Ekrandaki canlı kareye bak ve bir sonraki ~1 saniye için direksiyon, gaz, fren veya menü tuşunu belirle.\n\
+            - steer: -1.0 (tam sol) .. 0.0 (düz) .. +1.0 (tam sağ)\n\
+            - throttle: 0.0 .. 1.0 (gaz / RT)\n\
+            - brake: 0.0 .. 1.0 (fren veya dururken geri vites / LT)\n\
+            - handbrake: true/false (el freni / B)\n\
+            - button (opsiyonel): \"reset\" (aracı sıfırla/Select), \"camera\" (kamera/Y), \"a\" (menü onayla), \"b\" (geri), \"start\" (menü)\n\
+            - dpad (opsiyonel, araç/harita menülerinde): \"up\" | \"down\" | \"left\" | \"right\"\n\
+            - duration_ms: 400..1600\n\
+            Kurallar: Yolda kal, hızı kontrollü tut (şehir/virajda throttle 0.25-0.55), engel/duvar görürsen fren veya ters direksiyon uygula. \
+            Yanıtında MUTLAKA şu tek satırlık aksiyon bloğunu ver ve isteğe bağlı çok kısa (en fazla 1 cümle) sürücü yorumu ekle (yorum gerekmezse sadece bloğu yaz):\n\
+            [BLAZE_LIVE_ACTIONS]{{\"drive\":{{\"steer\":0.0,\"throttle\":0.45,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1100}},\"expression\":\"excited\"}}[/BLAZE_LIVE_ACTIONS]",
+            game_name, goal
+        )
+    } else {
+        format!(
+            "[BLAZE LIVE ACTIVE DRIVING PILOT — {}]\n\
+            A virtual Microsoft Xbox 360 controller is connected and live. User goal: \"{}\".\n\
+            Inspect the live game frame and output the next ~1 second of smooth control.\n\
+            - steer: -1.0 (full left) .. 0.0 (center) .. +1.0 (full right)\n\
+            - throttle: 0.0 .. 1.0 (gas / RT)\n\
+            - brake: 0.0 .. 1.0 (brake or reverse when stopped / LT)\n\
+            - handbrake: true/false (B button)\n\
+            - button (optional): \"reset\" (Select/Back), \"camera\" (Y), \"a\" (confirm), \"b\" (back), \"start\" (menu)\n\
+            - dpad (optional for vehicle/map menus): \"up\" | \"down\" | \"left\" | \"right\"\n\
+            - duration_ms: 400..1600\n\
+            Rules: Stay on the road, keep speed controlled (0.25-0.55 throttle in corners), brake early for obstacles. \
+            ALWAYS emit the single-line action block below (plus at most 1 brief callout sentence if helpful):\n\
+            [BLAZE_LIVE_ACTIONS]{{\"drive\":{{\"steer\":0.0,\"throttle\":0.45,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1100}},\"expression\":\"excited\"}}[/BLAZE_LIVE_ACTIONS]",
+            game_name, goal
+        )
     }
 }
 
@@ -1119,6 +1240,7 @@ fn build_live_turn_prompt(
     focused_app: &str,
     focused_title: &str,
     copilot_readonly: bool,
+    drive_active: bool,
     is_tr: bool,
 ) -> String {
     let mut ctx = String::new();
@@ -1131,7 +1253,9 @@ fn build_live_turn_prompt(
                 focused_app, focused_title
             ));
         }
-        if copilot_readonly {
+        if drive_active {
+            ctx.push_str("Aktif Sanal Xbox 360 Sürüş Modu ETKİN: ekrana bakarak aracı sürebilir veya oyun içi menüde dpad/button ile gezinebilirsin; kesinlikle dosya düzenleme veya komut önerme. Yanıtının sonuna drive alanını da ekleyebilirsin: [BLAZE_LIVE_ACTIONS]{\"drive\":{\"steer\":0.0,\"throttle\":0.4,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1100,\"button\":null,\"dpad\":null},\"expression\":\"excited\"}[/BLAZE_LIVE_ACTIONS]\n");
+        } else if copilot_readonly {
             ctx.push_str("Oyun Salt-Okunur Co-Pilot modu etkin: yalnızca ekrandaki oyunu yorumla, strateji/ipucu ver ve işaret et; kesinlikle dosya düzenleme veya komut önerme.\n");
         }
         ctx.push_str("İsteğe bağlı olarak yanıtın en sonuna şu tek satırlık aksiyon etiketini ekleyebilirsin (koordinatlar 0.0..=1.0 normalize): [BLAZE_LIVE_ACTIONS]{\"move\":{\"x\":0.82,\"y\":0.74},\"point\":{\"x\":0.45,\"y\":0.30,\"label\":\"Kısa etiket\",\"duration_ms\":5000},\"expression\":\"happy\"}[/BLAZE_LIVE_ACTIONS]\n");
@@ -1147,7 +1271,9 @@ fn build_live_turn_prompt(
                 focused_app, focused_title
             ));
         }
-        if copilot_readonly {
+        if drive_active {
+            ctx.push_str("Active Virtual Xbox 360 Driving Mode is LIVE: steer/drive or navigate game menus via drive JSON (`steer`, `throttle`, `brake`, `handbrake`, `button`, `dpad`, `duration_ms`); never suggest file edits or shell commands.\n");
+        } else if copilot_readonly {
             ctx.push_str("Game Read-Only Co-Pilot mode is active: only observe gameplay, offer tips/callouts, and point at UI elements; never suggest file edits or shell commands.\n");
         }
         ctx.push_str("Optionally append a single action block at the end (normalized 0.0..=1.0 coords): [BLAZE_LIVE_ACTIONS]{\"move\":{\"x\":0.82,\"y\":0.74},\"point\":{\"x\":0.45,\"y\":0.30,\"label\":\"Short label\",\"duration_ms\":5000},\"expression\":\"happy\"}[/BLAZE_LIVE_ACTIONS]\n");
@@ -1273,6 +1399,51 @@ pub async fn run_live_cli(args: &[String]) -> Result<()> {
             trigger_edge_aurora_pulse();
             Ok(())
         }
+        "--uinput-probe" | "uinput-probe" => match run_uinput_probe() {
+            Ok(report) => {
+                println!("{}", report);
+                if report.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    Ok(())
+                } else {
+                    anyhow::bail!("uinput probe failed checks: {}", report)
+                }
+            }
+            Err(err) => {
+                println!("{}", serde_json::json!({ "ok": false, "error": err }));
+                anyhow::bail!(err)
+            }
+        },
+        "--drive-start" | "drive-start" => {
+            let goal = args
+                .get(3..)
+                .map(|s| s.join(" "))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if !check_or_clean_stale_socket(&sock) {
+                anyhow::bail!("Blaze Live Companion is not running.");
+            }
+            let reply = send_socket_command(
+                &sock,
+                &serde_json::json!({ "cmd": "drive_start", "goal": goal }),
+                Duration::from_secs(2),
+            )?;
+            println!("{}", reply);
+            Ok(())
+        }
+        "--drive-stop" | "drive-stop" => {
+            if !check_or_clean_stale_socket(&sock) {
+                println!("{}", serde_json::json!({ "ok": true, "drive_active": false }));
+                return Ok(());
+            }
+            let reply = send_socket_command(
+                &sock,
+                &serde_json::json!({ "cmd": "drive_stop" }),
+                Duration::from_secs(2),
+            )?;
+            println!("{}", reply);
+            Ok(())
+        }
         "--send" | "send" => {
             let text = args
                 .get(3..)
@@ -1331,7 +1502,7 @@ pub async fn run_live_cli(args: &[String]) -> Result<()> {
         }
         other => {
             anyhow::bail!(
-                "Unknown live subcommand '{}'. Valid: --toggle, --start, --stop, --status, --edge-pulse, --send <text>",
+                "Unknown live subcommand '{}'. Valid: --toggle, --start, --stop, --status, --edge-pulse, --uinput-probe, --drive-start [goal], --drive-stop, --send <text>",
                 other
             );
         }
@@ -1440,11 +1611,21 @@ async fn run_live_daemon() -> Result<()> {
         &initial_focus.title,
         initial_focus.fullscreen,
     );
+    let initial_anticheat =
+        is_anticheat_hard_blocked(&initial_focus.app_id, &initial_focus.title);
+    let initial_allowlisted =
+        allowlisted_driver_game(&initial_focus.app_id, &initial_focus.title).map(str::to_string);
     let (init_ax, init_ay) = if initial_copilot {
         (0.92, 0.80)
     } else {
         (0.86, 0.78)
     };
+    let boot_now = Instant::now();
+    let default_goal = t(
+        "Yolda güvenli ve akıcı sür",
+        "Drive smoothly and safely on the road",
+    )
+    .to_string();
 
     let state = Arc::new(Mutex::new(LiveDaemonState {
         sensitive_paused: is_sensitive_window(
@@ -1453,6 +1634,20 @@ async fn run_live_daemon() -> Result<()> {
             &cfg.omnibar.live_sensitive_app_blocklist,
         ),
         copilot_readonly: initial_copilot,
+        allowlisted_game: initial_allowlisted,
+        anticheat_blocked: initial_anticheat,
+        drive_active: false,
+        drive_paused_unfocused: false,
+        drive_goal: default_goal,
+        drive_frames: 0,
+        drive_in_flight: false,
+        drive_generation: 1,
+        drive_controller: SmoothDriveController::new(boot_now),
+        uinput_executor: None,
+        last_telemetry_sent: boot_now,
+        last_pilot_tick: boot_now
+            .checked_sub(Duration::from_secs(2))
+            .unwrap_or(boot_now),
         active_output: initial_focus.focused_output,
         focused_app_id: initial_focus.app_id,
         focused_title: initial_focus.title,
@@ -1612,6 +1807,10 @@ async fn run_live_daemon() -> Result<()> {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    // Phase 2 System-1 20 Hz (50ms) slew-rate limited actuator ticker (no-op when not driving)
+    let mut act_ticker = tokio::time::interval(Duration::from_millis(50));
+    act_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     let mut studio_handoff_session: Option<String> = None;
 
     loop {
@@ -1629,6 +1828,33 @@ async fn run_live_daemon() -> Result<()> {
                     "shutdown" => {
                         let _ = rep_tx.send(serde_json::json!({ "ok": true, "stopping": true }));
                         break;
+                    }
+                    "drive_start" => {
+                        let goal_opt = req
+                            .get("goal")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let reply = handle_drive_start_async(&state, &qml_out_tx, goal_opt).await;
+                        let _ = rep_tx.send(reply);
+                    }
+                    "drive_stop" => {
+                        let reply = handle_drive_stop(&state, &qml_out_tx, None);
+                        let _ = rep_tx.send(reply);
+                    }
+                    "drive_toggle" => {
+                        let currently_active = state.lock().unwrap().drive_active;
+                        let reply = if currently_active {
+                            handle_drive_stop(&state, &qml_out_tx, None)
+                        } else {
+                            let goal_opt = req
+                                .get("goal")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            handle_drive_start_async(&state, &qml_out_tx, goal_opt).await
+                        };
+                        let _ = rep_tx.send(reply);
                     }
                     "edge_aurora" => {
                         let st = state.lock().unwrap();
@@ -1826,6 +2052,115 @@ async fn run_live_daemon() -> Result<()> {
                 }
             }
 
+            _ = act_ticker.tick() => {
+                // Fast-path: zero work when active driving is off
+                let now = Instant::now();
+                let (pause_exec, resume_exec, axes_apply, spawn_pilot_args) = {
+                    let mut st = state.lock().unwrap();
+                    if !st.drive_active {
+                        (None, None, None, None)
+                    } else if st.anticheat_blocked
+                        || !st.cfg.omnibar.live_game_driver_enabled
+                        || check_ai_request_consent(&st.cfg.omnibar) != AiConsentVerdict::Allowed
+                    {
+                        // Hard safety abort
+                        st.stop_driving(now);
+                        push_qml_event(&qml_out_tx, &st.build_sync_profile_event());
+                        push_qml_event(&qml_out_tx, &st.build_drive_telemetry_event(AppliedAxes::default()));
+                        (None, None, None, None)
+                    } else if st.sensitive_paused || st.allowlisted_game.is_none() {
+                        // Game unfocused or sensitive window -> atomically pause + neutralize once on transition
+                        let changed = !st.drive_paused_unfocused;
+                        st.drive_paused_unfocused = true;
+                        let pause_ex = if changed {
+                            st.drive_generation = st.drive_generation.saturating_add(1);
+                            st.drive_in_flight = false;
+                            st.drive_controller.neutralize(now);
+                            push_qml_event(&qml_out_tx, &st.build_drive_telemetry_event(AppliedAxes::default()));
+                            st.uinput_executor.clone()
+                        } else {
+                            None
+                        };
+                        (pause_ex, None, None, None)
+                    } else {
+                        let resumed = st.drive_paused_unfocused;
+                        st.drive_paused_unfocused = false;
+                        let resume_ex = if resumed { st.uinput_executor.clone() } else { None };
+                        let axes = st.drive_controller.step(0.05, now);
+                        let exec_opt = st.uinput_executor.clone();
+                        if now.saturating_duration_since(st.last_telemetry_sent)
+                            >= Duration::from_millis(180)
+                        {
+                            st.last_telemetry_sent = now;
+                            push_qml_event(&qml_out_tx, &st.build_drive_telemetry_event(axes));
+                        }
+
+                        // System-2 VLM Pilot cadence (~1.15s) when idle
+                        let pilot = if !st.drive_in_flight
+                            && !st.user_turn_in_flight
+                            && st.active_recording.is_none()
+                            && now.saturating_duration_since(st.last_pilot_tick)
+                                >= Duration::from_millis(1150)
+                            && st.can_emit_drive_hid()
+                        {
+                            st.drive_in_flight = true;
+                            st.last_pilot_tick = now;
+                            Some((
+                                st.drive_generation,
+                                st.active_output.clone(),
+                                st.exclude_rects(),
+                                st.allowlisted_game.clone().unwrap_or_else(|| "BeamNG.drive".to_string()),
+                                st.drive_goal.clone(),
+                            ))
+                        } else {
+                            None
+                        };
+                        (None, resume_ex, exec_opt.map(|e| (e, axes)), pilot)
+                    }
+                };
+
+                if let Some(exec) = pause_exec {
+                    exec.set_paused(true);
+                }
+                if let Some(exec) = resume_exec {
+                    exec.set_paused(false);
+                }
+
+                if let Some((exec, axes)) = axes_apply {
+                    if let Err(err) = exec.apply_axes_sync(axes) {
+                        if !err.contains("paused") {
+                            warn!("uinput axis write failed ({}); stopping driving safely.", err);
+                            handle_drive_stop(
+                                &state,
+                                &qml_out_tx,
+                                Some(t(
+                                    "Sanal kontrolcü bağlantısı kesildi, sürüş durduruldu.",
+                                    "Virtual controller disconnected, driving stopped.",
+                                )),
+                            );
+                        }
+                    }
+                }
+
+                if let Some((started_gen, out_name, exclude_rects, game_name, goal)) = spawn_pilot_args {
+                    let st_p = state.clone();
+                    let qml_p = qml_out_tx.clone();
+                    let rt_handle = tokio::runtime::Handle::current();
+                    tokio::task::spawn_blocking(move || {
+                        run_drive_pilot_frame_blocking(
+                            started_gen,
+                            out_name,
+                            exclude_rects,
+                            game_name,
+                            goal,
+                            st_p,
+                            qml_p,
+                            rt_handle,
+                        );
+                    });
+                }
+            }
+
             _ = ticker.tick() => {
                 // 1. Hot-watch config.toml for KVKK revocation or character/palette updates
                 let cfg_path = SolarConfig::config_path();
@@ -1843,10 +2178,14 @@ async fn run_live_daemon() -> Result<()> {
                     proactive_gate.set_cooldown_secs(reloaded.omnibar.effective_live_proactive_cooldown_sec());
                     let new_palette = resolve_live_edge_aurora_palette(&reloaded);
                     let mut st = state.lock().unwrap();
+                    let driver_disabled = !reloaded.omnibar.live_game_driver_enabled;
                     st.cfg = reloaded;
                     st.secrets = BlazeAiSecrets::load();
                     st.palette = new_palette;
                     st.config_mtime = current_mtime;
+                    if driver_disabled && st.stop_driving(Instant::now()) {
+                        push_qml_event(&qml_out_tx, &st.build_drive_telemetry_event(AppliedAxes::default()));
+                    }
                     push_qml_event(&qml_out_tx, &st.build_sync_profile_event());
                 }
 
@@ -1857,7 +2196,7 @@ async fn run_live_daemon() -> Result<()> {
                     break;
                 }
 
-                let (should_capture, active_out, exclude_rects, prev_dhash) = {
+                let (should_capture, active_out, exclude_rects, prev_dhash, ticker_neutralize) = {
                     let mut st = state.lock().unwrap();
                     let prev_copilot = st.copilot_readonly;
                     let new_sensitive = is_sensitive_window(
@@ -1870,17 +2209,52 @@ async fn run_live_daemon() -> Result<()> {
                         &focus.title,
                         focus.fullscreen,
                     );
+                    let new_anticheat = is_anticheat_hard_blocked(&focus.app_id, &focus.title);
+                    let new_allowlisted =
+                        allowlisted_driver_game(&focus.app_id, &focus.title).map(str::to_string);
                     let changed = st.active_output != focus.focused_output
                         || st.sensitive_paused != new_sensitive
-                        || st.copilot_readonly != new_copilot;
+                        || st.copilot_readonly != new_copilot
+                        || st.anticheat_blocked != new_anticheat
+                        || st.allowlisted_game != new_allowlisted;
                     if !focus.focused_output.is_empty() {
                         st.active_output = focus.focused_output.clone();
                     }
                     st.focused_app_id = focus.app_id;
                     st.focused_title = focus.title;
                     st.sensitive_paused = new_sensitive;
+                    st.anticheat_blocked = new_anticheat;
+                    st.allowlisted_game = new_allowlisted;
                     if new_sensitive {
                         st.ring_frames.clear();
+                    }
+                    // Immediately abort driving if an anti-cheat game gains focus
+                    let mut neut_exec = None;
+                    if new_anticheat && st.stop_driving(Instant::now()) {
+                        push_qml_event(&qml_out_tx, &st.build_drive_telemetry_event(AppliedAxes::default()));
+                        push_qml_event(
+                            &qml_out_tx,
+                            &serde_json::json!({
+                                "type": "bubble_message",
+                                "role": "system",
+                                "text": t(
+                                    "Anti-cheat korumalı oyun algılandı: sanal kontrolcü güvenlik için kapatıldı (Salt-Okunur Co-Pilot).",
+                                    "Anti-cheat protected game detected: virtual controller disabled for safety (Read-Only Co-Pilot)."
+                                ),
+                                "streaming": false,
+                            }),
+                        );
+                    } else if st.drive_active && (new_sensitive || st.allowlisted_game.is_none()) {
+                        // Immediately atomically pause, bump generation, and neutralize on focus loss / sensitive window!
+                        let newly_paused = !st.drive_paused_unfocused;
+                        st.drive_paused_unfocused = true;
+                        st.drive_controller.neutralize(Instant::now());
+                        if newly_paused {
+                            st.drive_generation = st.drive_generation.saturating_add(1);
+                            st.drive_in_flight = false;
+                            neut_exec = st.uinput_executor.clone();
+                            push_qml_event(&qml_out_tx, &st.build_drive_telemetry_event(AppliedAxes::default()));
+                        }
                     }
                     st.copilot_readonly = new_copilot;
                     // Auto-park avatar cleanly into corner when entering game Co-Pilot unless user positioned it
@@ -1905,6 +2279,7 @@ async fn run_live_daemon() -> Result<()> {
                     let mode = st.cfg.omnibar.live_vision_mode;
                     let capture_ok = mode != LiveVisionMode::EventDriven
                         && !st.sensitive_paused
+                        && !st.drive_active
                         && !st.user_turn_in_flight
                         && !st.capture_in_flight
                         && check_ai_request_consent(&st.cfg.omnibar) == AiConsentVerdict::Allowed;
@@ -1916,8 +2291,13 @@ async fn run_live_daemon() -> Result<()> {
                         st.active_output.clone(),
                         st.exclude_rects(),
                         st.last_dhash,
+                        neut_exec,
                     )
                 };
+
+                if let Some(exec) = ticker_neutralize {
+                    exec.set_paused(true);
+                }
 
                 // 3. Background RAM frame ring capture (ContinuousSilent / ContinuousProactive)
                 // Guarded by `capture_in_flight` + post-capture TOCTOU re-verification of sensitive/KVKK/mode
@@ -1984,11 +2364,16 @@ async fn run_live_daemon() -> Result<()> {
         }
     }
 
-    // Graceful teardown: stop TTS/mic, notify QML overlay, kill child, unlink socket & pid
+    // Graceful teardown: neutralize & destroy virtual uinput controller FIRST, stop TTS/mic,
+    // notify QML overlay, kill child, unlink socket & pid
     shutdown_flag.store(true, Ordering::SeqCst);
     speaker.stop();
-    if let Some(rec) = state.lock().unwrap().active_recording.take() {
-        rec.cancel();
+    {
+        let mut st = state.lock().unwrap();
+        st.stop_driving(Instant::now());
+        if let Some(rec) = st.active_recording.take() {
+            rec.cancel();
+        }
     }
     push_qml_event(&qml_out_tx, &serde_json::json!({ "type": "shutdown" }));
     std::thread::sleep(Duration::from_millis(100));
@@ -2010,6 +2395,363 @@ async fn run_live_daemon() -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn handle_drive_start_async(
+    state: &Arc<Mutex<LiveDaemonState>>,
+    qml_tx: &broadcast::Sender<String>,
+    goal_opt: Option<&str>,
+) -> serde_json::Value {
+    // Refresh live Niri focus + fresh config BEFORE validating/creating `/dev/uinput`
+    // (eliminates 1s stale focus/Settings/lock window and keeps mutex free during ioctls).
+    let fresh_focus = query_niri_focus_snapshot().await;
+    if fresh_focus.screen_locked {
+        let msg = t(
+            "Oturum kilitliyken sürüş modu başlatılamaz.",
+            "Cannot start driving mode while session is locked.",
+        );
+        return serde_json::json!({ "ok": false, "error": msg });
+    }
+    let fresh_cfg = SolarConfig::load();
+    let fresh_sensitive = is_sensitive_window(
+        &fresh_focus.app_id,
+        &fresh_focus.title,
+        &fresh_cfg.omnibar.live_sensitive_app_blocklist,
+    );
+    let fresh_anticheat = is_anticheat_hard_blocked(&fresh_focus.app_id, &fresh_focus.title);
+    let fresh_allowlisted =
+        allowlisted_driver_game(&fresh_focus.app_id, &fresh_focus.title).map(str::to_string);
+
+    let (need_new_uinput, game_name) = {
+        let mut st = state.lock().unwrap();
+        st.cfg = fresh_cfg;
+        if !fresh_focus.focused_output.is_empty() {
+            st.active_output = fresh_focus.focused_output;
+        }
+        st.focused_app_id = fresh_focus.app_id;
+        st.focused_title = fresh_focus.title;
+        st.sensitive_paused = fresh_sensitive;
+        st.anticheat_blocked = fresh_anticheat;
+        st.allowlisted_game = fresh_allowlisted;
+
+        if !st.cfg.omnibar.live_game_driver_enabled {
+            let msg = t(
+                "Ayarlarda sanal oyun kontrolcüsü kapalı.",
+                "Virtual game controller is disabled in Settings.",
+            );
+            return serde_json::json!({ "ok": false, "error": msg });
+        }
+        if check_ai_request_consent(&st.cfg.omnibar) != AiConsentVerdict::Allowed {
+            let msg = t(
+                "Sürüş modu için önce yapay zeka gizlilik onayı gerekli.",
+                "AI privacy consent is required before enabling driving mode.",
+            );
+            return serde_json::json!({ "ok": false, "error": msg });
+        }
+        if st.anticheat_blocked {
+            let msg = t(
+                "Anti-cheat korumalı oyunlarda sanal kontrolcü kesinlikle devre dışıdır (Salt-Okunur Co-Pilot).",
+                "Virtual controller is strictly blocked for anti-cheat games (Read-Only Co-Pilot only).",
+            );
+            push_qml_event(
+                qml_tx,
+                &serde_json::json!({
+                    "type": "bubble_message",
+                    "role": "system",
+                    "text": msg,
+                    "streaming": false,
+                }),
+            );
+            return serde_json::json!({ "ok": false, "error": msg });
+        }
+        if st.sensitive_paused {
+            let msg = t(
+                "Hassas pencere algılandı; sürüş modu başlatılamadı.",
+                "Sensitive window detected; cannot start driving mode.",
+            );
+            return serde_json::json!({ "ok": false, "error": msg });
+        }
+        let Some(gname) = st.allowlisted_game.clone() else {
+            let msg = t(
+                "Aktif sürüş yalnızca izin listeli tek oyunculu sandbox oyunlarda (ör. BeamNG.drive) açılabilir.",
+                "Active driving is only available in allowlisted single-player sandbox games (e.g., BeamNG.drive).",
+            );
+            push_qml_event(
+                qml_tx,
+                &serde_json::json!({
+                    "type": "bubble_message",
+                    "role": "system",
+                    "text": msg,
+                    "streaming": false,
+                }),
+            );
+            return serde_json::json!({ "ok": false, "error": msg });
+        };
+        (st.uinput_executor.is_none(), gname)
+    };
+
+    // Create `/dev/uinput` device OUTSIDE `state.lock()` on blocking pool
+    let created_exec = if need_new_uinput {
+        match tokio::task::spawn_blocking(UinputMotorExecutor::new).await {
+            Ok(Ok(exec)) => Some(Arc::new(exec)),
+            Ok(Err(err)) => {
+                push_qml_event(
+                    qml_tx,
+                    &serde_json::json!({
+                        "type": "bubble_message",
+                        "role": "system",
+                        "text": err,
+                        "streaming": false,
+                    }),
+                );
+                return serde_json::json!({ "ok": false, "error": err });
+            }
+            Err(join_err) => {
+                let err = format!("uinput spawn failed: {join_err}");
+                return serde_json::json!({ "ok": false, "error": err });
+            }
+        }
+    } else {
+        None
+    };
+
+    let now = Instant::now();
+    let mut st = state.lock().unwrap();
+    // Re-verify safety invariants after async creation
+    if st.anticheat_blocked
+        || st.sensitive_paused
+        || st.allowlisted_game.is_none()
+        || !st.cfg.omnibar.live_game_driver_enabled
+        || check_ai_request_consent(&st.cfg.omnibar) != AiConsentVerdict::Allowed
+    {
+        if let Some(exec) = created_exec {
+            exec.destroy_sync();
+        }
+        return serde_json::json!({
+            "ok": false,
+            "error": t("Güvenlik durumu değişti; sürüş başlatılmadı.", "Safety state changed; driving aborted."),
+        });
+    }
+    if let Some(exec) = created_exec {
+        if let Some(prev) = st.uinput_executor.replace(exec) {
+            prev.destroy_sync();
+        }
+    } else if let Some(ref exec) = st.uinput_executor {
+        exec.set_paused(false);
+    }
+    if let Some(g) = goal_opt {
+        st.drive_goal = g.to_string();
+    }
+    st.drive_generation = st.drive_generation.saturating_add(1);
+    st.drive_active = true;
+    st.drive_paused_unfocused = false;
+    st.bubble_open = true;
+    st.drive_frames = 0;
+    st.drive_in_flight = false;
+    st.drive_controller.neutralize(now);
+    st.last_pilot_tick = now
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or(now);
+
+    push_qml_event(qml_tx, &st.build_drive_telemetry_event(AppliedAxes::default()));
+    push_qml_event(qml_tx, &st.build_sync_profile_event());
+    let banner = if ui_lang().is_tr() {
+        format!(
+            "{} için sanal Xbox 360 kolu devrede! Hedef: \"{}\". Acil bırakmak için \"dur\" de veya Super+Alt+Boşluk'a bas.",
+            game_name, st.drive_goal
+        )
+    } else {
+        format!(
+            "Virtual Xbox 360 controller active for {}! Goal: \"{}\". Say \"stop\" or press Super+Alt+Space anytime.",
+            game_name, st.drive_goal
+        )
+    };
+    push_qml_event(
+        qml_tx,
+        &serde_json::json!({
+            "type": "bubble_message",
+            "role": "system",
+            "text": banner,
+            "streaming": false,
+        }),
+    );
+
+    serde_json::json!({
+        "ok": true,
+        "drive_active": true,
+        "game": game_name,
+        "goal": st.drive_goal,
+    })
+}
+
+fn handle_drive_stop(
+    state: &Arc<Mutex<LiveDaemonState>>,
+    qml_tx: &broadcast::Sender<String>,
+    reason_opt: Option<&str>,
+) -> serde_json::Value {
+    let mut st = state.lock().unwrap();
+    let was_active = st.stop_driving(Instant::now());
+    push_qml_event(qml_tx, &st.build_sync_profile_event());
+    push_qml_event(qml_tx, &st.build_drive_telemetry_event(AppliedAxes::default()));
+    if was_active {
+        let msg = reason_opt.unwrap_or_else(|| {
+            t(
+                "Sürüş durduruldu ve sanal kontrolcü serbest bırakıldı.",
+                "Driving stopped and virtual controller released.",
+            )
+        });
+        push_qml_event(
+            qml_tx,
+            &serde_json::json!({
+                "type": "bubble_message",
+                "role": "system",
+                "text": msg,
+                "streaming": false,
+            }),
+        );
+    }
+    serde_json::json!({ "ok": true, "drive_active": false })
+}
+
+struct DriveInFlightGuard(Arc<Mutex<LiveDaemonState>>, u64);
+impl Drop for DriveInFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.0.lock() {
+            // Only clear `drive_in_flight` if this task still belongs to the active generation!
+            if st.drive_generation == self.1 {
+                st.drive_in_flight = false;
+            }
+        }
+    }
+}
+
+fn run_drive_pilot_frame_blocking(
+    started_gen: u64,
+    active_out: String,
+    exclude_rects: Vec<(f64, f64, f64, f64)>,
+    game_name: String,
+    goal: String,
+    state: Arc<Mutex<LiveDaemonState>>,
+    qml_tx: broadcast::Sender<String>,
+    rt_handle: tokio::runtime::Handle,
+) {
+    let _guard = DriveInFlightGuard(state.clone(), started_gen);
+
+    let (omni_cfg, secrets, memory_facts, session_id) = {
+        let st = state.lock().unwrap();
+        if st.drive_generation != started_gen || !st.can_emit_drive_hid() {
+            return;
+        }
+        (
+            st.cfg.omnibar.clone(),
+            st.secrets.clone(),
+            st.memory_store.memory_facts.clone(),
+            st.memory_store.active_session_id.clone(),
+        )
+    };
+
+    let out_opt = if active_out.is_empty() {
+        None
+    } else {
+        Some(active_out.as_str())
+    };
+    let Ok(frame) = capture_output_to_ram_jpeg_max_width(out_opt, &exclude_rects, 960) else {
+        return;
+    };
+
+    // Feed dHash into stall-recovery detector (re-verifying generation & ALL safety invariants!)
+    {
+        let mut st = state.lock().unwrap();
+        if st.drive_generation != started_gen || !st.can_emit_drive_hid() {
+            return;
+        }
+        st.drive_controller
+            .record_frame_dhash(frame.dhash, Instant::now());
+    }
+
+    let mut effective_cfg = omni_cfg;
+    effective_cfg.ai_agent_tools_enabled = false;
+    let prompt = build_drive_pilot_prompt(&game_name, &goal, ui_lang().is_tr());
+    let empty_history: Vec<ChatMessage> = Vec::new();
+
+    let res = send_chat_completion_with_session_streaming(
+        &effective_cfg,
+        &secrets,
+        &memory_facts,
+        &empty_history,
+        &prompt,
+        &[frame.vision],
+        false,
+        &session_id,
+        None,
+        None,
+    );
+
+    let Ok(ChatCompletionOutcome::Reply { cleaned_text, .. }) = res else {
+        return;
+    };
+
+    let parsed = parse_live_actions(&cleaned_text);
+    let mut tap_exec: Option<(Arc<UinputMotorExecutor>, Option<String>, Option<(i32, i32)>)> = None;
+    {
+        let mut st = state.lock().unwrap();
+        // Discard stale reply if generation bumped (e.g. EmergencyBrake / Nudge / stop / goal change)
+        // OR if ANY safety invariant (allowlist, anti-cheat, sensitive, Settings, KVKK) changed!
+        if st.drive_generation != started_gen || !st.can_emit_drive_hid() {
+            return;
+        }
+        if let Some(ref dcmd) = parsed.drive_cmd {
+            st.drive_controller.set_target(dcmd.clone(), Instant::now());
+            st.drive_frames = st.drive_frames.saturating_add(1);
+            if dcmd.button.is_some() || dcmd.dpad.is_some() {
+                if let Some(ref exec) = st.uinput_executor {
+                    tap_exec = Some((exec.clone(), dcmd.button.clone(), dcmd.dpad));
+                }
+            }
+        }
+    }
+
+    if let Some((exec, btn_opt, dpad_opt)) = tap_exec {
+        let st_tap = state.clone();
+        rt_handle.spawn(async move {
+            if let Some(btn) = btn_opt {
+                let ok = {
+                    let st = st_tap.lock().unwrap();
+                    st.drive_generation == started_gen && st.can_emit_drive_hid()
+                };
+                if ok {
+                    let _ = exec.tap_button_async(&btn).await;
+                }
+            }
+            if let Some((dx, dy)) = dpad_opt {
+                let ok = {
+                    let st = st_tap.lock().unwrap();
+                    st.drive_generation == started_gen && st.can_emit_drive_hid()
+                };
+                if ok {
+                    let _ = exec.tap_dpad_async(dx, dy).await;
+                }
+            }
+        });
+    }
+
+    if let Some(ref expr) = parsed.expression {
+        push_qml_event(
+            &qml_tx,
+            &serde_json::json!({ "type": "set_expression", "expression": expr }),
+        );
+    }
+    if !parsed.is_noop && !parsed.clean_text.trim().is_empty() {
+        push_qml_event(
+            &qml_tx,
+            &serde_json::json!({
+                "type": "bubble_message",
+                "role": "assistant",
+                "text": parsed.clean_text,
+                "streaming": false,
+            }),
+        );
+    }
 }
 
 fn handle_toggle_mic(
@@ -2133,15 +2875,231 @@ fn dispatch_user_turn(
     speaker: VoiceSpeaker,
     qml_tx: broadcast::Sender<String>,
 ) {
+    // Phase 2 <1ms Instant Voice/Chat Driving Reflex Override when actively driving
+    let instant_override = {
+        let st = state.lock().unwrap();
+        if st.drive_active {
+            parse_instant_drive_override(&user_text)
+        } else {
+            None
+        }
+    };
+    if let Some(ov) = instant_override {
+        speaker.stop();
+        proactive_gate.bump_user_generation();
+        // Reset voice state back to idle so voice-triggered reflex commands never leave AvatarCanvas stuck on "thinking"
+        push_qml_event(
+            &qml_tx,
+            &serde_json::json!({ "type": "voice_state", "state": "idle", "rms": 0.0 }),
+        );
+        push_qml_event(
+            &qml_tx,
+            &serde_json::json!({
+                "type": "bubble_message",
+                "role": "user",
+                "text": user_text,
+                "streaming": false,
+            }),
+        );
+        match ov {
+            InstantDriveOverride::StopDriving => {
+                handle_drive_stop(&state, &qml_tx, None);
+            }
+            InstantDriveOverride::EmergencyBrake => {
+                let now = Instant::now();
+                let (exec_opt, axes, telem) = {
+                    let mut st = state.lock().unwrap();
+                    if !st.can_emit_drive_hid() {
+                        (None, AppliedAxes::default(), st.build_drive_telemetry_event(AppliedAxes::default()))
+                    } else {
+                        st.drive_generation = st.drive_generation.saturating_add(1);
+                        st.drive_in_flight = false;
+                        st.drive_controller.set_target(
+                            DriveCommand {
+                                steer: 0.0,
+                                throttle: 0.0,
+                                brake: 1.0,
+                                handbrake: true,
+                                duration_ms: 1400,
+                                ..Default::default()
+                            },
+                            now,
+                        );
+                        let a = st.drive_controller.step(0.25, now);
+                        (
+                            st.uinput_executor.clone(),
+                            a,
+                            st.build_drive_telemetry_event(a),
+                        )
+                    }
+                };
+                if let Some(exec) = exec_opt {
+                    if exec.apply_axes_sync(axes).is_ok() {
+                        push_qml_event(&qml_tx, &telem);
+                        push_qml_event(
+                            &qml_tx,
+                            &serde_json::json!({
+                                "type": "bubble_message",
+                                "role": "system",
+                                "text": t("Acil fren uygulandı!", "Emergency brake applied!"),
+                                "streaming": false,
+                            }),
+                        );
+                    } else {
+                        push_qml_event(
+                            &qml_tx,
+                            &serde_json::json!({
+                                "type": "bubble_message",
+                                "role": "system",
+                                "text": t("Oyun odakta olmadığı için kontrolcü nötr tutuldu.", "Game not focused; controller kept neutral."),
+                                "streaming": false,
+                            }),
+                        );
+                    }
+                } else {
+                    push_qml_event(
+                        &qml_tx,
+                        &serde_json::json!({
+                            "type": "bubble_message",
+                            "role": "system",
+                            "text": t("Oyun odakta olmadığı için kontrolcü nötr tutuldu.", "Game not focused; controller kept neutral."),
+                            "streaming": false,
+                        }),
+                    );
+                }
+            }
+            InstantDriveOverride::ResetVehicle => {
+                let exec_opt = {
+                    let st = state.lock().unwrap();
+                    if st.can_emit_drive_hid() {
+                        st.uinput_executor.clone().map(|e| (e, st.drive_generation))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((exec, gen)) = exec_opt {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let st_tap = state.clone();
+                        handle.spawn(async move {
+                            let ok = {
+                                let st = st_tap.lock().unwrap();
+                                st.drive_generation == gen && st.can_emit_drive_hid()
+                            };
+                            if ok {
+                                let _ = exec.tap_button_async("reset").await;
+                            }
+                        });
+                    }
+                    push_qml_event(
+                        &qml_tx,
+                        &serde_json::json!({
+                            "type": "bubble_message",
+                            "role": "system",
+                            "text": t("Araç sıfırlanıyor (Select/Back).", "Resetting vehicle (Select/Back)."),
+                            "streaming": false,
+                        }),
+                    );
+                } else {
+                    push_qml_event(
+                        &qml_tx,
+                        &serde_json::json!({
+                            "type": "bubble_message",
+                            "role": "system",
+                            "text": t("Oyun odakta olmadığı için araç sıfırlama gönderilmedi.", "Game not focused; vehicle reset suppressed."),
+                            "streaming": false,
+                        }),
+                    );
+                }
+            }
+            InstantDriveOverride::ChangeCamera => {
+                let exec_opt = {
+                    let st = state.lock().unwrap();
+                    if st.can_emit_drive_hid() {
+                        st.uinput_executor.clone().map(|e| (e, st.drive_generation))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((exec, gen)) = exec_opt {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let st_tap = state.clone();
+                        handle.spawn(async move {
+                            let ok = {
+                                let st = st_tap.lock().unwrap();
+                                st.drive_generation == gen && st.can_emit_drive_hid()
+                            };
+                            if ok {
+                                let _ = exec.tap_button_async("camera").await;
+                            }
+                        });
+                    }
+                    push_qml_event(
+                        &qml_tx,
+                        &serde_json::json!({
+                            "type": "bubble_message",
+                            "role": "system",
+                            "text": t("Kamera açısı değiştiriliyor.", "Switching camera view."),
+                            "streaming": false,
+                        }),
+                    );
+                } else {
+                    push_qml_event(
+                        &qml_tx,
+                        &serde_json::json!({
+                            "type": "bubble_message",
+                            "role": "system",
+                            "text": t("Oyun odakta olmadığı için kamera değişimi gönderilmedi.", "Game not focused; camera switch suppressed."),
+                            "streaming": false,
+                        }),
+                    );
+                }
+            }
+            InstantDriveOverride::Nudge(cmd) => {
+                let now = Instant::now();
+                let (exec_opt, axes, telem) = {
+                    let mut st = state.lock().unwrap();
+                    if !st.can_emit_drive_hid() {
+                        (None, AppliedAxes::default(), st.build_drive_telemetry_event(AppliedAxes::default()))
+                    } else {
+                        st.drive_generation = st.drive_generation.saturating_add(1);
+                        st.drive_in_flight = false;
+                        st.drive_controller.set_target(cmd, now);
+                        let a = st.drive_controller.step(0.15, now);
+                        (
+                            st.uinput_executor.clone(),
+                            a,
+                            st.build_drive_telemetry_event(a),
+                        )
+                    }
+                };
+                if let Some(exec) = exec_opt {
+                    if exec.apply_axes_sync(axes).is_ok() {
+                        push_qml_event(&qml_tx, &telem);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     // Concurrency guard: ignore overlapping user turn triggers while a turn is already running
-    {
+    let started_drive_gen = {
         let mut st = state.lock().unwrap();
         if st.user_turn_in_flight {
             return;
         }
         st.user_turn_in_flight = true;
         st.bubble_open = true;
-    }
+        // When driving, natural instructions (e.g. "kırmızı spor araba seç ve şehirde gez")
+        // immediately become the active pilot's driving objective and preempt older pilot frames!
+        if st.drive_active {
+            st.drive_goal = user_text.clone();
+            st.drive_generation = st.drive_generation.saturating_add(1);
+            st.drive_in_flight = false;
+            push_qml_event(&qml_tx, &st.build_sync_profile_event());
+        }
+        st.drive_generation
+    };
 
     // Immediate barge-in & proactive preemption
     speaker.stop();
@@ -2268,17 +3226,19 @@ fn dispatch_user_turn(
             }
         }
 
+        let drive_active_now = state.lock().unwrap().drive_active;
         let augmented_prompt = build_live_turn_prompt(
             &user_text,
             false,
             &focused_app,
             &focused_title,
             copilot_readonly,
+            drive_active_now,
             ui_lang().is_tr(),
         );
 
         let mut effective_cfg: OmnibarConfig = omni_cfg.clone();
-        if copilot_readonly {
+        if copilot_readonly || drive_active_now {
             effective_cfg.ai_agent_tools_enabled = false;
         }
 
@@ -2387,6 +3347,43 @@ fn dispatch_user_turn(
                 };
 
                 emit_parsed_live_actions(&parsed, &active_out, &state, &qml_tx);
+                if let Some(ref dcmd) = parsed.drive_cmd {
+                    let tap_opt = {
+                        let mut st = state.lock().unwrap();
+                        if st.drive_generation == started_drive_gen && st.can_emit_drive_hid() {
+                            st.drive_controller.set_target(dcmd.clone(), Instant::now());
+                            st.drive_frames = st.drive_frames.saturating_add(1);
+                            st.uinput_executor.clone().map(|e| (e, dcmd.button.clone(), dcmd.dpad))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((exec, btn_opt, dpad_opt)) = tap_opt {
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            let st_tap = state.clone();
+                            handle.spawn(async move {
+                                if let Some(btn) = btn_opt {
+                                    let ok = {
+                                        let st = st_tap.lock().unwrap();
+                                        st.drive_generation == started_drive_gen && st.can_emit_drive_hid()
+                                    };
+                                    if ok {
+                                        let _ = exec.tap_button_async(&btn).await;
+                                    }
+                                }
+                                if let Some((dx, dy)) = dpad_opt {
+                                    let ok = {
+                                        let st = st_tap.lock().unwrap();
+                                        st.drive_generation == started_drive_gen && st.can_emit_drive_hid()
+                                    };
+                                    if ok {
+                                        let _ = exec.tap_dpad_async(dx, dy).await;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
                 if parsed.expression.is_none() {
                     push_qml_event(
                         &qml_tx,
@@ -2527,6 +3524,7 @@ fn run_proactive_inference_blocking(
         &app_id,
         &title,
         copilot,
+        false,
         ui_lang().is_tr(),
     );
 
@@ -2899,5 +3897,23 @@ mod tests {
             })
             .await;
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn parse_live_actions_extracts_phase2_drive_command_and_strips_tag() {
+        let raw = r#"Sağa yumuşak dönüyorum! [BLAZE_LIVE_ACTIONS]{"drive":{"steer":0.35,"throttle":0.5,"brake":0.0,"handbrake":false,"duration_ms":1200,"button":"camera"},"expression":"excited"}[/BLAZE_LIVE_ACTIONS]"#;
+        let parsed = parse_live_actions(raw);
+        assert_eq!(parsed.clean_text, "Sağa yumuşak dönüyorum!");
+        assert_eq!(parsed.expression.as_deref(), Some("excited"));
+        let dcmd = parsed.drive_cmd.expect("drive command should parse");
+        assert!((dcmd.steer - 0.35).abs() < 1e-5);
+        assert!((dcmd.throttle - 0.50).abs() < 1e-5);
+        assert_eq!(dcmd.duration_ms, 1200);
+        assert_eq!(dcmd.button.as_deref(), Some("camera"));
+
+        let prompt = build_drive_pilot_prompt("BeamNG.drive", "Şehirde gez", true);
+        assert!(prompt.contains("BeamNG.drive"));
+        assert!(prompt.contains("Xbox 360"));
+        assert!(prompt.contains("Şehirde gez"));
     }
 }

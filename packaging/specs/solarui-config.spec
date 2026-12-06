@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        24%{?dist}
+Release:        25%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -94,6 +94,8 @@ PY
 /etc/xdg/autostart/blaze-style-center-first-run.desktop
 %config(noreplace) /etc/xdg/mimeapps.list
 /etc/udev/rules.d/70-blazeos-magic-pointer.rules
+/etc/udev/rules.d/71-blazeos-live-uinput.rules
+/etc/modules-load.d/blazeos-uinput.conf
 /etc/skel/.config
 /etc/skel/.icons
 /etc/skel/.local
@@ -249,7 +251,18 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
     fi
 fi
 
+if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; then
+    modprobe uinput >/dev/null 2>&1 || :
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || :
+        udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || :
+    fi
+fi
+
 %changelog
+* Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-25
+- Ship seat-scoped /etc/udev/rules.d/71-blazeos-live-uinput.rules (TAG+="uaccess") and /etc/modules-load.d/blazeos-uinput.conf so Phase 2 Blaze AI Motion Live Companion virtual Xbox 360 controller works out of the box on allowlisted single-player sandbox games (BeamNG.drive) and activates immediately on dnf5 upgrade
+
 * Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-24
 - Configure native Niri Mod+Space tap (solar-shell omnibar) vs hold (350ms -> solar-shell live --toggle) and Mod+Alt+Space (allow-inhibiting=false -> solar-shell live --stop) across default niri.kdl templates in /etc/solarui and /etc/skel/.config/solarui
 

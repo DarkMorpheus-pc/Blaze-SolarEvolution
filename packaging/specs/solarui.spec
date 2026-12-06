@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        32%{?dist}
+Release:        33%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -57,6 +57,9 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-33
+- Add Phase 2 Blaze AI Motion Live Companion active driving motor engine (live_motor.rs): pure-Rust Linux /dev/uinput virtual Microsoft Xbox 360 controller (0x045e:0x028e, zero external crates) with compile-time kernel ABI checks, hard anti-cheat blocklist keeping NTE/EAC/BattlEye/Vanguard/VAC titles strictly Read-Only Co-Pilot, single-player sandbox allowlist (BeamNG.drive, ETS2, ATS, Assetto Corsa, DiRT Rally, Minecraft, Stardew Valley) excluding browsers/IDEs/terminals, 20 Hz slew-rate limited actuator with dead-man decay-to-center fail-safe and 2.8s stuck-wall reverse recovery, <1ms Turkish/English voice and chat reflex overrides (dur/fren/arabayi sifirla/kamerayi degistir/sola don/saga don), real-time Quickshell Telemetry HUD Strip and opt-in Take Wheel toggle in /usr/share/quickshell/blaze-live/shell.qml, Settings toggle (live_game_driver_enabled), and solar-shell live --uinput-probe / --drive-start / --drive-stop diagnostics
+
 * Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-32
 - Add Phase 1 Blaze AI Motion Live Companion: native Niri Mod+Space tap-vs-hold (350ms -> solar-shell live --toggle) and Mod+Alt+Space (allow-inhibiting=false) universal kill-switch preserving Esc for games and browsers, Material You wallpaper-themed perimeter Edge Aurora (EdgeAurora.qml, default ON, toggleable in Settings) on both Blaze AI Motion and Live Mode launches, multi-monitor click-through Quickshell overlay (/usr/share/quickshell/blaze-live) rendering all 6 customizable BlazeAI characters (8 shapes, 16 expressions, glasses, roaming, point_at ring, floating chat bubble, 3-step TR/EN onboarding), and provider-agnostic solar-shell live daemon supporting Cloud and 100%% offline local Ollama vision/voice across 3 vision modes (EventDriven, ContinuousSilent, ContinuousProactive) with KVKK pre-flight/hot-watch, sensitive-window auto-pause, strict game-only Read-Only Co-Pilot, and Studio-parity live coding approvals
 - Remove redundant top-bar KVKK route pill from Blaze AI Motion Studio and Classic Omnibar while keeping Gizlilik & KVKK accessible in Settings and first-run consent gates

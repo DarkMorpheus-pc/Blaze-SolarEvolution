@@ -1814,6 +1814,10 @@ pub struct OmnibarConfig {
     pub live_proactive_cooldown_sec: u64,
     #[serde(default)]
     pub live_sensitive_app_blocklist: Vec<String>,
+    /// Phase 2 opt-in virtual Xbox 360 gamepad support for allowlisted single-player
+    /// sandbox games (e.g., BeamNG.drive). Still requires explicit per-session activation.
+    #[serde(default = "default_true")]
+    pub live_game_driver_enabled: bool,
 }
 
 /// Vision capture cadence and proactivity mode for Blaze Live Companion.
@@ -1970,6 +1974,7 @@ impl Default for OmnibarConfig {
             live_vision_mode: LiveVisionMode::EventDriven,
             live_proactive_cooldown_sec: default_live_proactive_cooldown_sec(),
             live_sensitive_app_blocklist: Vec::new(),
+            live_game_driver_enabled: true,
         }
     }
 }
@@ -2728,6 +2733,7 @@ enable_web_search = false
         assert_eq!(legacy.omnibar.live_proactive_cooldown_sec, 12);
         assert_eq!(legacy.omnibar.effective_live_proactive_cooldown_sec(), 12);
         assert!(legacy.omnibar.live_sensitive_app_blocklist.is_empty());
+        assert!(legacy.omnibar.live_game_driver_enabled);
 
         // Clamping checks
         let mut cfg = OmnibarConfig::default();
@@ -2759,6 +2765,7 @@ enable_web_search = false
         let mut full = SolarConfig::default();
         full.omnibar.ai_edge_glow_animation = false;
         full.omnibar.live_onboarding_seen = true;
+        full.omnibar.live_game_driver_enabled = false;
         full.omnibar.live_vision_mode = LiveVisionMode::ContinuousProactive;
         full.omnibar.live_proactive_cooldown_sec = 20;
         full.omnibar.live_sensitive_app_blocklist = vec!["my-bank".to_string()];
@@ -2766,6 +2773,7 @@ enable_web_search = false
         let reparsed: SolarConfig = toml::from_str(&serialized).unwrap();
         assert!(!reparsed.omnibar.ai_edge_glow_animation);
         assert!(reparsed.omnibar.live_onboarding_seen);
+        assert!(!reparsed.omnibar.live_game_driver_enabled);
         assert_eq!(
             reparsed.omnibar.live_vision_mode,
             LiveVisionMode::ContinuousProactive

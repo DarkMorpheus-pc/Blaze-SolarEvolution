@@ -17,6 +17,7 @@ pub mod gui;
 pub mod ipc;
 pub mod image_gen;
 pub mod live_companion;
+pub mod live_motor;
 pub mod local_ai;
 pub mod magic_pointer_evdev;
 pub mod magic_pointer_gui;

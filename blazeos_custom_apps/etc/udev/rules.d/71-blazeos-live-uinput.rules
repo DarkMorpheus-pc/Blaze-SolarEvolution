@@ -1,0 +1,3 @@
+# BlazeOS Phase 2 Live Companion — grant seat user access to /dev/uinput for
+# allowlisted single-player sandbox game driving (e.g., BeamNG.drive).
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

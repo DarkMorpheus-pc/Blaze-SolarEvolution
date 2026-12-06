@@ -3894,6 +3894,28 @@ pub fn open_studio_settings_modal(
 
     live_card.append(&Separator::new(Orientation::Horizontal));
 
+    {
+        let oc = on_state_changed.clone();
+        add_switch_row(
+            &live_card,
+            t(
+                "İzin listeli oyunlarda sanal Xbox 360 kontrolcü (BeamNG.drive)",
+                "Virtual Xbox 360 controller for allowlisted games (BeamNG.drive)",
+            ),
+            t(
+                "Yalnızca BeamNG.drive gibi izin listeli tek oyunculu sandbox oyunlarda açık onayla sanal kontrolcü kullanır. Anti-cheat korumalı oyunlar (NTE, CS2, Valorant vb.) her zaman salt-okunur kalır.",
+                "Enables opt-in virtual controller driving strictly in allowlisted single-player sandbox games like BeamNG.drive. Anti-cheat titles (NTE, CS2, Valorant, etc.) always stay read-only.",
+            ),
+            cfg0.omnibar.live_game_driver_enabled,
+            Box::new(move |v| {
+                let _ = SolarConfig::update(|c| c.omnibar.live_game_driver_enabled = v);
+                oc();
+            }),
+        );
+    }
+
+    live_card.append(&Separator::new(Orientation::Horizontal));
+
     // Sensitive app custom blocklist
     let sens_row = GtkBox::new(Orientation::Horizontal, 8);
     let sens_entry = Entry::new();

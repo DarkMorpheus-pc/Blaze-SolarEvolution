@@ -184,6 +184,8 @@
    "/etc/xdg/autostart/blaze-style-center-first-run.desktop",
    "/etc/xdg/mimeapps.list",
    "/etc/udev/rules.d/70-blazeos-magic-pointer.rules",
+   "/etc/udev/rules.d/71-blazeos-live-uinput.rules",
+   "/etc/modules-load.d/blazeos-uinput.conf",
    "/etc/skel/.config",
    "/etc/skel/.icons",
    "/etc/skel/.local",
