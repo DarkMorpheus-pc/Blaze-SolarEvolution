@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        35%{?dist}
+Release:        36%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -57,6 +57,12 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-36
+- Fix BeamNG stop-go stuttering and chatter during Live active driving by enforcing strict JSON-only silent driving telemetry (excluding Studio memory bloat, reducing inter-frame cadence to 350ms, rate-limiting emergency/stall callouts) and adding a 4-stage soft inter-frame momentum bridge in live_motor.rs SmoothDriveController
+- Fix PipeWire microphone capture and Piper TTS audio playback (use parecord/paplay raw s16le instead of pw-record/pw-play sndfile failures, tune VadTracker for quiet laptop mics, add python3-pywhispercpp offline transcription support and resilient Gemini STT model fallback, surface TTS errors, and add Speaker + Settings voice toggles so typed chats can be spoken aloud)
+- Add independent visual AI cursor (AiCursorOverlay.qml) + opt-in transient /dev/uinput virtual desktop pointer and wl-copy keyboard paste actuator (live_desktop_control.rs) with hard blocks on games, anti-cheat titles, sensitive windows, overlay hitboxes, and destructive shortcuts, plus Settings & bubble toggles
+- Redesign /usr/share/quickshell/blaze-live/shell.qml to Blaze AI Motion Unslop quiet chrome synced dynamically to Studio ResolvedThemeTokens
+
 * Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-35
 - Fix Blaze Live Companion hanging indefinitely on local Ollama setups when Studio's subagent_router.active_brain was set to Hybrid (which swapped out fast VRAM models like qwen3.5:4b for CPU-spilled MiMo-VL-7B+DeepSeek two-stage pipelines) by forcing fast single-model direct routing (prepare_live_effective_config) across all Live Companion turns, proactive ticks, and BeamNG driving pilot loops
 - Cap local Ollama Live vision payloads to a single crisp downscaled frame (<=720px user turns, <=512px proactive/driving frames) instead of stacking 3x 1280px frames; wire real-time token/phase/tool streaming (stream_status, stream_delta, stream_end) and 1-click Cloud/Local provider toggle into /usr/share/quickshell/blaze-live/shell.qml; add desktop app/Steam game launch guidance ([KOMUT_CALISTIR]) in Live desktop mode; and exit cleanly on daemon teardown so hung HTTP threads never leave zombie daemons

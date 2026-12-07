@@ -11,9 +11,9 @@
 
 use crate::blazeai::LocalMemoryStore;
 use solar_common::{t, ui_lang};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -242,6 +242,56 @@ pub fn whisper_binary_path() -> Option<PathBuf> {
     None
 }
 
+pub fn pywhispercpp_available() -> bool {
+    Command::new("/usr/bin/python3")
+        .args(["-c", "import pywhispercpp"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn transcribe_wav_via_pywhispercpp(
+    wav_path: &Path,
+    model_path: &Path,
+    lang_arg: &str,
+) -> Result<String, String> {
+    const PY_SCRIPT: &str = r#"
+import sys
+from pywhispercpp.model import Model
+model_path, wav_path, lang = sys.argv[1], sys.argv[2], sys.argv[3]
+kw = {"n_threads": 4}
+if lang and lang != "auto":
+    kw["language"] = lang
+m = Model(model_path, print_realtime=False, print_progress=False)
+segs = m.transcribe(wav_path, **kw)
+print(" ".join(getattr(s, "text", "").strip() for s in segs if getattr(s, "text", "").strip()))
+"#;
+    let out = Command::new("/usr/bin/python3")
+        .args(["-c", PY_SCRIPT])
+        .arg(model_path)
+        .arg(wav_path)
+        .arg(lang_arg)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("pywhispercpp failed to start: {}", e))?;
+    if !out.status.success() {
+        return Err(t(
+            "Yerel Whisper (pywhispercpp) sesi metne dönüştüremedi",
+            "Local Whisper (pywhispercpp) could not transcribe audio",
+        )
+        .to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        Err(t("Ses algılanamadı", "No speech detected").to_string())
+    } else {
+        Ok(text)
+    }
+}
+
 pub fn piper_voice_model_path(voice_id: &str) -> PathBuf {
     let safe = sanitize_onnx_voice_id(voice_id);
     voice_root_dir().join(format!("voices/{}.onnx", safe))
@@ -301,7 +351,7 @@ impl VoicePackStatus {
                 &piper_voice_model_path(PIPER_VOICE_FETTAH),
                 1_000_000,
             ),
-            whisper_ready: whisper_binary_path().is_some(),
+            whisper_ready: whisper_binary_path().is_some() || pywhispercpp_available(),
             whisper_model_ready: is_valid_downloaded_file(&whisper_model_path(stt_model), 1_000_000),
         }
     }
@@ -572,11 +622,11 @@ where
 /// Fedora 45's native `whisper-cpp` RPM for 100% offline speech recognition.
 pub fn launch_install_whisper_cpp_in_terminal() -> Result<(), String> {
     let script = t(
-        "echo '=== BlazeAI Çevrimdışı Ses Tanıma (whisper-cpp) Kurulumu ==='; \
-sudo dnf5 install -y whisper-cpp; \
+        "echo '=== BlazeAI Çevrimdışı Ses Tanıma (whisper-cpp + pywhispercpp) Kurulumu ==='; \
+sudo dnf5 install -y whisper-cpp python3-pywhispercpp; \
 echo ''; read -r -p 'Kurulum tamamlandı. Kapatmak için Enter tuşuna basın...' _",
-        "echo '=== BlazeAI Offline Speech Recognition (whisper-cpp) Setup ==='; \
-sudo dnf5 install -y whisper-cpp; \
+        "echo '=== BlazeAI Offline Speech Recognition (whisper-cpp + pywhispercpp) Setup ==='; \
+sudo dnf5 install -y whisper-cpp python3-pywhispercpp; \
 echo ''; read -r -p 'Installation complete. Press Enter to close...' _",
     );
     for (term, args) in [
@@ -762,13 +812,34 @@ impl VoiceSpeaker {
                     let _ = piper.kill();
                     break;
                 };
-                let Ok(mut play) = Command::new("/usr/bin/pw-play")
-                    .args(["--rate", "22050", "--channels", "1", "--format", "s16", "-"])
-                    .stdin(Stdio::from(piper_stdout))
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                else {
+                // Prefer `paplay --raw` (PipeWire-Pulse), falling back to `pw-cat --playback --raw`.
+                // Note: `pw-play` uses libsndfile and rejects raw headerless PCM from Piper on stdin.
+                let play_res = if Path::new("/usr/bin/paplay").is_file() {
+                    Command::new("/usr/bin/paplay")
+                        .args(["--raw", "--rate=22050", "--channels=1", "--format=s16le"])
+                        .stdin(Stdio::from(piper_stdout))
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                } else {
+                    Command::new("/usr/bin/pw-cat")
+                        .args([
+                            "--playback",
+                            "--raw",
+                            "--rate",
+                            "22050",
+                            "--channels",
+                            "1",
+                            "--format",
+                            "s16",
+                            "-",
+                        ])
+                        .stdin(Stdio::from(piper_stdout))
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                };
+                let Ok(mut play) = play_res else {
                     let _ = piper.kill();
                     break;
                 };
@@ -897,12 +968,12 @@ impl VadTracker {
             self.noise_floor_frames = self.noise_floor_frames.saturating_add(1);
             if self.noise_floor_frames > 0 {
                 self.noise_floor = ((self.noise_floor_sum / self.noise_floor_frames as f64) as f32)
-                    .clamp(0.008, 0.12);
+                    .clamp(0.004, 0.08);
             }
             return VadDecision::Continue;
         }
 
-        let onset_threshold = (self.noise_floor * 2.4).max(0.028);
+        let onset_threshold = (self.noise_floor * 2.2).max(0.015);
         if rms >= onset_threshold {
             self.speech_detected = true;
             self.trailing_silence_ms = 0;
@@ -935,23 +1006,34 @@ impl ActiveRecording {
         let seq = VOICE_SEQ.fetch_add(1, Ordering::Relaxed);
         let wav_path = rt_dir.join(format!("rec-{}-{}.wav", std::process::id(), seq));
 
-        let child = Command::new("/usr/bin/pw-record")
-            .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
-            .arg(&wav_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "{}: {}",
-                    t(
-                        "Mikrofon kaydı (pw-record) başlatılamadı",
-                        "Could not start microphone recording (pw-record)"
-                    ),
-                    e
-                )
-            })?;
+        // Prefer `parecord --file-format=wav` (PipeWire-Pulse), falling back to `pw-record`.
+        let child = if Path::new("/usr/bin/parecord").is_file() {
+            Command::new("/usr/bin/parecord")
+                .args(["--file-format=wav", "--rate=16000", "--channels=1", "--format=s16le"])
+                .arg(&wav_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        } else {
+            Command::new("/usr/bin/pw-record")
+                .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
+                .arg(&wav_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        }
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                t(
+                    "Mikrofon kaydı (parecord) başlatılamadı",
+                    "Could not start microphone recording (parecord)"
+                ),
+                e
+            )
+        })?;
 
         Ok(Self {
             child,
@@ -973,22 +1055,55 @@ impl ActiveRecording {
         let seq = VOICE_SEQ.fetch_add(1, Ordering::Relaxed);
         let wav_path = rt_dir.join(format!("rec-vad-{}-{}.wav", std::process::id(), seq));
 
-        let mut child = Command::new("/usr/bin/pw-record")
-            .args(["--rate", "16000", "--channels", "1", "--format", "s16", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "{}: {}",
-                    t(
-                        "Mikrofon kaydı (pw-record) başlatılamadı",
-                        "Could not start microphone recording (pw-record)"
-                    ),
-                    e
-                )
-            })?;
+        // Prefer `parecord --raw` (clean s16le PCM from frame 0, zero header / zero wake pop).
+        // Fall back to `pw-cat --record --raw` with a 320ms wake-up transient skip!
+        let (mut child, warmup_ms): (Child, u32) = if Path::new("/usr/bin/parecord").is_file() {
+            let c = Command::new("/usr/bin/parecord")
+                .args(["--raw", "--rate=16000", "--channels=1", "--format=s16le"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| {
+                    format!(
+                        "{}: {}",
+                        t(
+                            "Mikrofon kaydı (parecord) başlatılamadı",
+                            "Could not start microphone recording (parecord)"
+                        ),
+                        e
+                    )
+                })?;
+            (c, 0)
+        } else {
+            let c = Command::new("/usr/bin/pw-cat")
+                .args([
+                    "--record",
+                    "--raw",
+                    "--rate",
+                    "16000",
+                    "--channels",
+                    "1",
+                    "--format",
+                    "s16",
+                    "-",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| {
+                    format!(
+                        "{}: {}",
+                        t(
+                            "Mikrofon kaydı (pw-cat) başlatılamadı",
+                            "Could not start microphone recording (pw-cat)"
+                        ),
+                        e
+                    )
+                })?;
+            (c, 320)
+        };
 
         let Some(mut stdout) = child.stdout.take() else {
             let _ = child.kill();
@@ -1016,6 +1131,7 @@ impl ActiveRecording {
             let mut chunk = [0u8; CHUNK_BYTES];
             let mut samples = [0i16; CHUNK_BYTES / 2];
             let mut vad = VadTracker::new(hands_free);
+            let mut discarded_warmup_ms: u32 = 0;
 
             while !stop_thr.load(Ordering::Relaxed) {
                 let mut read_total = 0usize;
@@ -1034,17 +1150,21 @@ impl ActiveRecording {
                     break;
                 }
                 let aligned = read_total - (read_total % 2);
+                let sample_count = aligned / 2;
+                let frame_ms = ((sample_count as u32) * 1000 / 16000).max(1);
+                if discarded_warmup_ms < warmup_ms {
+                    discarded_warmup_ms = discarded_warmup_ms.saturating_add(frame_ms);
+                    continue;
+                }
                 if pcm_buf.len() + aligned <= MAX_PCM_BYTES {
                     pcm_buf.extend_from_slice(&chunk[..aligned]);
                 }
-                let sample_count = aligned / 2;
                 for i in 0..sample_count {
                     samples[i] = i16::from_le_bytes([chunk[2 * i], chunk[2 * i + 1]]);
                 }
                 let rms = compute_pcm16_rms(&samples[..sample_count]);
                 rms_thr.store(rms.to_bits(), Ordering::Relaxed);
 
-                let frame_ms = ((sample_count as u32) * 1000 / 16000).max(1);
                 if vad.push_frame(rms, frame_ms) == VadDecision::AutoEndpoint {
                     stop_thr.store(true, Ordering::SeqCst);
                     let _ = vad_tx.try_send(());
@@ -1139,9 +1259,9 @@ impl ActiveRecording {
         };
 
         let model = whisper_model_path(stt_model);
-        if let Some(whisper_bin) = whisper_binary_path() {
-            if is_valid_downloaded_file(&model, 1_000_000) {
-                let lang_arg = if ui_lang().is_en() { "auto" } else { "tr" };
+        let lang_arg = if ui_lang().is_en() { "auto" } else { "tr" };
+        if is_valid_downloaded_file(&model, 1_000_000) {
+            if let Some(whisper_bin) = whisper_binary_path() {
                 let out = Command::new(&whisper_bin)
                     .args(["-m"])
                     .arg(&model)
@@ -1178,6 +1298,11 @@ impl ActiveRecording {
                     Ok(text)
                 };
             }
+            if pywhispercpp_available() && is_valid_downloaded_file(&wav, 1600) {
+                let res = transcribe_wav_via_pywhispercpp(&wav, &model, lang_arg);
+                cleanup();
+                return res;
+            }
         }
 
         // Fallback: native Gemini audio transcription strictly when Cloud consent is granted
@@ -1193,7 +1318,7 @@ impl ActiveRecording {
         }
 
         cleanup();
-        if whisper_binary_path().is_none() {
+        if whisper_binary_path().is_none() && !pywhispercpp_available() {
             if allow_cloud_fallback {
                 Err(t(
                     "Çevrimdışı dinleme için Ses & Beyin sekmesinden 'whisper-cpp kur' veya Gemini API anahtarı ekleyin",
@@ -1262,85 +1387,112 @@ fn transcribe_wav_via_gemini(wav_path: &Path, api_key: &str) -> Result<String, S
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let rt_dir = solar_common::get_solar_runtime_dir().join("blazeai");
     let _ = fs::create_dir_all(&rt_dir);
+    let _ = fs::set_permissions(&rt_dir, fs::Permissions::from_mode(0o700));
     let seq = VOICE_SEQ.fetch_add(1, Ordering::Relaxed);
     let req_path = rt_dir.join(format!("stt-req-{}-{}.json", std::process::id(), seq));
-    fs::write(&req_path, &payload_bytes).map_err(|e| {
-        format!(
-            "{}: {}",
-            t("Ses isteği yazılamadı", "Could not write audio request"),
-            e
-        )
-    })?;
-
-    let cfg_stdin = format!(
-        "url = \"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent\"\n\
-header = \"Content-Type: application/json\"\n\
-header = \"x-goog-api-key: {}\"\n\
-data-binary = \"@{}\"\n",
-        api_key.replace('\\', "\\\\").replace('"', "\\\""),
-        req_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
-    );
-
-    let mut child = Command::new("/usr/bin/curl")
-        .args(["-sS", "--connect-timeout", "8", "--max-time", "18", "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&req_path)
+        .and_then(|mut f| f.write_all(&payload_bytes))
         .map_err(|e| {
-            let _ = fs::remove_file(&req_path);
             format!(
                 "{}: {}",
-                t(
-                    "Ses çözme isteği başlatılamadı",
-                    "Could not start audio transcription request"
-                ),
+                t("Ses isteği yazılamadı", "Could not write audio request"),
                 e
             )
         })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cfg_stdin.as_bytes());
-    }
-    let out = child.wait_with_output().map_err(|e| {
+
+    let mut last_err = t("Ses metne dönüştürülemedi", "Could not transcribe audio").to_string();
+    for model_id in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"] {
+        let cfg_stdin = format!(
+            "url = \"https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent\"\n\
+header = \"Content-Type: application/json\"\n\
+header = \"x-goog-api-key: {}\"\n\
+data-binary = \"@{}\"\n",
+            model_id,
+            api_key.replace('\\', "\\\\").replace('"', "\\\""),
+            req_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
+        );
+
+        let Ok(mut child) = Command::new("/usr/bin/curl")
+            .args([
+                "-sS",
+                "-w",
+                "\n__HTTP_CODE:%{http_code}",
+                "--connect-timeout",
+                "8",
+                "--max-time",
+                "18",
+                "-K",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        else {
+            let _ = fs::remove_file(&req_path);
+            return Err(t(
+                "Ses çözme isteği başlatılamadı",
+                "Could not start audio transcription request",
+            )
+            .to_string());
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(cfg_stdin.as_bytes());
+        }
+        let Ok(out) = child.wait_with_output() else {
+            last_err = t("Ses çözme isteği başarısız", "Audio transcription request failed").to_string();
+            continue;
+        };
+        let raw_stdout = String::from_utf8_lossy(&out.stdout);
+        let (body, http_code) = raw_stdout
+            .rsplit_once("\n__HTTP_CODE:")
+            .map(|(b, c)| (b, c.trim().parse::<u16>().unwrap_or(0)))
+            .unwrap_or((raw_stdout.as_ref(), if out.status.success() { 200 } else { 0 }));
+
+        if !out.status.success() || http_code >= 400 {
+            if matches!(http_code, 404 | 400 | 429 | 500 | 503) {
+                last_err = format!("Gemini STT HTTP {} ({})", http_code, model_id);
+                continue;
+            }
+            let _ = fs::remove_file(&req_path);
+            return Err(format!("Gemini STT HTTP {}", http_code));
+        }
+
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+            last_err = t("Geçersiz ses tanıma yanıtı", "Invalid speech recognition response").to_string();
+            continue;
+        };
+        let text = val
+            .get("candidates")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("content"))
+            .and_then(|c| c.get("parts"))
+            .and_then(|p| p.as_array())
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let _ = fs::remove_file(&req_path);
-        format!(
-            "{}: {}",
-            t(
-                "Ses çözme isteği başarısız",
-                "Audio transcription request failed"
-            ),
-            e
-        )
-    })?;
+        return if text.is_empty() {
+            Err(t("Ses algılanamadı", "No speech detected").to_string())
+        } else {
+            Ok(text)
+        };
+    }
     let _ = fs::remove_file(&req_path);
-    if !out.status.success() {
-        return Err(t("Ses metne dönüştürülemedi", "Could not transcribe audio").to_string());
-    }
-    let body = String::from_utf8_lossy(&out.stdout);
-    let val: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|_| t("Geçersiz ses tanıma yanıtı", "Invalid speech recognition response").to_string())?;
-    let text = val
-        .get("candidates")
-        .and_then(|c| c.as_array())
-        .and_then(|a| a.first())
-        .and_then(|c| c.get("content"))
-        .and_then(|c| c.get("parts"))
-        .and_then(|p| p.as_array())
-        .map(|parts| {
-            parts
-                .iter()
-                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if text.is_empty() {
-        Err(t("Ses algılanamadı", "No speech detected").to_string())
-    } else {
-        Ok(text)
-    }
+    Err(last_err)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1565,5 +1717,18 @@ mod tests {
             }
         }
         assert!(hit_cap, "VAD must enforce 45s safety cap");
+    }
+
+    #[test]
+    fn vad_tracker_detects_quiet_laptop_mic_speech() {
+        let mut vad = VadTracker::new(true);
+        // 260ms of quiet laptop noise floor (0.003 -> clamped to 0.004, threshold 0.015)
+        for _ in 0..13 {
+            assert_eq!(vad.push_frame(0.003, 20), VadDecision::Continue);
+        }
+        assert!(!vad.speech_detected());
+        // Quiet spoken syllable at 0.020 RMS triggers speech cleanly
+        assert_eq!(vad.push_frame(0.020, 20), VadDecision::Continue);
+        assert!(vad.speech_detected());
     }
 }

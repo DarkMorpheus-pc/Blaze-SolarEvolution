@@ -24,6 +24,11 @@ use crate::blazeai::{
     send_chat_completion_with_session_streaming, BlazeAiSecrets, ChatCompletionOutcome,
     ChatMessage, ChatRole, LocalMemoryStore,
 };
+use crate::live_desktop_control::{
+    is_blocked_key_combo, is_point_inside_exclude_rects, map_output_norm_to_global_abs,
+    parse_desktop_actions_json, run_desktop_uinput_probe, set_wayland_clipboard_text,
+    DesktopAction, DesktopMouseButton, UinputDesktopActuator,
+};
 use crate::live_motor::{
     allowlisted_driver_game, is_anticheat_hard_blocked, parse_drive_action_json,
     parse_instant_drive_override, run_uinput_probe, AppliedAxes, DriveCommand,
@@ -40,8 +45,8 @@ use gdk_pixbuf::prelude::PixbufLoaderExt;
 use niri_ipc::{Request, Response};
 use serde::{Deserialize, Serialize};
 use solar_common::{
-    resolve_edge_aurora_palette, t, ui_lang, CompanionExpression, EdgeAuroraPalette,
-    LiveVisionMode, OmnibarConfig, SolarConfig,
+    resolve_edge_aurora_palette, resolve_theme_tokens, t, ui_lang, CompanionExpression,
+    EdgeAuroraPalette, LiveVisionMode, OmnibarConfig, SolarConfig,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -459,6 +464,8 @@ pub struct ParsedLiveReply {
     pub point_target: Option<ParsedPointTarget>,
     pub expression: Option<String>,
     pub drive_cmd: Option<DriveCommand>,
+    pub drive_alert: Option<String>,
+    pub desktop_actions: Vec<DesktopAction>,
     pub is_noop: bool,
 }
 
@@ -583,6 +590,18 @@ fn apply_live_action_json(json_str: &str, out: &mut ParsedLiveReply) {
     }
     if let Some(dcmd) = parse_drive_action_json(&val) {
         out.drive_cmd = Some(dcmd);
+    }
+    if let Some(alert) = val
+        .get("alert")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.drive_alert = Some(alert.chars().take(140).collect());
+    }
+    let desktop = parse_desktop_actions_json(&val);
+    if !desktop.is_empty() {
+        out.desktop_actions = desktop;
     }
 }
 
@@ -1262,6 +1281,89 @@ fn query_niri_focused_output_sync() -> Option<String> {
     None
 }
 
+fn query_niri_output_and_global_geometry(
+    active_out: &str,
+) -> ((f64, f64, f64, f64), (f64, f64, f64, f64)) {
+    let fallback = ((0.0, 0.0, 1920.0, 1080.0), (0.0, 0.0, 1920.0, 1080.0));
+    let Ok(sock_path) = solar_niri::find_niri_socket() else {
+        return fallback;
+    };
+    let Ok(mut stream) = UnixStream::connect(sock_path) else {
+        return fallback;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let Ok(mut req) = serde_json::to_string(&Request::Outputs) else {
+        return fallback;
+    };
+    req.push('\n');
+    if stream.write_all(req.as_bytes()).is_err() || stream.flush().is_err() {
+        return fallback;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return fallback;
+    }
+    let Ok(Ok(Response::Outputs(outputs))) = serde_json::from_str::<niri_ipc::Reply>(line.trim())
+    else {
+        return fallback;
+    };
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut target_geo: Option<(f64, f64, f64, f64)> = None;
+    let mut first_geo: Option<(f64, f64, f64, f64)> = None;
+
+    for (name, out) in &outputs {
+        if let Some(ref l) = out.logical {
+            let geo = (l.x as f64, l.y as f64, l.width.max(1) as f64, l.height.max(1) as f64);
+            min_x = min_x.min(geo.0);
+            min_y = min_y.min(geo.1);
+            max_x = max_x.max(geo.0 + geo.2);
+            max_y = max_y.max(geo.1 + geo.3);
+            if first_geo.is_none() {
+                first_geo = Some(geo);
+            }
+            if !active_out.is_empty() && name == active_out {
+                target_geo = Some(geo);
+            }
+        }
+    }
+
+    let Some(first) = first_geo else {
+        return fallback;
+    };
+    let out_geo = target_geo.unwrap_or(first);
+    let global_geo = (min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0));
+    (out_geo, global_geo)
+}
+
+fn query_niri_focused_window_sync() -> Option<(String, String)> {
+    let sock_path = solar_niri::find_niri_socket().ok()?;
+    let mut stream = UnixStream::connect(sock_path).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let mut req = serde_json::to_string(&Request::FocusedWindow).ok()?;
+    req.push('\n');
+    stream.write_all(req.as_bytes()).ok()?;
+    stream.flush().ok()?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    if let Ok(Ok(Response::FocusedWindow(Some(win)))) =
+        serde_json::from_str::<niri_ipc::Reply>(line.trim())
+    {
+        return Some((
+            win.app_id.unwrap_or_default(),
+            win.title.unwrap_or_default(),
+        ));
+    }
+    None
+}
+
 async fn query_niri_focus_snapshot() -> NiriFocusSnapshot {
     let mut snap = NiriFocusSnapshot::default();
 
@@ -1353,6 +1455,8 @@ struct LiveDaemonState {
     uinput_executor: Option<Arc<UinputMotorExecutor>>,
     last_telemetry_sent: Instant,
     last_pilot_tick: Instant,
+    last_drive_alert: Option<Instant>,
+    last_stall_recovery: bool,
     avatar_x: f64,
     avatar_y: f64,
     user_dragged_avatar: bool,
@@ -1369,6 +1473,7 @@ struct LiveDaemonState {
     config_mtime: Option<SystemTime>,
     palette: EdgeAuroraPalette,
     initial_aurora_pending: bool,
+    shutdown_flag: Arc<AtomicBool>,
     motor_executor: Box<dyn LiveMotorExecutor>,
 }
 
@@ -1422,18 +1527,46 @@ impl LiveDaemonState {
             0.18,
         )];
         if self.bubble_open {
-            rects.push((
-                (self.avatar_x - 0.16).clamp(0.0, 1.0),
-                (self.avatar_y - 0.38).clamp(0.0, 1.0),
-                0.32,
-                0.30,
-            ));
+            let bw = 0.36_f64;
+            let bh = 0.46_f64;
+            let bx = (self.avatar_x - 0.18).clamp(0.0, 1.0 - bw);
+            // Match shell.qml's top-edge flip below the avatar so tall/flipped bubbles never self-click.
+            let by = if self.avatar_y < 0.48 {
+                (self.avatar_y + 0.04).clamp(0.0, 1.0 - bh)
+            } else {
+                (self.avatar_y - bh - 0.04).clamp(0.0, 1.0)
+            };
+            rects.push((bx, by, bw, bh));
         }
         rects
     }
 
     fn build_sync_profile_event(&self) -> serde_json::Value {
         let omni = &self.cfg.omnibar;
+        let tk = resolve_theme_tokens(&self.cfg.appearance);
+        let studio_theme_json = serde_json::json!({
+            "is_light": tk.is_light,
+            "shell_hex": tk.shell_hex,
+            "canvas_hex": tk.canvas_hex,
+            "surface_hex": tk.surface_hex,
+            "raised_hex": tk.raised_hex,
+            "text_primary": tk.text_primary,
+            "text_secondary": tk.text_secondary,
+            "text_muted": tk.text_muted,
+            "accent_hex": tk.accent_hex,
+            "accent_fg": tk.accent_fg,
+            "positive": tk.positive,
+            "warning": tk.warning,
+            "danger": tk.danger,
+            "radius_card": tk.radius_card,
+            "radius_control": tk.radius_control,
+        });
+        let palette_json = serde_json::json!({
+            "primary": self.palette.primary,
+            "secondary": self.palette.secondary,
+            "tertiary": self.palette.tertiary,
+            "container": self.palette.container,
+        });
         serde_json::json!({
             "type": "sync_profile",
             "name": omni.effective_companion_name(),
@@ -1452,6 +1585,8 @@ impl LiveDaemonState {
             "is_cloud": omni.is_current_provider_cloud(),
             "provider_label": provider_display_name(omni.ai_provider),
             "model": omni.ai_model,
+            "tts_enabled": omni.ai_voice_enabled && omni.ai_voice_tts_auto,
+            "desktop_control_enabled": omni.live_desktop_control_enabled,
             "active_output": self.active_output,
             "sensitive_paused": self.sensitive_paused,
             "copilot_readonly": self.copilot_readonly,
@@ -1463,12 +1598,8 @@ impl LiveDaemonState {
             "motor_mode": if self.drive_active { "uinput_xbox360_v2" } else { self.motor_executor.name() },
             "avatar_x": self.avatar_x,
             "avatar_y": self.avatar_y,
-            "palette": {
-                "primary": self.palette.primary,
-                "secondary": self.palette.secondary,
-                "tertiary": self.palette.tertiary,
-                "container": self.palette.container,
-            }
+            "palette": palette_json,
+            "studio_theme": studio_theme_json
         })
     }
 
@@ -1482,6 +1613,8 @@ impl LiveDaemonState {
             "expression": self.cfg.omnibar.companion_expression.as_str(),
             "vision_mode": self.cfg.omnibar.live_vision_mode.as_str(),
             "onboarding_seen": self.cfg.omnibar.live_onboarding_seen,
+            "tts_enabled": self.cfg.omnibar.ai_voice_enabled && self.cfg.omnibar.ai_voice_tts_auto,
+            "desktop_control_enabled": self.cfg.omnibar.live_desktop_control_enabled,
             "active_output": self.active_output,
             "sensitive_paused": self.sensitive_paused,
             "copilot_readonly": self.copilot_readonly,
@@ -1506,36 +1639,24 @@ impl LiveDaemonState {
 fn build_drive_pilot_prompt(game_name: &str, goal: &str, is_tr: bool) -> String {
     if is_tr {
         format!(
-            "[BLAZE LIVE AKTİF SÜRÜŞ PİLOTU — {}]\n\
-            Sanal Microsoft Xbox 360 oyun kolu bağlı ve etkin. Kullanıcının hedefi: \"{}\".\n\
-            Ekrandaki canlı kareye bak ve bir sonraki ~1 saniye için direksiyon, gaz, fren veya menü tuşunu belirle.\n\
-            - steer: -1.0 (tam sol) .. 0.0 (düz) .. +1.0 (tam sağ)\n\
-            - throttle: 0.0 .. 1.0 (gaz / RT)\n\
-            - brake: 0.0 .. 1.0 (fren veya dururken geri vites / LT)\n\
-            - handbrake: true/false (el freni / B)\n\
-            - button (opsiyonel): \"reset\" (aracı sıfırla/Select), \"camera\" (kamera/Y), \"a\" (menü onayla), \"b\" (geri), \"start\" (menü)\n\
-            - dpad (opsiyonel, araç/harita menülerinde): \"up\" | \"down\" | \"left\" | \"right\"\n\
-            - duration_ms: 400..1600\n\
-            Kurallar: Yolda kal, hızı kontrollü tut (şehir/virajda throttle 0.25-0.55), engel/duvar görürsen fren veya ters direksiyon uygula. \
-            Yanıtında MUTLAKA şu tek satırlık aksiyon bloğunu ver ve isteğe bağlı çok kısa (en fazla 1 cümle) sürücü yorumu ekle (yorum gerekmezse sadece bloğu yaz):\n\
-            [BLAZE_LIVE_ACTIONS]{{\"drive\":{{\"steer\":0.0,\"throttle\":0.45,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1100}},\"expression\":\"excited\"}}[/BLAZE_LIVE_ACTIONS]",
+            "[BLAZE LIVE SESSİZ SÜRÜŞ PİLOTU — {} | Hedef: \"{}\"]\n\
+            Yalnızca ekrandaki kareye bakarak bir sonraki akıcı sürüş komutunu JSON olarak üret.\n\
+            KURALLAR:\n\
+            - SOHBET ETME ve açıklama yazma! Sadece aşağıdaki tek satırlık `[BLAZE_LIVE_ACTIONS]...[/BLAZE_LIVE_ACTIONS]` bloğunu döndür.\n\
+            - Eşzamanlı direksiyon+gaz uygula (`steer`: -1.0..+1.0, `throttle`: 0.0..1.0, virajda 0.35-0.65, `brake`: 0.0..1.0, `handbrake`: false, `duration_ms`: 1500..2200).\n\
+            - Sadece gerçek bir kaza/engel acil durumu varsa isteğe bağlı kısa `\"alert\":\"...\"` alanı ekle.\n\
+            [BLAZE_LIVE_ACTIONS]{{\"drive\":{{\"steer\":0.0,\"throttle\":0.48,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1800}},\"expression\":\"excited\"}}[/BLAZE_LIVE_ACTIONS]",
             game_name, goal
         )
     } else {
         format!(
-            "[BLAZE LIVE ACTIVE DRIVING PILOT — {}]\n\
-            A virtual Microsoft Xbox 360 controller is connected and live. User goal: \"{}\".\n\
-            Inspect the live game frame and output the next ~1 second of smooth control.\n\
-            - steer: -1.0 (full left) .. 0.0 (center) .. +1.0 (full right)\n\
-            - throttle: 0.0 .. 1.0 (gas / RT)\n\
-            - brake: 0.0 .. 1.0 (brake or reverse when stopped / LT)\n\
-            - handbrake: true/false (B button)\n\
-            - button (optional): \"reset\" (Select/Back), \"camera\" (Y), \"a\" (confirm), \"b\" (back), \"start\" (menu)\n\
-            - dpad (optional for vehicle/map menus): \"up\" | \"down\" | \"left\" | \"right\"\n\
-            - duration_ms: 400..1600\n\
-            Rules: Stay on the road, keep speed controlled (0.25-0.55 throttle in corners), brake early for obstacles. \
-            ALWAYS emit the single-line action block below (plus at most 1 brief callout sentence if helpful):\n\
-            [BLAZE_LIVE_ACTIONS]{{\"drive\":{{\"steer\":0.0,\"throttle\":0.45,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1100}},\"expression\":\"excited\"}}[/BLAZE_LIVE_ACTIONS]",
+            "[BLAZE LIVE SILENT DRIVING PILOT — {} | Goal: \"{}\"]\n\
+            Inspect the live frame and emit the next smooth control packet ONLY.\n\
+            RULES:\n\
+            - DO NOT chat or narrate! Output strictly the single-line `[BLAZE_LIVE_ACTIONS]...[/BLAZE_LIVE_ACTIONS]` block.\n\
+            - Combine steering and throttle simultaneously (`steer`: -1.0..+1.0, `throttle`: 0.0..1.0, `brake`: 0.0..1.0, `handbrake`: false, `duration_ms`: 1500..2200).\n\
+            - Only include an optional brief `\"alert\":\"...\"` field on an actual crash or hazard.\n\
+            [BLAZE_LIVE_ACTIONS]{{\"drive\":{{\"steer\":0.0,\"throttle\":0.48,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1800}},\"expression\":\"excited\"}}[/BLAZE_LIVE_ACTIONS]",
             game_name, goal
         )
     }
@@ -1549,6 +1670,7 @@ pub fn build_live_turn_prompt(
     copilot_readonly: bool,
     drive_active: bool,
     allow_desktop_tools: bool,
+    allow_desktop_control: bool,
     is_tr: bool,
 ) -> String {
     let mut ctx = String::new();
@@ -1562,11 +1684,16 @@ pub fn build_live_turn_prompt(
             ));
         }
         if drive_active {
-            ctx.push_str("Aktif Sanal Xbox 360 Sürüş Modu ETKİN: ekrana bakarak aracı sürebilir veya oyun içi menüde dpad/button ile gezinebilirsin; kesinlikle dosya düzenleme veya komut önerme. Yanıtının sonuna drive alanını da ekleyebilirsin: [BLAZE_LIVE_ACTIONS]{\"drive\":{\"steer\":0.0,\"throttle\":0.4,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1100,\"button\":null,\"dpad\":null},\"expression\":\"excited\"}[/BLAZE_LIVE_ACTIONS]\n");
+            ctx.push_str("Aktif Sanal Xbox 360 Sürüş Modu ETKİN: ekrana bakarak aracı sürebilir veya oyun içi menüde dpad/button ile gezinebilirsin; kesinlikle dosya düzenleme veya komut önerme. Yanıtının sonuna drive alanını da ekleyebilirsin: [BLAZE_LIVE_ACTIONS]{\"drive\":{\"steer\":0.0,\"throttle\":0.45,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1800,\"button\":null,\"dpad\":null},\"expression\":\"excited\"}[/BLAZE_LIVE_ACTIONS]\n");
         } else if copilot_readonly {
             ctx.push_str("Oyun Salt-Okunur Co-Pilot modu etkin: yalnızca ekrandaki oyunu yorumla, strateji/ipucu ver ve işaret et; kesinlikle dosya düzenleme veya komut önerme.\n");
-        } else if !proactive && allow_desktop_tools {
-            ctx.push_str("Masaüstü & Uygulama Erişimi ETKİN: Kullanıcı bir uygulama veya oyun başlatmanı isterse 'yapamam' deme; doğrudan [KOMUT_CALISTIR: Kısa Başlık | komut] etiketiyle çalıştır (ör. Steam oyunu için bloklamayan: `nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &`, uygulama için: `nohup <uygulama> >/dev/null 2>&1 &`). Kod düzenleme/okuma araçlarını da normal şekilde kullanabilirsin.\n");
+        } else if !proactive {
+            if allow_desktop_tools {
+                ctx.push_str("Masaüstü & Uygulama Erişimi ETKİN: Kullanıcı bir uygulama veya oyun başlatmanı isterse 'yapamam' deme; doğrudan [KOMUT_CALISTIR: Kısa Başlık | komut] etiketiyle çalıştır (ör. Steam oyunu için bloklamayan: `nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &`, uygulama için: `nohup <uygulama> >/dev/null 2>&1 &`). Kod düzenleme/okuma araçlarını da normal şekilde kullanabilirsin.\n");
+            }
+            if allow_desktop_control {
+                ctx.push_str("Bağımsız Yapay Zeka İmleci & GUI Kontrolü ETKİN: Ekrandaki başka bir pencereye (ör. sağdaki VS Code/editör) tıklayıp kod veya metin yapıştırman istenirse, `\"desktop\"` dizisiyle kendi bağımsız imlecini oraya götürüp yapıştırabilirsin (`type`: `move`|`click`|`paste_text`|`key_combo`|`scroll`, koordinatlar 0.01..=0.99). Örn. soldaki kodu sağdaki editöre yazmak için: `\"desktop\":[{\"type\":\"paste_text\",\"x\":0.75,\"y\":0.50,\"text\":\"<!doctype html>...\",\"select_all\":false,\"save\":false,\"label\":\"VS Code editörüne yazılıyor\"}]`\n");
+            }
         }
         ctx.push_str("İsteğe bağlı olarak yanıtın en sonuna şu tek satırlık aksiyon etiketini ekleyebilirsin (koordinatlar 0.0..=1.0 normalize): [BLAZE_LIVE_ACTIONS]{\"move\":{\"x\":0.82,\"y\":0.74},\"point\":{\"x\":0.45,\"y\":0.30,\"label\":\"Kısa etiket\",\"duration_ms\":5000},\"expression\":\"happy\"}[/BLAZE_LIVE_ACTIONS]\n");
         if proactive {
@@ -1585,8 +1712,13 @@ pub fn build_live_turn_prompt(
             ctx.push_str("Active Virtual Xbox 360 Driving Mode is LIVE: steer/drive or navigate game menus via drive JSON (`steer`, `throttle`, `brake`, `handbrake`, `button`, `dpad`, `duration_ms`); never suggest file edits or shell commands.\n");
         } else if copilot_readonly {
             ctx.push_str("Game Read-Only Co-Pilot mode is active: only observe gameplay, offer tips/callouts, and point at UI elements; never suggest file edits or shell commands.\n");
-        } else if !proactive && allow_desktop_tools {
-            ctx.push_str("Desktop & App Launch Access ACTIVE: When the user asks to launch an app or Steam game, use [KOMUT_CALISTIR: Short Title | command] with non-blocking background execution (e.g. `nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &` for BeamNG.drive). Workspace code tools are also available.\n");
+        } else if !proactive {
+            if allow_desktop_tools {
+                ctx.push_str("Desktop & App Launch Access ACTIVE: When the user asks to launch an app or Steam game, use [KOMUT_CALISTIR: Short Title | command] with non-blocking background execution (e.g. `nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &` for BeamNG.drive). Workspace code tools are also available.\n");
+            }
+            if allow_desktop_control {
+                ctx.push_str("Independent AI Cursor & GUI Control ACTIVE: When asked to focus an editor (e.g. VS Code on the right) and write/paste code seen elsewhere on screen, include a `\"desktop\"` array (`type`: `move`|`click`|`paste_text`|`key_combo`|`scroll`, coords 0.01..=0.99). Example: `\"desktop\":[{\"type\":\"paste_text\",\"x\":0.75,\"y\":0.50,\"text\":\"<!doctype html>...\",\"label\":\"Pasting into VS Code\"}]`\n");
+            }
         }
         ctx.push_str("Optionally append a single action block at the end (normalized 0.0..=1.0 coords): [BLAZE_LIVE_ACTIONS]{\"move\":{\"x\":0.82,\"y\":0.74},\"point\":{\"x\":0.45,\"y\":0.30,\"label\":\"Short label\",\"duration_ms\":5000},\"expression\":\"happy\"}[/BLAZE_LIVE_ACTIONS]\n");
         if proactive {
@@ -1717,6 +1849,20 @@ pub async fn run_live_cli(args: &[String]) -> Result<()> {
                     Ok(())
                 } else {
                     anyhow::bail!("uinput probe failed checks: {}", report)
+                }
+            }
+            Err(err) => {
+                println!("{}", serde_json::json!({ "ok": false, "error": err }));
+                anyhow::bail!(err)
+            }
+        },
+        "--desktop-probe" | "desktop-probe" => match run_desktop_uinput_probe() {
+            Ok(report) => {
+                println!("{}", report);
+                if report.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    Ok(())
+                } else {
+                    anyhow::bail!("desktop uinput probe failed checks: {}", report)
                 }
             }
             Err(err) => {
@@ -1998,6 +2144,8 @@ async fn run_live_daemon() -> Result<()> {
         last_pilot_tick: boot_now
             .checked_sub(Duration::from_secs(2))
             .unwrap_or(boot_now),
+        last_drive_alert: None,
+        last_stall_recovery: false,
         active_output: initial_focus.focused_output,
         focused_app_id: initial_focus.app_id,
         focused_title: initial_focus.title,
@@ -2019,6 +2167,7 @@ async fn run_live_daemon() -> Result<()> {
         config_mtime,
         palette: initial_palette.clone(),
         initial_aurora_pending: cfg.omnibar.ai_edge_glow_animation,
+        shutdown_flag: shutdown_flag.clone(),
         motor_executor: Box::new(ReadOnlyCoPilotExecutor),
         cfg: cfg.clone(),
     }));
@@ -2250,6 +2399,23 @@ async fn run_live_daemon() -> Result<()> {
                             "output": out,
                             "x": x,
                             "y": y,
+                        }));
+                        let _ = rep_tx.send(serde_json::json!({ "ok": true }));
+                    }
+                    "ai_cursor_test" => {
+                        let x = req.get("x").and_then(|v| v.as_f64()).unwrap_or(0.68).clamp(0.01, 0.99);
+                        let y = req.get("y").and_then(|v| v.as_f64()).unwrap_or(0.42).clamp(0.01, 0.99);
+                        let mode = req.get("mode").and_then(|v| v.as_str()).unwrap_or("move");
+                        let label = req.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                        let out = state.lock().unwrap().active_output.clone();
+                        push_qml_event(&qml_out_tx, &serde_json::json!({
+                            "type": "ai_cursor",
+                            "output": out,
+                            "x": x,
+                            "y": y,
+                            "mode": mode,
+                            "label": label,
+                            "duration_ms": 8000,
                         }));
                         let _ = rep_tx.send(serde_json::json!({ "ok": true }));
                     }
@@ -2485,10 +2651,98 @@ async fn run_live_daemon() -> Result<()> {
                                     let new_mtime = fs::metadata(SolarConfig::config_path())
                                         .ok()
                                         .and_then(|m| m.modified().ok());
+                                    let fresh_secrets = BlazeAiSecrets::load();
                                     sync_live_daemon_config_from_disk(
                                         cfg_now,
                                         new_mtime,
-                                        None,
+                                        Some(fresh_secrets),
+                                        &state,
+                                        &proactive_gate,
+                                        &qml_out_tx,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "toggle_tts" => {
+                        let fresh_secrets = BlazeAiSecrets::load();
+                        let mut consent_revoked = false;
+                        let mut new_tts_enabled = false;
+                        let mut updated_cfg: Option<SolarConfig> = None;
+                        if SolarConfig::update(|c| {
+                            if check_ai_request_consent(&c.omnibar) != AiConsentVerdict::Allowed {
+                                consent_revoked = true;
+                                return;
+                            }
+                            let next = !(c.omnibar.ai_voice_enabled && c.omnibar.ai_voice_tts_auto);
+                            c.omnibar.ai_voice_tts_auto = next;
+                            if next {
+                                c.omnibar.ai_voice_enabled = true;
+                            }
+                            new_tts_enabled = next;
+                            updated_cfg = Some(c.clone());
+                        })
+                        .is_ok()
+                        {
+                            if consent_revoked {
+                                info!("KVKK consent revoked on disk; shutting down Blaze Live Companion immediately.");
+                                break;
+                            }
+                            if !new_tts_enabled {
+                                speaker.stop();
+                                state.lock().unwrap().speaking = false;
+                                push_qml_event(
+                                    &qml_out_tx,
+                                    &serde_json::json!({ "type": "voice_state", "state": "idle", "rms": 0.0 }),
+                                );
+                            }
+                            if let Some(cfg_now) = updated_cfg {
+                                let new_mtime = fs::metadata(SolarConfig::config_path())
+                                    .ok()
+                                    .and_then(|m| m.modified().ok());
+                                sync_live_daemon_config_from_disk(
+                                    cfg_now,
+                                    new_mtime,
+                                    Some(fresh_secrets),
+                                    &state,
+                                    &proactive_gate,
+                                    &qml_out_tx,
+                                );
+                            }
+                        }
+                    }
+                    "toggle_desktop_control" => {
+                        let allowed_now = {
+                            let st = state.lock().unwrap();
+                            !st.sensitive_paused && !st.drive_active && !st.copilot_readonly && !st.anticheat_blocked
+                        };
+                        if allowed_now {
+                            let fresh_secrets = BlazeAiSecrets::load();
+                            let mut consent_revoked = false;
+                            let mut updated_cfg: Option<SolarConfig> = None;
+                            if SolarConfig::update(|c| {
+                                if check_ai_request_consent(&c.omnibar) != AiConsentVerdict::Allowed {
+                                    consent_revoked = true;
+                                    return;
+                                }
+                                c.omnibar.live_desktop_control_enabled =
+                                    !c.omnibar.live_desktop_control_enabled;
+                                updated_cfg = Some(c.clone());
+                            })
+                            .is_ok()
+                            {
+                                if consent_revoked {
+                                    info!("KVKK consent revoked on disk; shutting down Blaze Live Companion immediately.");
+                                    break;
+                                }
+                                if let Some(cfg_now) = updated_cfg {
+                                    let new_mtime = fs::metadata(SolarConfig::config_path())
+                                        .ok()
+                                        .and_then(|m| m.modified().ok());
+                                    sync_live_daemon_config_from_disk(
+                                        cfg_now,
+                                        new_mtime,
+                                        Some(fresh_secrets),
                                         &state,
                                         &proactive_gate,
                                         &qml_out_tx,
@@ -2592,6 +2846,28 @@ async fn run_live_daemon() -> Result<()> {
                         let resume_ex = if resumed { st.uinput_executor.clone() } else { None };
                         let axes = st.drive_controller.step(0.05, now);
                         let exec_opt = st.uinput_executor.clone();
+                        let entered_stall = axes.stall_recovery && !st.last_stall_recovery;
+                        st.last_stall_recovery = axes.stall_recovery;
+                        if entered_stall
+                            && st
+                                .last_drive_alert
+                                .map(|prev| now.saturating_duration_since(prev) >= Duration::from_secs(10))
+                                .unwrap_or(true)
+                        {
+                            st.last_drive_alert = Some(now);
+                            push_qml_event(
+                                &qml_out_tx,
+                                &serde_json::json!({
+                                    "type": "bubble_message",
+                                    "role": "system",
+                                    "text": t(
+                                        "Engel algılandı: geri manevra kurtarması devrede.",
+                                        "Obstacle detected: reverse escape maneuver active."
+                                    ),
+                                    "streaming": false,
+                                }),
+                            );
+                        }
                         if now.saturating_duration_since(st.last_telemetry_sent)
                             >= Duration::from_millis(180)
                         {
@@ -2599,12 +2875,12 @@ async fn run_live_daemon() -> Result<()> {
                             push_qml_event(&qml_out_tx, &st.build_drive_telemetry_event(axes));
                         }
 
-                        // System-2 VLM Pilot cadence (~1.15s) when idle
+                        // System-2 VLM Pilot cadence (~350ms inter-frame gap) when idle for smooth driving
                         let pilot = if !st.drive_in_flight
                             && !st.user_turn_in_flight
                             && st.active_recording.is_none()
                             && now.saturating_duration_since(st.last_pilot_tick)
-                                >= Duration::from_millis(1150)
+                                >= Duration::from_millis(350)
                             && st.can_emit_drive_hid()
                         {
                             st.drive_in_flight = true;
@@ -3166,7 +3442,7 @@ fn run_drive_pilot_frame_blocking(
 ) {
     let _guard = DriveInFlightGuard(state.clone(), started_gen);
 
-    let (omni_cfg, secrets, memory_facts, session_id) = {
+    let (omni_cfg, secrets, session_id) = {
         let st = state.lock().unwrap();
         if st.drive_generation != started_gen || !st.can_emit_drive_hid() {
             return;
@@ -3174,7 +3450,6 @@ fn run_drive_pilot_frame_blocking(
         (
             st.cfg.omnibar.clone(),
             st.secrets.clone(),
-            st.memory_store.memory_facts.clone(),
             st.memory_store.active_session_id.clone(),
         )
     };
@@ -3184,7 +3459,7 @@ fn run_drive_pilot_frame_blocking(
     } else {
         Some(active_out.as_str())
     };
-    let pilot_max_w = if omni_cfg.is_current_provider_cloud() { 960 } else { 512 };
+    let pilot_max_w = if omni_cfg.is_current_provider_cloud() { 768 } else { 448 };
     let Ok(frame) = capture_output_to_ram_jpeg_max_width(out_opt, &exclude_rects, pilot_max_w) else {
         return;
     };
@@ -3204,11 +3479,12 @@ fn run_drive_pilot_frame_blocking(
     effective_cfg.ai_thinking_mode = false;
     let prompt = build_drive_pilot_prompt(&game_name, &goal, ui_lang().is_tr());
     let empty_history: Vec<ChatMessage> = Vec::new();
+    let empty_facts = Vec::new();
 
     let res = send_chat_completion_with_session_streaming(
         &effective_cfg,
         &secrets,
-        &memory_facts,
+        &empty_facts,
         &empty_history,
         &prompt,
         &[frame.vision],
@@ -3224,6 +3500,7 @@ fn run_drive_pilot_frame_blocking(
 
     let parsed = parse_live_actions(&cleaned_text);
     let mut tap_exec: Option<(Arc<UinputMotorExecutor>, Option<String>, Option<(i32, i32)>)> = None;
+    let mut alert_to_emit: Option<String> = None;
     {
         let mut st = state.lock().unwrap();
         // Discard stale reply if generation bumped (e.g. EmergencyBrake / Nudge / stop / goal change)
@@ -3238,6 +3515,18 @@ fn run_drive_pilot_frame_blocking(
                 if let Some(ref exec) = st.uinput_executor {
                     tap_exec = Some((exec.clone(), dcmd.button.clone(), dcmd.dpad));
                 }
+            }
+        }
+        // Strictly silent during normal driving: only surface explicit emergency alerts (>= 10s cooldown)
+        if let Some(ref alert_msg) = parsed.drive_alert {
+            let now = Instant::now();
+            if st
+                .last_drive_alert
+                .map(|prev| now.saturating_duration_since(prev) >= Duration::from_secs(10))
+                .unwrap_or(true)
+            {
+                st.last_drive_alert = Some(now);
+                alert_to_emit = Some(alert_msg.clone());
             }
         }
     }
@@ -3272,13 +3561,13 @@ fn run_drive_pilot_frame_blocking(
             &serde_json::json!({ "type": "set_expression", "expression": expr }),
         );
     }
-    if !parsed.is_noop && !parsed.clean_text.trim().is_empty() {
+    if let Some(alert) = alert_to_emit {
         push_qml_event(
             &qml_tx,
             &serde_json::json!({
                 "type": "bubble_message",
                 "role": "assistant",
-                "text": parsed.clean_text,
+                "text": alert,
                 "streaming": false,
             }),
         );
@@ -3722,9 +4011,8 @@ fn dispatch_user_turn(
             )
         };
 
-        // Re-verify KVKK consent right before capture/inference
+        // Re-verify KVKK consent right before capture/inference (`_turn_guard` resets `user_turn_in_flight`)
         if check_ai_request_consent(&omni_cfg) != AiConsentVerdict::Allowed {
-            state.lock().unwrap().user_turn_in_flight = false;
             push_qml_event(
                 &qml_tx,
                 &serde_json::json!({ "type": "voice_state", "state": "idle", "rms": 0.0 }),
@@ -3788,6 +4076,7 @@ fn dispatch_user_turn(
             copilot_readonly,
             drive_active_now,
             effective_cfg.ai_agent_tools_enabled,
+            effective_cfg.live_desktop_control_enabled && effective_cfg.ai_agent_tools_enabled,
             ui_lang().is_tr(),
         );
         let llm_history = prepare_live_history_for_turn(history, augmented_prompt, true);
@@ -4041,6 +4330,15 @@ fn dispatch_user_turn(
                     );
                 }
 
+                if !parsed.desktop_actions.is_empty() && effective_cfg.ai_agent_tools_enabled {
+                    execute_desktop_actions_sequence(
+                        &parsed.desktop_actions,
+                        &active_out,
+                        &state,
+                        &qml_tx,
+                    );
+                }
+
                 if auto_tts && !display_text.trim().is_empty() {
                     state.lock().unwrap().speaking = true;
                     push_qml_event(
@@ -4049,20 +4347,27 @@ fn dispatch_user_turn(
                     );
                     let qml_done = qml_tx.clone();
                     let st_done = state.clone();
-                    if speaker
-                        .speak_async(display_text, voice_id, move || {
-                            st_done.lock().unwrap().speaking = false;
-                            push_qml_event(
-                                &qml_done,
-                                &serde_json::json!({ "type": "voice_state", "state": "idle", "rms": 0.0 }),
-                            );
-                        })
-                        .is_err()
-                    {
+                    if let Err(err) = speaker.speak_async(display_text, voice_id, move || {
+                        st_done.lock().unwrap().speaking = false;
+                        push_qml_event(
+                            &qml_done,
+                            &serde_json::json!({ "type": "voice_state", "state": "idle", "rms": 0.0 }),
+                        );
+                    }) {
+                        warn!("Live TTS speak_async failed: {}", err);
                         state.lock().unwrap().speaking = false;
                         push_qml_event(
                             &qml_tx,
                             &serde_json::json!({ "type": "voice_state", "state": "idle", "rms": 0.0 }),
+                        );
+                        push_qml_event(
+                            &qml_tx,
+                            &serde_json::json!({
+                                "type": "bubble_message",
+                                "role": "system",
+                                "text": err,
+                                "streaming": false,
+                            }),
                         );
                     }
                 } else {
@@ -4184,6 +4489,7 @@ fn run_proactive_inference_blocking(
         copilot,
         false,
         false,
+        false,
         ui_lang().is_tr(),
     );
     let llm_history = prepare_live_history_for_turn(history, prompt, false);
@@ -4254,6 +4560,280 @@ fn run_proactive_inference_blocking(
                 &serde_json::json!({ "type": "voice_state", "state": "idle", "rms": 0.0 }),
             );
         }
+    }
+}
+
+fn desktop_control_allowed_now(state: &Arc<Mutex<LiveDaemonState>>) -> Option<Vec<(f64, f64, f64, f64)>> {
+    // Re-check live session lock, fresh disk config, and live Niri focus BEFORE locking
+    // `state` so desktop actuation fails closed even inside the 1 Hz ticker window.
+    if let Some(pstate) = crate::magic_pointer_evdev::read_compositor_pointer_state() {
+        if pstate.session_locked {
+            return None;
+        }
+    }
+    let fresh_cfg = SolarConfig::load();
+    if !fresh_cfg.omnibar.live_desktop_control_enabled
+        || !fresh_cfg.omnibar.ai_agent_tools_enabled
+        || check_ai_request_consent(&fresh_cfg.omnibar) != AiConsentVerdict::Allowed
+    {
+        return None;
+    }
+    if let Some((app_id, title)) = query_niri_focused_window_sync() {
+        if is_sensitive_window(
+            &app_id,
+            &title,
+            &fresh_cfg.omnibar.live_sensitive_app_blocklist,
+        ) || is_anticheat_hard_blocked(&app_id, &title)
+            || allowlisted_driver_game(&app_id, &title).is_some()
+            || is_game_copilot_window(&app_id, &title, false)
+        {
+            return None;
+        }
+    }
+
+    let st = state.lock().unwrap();
+    if st.shutdown_flag.load(Ordering::SeqCst)
+        || st.sensitive_paused
+        || st.anticheat_blocked
+        || st.copilot_readonly
+        || st.drive_active
+        || !st.cfg.omnibar.live_desktop_control_enabled
+        || !st.cfg.omnibar.ai_agent_tools_enabled
+        || check_ai_request_consent(&st.cfg.omnibar) != AiConsentVerdict::Allowed
+    {
+        return None;
+    }
+    Some(st.exclude_rects())
+}
+
+fn execute_desktop_actions_sequence(
+    actions: &[DesktopAction],
+    active_out: &str,
+    state: &Arc<Mutex<LiveDaemonState>>,
+    qml_tx: &broadcast::Sender<String>,
+) {
+    let Some(_) = desktop_control_allowed_now(state) else {
+        return;
+    };
+
+    let (out_geo, global_geo) = query_niri_output_and_global_geometry(active_out);
+    let mut actuator: Option<UinputDesktopActuator> = None;
+
+    for action in actions {
+        let Some(excludes) = desktop_control_allowed_now(state) else {
+            break;
+        };
+        match action {
+            DesktopAction::MoveCursor { x, y, label } => {
+                // Visual independent AI cursor glide ONLY — never moves user's OS mouse
+                push_qml_event(
+                    qml_tx,
+                    &serde_json::json!({
+                        "type": "ai_cursor",
+                        "output": active_out,
+                        "x": x,
+                        "y": y,
+                        "mode": "move",
+                        "label": label,
+                        "duration_ms": 10_000,
+                    }),
+                );
+                std::thread::sleep(Duration::from_millis(140));
+            }
+            DesktopAction::Click {
+                x,
+                y,
+                button,
+                label,
+            } => {
+                if is_point_inside_exclude_rects(*x, *y, &excludes) {
+                    warn!("Refusing AI desktop click inside Live overlay exclude_rects ({:.2},{:.2})", x, y);
+                    continue;
+                }
+                push_qml_event(
+                    qml_tx,
+                    &serde_json::json!({
+                        "type": "ai_cursor",
+                        "output": active_out,
+                        "x": x,
+                        "y": y,
+                        "mode": "click",
+                        "label": label,
+                        "duration_ms": 10_000,
+                    }),
+                );
+                std::thread::sleep(Duration::from_millis(160));
+                if desktop_control_allowed_now(state).is_none() {
+                    break;
+                }
+                if actuator.is_none() {
+                    match UinputDesktopActuator::create() {
+                        Ok(dev) => actuator = Some(dev),
+                        Err(err) => {
+                            push_qml_event(
+                                qml_tx,
+                                &serde_json::json!({
+                                    "type": "bubble_message",
+                                    "role": "system",
+                                    "text": err,
+                                    "streaming": false,
+                                }),
+                            );
+                            break;
+                        }
+                    }
+                }
+                if let Some(ref mut dev) = actuator {
+                    let (ax, ay) = map_output_norm_to_global_abs(*x, *y, out_geo, global_geo);
+                    if let Err(err) = dev.click_abs(ax, ay, *button) {
+                        warn!("Desktop click failed: {}", err);
+                        break;
+                    }
+                }
+            }
+            DesktopAction::PasteText {
+                x,
+                y,
+                text,
+                select_all,
+                save,
+                label,
+            } => {
+                if let (Some(px), Some(py)) = (x, y) {
+                    if is_point_inside_exclude_rects(*px, *py, &excludes) {
+                        warn!("Refusing AI desktop paste click inside Live overlay exclude_rects ({:.2},{:.2})", px, py);
+                        continue;
+                    }
+                    push_qml_event(
+                        qml_tx,
+                        &serde_json::json!({
+                            "type": "ai_cursor",
+                            "output": active_out,
+                            "x": px,
+                            "y": py,
+                            "mode": "paste",
+                            "label": label,
+                            "duration_ms": 12_000,
+                        }),
+                    );
+                    std::thread::sleep(Duration::from_millis(160));
+                }
+                if desktop_control_allowed_now(state).is_none() {
+                    break;
+                }
+                if let Err(err) = set_wayland_clipboard_text(text) {
+                    push_qml_event(
+                        qml_tx,
+                        &serde_json::json!({
+                            "type": "bubble_message",
+                            "role": "system",
+                            "text": err,
+                            "streaming": false,
+                        }),
+                    );
+                    break;
+                }
+                if actuator.is_none() {
+                    match UinputDesktopActuator::create() {
+                        Ok(dev) => actuator = Some(dev),
+                        Err(err) => {
+                            push_qml_event(
+                                qml_tx,
+                                &serde_json::json!({
+                                    "type": "bubble_message",
+                                    "role": "system",
+                                    "text": err,
+                                    "streaming": false,
+                                }),
+                            );
+                            break;
+                        }
+                    }
+                }
+                if let Some(ref mut dev) = actuator {
+                    if let (Some(px), Some(py)) = (x, y) {
+                        let (ax, ay) =
+                            map_output_norm_to_global_abs(*px, *py, out_geo, global_geo);
+                        if let Err(err) = dev.click_abs(ax, ay, DesktopMouseButton::Left) {
+                            warn!("Desktop paste focus click failed: {}", err);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(140));
+                    }
+                    if desktop_control_allowed_now(state).is_none() {
+                        break;
+                    }
+                    if *select_all {
+                        let _ = dev.send_key_combo("ctrl+a");
+                        std::thread::sleep(Duration::from_millis(55));
+                    }
+                    if let Err(err) = dev.send_key_combo("ctrl+v") {
+                        warn!("Desktop paste Ctrl+V failed: {}", err);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(140));
+                    if *save && desktop_control_allowed_now(state).is_some() {
+                        let _ = dev.send_key_combo("ctrl+s");
+                    }
+                }
+            }
+            DesktopAction::KeyCombo { keys, label } => {
+                if is_blocked_key_combo(keys) {
+                    continue;
+                }
+                if actuator.is_none() {
+                    match UinputDesktopActuator::create() {
+                        Ok(dev) => actuator = Some(dev),
+                        Err(_) => break,
+                    }
+                }
+                if !label.is_empty() {
+                    push_qml_event(
+                        qml_tx,
+                        &serde_json::json!({
+                            "type": "stream_status",
+                            "status": label,
+                        }),
+                    );
+                }
+                if let Some(ref mut dev) = actuator {
+                    let _ = dev.send_key_combo(keys);
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }
+            DesktopAction::Scroll { x, y, delta, label } => {
+                if is_point_inside_exclude_rects(*x, *y, &excludes) {
+                    continue;
+                }
+                push_qml_event(
+                    qml_tx,
+                    &serde_json::json!({
+                        "type": "ai_cursor",
+                        "output": active_out,
+                        "x": x,
+                        "y": y,
+                        "mode": "scroll",
+                        "label": label,
+                        "duration_ms": 8000,
+                    }),
+                );
+                if actuator.is_none() {
+                    match UinputDesktopActuator::create() {
+                        Ok(dev) => actuator = Some(dev),
+                        Err(_) => break,
+                    }
+                }
+                if let Some(ref mut dev) = actuator {
+                    let (ax, ay) = map_output_norm_to_global_abs(*x, *y, out_geo, global_geo);
+                    let _ = dev.scroll_abs(ax, ay, *delta);
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }
+        }
+    }
+
+    if let Some(dev) = actuator {
+        dev.destroy_sync();
     }
 }
 
@@ -4571,7 +5151,8 @@ mod tests {
 
         let prompt = build_drive_pilot_prompt("BeamNG.drive", "Şehirde gez", true);
         assert!(prompt.contains("BeamNG.drive"));
-        assert!(prompt.contains("Xbox 360"));
+        assert!(prompt.contains("SOHBET ETME"));
+        assert!(prompt.contains("BLAZE_LIVE_ACTIONS"));
         assert!(prompt.contains("Şehirde gez"));
     }
 
@@ -4753,9 +5334,11 @@ mod tests {
             false,
             true,
             true,
+            true,
         );
         assert!(desktop_on.contains("[KOMUT_CALISTIR:"));
         assert!(desktop_on.contains("284160"));
+        assert!(desktop_on.contains("\"desktop\""));
 
         let desktop_disabled = build_live_turn_prompt(
             "steam uzerinden BeamNG baslat",
@@ -4765,9 +5348,11 @@ mod tests {
             false,
             false,
             false,
+            false,
             true,
         );
         assert!(!desktop_disabled.contains("[KOMUT_CALISTIR:"));
+        assert!(!desktop_disabled.contains("\"desktop\""));
 
         let copilot = build_live_turn_prompt(
             "ne yapayim?",
@@ -4778,8 +5363,10 @@ mod tests {
             false,
             true,
             true,
+            true,
         );
         assert!(!copilot.contains("[KOMUT_CALISTIR:"));
+        assert!(!copilot.contains("\"desktop\""));
         assert!(copilot.contains("Salt-Okunur Co-Pilot"));
 
         let driving = build_live_turn_prompt(
@@ -4791,9 +5378,23 @@ mod tests {
             true,
             true,
             true,
+            true,
         );
         assert!(!driving.contains("[KOMUT_CALISTIR:"));
+        assert!(!driving.contains("\"desktop\""));
         assert!(driving.contains("Xbox 360"));
+
+        // Silent driving pilot prompt MUST enforce JSON-only (no chatter)
+        let silent_pilot = build_drive_pilot_prompt("BeamNG.drive", "Yolda akıcı sür", true);
+        assert!(silent_pilot.contains("SOHBET ETME"));
+        assert!(silent_pilot.contains("\"drive\""));
+
+        let action_with_desktop = parse_live_actions(
+            r#"Kod sağdaki editöre yapıştırıldı. [BLAZE_LIVE_ACTIONS]{"desktop":[{"type":"paste_text","x":0.75,"y":0.50,"text":"<p>ok</p>","label":"VS Code"}],"expression":"happy"}[/BLAZE_LIVE_ACTIONS]"#,
+        );
+        assert_eq!(action_with_desktop.clean_text, "Kod sağdaki editöre yapıştırıldı.");
+        assert_eq!(action_with_desktop.desktop_actions.len(), 1);
+        assert_eq!(action_with_desktop.expression.as_deref(), Some("happy"));
 
         // History injection swaps trailing User message so ensure_user_turn_in_history ALWAYS sends
         // augmented_prompt even when ai_prompt_enhancer_enabled == false, while raw user_text

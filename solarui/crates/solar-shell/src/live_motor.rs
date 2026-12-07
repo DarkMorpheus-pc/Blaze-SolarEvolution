@@ -334,7 +334,7 @@ pub struct DriveCommand {
     pub dpad: Option<(i32, i32)>,
     /// Optional single-tap button ("a", "b", "x", "y", "reset", "camera", "shift_up", "shift_down", "start")
     pub button: Option<String>,
-    /// Hold duration before smooth decay-to-center (clamped 200..=2500 ms)
+    /// Hold duration before soft inter-frame momentum bridge (clamped 400..=4000 ms)
     pub duration_ms: u64,
 }
 
@@ -414,8 +414,8 @@ pub fn parse_drive_action_json(val: &serde_json::Value) -> Option<DriveCommand> 
     let duration_ms = obj
         .get("duration_ms")
         .and_then(|v| v.as_u64())
-        .unwrap_or(1000)
-        .clamp(200, 2500);
+        .unwrap_or(1600)
+        .clamp(400, 4000);
 
     let button = obj
         .get("button")
@@ -571,7 +571,7 @@ impl SmoothDriveController {
     }
 
     pub fn set_target(&mut self, cmd: DriveCommand, now: Instant) {
-        let dur = Duration::from_millis(cmd.duration_ms.clamp(200, 2500));
+        let dur = Duration::from_millis(cmd.duration_ms.clamp(400, 4000));
         self.target = cmd;
         self.target_expires_at = now + dur;
         self.has_received_command = true;
@@ -635,9 +635,13 @@ impl SmoothDriveController {
             }
         }
 
-        // 2. Dead-man decay-to-center safety envelope when VLM command expires.
-        // Uses handbrake (B) for a bounded window instead of LT brake so BeamNG's default
-        // Arcade transmission never engages reverse gear indefinitely while waiting for VLM!
+        // 2. 4-Stage Continuous Momentum Bridge & Dead-Man Fail-Safe Envelope:
+        //    - Stage 1 (now <= expires): Hold exact commanded steering/pedals
+        //    - Stage 2 (overdue < 2500ms): Soft VLM inter-frame bridge — relax steer to 35% and
+        //      hold 72% forward momentum (no sudden stop-start stutter between frames!)
+        //    - Stage 3 (2500ms <= overdue < 5500ms): Gentle coast & re-center to neutral
+        //    - Stage 4 (5500ms <= overdue < 8500ms): Bounded dead-man handbrake stop if VLM stalled,
+        //      then release back to neutral at >= 8500ms without engaging Arcade reverse gear!
         let (goal_steer, goal_throttle, goal_brake, goal_hb, goal_sy) =
             if !self.has_received_command {
                 // Waiting for first VLM command after drive_start: hold pure neutral
@@ -652,11 +656,19 @@ impl SmoothDriveController {
                 )
             } else {
                 let overdue = now.saturating_duration_since(self.target_expires_at);
-                if overdue >= Duration::from_millis(1800) && overdue < Duration::from_millis(4500) {
-                    // Dead-man watchdog: bounded handbrake stop without shifting into reverse
+                if overdue < Duration::from_millis(2500) {
+                    let bridge_throttle =
+                        if self.target.throttle > 0.05 && self.target.brake < 0.05 && !self.target.handbrake {
+                            self.target.throttle * 0.72
+                        } else {
+                            0.0
+                        };
+                    (self.target.steer * 0.35, bridge_throttle, 0.0, false, 0.0)
+                } else if overdue < Duration::from_millis(5500) {
+                    (0.0, 0.0, 0.0, false, 0.0)
+                } else if overdue < Duration::from_millis(8500) {
                     (0.0, 0.0, 0.0, true, 0.0)
                 } else {
-                    // Smooth coast & re-center (and release handbrake once halted)
                     (0.0, 0.0, 0.0, false, 0.0)
                 }
             };
@@ -1251,7 +1263,7 @@ mod tests {
         assert_eq!(cmd.throttle, 1.0);
         assert_eq!(cmd.brake, 0.0);
         assert!(cmd.handbrake);
-        assert_eq!(cmd.duration_ms, 2500);
+        assert_eq!(cmd.duration_ms, 4000);
         assert_eq!(cmd.button.as_deref(), Some("reset"));
         assert_eq!(cmd.dpad, Some((-1, 0)));
 
@@ -1299,23 +1311,36 @@ mod tests {
         let peak = ctrl.step(0.05, t0 + Duration::from_millis(480));
         assert!(peak.steer > 0.8 && peak.throttle > 0.7);
 
-        // After duration expires (dead-man fail-safe), steering & throttle MUST decay back toward 0
-        let mut t_decay = t0 + Duration::from_millis(600);
-        let mut decayed = peak;
-        for _ in 0..12 {
-            decayed = ctrl.step(0.05, t_decay);
-            t_decay += Duration::from_millis(50);
+        // Stage 2 (overdue = 800ms < 2500ms): soft VLM inter-frame bridge keeps ~72% momentum & relaxes steer (~0.35) without handbrake
+        let mut t_bridge = t0 + Duration::from_millis(600);
+        let mut bridged = peak;
+        for _ in 0..14 {
+            bridged = ctrl.step(0.05, t_bridge);
+            t_bridge += Duration::from_millis(50);
         }
-        assert!(decayed.steer.abs() < 0.05);
-        assert!(decayed.throttle < 0.05);
+        assert!(bridged.steer > 0.20 && bridged.steer < 0.50, "expected relaxed steer ~0.35, got {}", bridged.steer);
+        assert!(bridged.throttle > 0.45 && bridged.throttle < 0.68, "expected bridged throttle ~0.576, got {}", bridged.throttle);
+        assert!(!bridged.handbrake);
+        assert_eq!(bridged.brake, 0.0);
 
-        // Overdue > 1800ms past expiry -> bounded handbrake stop (NOT LT reverse gear in BeamNG!)
-        let deadman = ctrl.step(0.05, t0 + Duration::from_millis(2500));
+        // Stage 3 (overdue 2500..5500ms -> at 3.5s from t0, overdue=3000ms): gentle coast & re-center to 0
+        let mut t_coast = t0 + Duration::from_millis(3100);
+        let mut coasted = bridged;
+        for _ in 0..12 {
+            coasted = ctrl.step(0.05, t_coast);
+            t_coast += Duration::from_millis(50);
+        }
+        assert!(coasted.steer.abs() < 0.05);
+        assert!(coasted.throttle < 0.05);
+        assert!(!coasted.handbrake);
+
+        // Stage 4 (overdue 5500..8500ms -> at 6.5s from t0, overdue=6000ms): bounded handbrake stop (NOT LT reverse gear in BeamNG!)
+        let deadman = ctrl.step(0.05, t0 + Duration::from_millis(6500));
         assert!(deadman.handbrake);
         assert_eq!(deadman.brake, 0.0);
 
-        // After 4.5s overdue -> handbrake releases back to full neutral
-        let released = ctrl.step(0.05, t0 + Duration::from_millis(5200));
+        // After 8.5s overdue (9.5s from t0, overdue=9000ms) -> handbrake releases back to full neutral
+        let released = ctrl.step(0.05, t0 + Duration::from_millis(9500));
         assert!(!released.handbrake);
         assert_eq!(released.brake, 0.0);
 

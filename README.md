@@ -193,7 +193,7 @@ Once the build is complete, your ISO image will be available in the repository r
 
 Official Checksum (SHA-256):
 ```text
-3b339e2d4ffcaa034efa4970ffdc2b21580d90d0834abcc8b3fb3ff75bd9dff5  Blaze-SolarEvolution-5.05.1-RC-x86_64.iso
+95b8abdb04bea5cee4326c4c69748e41c9eebc63eaf17ea8bfc6d7ae956c1e4d  Blaze-SolarEvolution-5.05.1-RC-x86_64.iso
 ```
 
 ---

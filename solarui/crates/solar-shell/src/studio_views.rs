@@ -3899,6 +3899,55 @@ pub fn open_studio_settings_modal(
         add_switch_row(
             &live_card,
             t(
+                "Live Modu sesli yanıt (yazılı sohbette de konuş)",
+                "Live Mode voice replies (speak typed chats too)",
+            ),
+            t(
+                "Açık olduğunda mikrofon kullanmasan bile yazılı sohbet yanıtlarını seçtiğin Türkçe sesle otomatik seslendirir. Balon içindeki Ses Açık düğmesinden de açıp kapatabilirsin.",
+                "When enabled, typed Live chat replies are also spoken aloud using your selected voice even without using a microphone. Can also be toggled inside the bubble.",
+            ),
+            cfg0.omnibar.ai_voice_tts_auto,
+            Box::new(move |v| {
+                let _ = SolarConfig::update(|c| {
+                    c.omnibar.ai_voice_tts_auto = v;
+                    if v {
+                        c.omnibar.ai_voice_enabled = true;
+                    }
+                });
+                oc();
+            }),
+        );
+    }
+
+    live_card.append(&Separator::new(Orientation::Horizontal));
+
+    {
+        let oc = on_state_changed.clone();
+        add_switch_row(
+            &live_card,
+            t(
+                "Canlı masaüstü imleç & klavye kontrolü (VS Code, editörler)",
+                "Live desktop AI cursor & keyboard control (VS Code, editors)",
+            ),
+            t(
+                "Yapay zekanın bağımsız imleciyle editöre odaklanıp metin/kod yapıştırmasına izin verir. Oyunlarda, anti-cheat başlıklarda ve hassas pencerelerde her zaman kapalıdır.",
+                "Allows the AI to move its independent cursor and paste/type into editors like VS Code. Strictly disabled in games, anti-cheat titles, and sensitive windows.",
+            ),
+            cfg0.omnibar.live_desktop_control_enabled,
+            Box::new(move |v| {
+                let _ = SolarConfig::update(|c| c.omnibar.live_desktop_control_enabled = v);
+                oc();
+            }),
+        );
+    }
+
+    live_card.append(&Separator::new(Orientation::Horizontal));
+
+    {
+        let oc = on_state_changed.clone();
+        add_switch_row(
+            &live_card,
+            t(
                 "İzin listeli oyunlarda sanal Xbox 360 kontrolcü (BeamNG.drive)",
                 "Virtual Xbox 360 controller for allowlisted games (BeamNG.drive)",
             ),
@@ -4017,18 +4066,27 @@ pub fn open_studio_settings_modal(
 
     let v_sw_card = GtkBox::new(Orientation::Vertical, 10);
     v_sw_card.add_css_class("studio-card");
-    add_switch_row(
-        &v_sw_card,
-        t("Yanıtları otomatik Türkçe seslendir", "Auto-speak replies aloud"),
-        t(
-            "Asistan yanıtı geldiğinde aktif ses profiliyle otomatik okur.",
-            "Automatically reads assistant replies aloud with the active voice profile.",
-        ),
-        cfg0.omnibar.ai_voice_tts_auto,
-        Box::new(|v| {
-            let _ = SolarConfig::update(|c| c.omnibar.ai_voice_tts_auto = v);
-        }),
-    );
+    {
+        let oc = on_state_changed.clone();
+        add_switch_row(
+            &v_sw_card,
+            t("Yanıtları otomatik Türkçe seslendir", "Auto-speak replies aloud"),
+            t(
+                "Asistan yanıtı geldiğinde aktif ses profiliyle otomatik okur.",
+                "Automatically reads assistant replies aloud with the active voice profile.",
+            ),
+            cfg0.omnibar.ai_voice_tts_auto,
+            Box::new(move |v| {
+                let _ = SolarConfig::update(|c| {
+                    c.omnibar.ai_voice_tts_auto = v;
+                    if v {
+                        c.omnibar.ai_voice_enabled = true;
+                    }
+                });
+                oc();
+            }),
+        );
+    }
     v_sw_card.append(&Separator::new(Orientation::Horizontal));
     add_switch_row(
         &v_sw_card,
