@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        25%{?dist}
+Release:        26%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -82,6 +82,9 @@ PY
 /etc/systemd/system/blazeos-oobe-hygiene.service
 /etc/systemd/system/blazeos-plymouth-failsafe.service
 /etc/systemd/system/blazeos-postinstall.service
+/etc/systemd/system/akmods.service.d
+/etc/systemd/system/plymouth-quit.service.d
+/etc/systemd/system/plymouth-quit-wait.service.d
 /etc/systemd/system/dnf5-offline-transaction.service.d
 /etc/systemd/system/emergency.service.d
 /etc/systemd/system/rescue.service.d
@@ -162,6 +165,7 @@ PY
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-customize
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-sync-wallpaper
 %attr(0755,root,root) /usr/libexec/blazeos-wallpaper-portal
+%attr(0755,root,root) /usr/libexec/blazeos-plymouth-failsafe
 /usr/share/dbus-1/services/org.blazeos.WallpaperPortal.service
 /usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy
 /usr/share/polkit-1/actions/tr.com.blazeos.SddmSyncWallpaper.policy
@@ -260,6 +264,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-26
+- Keep Plymouth splash visible during post-kernel-update akmods NVIDIA builds via plymouth-quit/plymouth-quit-wait After=akmods.service, akmods status display-message drop-in, and akmods-aware /usr/libexec/blazeos-plymouth-failsafe (900s bounded wait)
+
 * Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-25
 - Ship seat-scoped /etc/udev/rules.d/71-blazeos-live-uinput.rules (TAG+="uaccess") and /etc/modules-load.d/blazeos-uinput.conf so Phase 2 Blaze AI Motion Live Companion virtual Xbox 360 controller works out of the box on allowlisted single-player sandbox games (BeamNG.drive) and activates immediately on dnf5 upgrade
 

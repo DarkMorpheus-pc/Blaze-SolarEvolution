@@ -19,6 +19,7 @@ echo "=== Starting BlazeOS Post-Install at $(date) ==="
 # copied desktop shortcut and the application menu entry after installation;
 # keeping it causes users to accidentally launch Anaconda on the installed OS.
 rm -f /etc/skel/Desktop/liveinst.desktop /usr/share/applications/liveinst.desktop
+rm -f /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js
 rm -f /etc/sysconfig/livesys
 systemctl disable livesys.service livesys-late.service 2>/dev/null || true
 find /home -maxdepth 3 -type f -name liveinst.desktop -delete 2>/dev/null || true

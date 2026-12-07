@@ -198,4 +198,25 @@ if grep -q 'blaze\.autoinstaller=1' /proc/cmdline 2>/dev/null; then
     fi
 fi
 
+# Slim down Firefox multi-process overhead for the Live ISO installer session only.
+# Installed systems never run livesys-solarui and blazeos-postinstall also removes this file.
+if [ -d /usr/lib64/firefox/browser/defaults/preferences ]; then
+    cat > /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js << 'FFPREF'
+pref("fission.autostart", false);
+pref("dom.ipc.processCount", 1);
+pref("dom.ipc.processCount.webIsolated", 1);
+pref("dom.ipc.processPrelaunch.enabled", false);
+pref("extensions.pocket.enabled", false);
+pref("browser.safebrowsing.malware.enabled", false);
+pref("browser.safebrowsing.phishing.enabled", false);
+pref("datareporting.healthreport.uploadEnabled", false);
+pref("datareporting.policy.dataSubmissionEnabled", false);
+pref("toolkit.telemetry.enabled", false);
+pref("app.normandy.enabled", false);
+pref("browser.shell.checkDefaultBrowser", false);
+pref("browser.cache.disk.enable", false);
+FFPREF
+    chmod 0644 /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js 2>/dev/null || :
+fi
+
 chown -R liveuser:liveuser ~liveuser/

@@ -101,10 +101,27 @@ fi
                 fi
             done
             if [ -n "$WAYLAND_DISPLAY" ]; then
-                sleep 4
-                echo "Live environment detected with WAYLAND_DISPLAY=${WAYLAND_DISPLAY}, launching Anaconda installer..." >> "$LOG_FILE" 2>&1
+                # Wait at least 3s and up to 25s until desktop shell is running and CPU pressure settles
+                _ready_step=0
+                while [ "$_ready_step" -lt 50 ]; do
+                    sleep 0.5
+                    _ready_step=$((_ready_step + 1))
+                    [ "$_ready_step" -lt 6 ] && continue
+                    if pgrep -u "$(id -u)" -x noctalia >/dev/null 2>&1 \
+                       || pgrep -u "$(id -u)" -f 'quickshell' >/dev/null 2>&1; then
+                        if [ ! -r /proc/pressure/cpu ] || LC_ALL=C awk -F= '/^some / { split($2, a, " "); exit ((a[1] + 0) < 20.0 ? 0 : 1) }' /proc/pressure/cpu 2>/dev/null; then
+                            break
+                        fi
+                    fi
+                done
+                _ready_secs=$((_ready_step / 2))
+                echo "Live environment detected with WAYLAND_DISPLAY=${WAYLAND_DISPLAY} (waited ${_ready_secs}s), launching Anaconda installer..." >> "$LOG_FILE" 2>&1
                 if [ -x /usr/bin/liveinst ]; then
-                    /usr/bin/liveinst >> "$LOG_FILE" 2>&1 &
+                    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -p CPUWeight=40 -p IOWeight=40 true >/dev/null 2>&1; then
+                        systemd-run --user --scope --quiet -p CPUWeight=40 -p IOWeight=40 /usr/bin/liveinst >> "$LOG_FILE" 2>&1 &
+                    else
+                        /usr/bin/liveinst >> "$LOG_FILE" 2>&1 &
+                    fi
                 elif [ -x /usr/share/anaconda/gnome/fedora-welcome ]; then
                     /usr/share/anaconda/gnome/fedora-welcome >> "$LOG_FILE" 2>&1 &
                 fi

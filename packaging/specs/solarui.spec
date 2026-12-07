@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        36%{?dist}
+Release:        37%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -57,6 +57,9 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-37
+- Wait for desktop shell readiness and settled CPU PSI before auto-launching Anaconda liveinst on Live ISO boot, and run liveinst inside a low-priority systemd user scope (CPUWeight=40, IOWeight=40) with clean fallback
+
 * Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-36
 - Fix BeamNG stop-go stuttering and chatter during Live active driving by enforcing strict JSON-only silent driving telemetry (excluding Studio memory bloat, reducing inter-frame cadence to 350ms, rate-limiting emergency/stall callouts) and adding a 4-stage soft inter-frame momentum bridge in live_motor.rs SmoothDriveController
 - Fix PipeWire microphone capture and Piper TTS audio playback (use parecord/paplay raw s16le instead of pw-record/pw-play sndfile failures, tune VadTracker for quiet laptop mics, add python3-pywhispercpp offline transcription support and resilient Gemini STT model fallback, surface TTS errors, and add Speaker + Settings voice toggles so typed chats can be spoken aloud)

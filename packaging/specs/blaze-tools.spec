@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        8%{?dist}
+Release:        9%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -55,6 +55,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions
 
 %changelog
+* Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-9
+- Write live-only Firefox single-process and zero-telemetry preferences (zz-blaze-live-installer.js) inside livesys-solarui to reduce Anaconda WebUI Live ISO memory and CPU contention, and ensure blazeos-postinstall cleans them up on installed boots
+
 * Thu Dec 03 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-8
 - Pass WEBKIT_DISABLE_DMABUF_RENDERER=1 when launching blaze-house from blazeos-control and blazeos-update-notifier to avoid double-exec cold startup latency
 * Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7

@@ -6,7 +6,7 @@ ConditionKernelCommandLine=!systemd.unit=blaze-recovery-gui.target
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'sleep 25; /usr/bin/plymouth quit || true'
+ExecStart=/usr/libexec/blazeos-plymouth-failsafe
 
 [Install]
 WantedBy=multi-user.target
