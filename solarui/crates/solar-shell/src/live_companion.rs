@@ -14,6 +14,7 @@
 // - Phase 2 extension contract: `LiveMotorExecutor` trait + `ReadOnlyCoPilotExecutor`.
 // ==============================================================================
 
+use crate::agent_stream::LiveTurnEvent;
 use crate::agent_tools::{
     apply_approved_file_proposal, launch_approved_command_in_terminal, PendingCommandProposal,
     PendingFileProposal,
@@ -755,6 +756,35 @@ pub fn resolve_live_edge_aurora_palette(cfg: &SolarConfig) -> EdgeAuroraPalette 
     resolve_edge_aurora_palette(cfg)
 }
 
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn pick_wayland_display_from_entries<I>(entries: I) -> Option<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut socks: Vec<String> = entries
+        .into_iter()
+        .filter(|n| n.starts_with("wayland-") && !n.ends_with(".lock"))
+        .collect();
+    socks.sort_by(|a, b| {
+        let num_a = a
+            .strip_prefix("wayland-")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(u32::MAX);
+        let num_b = b
+            .strip_prefix("wayland-")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(u32::MAX);
+        num_a.cmp(&num_b).then_with(|| a.cmp(b))
+    });
+    socks.into_iter().next()
+}
+
 /// Builds a `Command` targeting Fedora 45's native `/usr/bin/quickshell-fedora`
 /// (via `solar_wallpaper::find_quickshell_binary()`) with legacy F44 Qt6/Caelestia
 /// `LD_LIBRARY_PATH` / `QT_PLUGIN_PATH` / `QML*_IMPORT_PATH` overrides stripped so
@@ -762,7 +792,7 @@ pub fn resolve_live_edge_aurora_palette(cfg: &SolarConfig) -> EdgeAuroraPalette 
 fn build_live_quickshell_command(qml_path: &str) -> Command {
     let qs_bin = crate::solar_wallpaper::find_quickshell_binary();
     let uid = solar_common::current_uid();
-    let rt_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", uid));
+    let rt_dir = env_non_empty("XDG_RUNTIME_DIR").unwrap_or_else(|| format!("/run/user/{}", uid));
 
     let mut cmd = Command::new(&qs_bin);
     cmd.env_remove("LD_LIBRARY_PATH")
@@ -775,26 +805,262 @@ fn build_live_quickshell_command(qml_path: &str) -> Command {
         .env("QS_DROP_EXPENSIVE_FONTS", "1")
         .env(
             "XCURSOR_THEME",
-            std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "Moga-Cursor".to_string()),
+            env_non_empty("XCURSOR_THEME").unwrap_or_else(|| "Moga-Cursor".to_string()),
         )
         .env(
             "XCURSOR_SIZE",
-            std::env::var("XCURSOR_SIZE").unwrap_or_else(|_| "32".to_string()),
+            env_non_empty("XCURSOR_SIZE").unwrap_or_else(|| "32".to_string()),
         )
         .env("XDG_RUNTIME_DIR", &rt_dir)
         .args(["-p", qml_path]);
 
-    if let Ok(wd) = std::env::var("WAYLAND_DISPLAY") {
+    if let Some(wd) = env_non_empty("WAYLAND_DISPLAY") {
         cmd.env("WAYLAND_DISPLAY", wd);
     } else if let Ok(rd) = fs::read_dir(&rt_dir) {
-        if let Some(sock) = rd.flatten().find_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            (n.starts_with("wayland-") && !n.ends_with(".lock")).then_some(n)
-        }) {
+        let names = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned());
+        if let Some(sock) = pick_wayland_display_from_entries(names) {
             cmd.env("WAYLAND_DISPLAY", sock);
         }
     }
     cmd
+}
+
+/// Normalizes an `OmnibarConfig` for low-latency real-time Live Mode inference:
+/// - Forces fast direct single-model execution (`AiBrainMode::Auto` + `auto_subagents_enabled = false`)
+///   so Studio's multi-stage `Hybrid` / `MiMo+DeepSeek` model-swapping NEVER hijacks Live Mode
+///   or causes VRAM-spilled CPU thrashing.
+/// - Disables workspace tools in Game Co-Pilot / Active Driving / Proactive background ticks.
+pub fn prepare_live_effective_config(
+    base: &OmnibarConfig,
+    allow_agent_tools: bool,
+    allow_web_research: bool,
+) -> OmnibarConfig {
+    let mut eff = base.clone();
+    eff.subagent_router.active_brain = solar_common::AiBrainMode::Auto;
+    eff.subagent_router.auto_subagents_enabled = false;
+    if !allow_agent_tools {
+        eff.ai_agent_tools_enabled = false;
+    }
+    if !allow_web_research {
+        eff.ai_web_research_enabled = false;
+    }
+    eff
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveProviderTogglePlan {
+    SwitchToLocal {
+        model: String,
+        clear_custom_base_url: bool,
+    },
+    SwitchToCloud {
+        model: String,
+        clear_custom_base_url: bool,
+    },
+    BlockedMissingKey,
+    BlockedConsent,
+}
+
+/// Pure planner for 1-click Cloud <-> Local provider toggling from the Live bubble:
+/// - Switching to Local Ollama ALWAYS clears any non-loopback `ai_custom_base_url`
+///   and resets non-Ollama / cloud model IDs to `"qwen3.5:4b"` so `is_current_provider_cloud()`
+///   reliably flips to `false` and traffic never leaks to a stale remote URL.
+/// - Switching to Cloud Gemini enforces KVKK `CloudAndLocal` consent and non-empty API key,
+///   clearing any custom base URL so requests target Gemini's official endpoint cleanly.
+pub fn plan_live_provider_toggle(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+) -> LiveProviderTogglePlan {
+    if cfg.is_current_provider_cloud() {
+        let clear_custom_base_url = !cfg.ai_custom_base_url.trim().is_empty()
+            && (cfg.ai_provider != solar_common::BlazeAiProvider::Ollama
+                || !solar_common::is_loopback_http_url(&cfg.ai_custom_base_url));
+        let trimmed_model = cfg.ai_model.trim();
+        let lower_model = trimmed_model.to_ascii_lowercase();
+        let looks_cloud_model = trimmed_model.is_empty()
+            || lower_model.starts_with("gemini-")
+            || lower_model.starts_with("models/")
+            || lower_model.starts_with("gpt-")
+            || lower_model.starts_with("claude-")
+            || lower_model.starts_with("o1-")
+            || lower_model.starts_with("o3-")
+            || lower_model.starts_with("o4-");
+        let model = if cfg.ai_provider == solar_common::BlazeAiProvider::Ollama
+            && !looks_cloud_model
+        {
+            trimmed_model.to_string()
+        } else {
+            "qwen3.5:4b".to_string()
+        };
+        LiveProviderTogglePlan::SwitchToLocal {
+            model,
+            clear_custom_base_url,
+        }
+    } else if !cfg.allows_cloud_ai() {
+        LiveProviderTogglePlan::BlockedConsent
+    } else if secrets
+        .key_for(solar_common::BlazeAiProvider::Gemini)
+        .trim()
+        .is_empty()
+    {
+        LiveProviderTogglePlan::BlockedMissingKey
+    } else {
+        LiveProviderTogglePlan::SwitchToCloud {
+            model: solar_common::BlazeAiProvider::Gemini
+                .default_model()
+                .to_string(),
+            clear_custom_base_url: !cfg.ai_custom_base_url.trim().is_empty(),
+        }
+    }
+}
+
+pub fn apply_live_provider_toggle_plan(
+    cfg: &mut OmnibarConfig,
+    plan: &LiveProviderTogglePlan,
+) -> bool {
+    match plan {
+        LiveProviderTogglePlan::SwitchToLocal {
+            model,
+            clear_custom_base_url,
+        } => {
+            cfg.ai_provider = solar_common::BlazeAiProvider::Ollama;
+            cfg.ai_model = model.clone();
+            if *clear_custom_base_url {
+                cfg.ai_custom_base_url.clear();
+            }
+            true
+        }
+        LiveProviderTogglePlan::SwitchToCloud {
+            model,
+            clear_custom_base_url,
+        } => {
+            cfg.ai_provider = solar_common::BlazeAiProvider::Gemini;
+            cfg.ai_model = model.clone();
+            if *clear_custom_base_url {
+                cfg.ai_custom_base_url.clear();
+            }
+            true
+        }
+        LiveProviderTogglePlan::BlockedMissingKey | LiveProviderTogglePlan::BlockedConsent => false,
+    }
+}
+
+/// Stateful preview filter for live token streaming in the floating QML bubble:
+/// - Holds back trailing partial prefixes of `[BLAZE_LIVE_ACTIONS` and `[NOOP]` so raw control
+///   tags never flicker token-by-token on screen.
+/// - Resets cleanly on `LiveTurnEvent::AnswerReset` (after tool steps or resilient fallback).
+#[derive(Debug, Default)]
+pub struct LiveStreamPreviewFilter {
+    acc: String,
+    suppressed: bool,
+    last_emitted: String,
+}
+
+impl LiveStreamPreviewFilter {
+    pub fn reset(&mut self) -> String {
+        self.acc.clear();
+        self.suppressed = false;
+        self.last_emitted.clear();
+        String::new()
+    }
+
+    pub fn is_suppressed(&self) -> bool {
+        self.suppressed
+    }
+
+    pub fn push_delta(&mut self, delta: &str) -> Option<String> {
+        if self.suppressed || delta.is_empty() {
+            return None;
+        }
+        self.acc.push_str(delta);
+
+        // ASCII case-folding preserves exact UTF-8 byte offsets for ASCII tags.
+        let upper = self.acc.to_ascii_uppercase();
+        let tag_idx = [upper.find("[BLAZE_LIVE_ACTIONS"), upper.find("[NOOP]")]
+            .into_iter()
+            .flatten()
+            .min();
+        if let Some(idx) = tag_idx {
+            self.acc.truncate(idx);
+            self.suppressed = true;
+            let preview = self.acc.trim().to_string();
+            if preview != self.last_emitted || preview.is_empty() {
+                self.last_emitted = preview.clone();
+                return Some(preview);
+            }
+            return None;
+        }
+
+        // Hold back trailing partial prefixes of `[BLAZE_LIVE_ACTIONS` or `[NOOP]`
+        let visible = if let Some(br) = self.acc.rfind('[') {
+            let tail_upper = self.acc[br..].to_ascii_uppercase();
+            if "[BLAZE_LIVE_ACTIONS".starts_with(&tail_upper) || "[NOOP]".starts_with(&tail_upper)
+            {
+                &self.acc[..br]
+            } else {
+                &self.acc[..]
+            }
+        } else {
+            &self.acc[..]
+        };
+
+        let preview = visible.trim().to_string();
+        if preview == self.last_emitted {
+            return None;
+        }
+        self.last_emitted = preview.clone();
+        Some(preview)
+    }
+}
+
+/// Prepares the cloned session history passed into `send_chat_completion_with_session_streaming`:
+/// - For user turns (`replace_trailing_user = true`), swaps the trailing cloned `ChatRole::User`
+///   content with `augmented_prompt` so `memory_store` preserves raw user text while the LLM ALWAYS
+///   receives Live context even when `ai_prompt_enhancer_enabled == false`, AND `latest_prompt`
+///   can remain raw `user_text` so archetype classification never misreads Live prompt wording.
+/// - For proactive ticks (`replace_trailing_user = false`), drops any dangling trailing `User`
+///   turn (e.g. from a failed prior turn) and appends the proactive prompt cleanly.
+pub fn prepare_live_history_for_turn(
+    mut history: Vec<ChatMessage>,
+    augmented_prompt: String,
+    replace_trailing_user: bool,
+) -> Vec<ChatMessage> {
+    if replace_trailing_user {
+        if let Some(last) = history.last_mut().filter(|m| m.role == ChatRole::User) {
+            last.content = augmented_prompt;
+            return history;
+        }
+    } else {
+        while history.last().is_some_and(|m| m.role == ChatRole::User) {
+            history.pop();
+        }
+    }
+
+    history.push(ChatMessage {
+        role: ChatRole::User,
+        content: augmented_prompt,
+        timestamp: String::new(),
+        speaker_name: "User".to_string(),
+        character_id: None,
+        model_tag: String::new(),
+        suggested_actions: Vec::new(),
+        thinking_text: String::new(),
+        file_proposals: Vec::new(),
+        web_links: Vec::new(),
+        command_proposals: Vec::new(),
+        tool_steps: Vec::new(),
+        plan_cards: Vec::new(),
+        subagent_steps: Vec::new(),
+        generated_images: Vec::new(),
+        attached_image_count: 0,
+        changed_files: Vec::new(),
+        grill_cards: Vec::new(),
+        character_learnings: Vec::new(),
+        duration_secs: 0,
+    });
+    history
 }
 
 /// Triggers the wallpaper-themed Material You Edge Aurora perimeter bloom once.
@@ -1275,13 +1541,14 @@ fn build_drive_pilot_prompt(game_name: &str, goal: &str, is_tr: bool) -> String 
     }
 }
 
-fn build_live_turn_prompt(
+pub fn build_live_turn_prompt(
     user_text: &str,
     proactive: bool,
     focused_app: &str,
     focused_title: &str,
     copilot_readonly: bool,
     drive_active: bool,
+    allow_desktop_tools: bool,
     is_tr: bool,
 ) -> String {
     let mut ctx = String::new();
@@ -1298,6 +1565,8 @@ fn build_live_turn_prompt(
             ctx.push_str("Aktif Sanal Xbox 360 Sürüş Modu ETKİN: ekrana bakarak aracı sürebilir veya oyun içi menüde dpad/button ile gezinebilirsin; kesinlikle dosya düzenleme veya komut önerme. Yanıtının sonuna drive alanını da ekleyebilirsin: [BLAZE_LIVE_ACTIONS]{\"drive\":{\"steer\":0.0,\"throttle\":0.4,\"brake\":0.0,\"handbrake\":false,\"duration_ms\":1100,\"button\":null,\"dpad\":null},\"expression\":\"excited\"}[/BLAZE_LIVE_ACTIONS]\n");
         } else if copilot_readonly {
             ctx.push_str("Oyun Salt-Okunur Co-Pilot modu etkin: yalnızca ekrandaki oyunu yorumla, strateji/ipucu ver ve işaret et; kesinlikle dosya düzenleme veya komut önerme.\n");
+        } else if !proactive && allow_desktop_tools {
+            ctx.push_str("Masaüstü & Uygulama Erişimi ETKİN: Kullanıcı bir uygulama veya oyun başlatmanı isterse 'yapamam' deme; doğrudan [KOMUT_CALISTIR: Kısa Başlık | komut] etiketiyle çalıştır (ör. Steam oyunu için bloklamayan: `nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &`, uygulama için: `nohup <uygulama> >/dev/null 2>&1 &`). Kod düzenleme/okuma araçlarını da normal şekilde kullanabilirsin.\n");
         }
         ctx.push_str("İsteğe bağlı olarak yanıtın en sonuna şu tek satırlık aksiyon etiketini ekleyebilirsin (koordinatlar 0.0..=1.0 normalize): [BLAZE_LIVE_ACTIONS]{\"move\":{\"x\":0.82,\"y\":0.74},\"point\":{\"x\":0.45,\"y\":0.30,\"label\":\"Kısa etiket\",\"duration_ms\":5000},\"expression\":\"happy\"}[/BLAZE_LIVE_ACTIONS]\n");
         if proactive {
@@ -1316,6 +1585,8 @@ fn build_live_turn_prompt(
             ctx.push_str("Active Virtual Xbox 360 Driving Mode is LIVE: steer/drive or navigate game menus via drive JSON (`steer`, `throttle`, `brake`, `handbrake`, `button`, `dpad`, `duration_ms`); never suggest file edits or shell commands.\n");
         } else if copilot_readonly {
             ctx.push_str("Game Read-Only Co-Pilot mode is active: only observe gameplay, offer tips/callouts, and point at UI elements; never suggest file edits or shell commands.\n");
+        } else if !proactive && allow_desktop_tools {
+            ctx.push_str("Desktop & App Launch Access ACTIVE: When the user asks to launch an app or Steam game, use [KOMUT_CALISTIR: Short Title | command] with non-blocking background execution (e.g. `nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &` for BeamNG.drive). Workspace code tools are also available.\n");
         }
         ctx.push_str("Optionally append a single action block at the end (normalized 0.0..=1.0 coords): [BLAZE_LIVE_ACTIONS]{\"move\":{\"x\":0.82,\"y\":0.74},\"point\":{\"x\":0.45,\"y\":0.30,\"label\":\"Short label\",\"duration_ms\":5000},\"expression\":\"happy\"}[/BLAZE_LIVE_ACTIONS]\n");
         if proactive {
@@ -1594,6 +1865,45 @@ fn spawn_detached_daemon_and_wait(sock: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
     Ok(())
+}
+
+fn sync_live_daemon_config_from_disk(
+    updated: SolarConfig,
+    new_mtime: Option<SystemTime>,
+    fresh_secrets: Option<BlazeAiSecrets>,
+    state: &Arc<Mutex<LiveDaemonState>>,
+    proactive_gate: &Arc<ProactiveGate>,
+    qml_tx: &broadcast::Sender<String>,
+) {
+    proactive_gate.set_cooldown_secs(updated.omnibar.effective_live_proactive_cooldown_sec());
+    let needs_palette = {
+        let st = state.lock().unwrap();
+        st.cfg.display.wallpaper != updated.display.wallpaper
+            || st.cfg.appearance != updated.appearance
+            || st.cfg.shell != updated.shell
+    };
+    let new_palette = needs_palette.then(|| resolve_live_edge_aurora_palette(&updated));
+    let mut st = state.lock().unwrap();
+    let driver_disabled = !updated.omnibar.live_game_driver_enabled;
+    let vision_event_driven = updated.omnibar.live_vision_mode == LiveVisionMode::EventDriven;
+    st.cfg = updated;
+    if let Some(sec) = fresh_secrets {
+        st.secrets = sec;
+    }
+    if let Some(pal) = new_palette {
+        st.palette = pal;
+    }
+    st.config_mtime = new_mtime;
+    if vision_event_driven {
+        st.ring_frames.clear();
+    }
+    if driver_disabled && st.stop_driving(Instant::now()) {
+        push_qml_event(
+            qml_tx,
+            &st.build_drive_telemetry_event(AppliedAxes::default()),
+        );
+    }
+    push_qml_event(qml_tx, &st.build_sync_profile_event());
 }
 
 // ============================================================================
@@ -1998,40 +2308,193 @@ async fn run_live_daemon() -> Result<()> {
                         }
                     }
                     "onboarding_complete" => {
-                        let _ = SolarConfig::update(|c| {
+                        let mut consent_revoked = false;
+                        let mut updated_cfg: Option<SolarConfig> = None;
+                        if SolarConfig::update(|c| {
+                            if check_ai_request_consent(&c.omnibar) != AiConsentVerdict::Allowed {
+                                consent_revoked = true;
+                                return;
+                            }
                             c.omnibar.live_onboarding_seen = true;
-                        });
-                        let mut st = state.lock().unwrap();
-                        st.cfg.omnibar.live_onboarding_seen = true;
-                        push_qml_event(&qml_out_tx, &st.build_sync_profile_event());
+                            updated_cfg = Some(c.clone());
+                        })
+                        .is_ok()
+                        {
+                            if consent_revoked {
+                                info!("KVKK consent revoked on disk; shutting down Blaze Live Companion immediately.");
+                                break;
+                            }
+                            if let Some(cfg_now) = updated_cfg {
+                                let new_mtime = fs::metadata(SolarConfig::config_path())
+                                    .ok()
+                                    .and_then(|m| m.modified().ok());
+                                sync_live_daemon_config_from_disk(
+                                    cfg_now,
+                                    new_mtime,
+                                    None,
+                                    &state,
+                                    &proactive_gate,
+                                    &qml_out_tx,
+                                );
+                            }
+                        }
                     }
                     "cycle_vision_mode" => {
-                        let next_mode = {
-                            let st = state.lock().unwrap();
-                            st.cfg.omnibar.live_vision_mode.next()
-                        };
-                        let _ = SolarConfig::update(|c| {
-                            c.omnibar.live_vision_mode = next_mode;
-                        });
-                        let mut st = state.lock().unwrap();
-                        st.cfg.omnibar.live_vision_mode = next_mode;
-                        if next_mode == LiveVisionMode::EventDriven {
-                            st.ring_frames.clear();
+                        let mut consent_revoked = false;
+                        let mut updated_cfg: Option<SolarConfig> = None;
+                        if SolarConfig::update(|c| {
+                            if check_ai_request_consent(&c.omnibar) != AiConsentVerdict::Allowed {
+                                consent_revoked = true;
+                                return;
+                            }
+                            c.omnibar.live_vision_mode = c.omnibar.live_vision_mode.next();
+                            updated_cfg = Some(c.clone());
+                        })
+                        .is_ok()
+                        {
+                            if consent_revoked {
+                                info!("KVKK consent revoked on disk; shutting down Blaze Live Companion immediately.");
+                                break;
+                            }
+                            if let Some(cfg_now) = updated_cfg {
+                                let new_mtime = fs::metadata(SolarConfig::config_path())
+                                    .ok()
+                                    .and_then(|m| m.modified().ok());
+                                sync_live_daemon_config_from_disk(
+                                    cfg_now,
+                                    new_mtime,
+                                    None,
+                                    &state,
+                                    &proactive_gate,
+                                    &qml_out_tx,
+                                );
+                            }
                         }
-                        push_qml_event(&qml_out_tx, &st.build_sync_profile_event());
+                    }
+                    "toggle_provider" => {
+                        // Guard transient UI state under short lock; perform secret & locked disk config evaluation outside lock
+                        let allowed_now = {
+                            let st = state.lock().unwrap();
+                            !st.sensitive_paused && !st.drive_active && !st.copilot_readonly
+                        };
+                        if allowed_now {
+                            let fresh_secrets = BlazeAiSecrets::load();
+                            let mut consent_revoked = false;
+                            let mut computed_plan: Option<LiveProviderTogglePlan> = None;
+                            let mut updated_cfg: Option<SolarConfig> = None;
+                            match SolarConfig::update(|c| {
+                                if check_ai_request_consent(&c.omnibar) != AiConsentVerdict::Allowed
+                                {
+                                    consent_revoked = true;
+                                    return;
+                                }
+                                let p = plan_live_provider_toggle(&c.omnibar, &fresh_secrets);
+                                apply_live_provider_toggle_plan(&mut c.omnibar, &p);
+                                computed_plan = Some(p);
+                                updated_cfg = Some(c.clone());
+                            }) {
+                                Ok(()) => {
+                                    if consent_revoked {
+                                        info!("KVKK consent revoked on disk during toggle_provider; shutting down Live Companion immediately.");
+                                        break;
+                                    }
+                                    if let Some(cfg_now) = updated_cfg {
+                                        let new_mtime = fs::metadata(SolarConfig::config_path())
+                                            .ok()
+                                            .and_then(|m| m.modified().ok());
+                                        sync_live_daemon_config_from_disk(
+                                            cfg_now,
+                                            new_mtime,
+                                            Some(fresh_secrets),
+                                            &state,
+                                            &proactive_gate,
+                                            &qml_out_tx,
+                                        );
+                                    }
+                                    match computed_plan {
+                                        Some(LiveProviderTogglePlan::BlockedMissingKey) => {
+                                            push_qml_event(
+                                                &qml_out_tx,
+                                                &serde_json::json!({
+                                                    "type": "bubble_message",
+                                                    "role": "system",
+                                                    "text": t(
+                                                        "Gemini bulut geçişi için önce Stüdyo -> API & Sağlayıcılar bölümünden API anahtarı eklemelisin.",
+                                                        "Add a Gemini API key in Studio -> API & Providers before switching to Cloud."
+                                                    ),
+                                                    "streaming": false,
+                                                }),
+                                            );
+                                        }
+                                        Some(LiveProviderTogglePlan::BlockedConsent) => {
+                                            push_qml_event(
+                                                &qml_out_tx,
+                                                &serde_json::json!({
+                                                    "type": "bubble_message",
+                                                    "role": "system",
+                                                    "text": t(
+                                                        "Bulut sağlayıcı için Ayarlar -> Gizlilik & KVKK bölümünden Bulut+Yerel izni gerekir.",
+                                                        "Cloud provider requires Cloud+Local consent in Settings -> Privacy."
+                                                    ),
+                                                    "streaming": false,
+                                                }),
+                                            );
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                Err(err) => {
+                                    warn!("Failed to persist Live provider toggle: {}", err);
+                                    push_qml_event(
+                                        &qml_out_tx,
+                                        &serde_json::json!({
+                                            "type": "bubble_message",
+                                            "role": "system",
+                                            "text": t(
+                                                "Sağlayıcı ayarı diske kaydedilemedi; mevcut ayar korundu.",
+                                                "Could not save provider setting to disk; keeping current provider."
+                                            ),
+                                            "streaming": false,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
                     }
                     "set_vision_mode" => {
                         if let Some(raw) = cmd_val.get("mode").and_then(|v| v.as_str()) {
                             let mode = LiveVisionMode::from_str_lossy(raw);
-                            let _ = SolarConfig::update(|c| {
+                            let mut consent_revoked = false;
+                            let mut updated_cfg: Option<SolarConfig> = None;
+                            if SolarConfig::update(|c| {
+                                if check_ai_request_consent(&c.omnibar) != AiConsentVerdict::Allowed
+                                {
+                                    consent_revoked = true;
+                                    return;
+                                }
                                 c.omnibar.live_vision_mode = mode;
-                            });
-                            let mut st = state.lock().unwrap();
-                            st.cfg.omnibar.live_vision_mode = mode;
-                            if mode == LiveVisionMode::EventDriven {
-                                st.ring_frames.clear();
+                                updated_cfg = Some(c.clone());
+                            })
+                            .is_ok()
+                            {
+                                if consent_revoked {
+                                    info!("KVKK consent revoked on disk; shutting down Blaze Live Companion immediately.");
+                                    break;
+                                }
+                                if let Some(cfg_now) = updated_cfg {
+                                    let new_mtime = fs::metadata(SolarConfig::config_path())
+                                        .ok()
+                                        .and_then(|m| m.modified().ok());
+                                    sync_live_daemon_config_from_disk(
+                                        cfg_now,
+                                        new_mtime,
+                                        None,
+                                        &state,
+                                        &proactive_gate,
+                                        &qml_out_tx,
+                                    );
+                                }
                             }
-                            push_qml_event(&qml_out_tx, &st.build_sync_profile_event());
                         }
                     }
                     "look_now" => {
@@ -2366,9 +2829,13 @@ async fn run_live_daemon() -> Result<()> {
                     let gate_cap = proactive_gate.clone();
                     let speaker_cap = speaker.clone();
                     let qml_cap = qml_out_tx.clone();
+                    let cap_max_w = {
+                        let st = state.lock().unwrap();
+                        if st.cfg.omnibar.is_current_provider_cloud() { 960 } else { 512 }
+                    };
                     tokio::task::spawn_blocking(move || {
                         let out_opt = if active_out.is_empty() { None } else { Some(active_out.as_str()) };
-                        let frame_res = capture_output_to_ram_jpeg(out_opt, &exclude_rects);
+                        let frame_res = capture_output_to_ram_jpeg_max_width(out_opt, &exclude_rects, cap_max_w);
                         let Ok(frame) = frame_res else {
                             state_cap.lock().unwrap().capture_in_flight = false;
                             return;
@@ -2429,7 +2896,7 @@ async fn run_live_daemon() -> Result<()> {
     shutdown_flag.store(true, Ordering::SeqCst);
     speaker.stop();
     {
-        let mut st = state.lock().unwrap();
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         st.stop_driving(Instant::now());
         if let Some(rec) = st.active_recording.take() {
             rec.cancel();
@@ -2454,7 +2921,9 @@ async fn run_live_daemon() -> Result<()> {
             .spawn();
     }
 
-    Ok(())
+    // Exit immediately after graceful teardown so an in-flight blocking Ollama/HTTP worker
+    // thread never keeps a zombie daemon process alive after socket & overlay cleanup.
+    std::process::exit(0);
 }
 
 async fn handle_drive_start_async(
@@ -2715,7 +3184,8 @@ fn run_drive_pilot_frame_blocking(
     } else {
         Some(active_out.as_str())
     };
-    let Ok(frame) = capture_output_to_ram_jpeg_max_width(out_opt, &exclude_rects, 960) else {
+    let pilot_max_w = if omni_cfg.is_current_provider_cloud() { 960 } else { 512 };
+    let Ok(frame) = capture_output_to_ram_jpeg_max_width(out_opt, &exclude_rects, pilot_max_w) else {
         return;
     };
 
@@ -2729,8 +3199,9 @@ fn run_drive_pilot_frame_blocking(
             .record_frame_dhash(frame.dhash, Instant::now());
     }
 
-    let mut effective_cfg = omni_cfg;
-    effective_cfg.ai_agent_tools_enabled = false;
+    let mut effective_cfg = prepare_live_effective_config(&omni_cfg, false, false);
+    effective_cfg.ai_prompt_enhancer_enabled = false;
+    effective_cfg.ai_thinking_mode = false;
     let prompt = build_drive_pilot_prompt(&game_name, &goal, ui_lang().is_tr());
     let empty_history: Vec<ChatMessage> = Vec::new();
 
@@ -3184,6 +3655,16 @@ fn dispatch_user_turn(
     );
 
     tokio::task::spawn_blocking(move || {
+        struct UserTurnInFlightGuard(Arc<Mutex<LiveDaemonState>>);
+        impl Drop for UserTurnInFlightGuard {
+            fn drop(&mut self) {
+                if let Ok(mut st) = self.0.lock() {
+                    st.user_turn_in_flight = false;
+                }
+            }
+        }
+        let _turn_guard = UserTurnInFlightGuard(state.clone());
+
         let (
             omni_cfg,
             secrets,
@@ -3259,19 +3740,26 @@ fn dispatch_user_turn(
         }
 
         let mut visions: Vec<VisionAttachment> = Vec::new();
+        let is_cloud_route = omni_cfg.is_current_provider_cloud();
         if attach_vision && !sensitive_paused {
-            // In ContinuousSilent / ContinuousProactive modes, attach up to 2 recent temporal frames
-            // from RAM ring buffer alongside the live frame so the model understands recent motion/changes.
-            if omni_cfg.live_vision_mode != LiveVisionMode::EventDriven && !cached_ring.is_empty() {
-                let start_idx = cached_ring.len().saturating_sub(2);
-                visions.extend(cached_ring[start_idx..].iter().cloned());
+            // For Cloud APIs in continuous modes, attach 1 recent temporal frame alongside live frame.
+            // For Local Ollama, NEVER stack multiple frames — send strictly 1 crisp <=720px frame so
+            // local VLMs (e.g. qwen3.5:4b) respond in 2-5 seconds instead of saturating KV cache!
+            if is_cloud_route
+                && omni_cfg.live_vision_mode != LiveVisionMode::EventDriven
+                && !cached_ring.is_empty()
+            {
+                if let Some(prev_f) = cached_ring.last() {
+                    visions.push(prev_f.clone());
+                }
             }
             let out_opt = if active_output.is_empty() {
                 None
             } else {
                 Some(active_output.as_str())
             };
-            match capture_output_to_ram_jpeg(out_opt, &exclude_rects) {
+            let turn_max_w = if is_cloud_route { 1024 } else { 720 };
+            match capture_output_to_ram_jpeg_max_width(out_opt, &exclude_rects, turn_max_w) {
                 Ok(frame) => {
                     visions.push(frame.vision);
                 }
@@ -3287,6 +3775,11 @@ fn dispatch_user_turn(
         }
 
         let drive_active_now = state.lock().unwrap().drive_active;
+        let effective_cfg = prepare_live_effective_config(
+            &omni_cfg,
+            !(copilot_readonly || drive_active_now),
+            is_cloud_route,
+        );
         let augmented_prompt = build_live_turn_prompt(
             &user_text,
             false,
@@ -3294,26 +3787,112 @@ fn dispatch_user_turn(
             &focused_title,
             copilot_readonly,
             drive_active_now,
+            effective_cfg.ai_agent_tools_enabled,
             ui_lang().is_tr(),
         );
+        let llm_history = prepare_live_history_for_turn(history, augmented_prompt, true);
 
-        let mut effective_cfg: OmnibarConfig = omni_cfg.clone();
-        if copilot_readonly || drive_active_now {
-            effective_cfg.ai_agent_tools_enabled = false;
-        }
+        // Stream live phase, tool steps, and answer deltas directly into the floating QML chat bubble!
+        let (live_tx, live_rx) = async_channel::unbounded::<LiveTurnEvent>();
+        let model_hint = effective_cfg.ai_model.clone();
+        push_qml_event(
+            &qml_tx,
+            &serde_json::json!({
+                "type": "stream_status",
+                "status": format!(
+                    "{} ({})",
+                    t("Düşünüyor", "Thinking"),
+                    model_hint
+                ),
+            }),
+        );
+        let qml_stream = qml_tx.clone();
+        let stream_bridge = std::thread::spawn(move || {
+            let mut filter = LiveStreamPreviewFilter::default();
+            let mut pending_preview: Option<String> = None;
+            let mut last_delta_sent: Option<Instant> = None;
+            let throttle = Duration::from_millis(40);
+
+            let flush_preview = |pending: &mut Option<String>, last_sent: &mut Option<Instant>| {
+                if let Some(text) = pending.take() {
+                    push_qml_event(
+                        &qml_stream,
+                        &serde_json::json!({
+                            "type": "stream_delta",
+                            "text": text,
+                        }),
+                    );
+                    *last_sent = Some(Instant::now());
+                }
+            };
+
+            while let Ok(ev) = live_rx.recv_blocking() {
+                match ev {
+                    LiveTurnEvent::PhaseChanged(lbl) => {
+                        flush_preview(&mut pending_preview, &mut last_delta_sent);
+                        push_qml_event(
+                            &qml_stream,
+                            &serde_json::json!({ "type": "stream_status", "status": lbl }),
+                        );
+                    }
+                    LiveTurnEvent::StepUpdated(step) => {
+                        flush_preview(&mut pending_preview, &mut last_delta_sent);
+                        push_qml_event(
+                            &qml_stream,
+                            &serde_json::json!({
+                                "type": "stream_status",
+                                "status": format!("{}: {}", step.tool, step.target),
+                            }),
+                        );
+                    }
+                    LiveTurnEvent::AnswerReset => {
+                        let cleared = filter.reset();
+                        pending_preview = None;
+                        last_delta_sent = None;
+                        push_qml_event(
+                            &qml_stream,
+                            &serde_json::json!({
+                                "type": "stream_delta",
+                                "text": cleared,
+                            }),
+                        );
+                    }
+                    LiveTurnEvent::AnswerDelta(delta) => {
+                        let was_suppressed = filter.is_suppressed();
+                        if let Some(preview) = filter.push_delta(&delta) {
+                            let force_now = preview.is_empty()
+                                || filter.is_suppressed()
+                                || last_delta_sent
+                                    .map(|t0| t0.elapsed() >= throttle)
+                                    .unwrap_or(true);
+                            pending_preview = Some(preview);
+                            if force_now {
+                                flush_preview(&mut pending_preview, &mut last_delta_sent);
+                            }
+                        } else if !was_suppressed && filter.is_suppressed() {
+                            flush_preview(&mut pending_preview, &mut last_delta_sent);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            flush_preview(&mut pending_preview, &mut last_delta_sent);
+        });
 
         let res = send_chat_completion_with_session_streaming(
             &effective_cfg,
             &secrets,
             &memory_facts,
-            &history,
-            &augmented_prompt,
+            &llm_history,
+            &user_text,
             &visions,
             false,
             &session_id,
             None,
-            None,
+            Some(live_tx),
         );
+        let _ = stream_bridge.join();
+        push_qml_event(&qml_tx, &serde_json::json!({ "type": "stream_end" }));
 
         match res {
             Ok(ChatCompletionOutcome::Reply {
@@ -3323,42 +3902,42 @@ fn dispatch_user_turn(
                 ..
             }) => {
                 let parsed = parse_live_actions(&cleaned_text);
-                let display_text = if parsed.clean_text.is_empty() {
-                    cleaned_text.clone()
-                } else {
-                    parsed.clean_text.clone()
-                };
+                let display_text = parsed.clean_text.clone();
 
                 let (active_out, auto_tts, voice_id, default_expr) = {
                     let mut st = state.lock().unwrap();
-                    st.user_turn_in_flight = false;
-                    let assistant_msg = ChatMessage {
-                        role: ChatRole::Assistant,
-                        content: display_text.clone(),
-                        timestamp: Local::now().to_rfc3339(),
-                        speaker_name: st.cfg.omnibar.effective_companion_name(),
-                        character_id: st.cfg.omnibar.active_character(),
-                        model_tag: st.cfg.omnibar.ai_model.clone(),
-                        suggested_actions: Vec::new(),
-                        thinking_text: String::new(),
-                        file_proposals: file_proposals.clone(),
-                        web_links: Vec::new(),
-                        command_proposals: command_proposals.clone(),
-                        tool_steps: Vec::new(),
-                        plan_cards: Vec::new(),
-                        subagent_steps: Vec::new(),
-                        generated_images: Vec::new(),
-                        attached_image_count: 0,
-                        changed_files: Vec::new(),
-                        grill_cards: Vec::new(),
-                        character_learnings: Vec::new(),
-                        duration_secs: 0,
-                    };
-                    let persist_chat = st.cfg.omnibar.ai_persist_chat;
-                    let _ = st.memory_store.append_message(assistant_msg, persist_chat);
+                    if !display_text.trim().is_empty()
+                        || !file_proposals.is_empty()
+                        || !command_proposals.is_empty()
+                    {
+                        let assistant_msg = ChatMessage {
+                            role: ChatRole::Assistant,
+                            content: display_text.clone(),
+                            timestamp: Local::now().to_rfc3339(),
+                            speaker_name: st.cfg.omnibar.effective_companion_name(),
+                            character_id: st.cfg.omnibar.active_character(),
+                            model_tag: st.cfg.omnibar.ai_model.clone(),
+                            suggested_actions: Vec::new(),
+                            thinking_text: String::new(),
+                            file_proposals: file_proposals.clone(),
+                            web_links: Vec::new(),
+                            command_proposals: command_proposals.clone(),
+                            tool_steps: Vec::new(),
+                            plan_cards: Vec::new(),
+                            subagent_steps: Vec::new(),
+                            generated_images: Vec::new(),
+                            attached_image_count: 0,
+                            changed_files: Vec::new(),
+                            grill_cards: Vec::new(),
+                            character_learnings: Vec::new(),
+                            duration_secs: 0,
+                        };
+                        let persist_chat = st.cfg.omnibar.ai_persist_chat;
+                        let _ = st.memory_store.append_message(assistant_msg, persist_chat);
+                    }
 
-                    // Queue Studio-parity file & command approvals when NOT in game Co-Pilot mode
-                    if !st.copilot_readonly {
+                    // Queue Studio-parity file & command approvals when NOT in game Co-Pilot or active driving mode
+                    if !st.copilot_readonly && !st.drive_active {
                         for fp in file_proposals {
                             st.approval_seq += 1;
                             let id = format!("file-{}", st.approval_seq);
@@ -3450,15 +4029,17 @@ fn dispatch_user_turn(
                         &serde_json::json!({ "type": "set_expression", "expression": default_expr }),
                     );
                 }
-                push_qml_event(
-                    &qml_tx,
-                    &serde_json::json!({
-                        "type": "bubble_message",
-                        "role": "assistant",
-                        "text": display_text,
-                        "streaming": false,
-                    }),
-                );
+                if !display_text.trim().is_empty() {
+                    push_qml_event(
+                        &qml_tx,
+                        &serde_json::json!({
+                            "type": "bubble_message",
+                            "role": "assistant",
+                            "text": display_text,
+                            "streaming": false,
+                        }),
+                    );
+                }
 
                 if auto_tts && !display_text.trim().is_empty() {
                     state.lock().unwrap().speaking = true;
@@ -3492,11 +4073,14 @@ fn dispatch_user_turn(
                 }
             }
             Ok(ChatCompletionOutcome::FallbackToWebSearch { url, .. }) => {
-                let default_expr = {
-                    let mut st = state.lock().unwrap();
-                    st.user_turn_in_flight = false;
-                    st.cfg.omnibar.companion_expression.as_str().to_string()
-                };
+                let default_expr = state
+                    .lock()
+                    .unwrap()
+                    .cfg
+                    .omnibar
+                    .companion_expression
+                    .as_str()
+                    .to_string();
                 push_qml_event(
                     &qml_tx,
                     &serde_json::json!({ "type": "set_expression", "expression": default_expr }),
@@ -3520,11 +4104,14 @@ fn dispatch_user_turn(
                 );
             }
             Err(err) => {
-                let default_expr = {
-                    let mut st = state.lock().unwrap();
-                    st.user_turn_in_flight = false;
-                    st.cfg.omnibar.companion_expression.as_str().to_string()
-                };
+                let default_expr = state
+                    .lock()
+                    .unwrap()
+                    .cfg
+                    .omnibar
+                    .companion_expression
+                    .as_str()
+                    .to_string();
                 push_qml_event(
                     &qml_tx,
                     &serde_json::json!({ "type": "set_expression", "expression": default_expr }),
@@ -3555,6 +4142,16 @@ fn run_proactive_inference_blocking(
     speaker: VoiceSpeaker,
     qml_tx: broadcast::Sender<String>,
 ) {
+    struct ProactiveInFlightGuard(Arc<Mutex<LiveDaemonState>>);
+    impl Drop for ProactiveInFlightGuard {
+        fn drop(&mut self) {
+            if let Ok(mut st) = self.0.lock() {
+                st.proactive_in_flight = false;
+            }
+        }
+    }
+    let _proactive_guard = ProactiveInFlightGuard(state.clone());
+
     let (omni_cfg, secrets, memory_facts, history, session_id, active_out, app_id, title, copilot) = {
         let st = state.lock().unwrap();
         (
@@ -3571,37 +4168,38 @@ fn run_proactive_inference_blocking(
     };
 
     if check_ai_request_consent(&omni_cfg) != AiConsentVerdict::Allowed {
-        state.lock().unwrap().proactive_in_flight = false;
         return;
     }
 
-    let mut effective_cfg = omni_cfg.clone();
-    effective_cfg.ai_agent_tools_enabled = false; // Never mutate workspace autonomously in proactive ticks
+    let mut effective_cfg = prepare_live_effective_config(&omni_cfg, false, false);
+    effective_cfg.ai_prompt_enhancer_enabled = false;
+    effective_cfg.ai_thinking_mode = false;
 
+    let raw_proactive = "Observe the current screen silently.";
     let prompt = build_live_turn_prompt(
-        "Observe the current screen silently.",
+        raw_proactive,
         true,
         &app_id,
         &title,
         copilot,
         false,
+        false,
         ui_lang().is_tr(),
     );
+    let llm_history = prepare_live_history_for_turn(history, prompt, false);
 
     let res = send_chat_completion_with_session_streaming(
         &effective_cfg,
         &secrets,
         &memory_facts,
-        &history,
-        &prompt,
+        &llm_history,
+        raw_proactive,
         &[frame_vision],
         false,
         &session_id,
         None,
         None,
     );
-
-    state.lock().unwrap().proactive_in_flight = false;
 
     let Ok(ChatCompletionOutcome::Reply { cleaned_text, .. }) = res else {
         return;
@@ -3975,5 +4573,261 @@ mod tests {
         assert!(prompt.contains("BeamNG.drive"));
         assert!(prompt.contains("Xbox 360"));
         assert!(prompt.contains("Şehirde gez"));
+    }
+
+    #[test]
+    fn live_effective_config_forces_direct_single_model_route_and_quickshell_strips_legacy_env() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.subagent_router.active_brain = solar_common::AiBrainMode::Hybrid;
+        cfg.subagent_router.auto_subagents_enabled = true;
+        cfg.ai_agent_tools_enabled = true;
+        cfg.ai_web_research_enabled = true;
+
+        let eff_user = prepare_live_effective_config(&cfg, true, false);
+        assert_eq!(eff_user.subagent_router.active_brain, solar_common::AiBrainMode::Auto);
+        assert!(!eff_user.subagent_router.auto_subagents_enabled);
+        assert!(eff_user.ai_agent_tools_enabled);
+        assert!(!eff_user.ai_web_research_enabled);
+
+        let eff_pilot = prepare_live_effective_config(&cfg, false, false);
+        assert_eq!(eff_pilot.subagent_router.active_brain, solar_common::AiBrainMode::Auto);
+        assert!(!eff_pilot.ai_agent_tools_enabled);
+        assert!(!eff_pilot.ai_web_research_enabled);
+
+        let cmd = build_live_quickshell_command(BLAZE_LIVE_OVERLAY_QML);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["-p".to_string(), BLAZE_LIVE_OVERLAY_QML.to_string()]);
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.is_none().then(|| k.to_string_lossy().into_owned()))
+            .collect();
+        for key in [
+            "LD_LIBRARY_PATH",
+            "QT_PLUGIN_PATH",
+            "QT_QPA_PLATFORM_PLUGIN_PATH",
+            "QML2_IMPORT_PATH",
+            "QML_IMPORT_PATH",
+        ] {
+            assert!(
+                removed.iter().any(|k| k == key),
+                "expected legacy env {key} to be removed"
+            );
+        }
+    }
+
+    #[test]
+    fn wayland_display_picker_prefers_lowest_numeric_socket_and_skips_locks() {
+        let picked = pick_wayland_display_from_entries(vec![
+            "wayland-10".to_string(),
+            "wayland-1.lock".to_string(),
+            "wayland-2".to_string(),
+            "pipewire-0".to_string(),
+        ]);
+        assert_eq!(picked.as_deref(), Some("wayland-2"));
+        assert_eq!(
+            pick_wayland_display_from_entries(vec!["wayland-1.lock".to_string()]),
+            None
+        );
+    }
+
+    #[test]
+    fn live_provider_toggle_clears_remote_base_url_and_enforces_kvkk_and_keys() {
+        // 1. OpenAiCompatible remote URL -> Local Ollama clears custom URL & resets cloud model
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(
+            AiPrivacyConsentScope::CloudAndLocal,
+            "2026-12-06T12:00:00Z",
+        );
+        cfg.ai_provider = solar_common::BlazeAiProvider::OpenAiCompatible;
+        cfg.ai_custom_base_url = "https://openrouter.ai/api/v1".to_string();
+        cfg.ai_model = "openai/gpt-4o-mini".to_string();
+        assert!(cfg.is_current_provider_cloud());
+
+        let empty_secrets = BlazeAiSecrets::default();
+        let plan = plan_live_provider_toggle(&cfg, &empty_secrets);
+        assert_eq!(
+            plan,
+            LiveProviderTogglePlan::SwitchToLocal {
+                model: "qwen3.5:4b".to_string(),
+                clear_custom_base_url: true,
+            }
+        );
+        assert!(apply_live_provider_toggle_plan(&mut cfg, &plan));
+        assert_eq!(cfg.ai_provider, solar_common::BlazeAiProvider::Ollama);
+        assert_eq!(cfg.ai_model, "qwen3.5:4b");
+        assert!(cfg.ai_custom_base_url.is_empty());
+        assert!(!cfg.is_current_provider_cloud());
+
+        // 2. Local -> Cloud blocked when Gemini API key is missing
+        assert_eq!(
+            plan_live_provider_toggle(&cfg, &empty_secrets),
+            LiveProviderTogglePlan::BlockedMissingKey
+        );
+
+        // 3. Local -> Cloud succeeds with Gemini key + CloudAndLocal consent and clears local custom URL
+        cfg.ai_custom_base_url = "http://127.0.0.1:11434".to_string();
+        let mut secrets = BlazeAiSecrets::default();
+        secrets.gemini_key = "test-gemini-key".to_string();
+        let to_cloud = plan_live_provider_toggle(&cfg, &secrets);
+        assert_eq!(
+            to_cloud,
+            LiveProviderTogglePlan::SwitchToCloud {
+                model: solar_common::BlazeAiProvider::Gemini
+                    .default_model()
+                    .to_string(),
+                clear_custom_base_url: true,
+            }
+        );
+        assert!(apply_live_provider_toggle_plan(&mut cfg, &to_cloud));
+        assert_eq!(cfg.ai_provider, solar_common::BlazeAiProvider::Gemini);
+        assert!(cfg.ai_custom_base_url.is_empty());
+        assert!(cfg.is_current_provider_cloud());
+
+        // 4. Switching from Gemini with a leftover OpenAI-compatible loopback URL clears it cleanly
+        cfg.ai_custom_base_url = "http://127.0.0.1:8080/v1".to_string();
+        let to_local_from_gemini = plan_live_provider_toggle(&cfg, &secrets);
+        assert_eq!(
+            to_local_from_gemini,
+            LiveProviderTogglePlan::SwitchToLocal {
+                model: "qwen3.5:4b".to_string(),
+                clear_custom_base_url: true,
+            }
+        );
+        assert!(apply_live_provider_toggle_plan(
+            &mut cfg,
+            &to_local_from_gemini
+        ));
+        assert!(cfg.ai_custom_base_url.is_empty());
+        assert_eq!(cfg.effective_ai_base_url(), "http://127.0.0.1:11434");
+
+        // 5. LocalOnly consent blocks Cloud switch even when Gemini key exists
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::LocalOnly, "2026-12-06T12:00:00Z");
+        assert_eq!(
+            plan_live_provider_toggle(&cfg, &secrets),
+            LiveProviderTogglePlan::BlockedConsent
+        );
+    }
+
+    #[test]
+    fn live_stream_preview_filter_holds_back_partial_tags_and_handles_answer_reset() {
+        let mut f = LiveStreamPreviewFilter::default();
+        assert_eq!(f.push_delta("BeamNG "), Some("BeamNG".to_string()));
+        // Partial prefix of `[BLAZE_LIVE_ACTIONS` MUST NOT leak token-by-token
+        assert_eq!(f.push_delta("["), None);
+        assert_eq!(f.push_delta("BLAZE_LIVE_"), None);
+        // Full tag stops streaming and preserves clean prose
+        assert_eq!(f.push_delta("ACTIONS]{\"move\":{\"x\":0.5}}[/BLAZE_LIVE_ACTIONS]"), None);
+        assert!(f.is_suppressed());
+        assert_eq!(f.push_delta("trailing"), None);
+
+        // AnswerReset (e.g. after [KOMUT_CALISTIR] step) clears buffer & re-enables streaming
+        assert_eq!(f.reset(), "");
+        assert!(!f.is_suppressed());
+        assert_eq!(f.push_delta("Başlatıldı!"), Some("Başlatıldı!".to_string()));
+
+        // Action-tag-only response with zero leading prose clears cleanly without leaking `[`
+        let mut f2 = LiveStreamPreviewFilter::default();
+        assert_eq!(f2.push_delta("["), None);
+        assert_eq!(f2.push_delta("BLAZE_LIVE_ACTIONS"), Some(String::new()));
+        assert!(f2.is_suppressed());
+
+        // False-alarm bracket `[BLAZE]` releases cleanly once it diverges from `[BLAZE_LIVE_ACTIONS`
+        let mut f3 = LiveStreamPreviewFilter::default();
+        assert_eq!(f3.push_delta("[BLAZE"), None);
+        assert_eq!(f3.push_delta("] ok"), Some("[BLAZE] ok".to_string()));
+        assert!(!f3.is_suppressed());
+    }
+
+    #[test]
+    fn live_turn_prompt_gating_and_history_injection_preserve_context_and_archetype() {
+        // Desktop tools prompt gated strictly on !proactive && !copilot && !drive && allow_desktop_tools
+        let desktop_on = build_live_turn_prompt(
+            "steam uzerinden BeamNG baslat",
+            false,
+            "steam",
+            "Steam",
+            false,
+            false,
+            true,
+            true,
+        );
+        assert!(desktop_on.contains("[KOMUT_CALISTIR:"));
+        assert!(desktop_on.contains("284160"));
+
+        let desktop_disabled = build_live_turn_prompt(
+            "steam uzerinden BeamNG baslat",
+            false,
+            "steam",
+            "Steam",
+            false,
+            false,
+            false,
+            true,
+        );
+        assert!(!desktop_disabled.contains("[KOMUT_CALISTIR:"));
+
+        let copilot = build_live_turn_prompt(
+            "ne yapayim?",
+            false,
+            "nte",
+            "NTE",
+            true,
+            false,
+            true,
+            true,
+        );
+        assert!(!copilot.contains("[KOMUT_CALISTIR:"));
+        assert!(copilot.contains("Salt-Okunur Co-Pilot"));
+
+        let driving = build_live_turn_prompt(
+            "saga don",
+            false,
+            "steam_app_284160",
+            "BeamNG.drive",
+            false,
+            true,
+            true,
+            true,
+        );
+        assert!(!driving.contains("[KOMUT_CALISTIR:"));
+        assert!(driving.contains("Xbox 360"));
+
+        // History injection swaps trailing User message so ensure_user_turn_in_history ALWAYS sends
+        // augmented_prompt even when ai_prompt_enhancer_enabled == false, while raw user_text
+        // stays unpolluted for classify_prompt_archetype!
+        let raw_user = "ekranima eris steam uzerinden BeamNG oyununu baslat";
+        let raw_msg = ChatMessage {
+            role: ChatRole::User,
+            content: raw_user.to_string(),
+            timestamp: String::new(),
+            speaker_name: "User".to_string(),
+            character_id: None,
+            model_tag: String::new(),
+            suggested_actions: Vec::new(),
+            thinking_text: String::new(),
+            file_proposals: Vec::new(),
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 1,
+            changed_files: Vec::new(),
+            grill_cards: Vec::new(),
+            character_learnings: Vec::new(),
+            duration_secs: 0,
+        };
+        let llm_hist = prepare_live_history_for_turn(vec![raw_msg], desktop_on.clone(), true);
+        let eff_hist = crate::blazeai::ensure_user_turn_in_history(&llm_hist, raw_user, 1);
+        assert_eq!(eff_hist.len(), 1);
+        assert_eq!(eff_hist[0].content, desktop_on);
+        assert_ne!(
+            crate::prompt_enhancer::classify_prompt_archetype(raw_user, false),
+            crate::prompt_enhancer::PromptTaskArchetype::CodeGenerationOrFix
+        );
     }
 }

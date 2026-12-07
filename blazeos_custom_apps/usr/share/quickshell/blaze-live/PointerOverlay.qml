@@ -134,6 +134,7 @@ Item {
                 anchors.centerIn: parent
                 width: Math.min(236, implicitWidth)
                 text: pointerRoot.labelText
+                textFormat: Text.PlainText
                 color: "#f8fafc"
                 font.pixelSize: 13
                 font.weight: Font.DemiBold

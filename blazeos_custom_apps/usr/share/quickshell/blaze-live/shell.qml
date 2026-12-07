@@ -47,6 +47,8 @@ ShellRoot {
     property bool driveStallRecovery: false
     property string voiceState: "idle"
     property real voiceRms: 0.0
+    property string streamingStatus: ""
+    property string streamingDraft: ""
 
     property real avatarNormX: 0.86
     property real avatarNormY: 0.78
@@ -181,6 +183,19 @@ ShellRoot {
         case "voice_state":
             if (ev.state) voiceState = String(ev.state)
             if (typeof ev.rms === "number") voiceRms = ev.rms
+            break
+
+        case "stream_status":
+            if (ev.status !== undefined) streamingStatus = String(ev.status)
+            break
+
+        case "stream_delta":
+            if (ev.text !== undefined) streamingDraft = String(ev.text)
+            break
+
+        case "stream_end":
+            streamingStatus = ""
+            streamingDraft = ""
             break
 
         case "drive_telemetry":
@@ -523,14 +538,16 @@ ShellRoot {
                             font.weight: Font.Bold
                         }
 
-                        // Cloud / Local / Paused / Active Driver status pill
+                        // Cloud / Local / Paused / Active Driver status pill (clickable to toggle Cloud <-> Local!)
                         Rectangle {
                             radius: 99
                             color: liveRoot.sensitivePaused
                                 ? "#3394a3b8"
                                 : (liveRoot.driveActive
                                     ? "#3310b981"
-                                    : (liveRoot.isCloud ? "#2bfbbf24" : "#2b34d399"))
+                                    : (routePillMouse.containsMouse
+                                        ? (liveRoot.isCloud ? "#44fbbf24" : "#4434d399")
+                                        : (liveRoot.isCloud ? "#2bfbbf24" : "#2b34d399")))
                             border.width: 1
                             border.color: liveRoot.sensitivePaused
                                 ? "#64748b"
@@ -546,7 +563,7 @@ ShellRoot {
                                 text: liveRoot.sensitivePaused
                                     ? (liveRoot.isTr ? "Gizli Duraklatıldı" : "Privacy Paused")
                                     : (liveRoot.driveActive
-                                        ? (liveRoot.isTr ? "Xbox Pilot" : "Xbox Pilot")
+                                        ? "Xbox Pilot"
                                         : (liveRoot.copilotReadOnly
                                             ? "Co-Pilot"
                                             : (liveRoot.isCloud ? liveRoot.providerLabel : (liveRoot.isTr ? "Yerel" : "Local"))))
@@ -557,6 +574,15 @@ ShellRoot {
                                         : (liveRoot.isCloud ? "#fde68a" : "#6ee7b7"))
                                 font.pixelSize: 11
                                 font.weight: Font.Bold
+                            }
+
+                            MouseArea {
+                                id: routePillMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !liveRoot.sensitivePaused && !liveRoot.driveActive && !liveRoot.copilotReadOnly
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: liveRoot.sendIpc({ cmd: "toggle_provider" })
                             }
                         }
 
@@ -874,6 +900,7 @@ ShellRoot {
                                 visible: liveRoot.driveGoal !== ""
                                 Layout.fillWidth: true
                                 text: (liveRoot.isTr ? "Hedef: " : "Goal: ") + liveRoot.driveGoal
+                                textFormat: Text.PlainText
                                 color: "#e2e8f0"
                                 font.pixelSize: 10
                                 elide: Text.ElideRight
@@ -905,7 +932,7 @@ ShellRoot {
                             spacing: 6
 
                             Text {
-                                visible: chatModel.count === 0 && approvalModel.count === 0
+                                visible: chatModel.count === 0 && approvalModel.count === 0 && liveRoot.streamingStatus === "" && liveRoot.streamingDraft === ""
                                 Layout.fillWidth: true
                                 text: liveRoot.isTr
                                     ? "Ekranını görüyorum. Yazabilir, mikrofonla konuşabilir veya Şimdi Bak diyebilirsin. (Kapat: Super+Alt+Boşluk)"
@@ -934,7 +961,47 @@ ShellRoot {
                                         anchors.fill: parent
                                         anchors.margins: 6
                                         text: model.text
+                                        textFormat: Text.PlainText
                                         color: model.role === "system" ? "#fde68a" : "#f1f5f9"
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+
+                            // Live streaming status / real-time answer preview card
+                            Rectangle {
+                                visible: liveRoot.streamingStatus !== "" || liveRoot.streamingDraft !== ""
+                                Layout.fillWidth: true
+                                radius: 10
+                                color: "#1c38bdf8"
+                                border.width: 1
+                                border.color: "#4438bdf8"
+                                implicitHeight: streamCol.implicitHeight + 12
+
+                                ColumnLayout {
+                                    id: streamCol
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 4
+
+                                    Text {
+                                        visible: liveRoot.streamingStatus !== ""
+                                        Layout.fillWidth: true
+                                        text: liveRoot.streamingStatus
+                                        textFormat: Text.PlainText
+                                        color: "#7dd3fc"
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        visible: liveRoot.streamingDraft !== ""
+                                        Layout.fillWidth: true
+                                        text: liveRoot.streamingDraft
+                                        textFormat: Text.PlainText
+                                        color: "#f1f5f9"
                                         font.pixelSize: 12
                                         wrapMode: Text.Wrap
                                     }
@@ -961,6 +1028,7 @@ ShellRoot {
                                         Text {
                                             Layout.fillWidth: true
                                             text: model.title
+                                            textFormat: Text.PlainText
                                             color: "#6ee7b7"
                                             font.pixelSize: 12
                                             font.weight: Font.Bold
@@ -968,6 +1036,7 @@ ShellRoot {
                                         Text {
                                             Layout.fillWidth: true
                                             text: model.summary
+                                            textFormat: Text.PlainText
                                             color: "#e2e8f0"
                                             font.pixelSize: 11
                                             wrapMode: Text.Wrap

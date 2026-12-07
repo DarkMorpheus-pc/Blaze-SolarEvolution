@@ -608,23 +608,30 @@ pub fn extract_command_proposals_from_reply(reply: &str) -> (String, Vec<Pending
     (cleaned.trim().to_string(), proposals)
 }
 
-/// Runs a user-approved command visibly inside BlazeOS's interactive terminal (`ptyxis`,
-/// falling back to `kitty` / `alacritty`). Never runs silently in the background.
-pub fn launch_approved_command_in_terminal(proposal: &PendingCommandProposal) -> Result<(), String> {
-    validate_safe_command_proposal(&proposal.command)?;
+/// Formats the interactive terminal shell wrapper for an approved command.
+/// Uses newline separators (`\n`) rather than `;` so background commands ending with `&`
+/// (e.g. `nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &`) parse cleanly in Bash.
+pub fn build_approved_command_terminal_wrapper(proposal: &PendingCommandProposal) -> String {
     let title_safe = proposal.title.replace('\'', "");
     let cmd_single_quoted = proposal.command.replace('\'', "'\\''");
-    let wrapper = format!(
-        "printf '\\n=== BlazeAI Onaylı Komut: %s ===\\n' '{title}'; \
-printf '$ %s\\n\\n' '{cmd_show}'; \
-{cmd}; \
-rc=$?; \
-printf '\\n--- İşlem bitti (çıkış kodu: %s). Kapatmak için Enter tuşuna basın ---' \"$rc\"; \
+    format!(
+        "printf '\\n=== BlazeAI Onaylı Komut: %s ===\\n' '{title}'\n\
+printf '$ %s\\n\\n' '{cmd_show}'\n\
+{cmd}\n\
+rc=$?\n\
+printf '\\n--- İşlem bitti (çıkış kodu: %s). Kapatmak için Enter tuşuna basın ---' \"$rc\"\n\
 read -r _",
         title = title_safe,
         cmd_show = cmd_single_quoted,
         cmd = proposal.command
-    );
+    )
+}
+
+/// Runs a user-approved command visibly inside BlazeOS's interactive terminal (`ptyxis`,
+/// falling back to `kitty` / `alacritty`). Never runs silently in the background.
+pub fn launch_approved_command_in_terminal(proposal: &PendingCommandProposal) -> Result<(), String> {
+    validate_safe_command_proposal(&proposal.command)?;
+    let wrapper = build_approved_command_terminal_wrapper(proposal);
     for (term, args) in [
         ("ptyxis", vec!["--", "bash", "-lc", &wrapper]),
         ("kitty", vec!["bash", "-lc", &wrapper]),
@@ -1242,5 +1249,39 @@ mod tests {
             Some("qwen3.5 ollama".to_string())
         );
         assert_eq!(extract_web_search_tag("Normal yanıt"), None);
+    }
+
+    #[test]
+    fn approved_command_terminal_wrapper_parses_cleanly_in_bash_for_background_launches() {
+        for (title, cmd) in [
+            (
+                "BeamNG Başlat",
+                "nohup xdg-open steam://rungameid/284160 >/dev/null 2>&1 &",
+            ),
+            ("Neovim Kur", "sudo dnf5 install -y neovim"),
+        ] {
+            let prop = PendingCommandProposal {
+                title: title.to_string(),
+                command: cmd.to_string(),
+                needs_sudo: cmd.starts_with("sudo "),
+                blocked_reason: None,
+            };
+            let script = build_approved_command_terminal_wrapper(&prop);
+            assert!(
+                !script.contains("&;"),
+                "wrapper must never produce `&;` syntax error: {}",
+                script
+            );
+            let status = Command::new("bash")
+                .args(["-n", "-c", &script])
+                .status()
+                .expect("bash -n should execute");
+            assert!(
+                status.success(),
+                "bash -n rejected wrapper for `{}`:\n{}",
+                cmd,
+                script
+            );
+        }
     }
 }

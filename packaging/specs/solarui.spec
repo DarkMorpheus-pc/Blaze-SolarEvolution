@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        34%{?dist}
+Release:        35%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -57,6 +57,10 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-35
+- Fix Blaze Live Companion hanging indefinitely on local Ollama setups when Studio's subagent_router.active_brain was set to Hybrid (which swapped out fast VRAM models like qwen3.5:4b for CPU-spilled MiMo-VL-7B+DeepSeek two-stage pipelines) by forcing fast single-model direct routing (prepare_live_effective_config) across all Live Companion turns, proactive ticks, and BeamNG driving pilot loops
+- Cap local Ollama Live vision payloads to a single crisp downscaled frame (<=720px user turns, <=512px proactive/driving frames) instead of stacking 3x 1280px frames; wire real-time token/phase/tool streaming (stream_status, stream_delta, stream_end) and 1-click Cloud/Local provider toggle into /usr/share/quickshell/blaze-live/shell.qml; add desktop app/Steam game launch guidance ([KOMUT_CALISTIR]) in Live desktop mode; and exit cleanly on daemon teardown so hung HTTP threads never leave zombie daemons
+
 * Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-34
 - Fix Blaze Live Companion overlay and Material You Edge Aurora failing silently on upgraded Fedora 45 installations by launching native /usr/bin/quickshell-fedora (via solar_wallpaper::find_quickshell_binary) with stripped legacy F44 Qt6/LD_LIBRARY_PATH environment overrides instead of invoking legacy /usr/bin/quickshell.bin wrapper, and add bounded overlay child watchdog respawn/clean-exit in run_live_daemon
 
