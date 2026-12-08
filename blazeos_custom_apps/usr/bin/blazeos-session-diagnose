@@ -11,7 +11,11 @@ printf 'XDG_CURRENT_DESKTOP=%s\nXDG_SESSION_TYPE=%s\n' "${XDG_CURRENT_DESKTOP:-}
 loginctl show-session "${XDG_SESSION_ID:-self}" -p Type -p Desktop -p State 2>/dev/null || true
 section 'Display manager and live setup'
 cat /etc/gdm/custom.conf /etc/sysconfig/livesys 2>/dev/null || true
-systemctl --no-pager --full status gdm.service livesys.service blazeos-postinstall.service 2>/dev/null || true
+systemctl --no-pager --full status sddm.service display-manager.service gdm.service livesys.service blazeos-postinstall.service blaze-boot-reconcile.service blaze-boot-success.service 2>/dev/null || true
+section 'System health report'
+cat /var/lib/blaze/health/last-system-health.json 2>/dev/null || true
+section 'Session recovery state'
+cat "${XDG_STATE_HOME:-$HOME/.local/state}/blazeos/session-recovery.json" 2>/dev/null || true
 section 'Recent boot errors'
 journalctl -b --no-pager -p err -n 100 2>/dev/null || true
 section 'SolarUI user services'

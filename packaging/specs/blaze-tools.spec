@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        10%{?dist}
+Release:        11%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -46,6 +46,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/libexec/blazeos-offline-easter-ctl
 %attr(0755,root,root) /usr/libexec/blazeos-offline-progress-filter
 %attr(0755,root,root) /usr/libexec/blazeos-offline-update
+%attr(0755,root,root) /usr/libexec/blazeos-system-health
 %attr(0755,root,root) /usr/libexec/blazeos-update
 %attr(0755,root,root) /usr/libexec/blazeos-update-notifier
 %attr(0755,root,root) /usr/libexec/blazeos-wayland-session-ready
@@ -54,8 +55,16 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %config(noreplace) /etc/udev/rules.d/60-blaze-io-schedulers.rules
 /etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions
 %attr(0755,root,root) /etc/kernel/install.d/96-blaze-limine.install
+%dir /usr/lib/blaze
+%dir /usr/lib/blaze/health-check
+%dir /usr/lib/blaze/health-check/required.d
+%dir /usr/lib/blaze/health-check/wanted.d
+%attr(0755,root,root) /usr/lib/blaze/health-check/required.d/*
+%attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-11
+- Add Sprint 1 Stage 7 Tier 1 System Health checks (/usr/lib/blaze/health-check/{required.d,wanted.d}) and /usr/libexec/blazeos-system-health gate runner, plus Tier 2 diagnostic sections in blazeos-session-diagnose
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10
 - Add Sprint 1 Stage 6 degraded early-userspace Limine rollback integration, kernel-install sync hook (96-blaze-limine.install), and honest UI/CLI disclosures
 * Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-9

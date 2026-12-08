@@ -99,6 +99,7 @@
    "/usr/libexec/blazeos-offline-easter-ctl",
    "/usr/libexec/blazeos-offline-progress-filter",
    "/usr/libexec/blazeos-offline-update",
+   "/usr/libexec/blazeos-system-health",
    "/usr/libexec/blazeos-update",
    "/usr/libexec/blazeos-update-notifier",
    "/usr/libexec/blazeos-wayland-session-ready",
@@ -106,7 +107,8 @@
    "/usr/libexec/livesys/sessions.d/livesys-solarui",
    "/etc/udev/rules.d/60-blaze-io-schedulers.rules",
    "/etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions",
-   "/etc/kernel/install.d/96-blaze-limine.install"
+   "/etc/kernel/install.d/96-blaze-limine.install",
+   "/usr/lib/blaze/health-check"
   ],
   "req": [
    "bash",

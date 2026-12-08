@@ -1,10 +1,173 @@
-use anyhow::{Context, Result};
-use std::os::unix::process::CommandExt;
+use anyhow::Result;
+use solar_common::session_health::{
+    dismiss_recovery_notice, load_recovery_state, reconcile_and_validate_session_configs,
+    reset_to_system_default, restore_from_last_good, validate_niri_config, SessionHealthPaths,
+};
+use solar_common::SolarConfig;
+use solar_session::run_supervised_compositor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use tracing::{error, info};
 
+fn handle_cli_flags(args: &[String]) -> Option<Result<i32>> {
+    let json_mode = args.iter().any(|a| a == "--json");
+    let mut action: Option<&str> = None;
+    for arg in args.iter().skip(1) {
+        match arg.as_str() {
+            "--check-config"
+            | "--recovery-status"
+            | "--restore-last-good"
+            | "--reset-system-default"
+            | "--dismiss-recovery"
+            | "--help"
+            | "-h" => {
+                action = Some(arg.as_str());
+                break;
+            }
+            _ => {}
+        }
+    }
+    let cmd = action?;
+    let paths = SessionHealthPaths::from_env();
+
+    match cmd {
+        "--help" | "-h" => {
+            println!(
+                "Usage: solar-session [--check-config | --recovery-status | --restore-last-good | --reset-system-default | --dismiss-recovery] [--json]"
+            );
+            Some(Ok(0))
+        }
+        "--check-config" => {
+            let kdl = if paths.user_niri_kdl().is_file() {
+                paths.user_niri_kdl()
+            } else {
+                paths
+                    .system_niri_paths
+                    .iter()
+                    .find(|p| p.is_file())
+                    .cloned()
+                    .unwrap_or_else(|| paths.user_niri_kdl())
+            };
+            let niri_res = validate_niri_config(&paths.niri_bin, &kdl);
+            let toml_path = paths.user_config_toml();
+            let toml_res = if toml_path.exists() {
+                SolarConfig::try_load_from(&toml_path).map(|_| ())
+            } else {
+                Ok(())
+            };
+            let ok = niri_res.is_ok() && toml_res.is_ok();
+            if json_mode {
+                let payload = serde_json::json!({
+                    "valid": ok,
+                    "niri_config": kdl,
+                    "niri_error": niri_res.as_ref().err(),
+                    "toml_config": toml_path,
+                    "toml_error": toml_res.as_ref().err().map(|e| e.to_string()),
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else if ok {
+                println!("Session config valid ({})", kdl.display());
+            } else {
+                if let Err(ref e) = niri_res {
+                    eprintln!("niri.kdl invalid: {e}");
+                }
+                if let Err(ref e) = toml_res {
+                    eprintln!("config.toml invalid: {e}");
+                }
+            }
+            Some(Ok(if ok { 0 } else { 1 }))
+        }
+        "--recovery-status" => {
+            let rec = match load_recovery_state(&paths) {
+                Ok(r) => r,
+                Err(e) => return Some(Err(e.into())),
+            };
+            let has_last_good = paths.last_good_niri_kdl().is_file();
+            if json_mode {
+                let payload = serde_json::json!({
+                    "has_last_good": has_last_good,
+                    "last_good_dir": paths.last_good_dir,
+                    "broken_dir": paths.broken_dir,
+                    "record": rec,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else if let Some(r) = rec {
+                println!(
+                    "pending={} reason={:?} source={} root_rollback={} repaired={}",
+                    r.pending_notice,
+                    r.reason,
+                    r.fallback_source.as_str(),
+                    r.root_rollback_triggered,
+                    r.repaired_files.join(",")
+                );
+            } else {
+                println!("pending=false has_last_good={has_last_good}");
+            }
+            Some(Ok(0))
+        }
+        "--restore-last-good" => {
+            let rec = match restore_from_last_good(&paths) {
+                Ok(r) => r,
+                Err(e) => return Some(Err(e.into())),
+            };
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rec).unwrap_or_default()
+                );
+            } else {
+                println!("Restored last_good_config: {}", rec.repaired_files.join(", "));
+            }
+            Some(Ok(0))
+        }
+        "--reset-system-default" => {
+            let rec = match reset_to_system_default(&paths) {
+                Ok(r) => r,
+                Err(e) => return Some(Err(e.into())),
+            };
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rec).unwrap_or_default()
+                );
+            } else {
+                println!("Reset to system default ({})", rec.fallback_source.as_str());
+            }
+            Some(Ok(0))
+        }
+        "--dismiss-recovery" => {
+            let changed = match dismiss_recovery_notice(&paths) {
+                Ok(c) => c,
+                Err(e) => return Some(Err(e.into())),
+            };
+            if json_mode {
+                println!("{}", serde_json::json!({ "dismissed": changed }));
+            } else {
+                println!("dismissed={changed}");
+            }
+            Some(Ok(0))
+        }
+        _ => None,
+    }
+}
+
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(res) = handle_cli_flags(&args) {
+        let code = res?;
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -68,9 +231,14 @@ fn main() -> Result<()> {
     let runtime_dir = solar_common::get_solar_runtime_dir();
     let _ = std::fs::create_dir_all(&runtime_dir);
 
-    // 3. Locate Solar Niri config
-    let config_path = find_solar_niri_config();
-    info!("Using Niri configuration: {:?}", config_path);
+    // 3. Validate and prepare Solar Niri config (Tier 2 Session Health pre-flight)
+    let health_paths = SessionHealthPaths::from_env();
+    let prepared = reconcile_and_validate_session_configs(&health_paths);
+    let config_path = prepared.niri_config_path.clone();
+    info!(
+        "Using Niri configuration: {:?} (fallback={})",
+        config_path, prepared.used_fallback
+    );
 
     // 4. Start SolarCore in background if not already running via systemd
     let solar_core_bin =
@@ -145,30 +313,33 @@ fn main() -> Result<()> {
         });
     }
 
-    // 5. Exec into Niri compositor
+    // 5. Supervise Niri compositor across 3s startup stability window
     let niri_bin = find_binary("niri").unwrap_or_else(|| PathBuf::from("/usr/bin/niri"));
     if !niri_bin.exists() {
         error!("Fatal: niri compositor binary not found at {:?}", niri_bin);
         anyhow::bail!("Niri compositor is required to run SolarUI. Please install niri.");
     }
 
-    info!("Executing Niri Wayland session: {:?}", niri_bin);
+    let crash_window_ms = std::env::var("BLAZE_SESSION_CRASH_WINDOW_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(3000);
+    info!(
+        "Supervising Niri Wayland session: {:?} (crash_window={}ms)",
+        niri_bin, crash_window_ms
+    );
 
-    let mut cmd = Command::new(&niri_bin);
-    // --session bayragi her zaman ekle: systemd ve D-Bus ortamina
-    // WAYLAND_DISPLAY, XDG_CURRENT_DESKTOP vb. degiskenleri kayit eder.
-    // solar-session-wrapper da ek olarak import-environment yapar,
-    // iki kez import zararsizdir ama eksik import sorun yaratir.
-    cmd.arg("--session");
-
-    if let Some(cfg) = config_path {
-        cmd.arg("-c").arg(cfg);
+    let code = run_supervised_compositor(
+        &niri_bin,
+        &health_paths,
+        prepared,
+        Duration::from_millis(crash_window_ms),
+        &[],
+    )?;
+    if code != 0 {
+        std::process::exit(code);
     }
-
-    // exec replaces current process with Niri so signals and exit codes are cleanly passed
-    let err = cmd.exec();
-    error!("Failed to exec into Niri: {}", err);
-    Err(err).context("Failed to exec niri")
+    Ok(())
 }
 
 fn find_binary(name: &str) -> Option<PathBuf> {
@@ -197,74 +368,6 @@ fn find_binary(name: &str) -> Option<PathBuf> {
         let candidate = Path::new(loc).join(name);
         if candidate.exists() {
             return Some(candidate);
-        }
-    }
-
-    None
-}
-
-fn find_solar_niri_config() -> Option<PathBuf> {
-    // 1. User config: ~/.config/solarui/niri.kdl (reconciled with ~/.config/niri/config.kdl)
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(&home);
-        let solar_dir = home_path.join(".config/solarui");
-        let niri_dir = home_path.join(".config/niri");
-        let user_cfg = solar_dir.join("niri.kdl");
-        let std_niri_cfg = niri_dir.join("config.kdl");
-
-        // Ensure ~/.config/solarui/niri.kdl exists (seed from /etc/solarui/niri.kdl if missing)
-        if !user_cfg.exists() {
-            let _ = std::fs::create_dir_all(&solar_dir);
-            if std_niri_cfg.exists() && !std_niri_cfg.is_symlink() {
-                let _ = std::fs::copy(&std_niri_cfg, &user_cfg);
-            } else if Path::new("/etc/solarui/niri.kdl").exists() {
-                let _ = std::fs::copy("/etc/solarui/niri.kdl", &user_cfg);
-            }
-        }
-
-        // If user edited ~/.config/niri/config.kdl as a regular file, sync the newer file into ~/.config/solarui/niri.kdl
-        if let Ok(meta) = std::fs::symlink_metadata(&std_niri_cfg) {
-            if !meta.file_type().is_symlink() {
-                let std_mtime = meta.modified().ok();
-                let solar_mtime = std::fs::metadata(&user_cfg).ok().and_then(|m| m.modified().ok());
-                if let (Some(n_time), Some(s_time)) = (std_mtime, solar_mtime) {
-                    if n_time > s_time {
-                        info!("Detected newer user edits in ~/.config/niri/config.kdl; syncing to ~/.config/solarui/niri.kdl");
-                        let _ = std::fs::copy(&std_niri_cfg, &user_cfg);
-                    }
-                }
-                if user_cfg.exists() {
-                    let _ = std::fs::remove_file(&std_niri_cfg);
-                    let _ = std::os::unix::fs::symlink("../solarui/niri.kdl", &std_niri_cfg);
-                }
-            }
-        } else if user_cfg.exists() {
-            let _ = std::fs::create_dir_all(&niri_dir);
-            let _ = std::os::unix::fs::symlink("../solarui/niri.kdl", &std_niri_cfg);
-        }
-
-        if user_cfg.exists() {
-            return Some(user_cfg);
-        }
-    }
-
-    // 2. System config: /etc/solarui/niri.kdl or /usr/share/solarui/niri.kdl
-    let sys_cfg = PathBuf::from("/etc/solarui/niri.kdl");
-    if sys_cfg.exists() {
-        return Some(sys_cfg);
-    }
-    let share_cfg = PathBuf::from("/usr/share/solarui/niri.kdl");
-    if share_cfg.exists() {
-        return Some(share_cfg);
-    }
-
-    // 3. Workspace config in project
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(parent) = current_exe.parent() {
-            let workspace_cfg = parent.join("../../data/niri.kdl");
-            if workspace_cfg.exists() {
-                return Some(workspace_cfg);
-            }
         }
     }
 

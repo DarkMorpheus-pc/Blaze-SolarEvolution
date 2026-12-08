@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod btrfs_ops;
 pub mod error;
+pub mod health;
 pub mod limine;
 pub mod machine;
 
@@ -26,11 +27,12 @@ mod tests {
         BootStateError, EXIT_BERE_ESCALATION, EXIT_DOMAIN_ERR, EXIT_PERMISSION_DENIED,
     };
     use crate::limine::LIMINE_DEGRADED_NOTICE_EN;
+    use crate::health::HealthRunOptions;
     use crate::machine::{
-        ensure_mutate_allowed_for_euid, gc_all, inspect_boot_status, manual_rollback, mark_good,
-        reconcile_boot, sync_limine_config, txn_begin, txn_commit, BootStateOptions,
-        ReconcileOutcome, ReconcileParams, RootBackend, TxnBeginOutcome, TxnBeginParams,
-        TxnCommitParams,
+        bless_boot, ensure_mutate_allowed_for_euid, gc_all, inspect_boot_status, manual_rollback,
+        mark_good, reconcile_boot, sync_limine_config, txn_begin, txn_commit, BlessBootParams,
+        BlessOutcome, BootStateOptions, ReconcileOutcome, ReconcileParams, RootBackend,
+        TxnBeginOutcome, TxnBeginParams, TxnCommitParams,
     };
 
     struct MockBackend {
@@ -958,6 +960,85 @@ mod tests {
         assert!(old_mount_sync.snapshot_entries_count >= 1);
         let conf_after_old = fs::read_to_string(&conf_path).unwrap();
         assert!(!conf_after_old.contains("root_old_"), "conf must never reference _old_ subvol:\n{conf_after_old}");
+    }
+
+    #[test]
+    fn bless_boot_gates_mark_good_and_schedules_trial_reboot_only_when_appropriate() {
+        let env = FakeEnv::new();
+        env.seed_kernel("7.3.6-test", b"mock-kernel-payload");
+        let backend = MockBackend::new(true);
+        let req_dir = env.opts.target_root.join("usr/lib/blaze/health-check/required.d");
+        let want_dir = env.opts.target_root.join("usr/lib/blaze/health-check/wanted.d");
+        fs::create_dir_all(&req_dir).unwrap();
+        fs::create_dir_all(&want_dir).unwrap();
+
+        let ok_script = req_dir.join("10-ok");
+        fs::write(&ok_script, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&ok_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 1. Fresh install (no registry yet): healthy required.d -> HealthyNoGenerationYet.
+        let legacy_alert = env.opts.target_root.join("run/blaze_recovery_alert");
+        fs::create_dir_all(legacy_alert.parent().unwrap()).unwrap();
+        fs::write(&legacy_alert, "1\n").unwrap();
+        let fresh = bless_boot(&env.opts, &backend, &BlessBootParams::default()).unwrap();
+        assert_eq!(fresh.outcome, BlessOutcome::HealthyNoGenerationYet);
+        assert!(!fresh.reboot_scheduled);
+        assert!(!legacy_alert.exists());
+
+        // 2. Trial boot + failing required check -> blocks mark_good, keeps TRIAL, schedules reboot.
+        txn_begin(&env.opts, &backend, &TxnBeginParams::default()).unwrap();
+        let mut commit_p = TxnCommitParams::default();
+        commit_p.run_driver_gate = false;
+        let com = txn_commit(&env.opts, &backend, &commit_p).unwrap();
+
+        let fail_script = req_dir.join("20-fail");
+        fs::write(&fail_script, "#!/bin/sh\necho critical unit failed >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&fail_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        reconcile_boot(&env.opts, &backend, &ReconcileParams::default()).unwrap();
+        let blocked = bless_boot(&env.opts, &backend, &BlessBootParams::default()).unwrap();
+        assert_eq!(blocked.outcome, BlessOutcome::FailedRequiredChecks);
+        assert!(blocked.reboot_scheduled);
+        assert_eq!(blocked.adapter_state.boot_success, 0);
+        let store = GenerationStore::new(env.opts.resolve_gen_root());
+        assert_eq!(
+            store.load_manifest(&com.generation_id).unwrap().status,
+            GenerationStatus::Trial
+        );
+        assert!(env
+            .opts
+            .resolve_blaze_state_dir()
+            .join("health/last-system-health.json")
+            .is_file());
+
+        // 3. Fix required check + failing wanted check -> seals TRIAL -> GOOD with wanted warning.
+        fs::write(&fail_script, "#!/bin/sh\nexit 0\n").unwrap();
+        let warn_script = want_dir.join("10-warn");
+        fs::write(&warn_script, "#!/bin/sh\necho vbox warn\nexit 1\n").unwrap();
+        fs::set_permissions(&warn_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let sealed = bless_boot(&env.opts, &backend, &BlessBootParams::default()).unwrap();
+        assert_eq!(sealed.outcome, BlessOutcome::MarkedGood);
+        assert!(!sealed.reboot_scheduled);
+        assert_eq!(sealed.health.wanted_warnings, 1);
+        assert_eq!(
+            store.load_manifest(&com.generation_id).unwrap().status,
+            GenerationStatus::Good
+        );
+
+        // 4. Failing required check on steady GOOD (not trial/guard) must NOT force reboot.
+        fs::write(&fail_script, "#!/bin/sh\nexit 1\n").unwrap();
+        let steady_fail = bless_boot(
+            &env.opts,
+            &backend,
+            &BlessBootParams {
+                health: HealthRunOptions::default(),
+                ..BlessBootParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(steady_fail.outcome, BlessOutcome::FailedRequiredChecks);
+        assert!(!steady_fail.reboot_scheduled);
     }
 
     use std::path::PathBuf;

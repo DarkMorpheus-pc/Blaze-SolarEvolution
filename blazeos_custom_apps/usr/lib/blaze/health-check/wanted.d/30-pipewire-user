@@ -1,0 +1,35 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health informative check: PipeWire audio runtime readiness.
+set -euo pipefail
+export LC_ALL=C
+
+TARGET_ROOT="${BLAZE_TARGET_ROOT:-/}"
+ROOT_PREFIX="${TARGET_ROOT%/}"
+[ "$TARGET_ROOT" = "/" ] && ROOT_PREFIX=""
+
+if [ ! -x "${ROOT_PREFIX}/usr/bin/pipewire" ]; then
+    echo "warning: /usr/bin/pipewire missing" >&2
+    exit 1
+fi
+
+if [ ! -f "${ROOT_PREFIX}/usr/lib/systemd/user/pipewire.service" ] && [ ! -f "${ROOT_PREFIX}/etc/systemd/user/pipewire.service" ]; then
+    echo "warning: pipewire user service unit missing" >&2
+    exit 1
+fi
+
+if [ "$TARGET_ROOT" = "/" ] && [ -d /run/user ]; then
+    for rdir in /run/user/*; do
+        [ -d "$rdir" ] || continue
+        uid="$(basename "$rdir")"
+        case "$uid" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ "$uid" -ge 1000 ] && [ -e "${rdir}/wayland-0" ] && [ ! -S "${rdir}/pipewire-0" ]; then
+            echo "warning: active Wayland user ${uid} missing pipewire-0 socket" >&2
+            exit 1
+        fi
+    done
+fi
+
+echo "pipewire user audio runtime ready"
+exit 0

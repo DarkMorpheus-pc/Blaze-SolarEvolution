@@ -28,6 +28,7 @@ pub mod pixel_clock;
 pub mod prompt_enhancer;
 pub mod providers;
 pub mod router;
+pub mod session_recovery_gui;
 pub mod settings_gui;
 pub mod shelf;
 pub mod snap_gui;
@@ -326,6 +327,17 @@ async fn main() -> Result<()> {
                 });
             }
 
+            if !live_installer_present
+                && solar_common::session_health::has_pending_recovery_notice()
+            {
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(2400));
+                    let _ = std::process::Command::new("solar-shell")
+                        .args(["session-recovery", "--gui"])
+                        .status();
+                });
+            }
+
             if cfg.taskbar.enabled {
                 info!("SolarUI Taskbar is enabled in configuration. Launching taskbar...");
                 let state = Arc::new(RwLock::new(SolarSystemState::default()));
@@ -613,6 +625,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        "session-recovery" => session_recovery_gui::run_session_recovery_command(&args),
         "route" => {
             let action_str = args.get(2).map(|s| s.as_str()).unwrap_or("");
             let action: actions::ShellAction =

@@ -6,15 +6,17 @@ use std::process;
 
 use blaze_boot_state::adapter::BootloaderKind;
 use blaze_boot_state::btrfs_ops::SwapMode;
-use blaze_boot_state::error::{BootStateError, EXIT_OK, EXIT_USAGE};
+use blaze_boot_state::error::{BootStateError, EXIT_HEALTH_CHECK_FAILED, EXIT_OK, EXIT_USAGE};
+use blaze_boot_state::health::HealthRunOptions;
 use blaze_boot_state::machine::{
-    create_manual_generation, gc_all, inspect_boot_status, manual_rollback, mark_good,
-    reconcile_boot, sync_boot_entries, sync_grub_config, sync_limine_config, txn_abort,
-    txn_begin, txn_commit, BootStateOptions, BtrfsRootBackend, ReconcileParams, TxnBeginParams,
-    TxnCommitParams,
+    bless_boot, create_manual_generation, gc_all, inspect_boot_status, manual_rollback, mark_good,
+    reconcile_boot, run_system_health, sync_boot_entries, sync_grub_config, sync_limine_config,
+    txn_abort, txn_begin, txn_commit, BlessBootParams, BlessOutcome, BootStateOptions,
+    BtrfsRootBackend, ReconcileParams, TxnBeginParams, TxnCommitParams,
 };
 use blaze_generations::gc::GcPolicy;
 use blaze_generations::manifest::GenerationReason;
+use blaze_layout::engine::is_live_system_root;
 use serde::Serialize;
 
 struct GlobalOpts {
@@ -40,6 +42,8 @@ Commands:
   sync-boot-entries
   grub-sync [--force-mkconfig] [--no-mkconfig]
   limine-sync
+  health-check [--health-dir <PATH>] [--etc-health-dir <PATH>] [--timeout-secs <N>] [--required-only] [--no-save]
+  bless-boot [--health-dir <PATH>] [--etc-health-dir <PATH>] [--timeout-secs <N>] [--prune-leftovers] [--gc] [--auto-reboot] [--no-clear-triggers]
   gc [--keep-good <N>] [--keep-failed <N>] [--dry-run]"
     );
 }
@@ -501,6 +505,155 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
                 rep.bere_entry_index,
             );
             print_output(opts.json, &rep, &human);
+        }
+        "health-check" => {
+            let mut run_opts = HealthRunOptions::default();
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--health-dir" => {
+                        run_opts.usr_health_dir =
+                            Some(PathBuf::from(require_val(tail, i + 1, "--health-dir")?));
+                        i += 2;
+                    }
+                    "--etc-health-dir" => {
+                        run_opts.etc_health_dir =
+                            Some(PathBuf::from(require_val(tail, i + 1, "--etc-health-dir")?));
+                        i += 2;
+                    }
+                    "--timeout-secs" => {
+                        let secs = require_val(tail, i + 1, "--timeout-secs")?
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&v| v > 0)
+                            .ok_or_else(|| (EXIT_USAGE, "invalid --timeout-secs integer".into()))?;
+                        run_opts.required_timeout_secs = secs;
+                        run_opts.wanted_timeout_secs = secs;
+                        i += 2;
+                    }
+                    "--required-only" => {
+                        run_opts.run_wanted = false;
+                        i += 1;
+                    }
+                    "--no-save" => {
+                        run_opts.persist_report = false;
+                        i += 1;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = run_system_health(&opts.boot, &run_opts).map_err(map_err)?;
+            let human = format!(
+                "required_passed={} checks={} failed_required={} wanted_warnings={}",
+                rep.required_passed,
+                rep.checks.len(),
+                if rep.failed_required.is_empty() {
+                    "none".to_owned()
+                } else {
+                    rep.failed_required.join(",")
+                },
+                rep.wanted_warnings,
+            );
+            print_output(opts.json, &rep, &human);
+            if !rep.required_passed {
+                return Err((
+                    EXIT_HEALTH_CHECK_FAILED,
+                    format!(
+                        "required health checks failed: {}",
+                        rep.failed_required.join(", ")
+                    ),
+                ));
+            }
+        }
+        "bless-boot" => {
+            let mut params = BlessBootParams {
+                health: HealthRunOptions::default(),
+                prune_leftovers: false,
+                run_gc: false,
+                auto_reboot_on_trial_failure: false,
+                clear_legacy_triggers: true,
+            };
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--health-dir" => {
+                        params.health.usr_health_dir =
+                            Some(PathBuf::from(require_val(tail, i + 1, "--health-dir")?));
+                        i += 2;
+                    }
+                    "--etc-health-dir" => {
+                        params.health.etc_health_dir =
+                            Some(PathBuf::from(require_val(tail, i + 1, "--etc-health-dir")?));
+                        i += 2;
+                    }
+                    "--timeout-secs" => {
+                        let secs = require_val(tail, i + 1, "--timeout-secs")?
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&v| v > 0)
+                            .ok_or_else(|| (EXIT_USAGE, "invalid --timeout-secs integer".into()))?;
+                        params.health.required_timeout_secs = secs;
+                        params.health.wanted_timeout_secs = secs;
+                        i += 2;
+                    }
+                    "--prune-leftovers" => {
+                        params.prune_leftovers = true;
+                        i += 1;
+                    }
+                    "--gc" => {
+                        params.run_gc = true;
+                        i += 1;
+                    }
+                    "--auto-reboot" => {
+                        params.auto_reboot_on_trial_failure = true;
+                        i += 1;
+                    }
+                    "--no-clear-triggers" => {
+                        params.clear_legacy_triggers = false;
+                        i += 1;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = bless_boot(&opts.boot, &backend, &params).map_err(map_err)?;
+            let human = format!(
+                "outcome={:?} required_passed={} gen={} reboot_scheduled={} wanted_warnings={}",
+                rep.outcome,
+                rep.health.required_passed,
+                rep.health.generation_id.as_deref().unwrap_or("none"),
+                rep.reboot_scheduled,
+                rep.health.wanted_warnings,
+            );
+            print_output(opts.json, &rep, &human);
+            if rep.outcome == BlessOutcome::FailedRequiredChecks {
+                let in_container = std::path::Path::new("/.dockerenv").exists()
+                    || std::path::Path::new("/run/.containerenv").exists();
+                let in_live_iso = std::path::Path::new("/run/initramfs/live").exists()
+                    || std::path::Path::new("/dev/mapper/live-base").exists();
+                if rep.reboot_scheduled
+                    && is_live_system_root(&opts.boot.target_root)
+                    && !in_container
+                    && !in_live_iso
+                {
+                    unsafe {
+                        libc::sync();
+                    }
+                    let sys_ok = process::Command::new("/usr/bin/systemctl")
+                        .args(["--no-block", "reboot"])
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    if !sys_ok {
+                        let _ = process::Command::new("/usr/sbin/reboot").status();
+                    }
+                }
+                return Err((
+                    EXIT_HEALTH_CHECK_FAILED,
+                    format!(
+                        "system health gate blocked mark-good: {}",
+                        rep.health.failed_required.join(", ")
+                    ),
+                ));
+            }
         }
         "gc" => {
             let mut policy = GcPolicy::default();

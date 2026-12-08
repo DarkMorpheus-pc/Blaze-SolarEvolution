@@ -1,0 +1,99 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health check: GPU / critical akmods kernel module availability.
+set -euo pipefail
+export LC_ALL=C
+
+TARGET_ROOT="${BLAZE_TARGET_ROOT:-/}"
+ROOT_PREFIX="${TARGET_ROOT%/}"
+[ "$TARGET_ROOT" = "/" ] && ROOT_PREFIX=""
+
+PCI_DIR="${BLAZE_PCI_DEVICES_DIR:-/sys/bus/pci/devices}"
+KVER="${BLAZE_KERNEL_VERSION:-$(uname -r)}"
+SYS_MOD_DIR="${BLAZE_SYS_MODULE_DIR:-/sys/module}"
+PROC_CMDLINE="${BLAZE_PROC_CMDLINE:-/proc/cmdline}"
+FORCE_SYSTEMCTL="${BLAZE_HEALTH_FORCE_SYSTEMCTL:-0}"
+
+has_module_for_kernel() {
+    local mod="$1"
+    if [ -d "${SYS_MOD_DIR}/${mod}" ]; then
+        return 0
+    fi
+    if command -v modinfo >/dev/null 2>&1; then
+        if modinfo -b "${ROOT_PREFIX:-/}" -k "$KVER" "$mod" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    local d
+    for d in "${ROOT_PREFIX}/usr/lib/modules/${KVER}" "${ROOT_PREFIX}/lib/modules/${KVER}"; do
+        if [ -d "$d" ] && find "$d" -type f -name "${mod}.ko*" 2>/dev/null | grep -q .; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Critical ZFS kmod gate if zfs akmod is installed on the target root.
+if [ -e "${ROOT_PREFIX}/usr/src/akmods/zfs-kmod.latest" ]; then
+    if ! has_module_for_kernel zfs; then
+        echo "critical zfs kernel module missing for kernel ${KVER}" >&2
+        exit 1
+    fi
+fi
+
+# Detect NVIDIA PCI VGA/3D/Display controller (vendor=0x10de, class=0x03*).
+has_nvidia_gpu=0
+if [ -d "$PCI_DIR" ]; then
+    for dev in "$PCI_DIR"/*; do
+        [ -r "$dev/vendor" ] && [ -r "$dev/class" ] || continue
+        vendor="$(tr -d '[:space:]' < "$dev/vendor" | tr '[:upper:]' '[:lower:]')"
+        cls="$(tr -d '[:space:]' < "$dev/class" | tr '[:upper:]' '[:lower:]')"
+        if [ "$vendor" = "0x10de" ] && [[ "$cls" == 0x03* ]]; then
+            has_nvidia_gpu=1
+            break
+        fi
+    done
+fi
+
+if [ "$has_nvidia_gpu" -eq 0 ]; then
+    echo "skipped: no NVIDIA PCI display controller detected"
+    exit 77
+fi
+
+# Determine whether proprietary NVIDIA driver is configured vs open-source Nouveau.
+proprietary_nvidia=0
+if [ -e "${ROOT_PREFIX}/usr/src/akmods/nvidia-kmod.latest" ]; then
+    proprietary_nvidia=1
+elif [ -r "$PROC_CMDLINE" ] && grep -qE 'rd\.driver\.blacklist=nouveau|nouveau\.modeset=0' "$PROC_CMDLINE" 2>/dev/null; then
+    proprietary_nvidia=1
+else
+    for mdir in "${ROOT_PREFIX}/etc/modprobe.d" "${ROOT_PREFIX}/usr/lib/modprobe.d"; do
+        if [ -d "$mdir" ] && grep -qrE '^[[:space:]]*blacklist[[:space:]]+nouveau\b' "$mdir" 2>/dev/null; then
+            proprietary_nvidia=1
+            break
+        fi
+    done
+fi
+
+if [ "$proprietary_nvidia" -eq 0 ]; then
+    if has_module_for_kernel nouveau || { [ ! -d "${ROOT_PREFIX}/usr/lib/modules/${KVER}" ] && [ ! -d "${ROOT_PREFIX}/lib/modules/${KVER}" ]; }; then
+        echo "NVIDIA GPU using open-source nouveau driver path"
+        exit 0
+    fi
+    echo "NVIDIA GPU present without proprietary driver and nouveau module missing for ${KVER}" >&2
+    exit 1
+fi
+
+if { [ -d /run/systemd/system ] && [ "$TARGET_ROOT" = "/" ]; } || [ "$FORCE_SYSTEMCTL" = "1" ]; then
+    if [ "$(systemctl show -p ActiveState --value akmods.service 2>/dev/null || true)" = "failed" ]; then
+        echo "akmods.service is in failed state while proprietary NVIDIA is configured" >&2
+        exit 1
+    fi
+fi
+
+if ! has_module_for_kernel nvidia; then
+    echo "proprietary NVIDIA configured for ${KVER} but nvidia.ko module is unavailable" >&2
+    exit 1
+fi
+
+echo "GPU/akmods gate healthy for kernel ${KVER}"
+exit 0

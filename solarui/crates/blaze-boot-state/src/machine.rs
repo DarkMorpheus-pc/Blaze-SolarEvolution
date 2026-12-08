@@ -40,6 +40,9 @@ use crate::btrfs_ops::{
     LeftoverSubvolEntry, SwapMode,
 };
 use crate::error::BootStateError;
+use crate::health::{
+    execute_health_checks, persist_health_report, HealthRunOptions, SystemHealthReport,
+};
 use crate::limine::{
     inspect_limine_support, sync_limine_esp_and_config, LimineSupportInfo, LimineSyncReport,
 };
@@ -318,6 +321,47 @@ pub struct MarkGoodReport {
     pub previous_status: GenerationStatus,
     pub removed_leftovers: Vec<String>,
     pub gc_report: Option<BootGcReport>,
+    pub adapter_state: BootAdapterState,
+}
+
+/// Options for Tier 1 `bless_boot` (`blazeos-system-health` / `blaze-boot-success.service`).
+#[derive(Debug, Clone)]
+pub struct BlessBootParams {
+    pub health: HealthRunOptions,
+    pub prune_leftovers: bool,
+    pub run_gc: bool,
+    pub auto_reboot_on_trial_failure: bool,
+    pub clear_legacy_triggers: bool,
+}
+
+impl Default for BlessBootParams {
+    fn default() -> Self {
+        Self {
+            health: HealthRunOptions::default(),
+            prune_leftovers: true,
+            run_gc: true,
+            auto_reboot_on_trial_failure: true,
+            clear_legacy_triggers: true,
+        }
+    }
+}
+
+/// Decision outcome returned by `bless_boot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlessOutcome {
+    MarkedGood,
+    HealthyNoGenerationYet,
+    FailedRequiredChecks,
+}
+
+/// Structured output returned by `bless_boot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlessBootReport {
+    pub outcome: BlessOutcome,
+    pub health: SystemHealthReport,
+    pub mark_good: Option<MarkGoodReport>,
+    pub reboot_scheduled: bool,
     pub adapter_state: BootAdapterState,
 }
 
@@ -1721,7 +1765,16 @@ pub fn mark_good(
 ) -> Result<MarkGoodReport, BootStateError> {
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    mark_good_locked(opts, backend, gen_id_override, prune_leftovers, run_gc)
+}
 
+fn mark_good_locked(
+    opts: &BootStateOptions,
+    backend: &dyn RootBackend,
+    gen_id_override: Option<&str>,
+    prune_leftovers: bool,
+    run_gc: bool,
+) -> Result<MarkGoodReport, BootStateError> {
     let store = GenerationStore::new(opts.resolve_gen_root());
     let adapter = opts.composite_adapter();
     let index = store.load_index()?;
@@ -1827,6 +1880,183 @@ pub fn mark_good(
         previous_status,
         removed_leftovers,
         gc_report,
+        adapter_state: final_state,
+    })
+}
+
+fn current_active_generation_id(opts: &BootStateOptions) -> Option<String> {
+    let store = GenerationStore::new(opts.resolve_gen_root());
+    if !store.root().join("registry.json").is_file() {
+        return None;
+    }
+    let idx = store.load_index().ok()?;
+    idx.generations
+        .iter()
+        .find(|g| g.status == GenerationStatus::Trial)
+        .map(|g| g.id.clone())
+        .or(idx.current_boot_id)
+        .or(idx.active_good_id)
+}
+
+fn clear_legacy_recovery_triggers(opts: &BootStateOptions) {
+    for rel in [
+        "var/run/blaze_recovery_trigger",
+        "run/blaze_recovery_trigger",
+        "boot/bere/recovery_triggered",
+        "etc/blaze_recovery_alert",
+        "run/blaze_recovery_alert",
+    ] {
+        let _ = fs::remove_file(opts.target_root.join(rel));
+    }
+    let state_dir = opts.resolve_blaze_state_dir();
+    let _ = fs::remove_file(state_dir.join("berp-trigger"));
+    if state_dir.is_dir() || state_dir.join("berp-counter").exists() {
+        if fs::create_dir_all(&state_dir).is_ok() {
+            let _ = fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o755));
+            let counter_path = state_dir.join("berp-counter");
+            if fs::write(&counter_path, "0\n").is_ok() {
+                let _ = fs::set_permissions(&counter_path, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+}
+
+/// Runs Tier 1 `required.d` and `wanted.d` System Health checks without mutating boot state.
+/// When `persist_report` is true and running on live root as non-root, persisting to `/var/lib/blaze/health`
+/// requires write privileges; non-root callers against `/var/lib/blaze` receive `PermissionDenied`.
+pub fn run_system_health(
+    opts: &BootStateOptions,
+    run_opts: &HealthRunOptions,
+) -> Result<SystemHealthReport, BootStateError> {
+    if run_opts.persist_report {
+        ensure_mutate_allowed(opts)?;
+    }
+    let active_gen = current_active_generation_id(opts);
+    let report = execute_health_checks(opts, run_opts, active_gen)?;
+    if run_opts.persist_report {
+        let _lock = BootStateLock::acquire_exclusive(opts)?;
+        persist_health_report(&opts.resolve_blaze_state_dir(), &report)?;
+    }
+    Ok(report)
+}
+
+/// Verifies Tier 1 System Health (`required.d`), persists diagnostics under `/var/lib/blaze/health/`,
+/// and seals the active boot as `GOOD` (`boot_success=1`, `boot_counter=0`) only if `required.d` passes.
+/// Never waits for user session / autologin.
+pub fn bless_boot(
+    opts: &BootStateOptions,
+    backend: &dyn RootBackend,
+    params: &BlessBootParams,
+) -> Result<BlessBootReport, BootStateError> {
+    ensure_mutate_allowed(opts)?;
+    let _lock = BootStateLock::acquire_exclusive(opts)?;
+
+    let store = GenerationStore::new(opts.resolve_gen_root());
+    let adapter = opts.composite_adapter();
+    let cur_state = adapter.load_state()?;
+
+    let index_opt = if store.root().join("registry.json").is_file() {
+        Some(store.load_index()?)
+    } else {
+        None
+    };
+    let active_gen = index_opt
+        .as_ref()
+        .and_then(|idx| {
+            idx.generations
+                .iter()
+                .find(|g| g.status == GenerationStatus::Trial)
+                .map(|g| g.id.clone())
+                .or_else(|| idx.current_boot_id.clone())
+                .or_else(|| idx.active_good_id.clone())
+        })
+        .or_else(|| cur_state.blaze_active_gen.clone());
+
+    let health = execute_health_checks(opts, &params.health, active_gen)?;
+    if params.health.persist_report {
+        persist_health_report(&opts.resolve_blaze_state_dir(), &health)?;
+    }
+
+    let has_trial_gen_in_store = index_opt
+        .as_ref()
+        .is_some_and(|idx| idx.generations.iter().any(|g| g.status == GenerationStatus::Trial));
+
+    if !health.required_passed {
+        let trial_or_guard = has_trial_gen_in_store
+            || cur_state.blaze_txn == BootTxnFlag::Done
+            || cur_state.post_rollback_guard_gen.is_some();
+        let reboot_scheduled =
+            params.auto_reboot_on_trial_failure && trial_or_guard && !cur_state.bere_escalation;
+        return Ok(BlessBootReport {
+            outcome: BlessOutcome::FailedRequiredChecks,
+            health,
+            mark_good: None,
+            reboot_scheduled,
+            adapter_state: cur_state,
+        });
+    }
+
+    let has_sealable_gen = index_opt.as_ref().is_some_and(|idx| {
+        idx.generations
+            .iter()
+            .any(|g| matches!(g.status, GenerationStatus::Trial | GenerationStatus::Good))
+    });
+
+    let (outcome, mark_good_rep, final_state) = if has_sealable_gen {
+        let rep = mark_good_locked(
+            opts,
+            backend,
+            None,
+            params.prune_leftovers,
+            params.run_gc,
+        )?;
+        let st = rep.adapter_state.clone();
+        (BlessOutcome::MarkedGood, Some(rep), st)
+    } else {
+        let next_state = BootAdapterState {
+            schema_version: 1,
+            blaze_txn: BootTxnFlag::Idle,
+            boot_tries: 0,
+            blaze_active_gen: cur_state.blaze_active_gen.clone(),
+            blaze_active_entry: cur_state.blaze_active_entry.clone(),
+            blaze_fallback_gen: None,
+            blaze_fallback_entry: None,
+            blaze_boot_mode: None,
+            boot_counter: 0,
+            boot_success: 1,
+            bere_escalation: false,
+            post_rollback_guard_gen: None,
+            updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        };
+        adapter.save_state(&next_state)?;
+        if let Some(ref entry) = next_state.blaze_active_entry {
+            let _ = adapter.set_saved_entry(entry);
+        }
+        let btrfs_info = backend.detect_root(opts)?;
+        let store_opt = index_opt.as_ref().map(|_| &store);
+        let _ = sync_limine_if_active_locked(
+            opts,
+            &adapter,
+            store_opt,
+            btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
+            &next_state,
+        );
+        (
+            BlessOutcome::HealthyNoGenerationYet,
+            None,
+            adapter.load_state()?,
+        )
+    };
+
+    if params.clear_legacy_triggers {
+        clear_legacy_recovery_triggers(opts);
+    }
+
+    Ok(BlessBootReport {
+        outcome,
+        health,
+        mark_good: mark_good_rep,
+        reboot_scheduled: false,
         adapter_state: final_state,
     })
 }

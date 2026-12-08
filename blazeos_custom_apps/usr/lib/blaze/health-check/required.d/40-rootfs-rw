@@ -1,0 +1,108 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health check: verify root filesystem / subvolume is writable and valid.
+set -euo pipefail
+export LC_ALL=C
+
+TARGET_ROOT="${BLAZE_TARGET_ROOT:-/}"
+ROOT_PREFIX="${TARGET_ROOT%/}"
+[ "$TARGET_ROOT" = "/" ] && ROOT_PREFIX=""
+
+MOUNTINFO="${BLAZE_MOUNTINFO_PATH:-/proc/self/mountinfo}"
+PROC_CMDLINE="${BLAZE_PROC_CMDLINE:-/proc/cmdline}"
+
+norm_subvol() {
+    local s="${1#/}"
+    printf '%s' "$s"
+}
+
+if [ -r "$MOUNTINFO" ]; then
+    mount_line="$(awk -v tgt="$TARGET_ROOT" '
+        $5 == tgt { last = $0 }
+        END {
+            if (last != "") print last;
+        }
+    ' "$MOUNTINFO")"
+    if [ -z "$mount_line" ] && [ "$TARGET_ROOT" != "/" ]; then
+        mount_line="$(awk '$5 == "/" { last = $0 } END { if (last != "") print last }' "$MOUNTINFO")"
+    fi
+
+    if [ -n "$mount_line" ]; then
+        parsed="$(awk '{
+            vfs = $6;
+            fstype = "";
+            super = "";
+            for (i = 7; i <= NF; i++) {
+                if ($i == "-") {
+                    fstype = $(i + 1);
+                    super = $(i + 3);
+                    break;
+                }
+            }
+            printf "%s|%s|%s\n", fstype, vfs, super;
+        }' <<< "$mount_line")"
+        IFS='|' read -r fstype vfs_opts super_opts <<< "$parsed"
+
+        subvol=""
+        if [[ ",${super_opts}," =~ ,subvol=([^,]+) ]]; then
+            subvol="$(norm_subvol "${BASH_REMATCH[1]}")"
+        fi
+
+        snapshot_boot=0
+        if [[ "$subvol" == *".blaze-snapshots/"* ]] || [[ "$subvol" == *".snapshots/"* ]]; then
+            snapshot_boot=1
+        elif [ -r "$PROC_CMDLINE" ] && grep -qw 'blaze\.snapshot_gen=' "$PROC_CMDLINE" 2>/dev/null; then
+            snapshot_boot=1
+        fi
+
+        if [ "$fstype" = "btrfs" ] && [ "$snapshot_boot" -eq 1 ]; then
+            echo "rootfs intentionally booted in read-only snapshot mode (${subvol:-snapshot})"
+            exit 0
+        fi
+
+        if [[ ",${vfs_opts}," == *",ro,"* ]] || [[ ",${super_opts}," == *",ro,"* ]]; then
+            echo "rootfs (${fstype}) is mounted read-only (vfs=${vfs_opts}, super=${super_opts})" >&2
+            exit 1
+        fi
+
+        if [ "$fstype" = "btrfs" ]; then
+            if [[ "$subvol" == root_old_* ]] || [[ "$subvol" == root.before-rollback-* ]]; then
+                echo "rootfs mounted on unexpected leftover subvolume: ${subvol}" >&2
+                exit 1
+            fi
+            fstab_file="${ROOT_PREFIX}/etc/fstab"
+            if [ -r "$fstab_file" ]; then
+                expected_subvol="$(awk '
+                    $0 !~ /^[[:space:]]*#/ && NF >= 4 && $2 == "/" && $3 == "btrfs" {
+                        if (match($4, /subvol=([^,]+)/, m)) {
+                            sub("^/", "", m[1]);
+                            print m[1];
+                            exit;
+                        }
+                    }
+                ' "$fstab_file" || true)"
+                if [ -n "$expected_subvol" ] && [ -n "$subvol" ] && [ "$subvol" != "$expected_subvol" ]; then
+                    echo "rootfs btrfs subvolume mismatch: active=${subvol}, fstab=${expected_subvol}" >&2
+                    exit 1
+                fi
+            fi
+        fi
+    fi
+fi
+
+# Probe real writability on root filesystem under var/cache (which stays on the root subvolume).
+probe_dir="${ROOT_PREFIX}/var/cache"
+if [ -n "$ROOT_PREFIX" ] && [ ! -d "$probe_dir" ]; then
+    mkdir -p "$probe_dir"
+fi
+if [ "${EUID:-$(id -u)}" -eq 0 ] || [ -n "$ROOT_PREFIX" ]; then
+    probe_file="${probe_dir}/.blaze-health-rw.$$"
+    if ! printf 'rw\n' > "$probe_file" 2>/dev/null; then
+        echo "rootfs writability probe failed in ${probe_dir}" >&2
+        exit 1
+    fi
+    sync -f "$probe_file" 2>/dev/null || true
+    rm -f "$probe_file"
+fi
+
+echo "rootfs writable health check passed"
+exit 0

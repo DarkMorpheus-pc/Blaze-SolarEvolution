@@ -23,6 +23,8 @@ pub const EXIT_DRIVER_GATE_BLOCKED: i32 = 5;
 pub const EXIT_UNSUPPORTED_FS: i32 = 6;
 /// Second consecutive failure after rollback or no eligible `GOOD` target (`BERE` armed).
 pub const EXIT_BERE_ESCALATION: i32 = 7;
+/// Tier 1 System Health (`required.d`) verification failed.
+pub const EXIT_HEALTH_CHECK_FAILED: i32 = 8;
 /// Non-root caller attempted to mutate live `/` or `/boot`.
 pub const EXIT_PERMISSION_DENIED: i32 = 77;
 
@@ -48,6 +50,10 @@ pub enum BootStateError {
     /// Repeated fault during rollback recovery or no valid `GOOD` rollback generation exists.
     #[error("BERE recovery armed: {0}")]
     BereEscalation(String),
+
+    /// Tier 1 System Health (`required.d`) check failed.
+    #[error("system health gate failed: {0}")]
+    HealthCheckFailed(String),
 
     /// Non-root caller attempted to mutate live system `/` or `/boot`.
     #[error("root privileges required to mutate boot state under {}", .0.display())]
@@ -110,6 +116,7 @@ impl BootStateError {
             Self::DriverGateBlocked { .. } => EXIT_DRIVER_GATE_BLOCKED,
             Self::UnsupportedFs(_) => EXIT_UNSUPPORTED_FS,
             Self::BereEscalation(_) => EXIT_BERE_ESCALATION,
+            Self::HealthCheckFailed(_) => EXIT_HEALTH_CHECK_FAILED,
             Self::PermissionDenied(_) => EXIT_PERMISSION_DENIED,
             Self::Registry(RegistryError::PermissionDenied(_)) => EXIT_PERMISSION_DENIED,
             _ => EXIT_DOMAIN_ERR,

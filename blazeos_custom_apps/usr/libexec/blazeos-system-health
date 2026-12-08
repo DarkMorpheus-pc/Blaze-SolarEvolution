@@ -1,0 +1,80 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health gate runner invoked by blaze-boot-success.service.
+# Delegates to /usr/bin/blaze-bootctl bless-boot when available so TR/GOOD transitions
+# are gated deterministically on required.d without waiting for user login.
+set -euo pipefail
+export LC_ALL=C
+
+if [ -x /usr/bin/blaze-bootctl ]; then
+    exec /usr/bin/blaze-bootctl bless-boot --auto-reboot --prune-leftovers --gc "$@"
+fi
+
+run_dir_checks() {
+    local sub="$1"
+    local strict="$2"
+    local failed=0
+    local usr_dir="/usr/lib/blaze/health-check/${sub}"
+    local etc_dir="/etc/blaze/health-check/${sub}"
+    local seen=""
+    local f name script rc
+
+    for f in "${usr_dir}"/* "${etc_dir}"/*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        name="$(basename "$f")"
+        case "$name" in
+            .*|*~|*.bak|*.rpmsave|*.rpmnew|*.orig) continue ;;
+        esac
+        case " $seen " in
+            *" $name "*) continue ;;
+        esac
+        seen="${seen} ${name}"
+
+        if [ -L "${etc_dir}/${name}" ] && [ "$(readlink -f "${etc_dir}/${name}" 2>/dev/null || true)" = "/dev/null" ]; then
+            continue
+        fi
+        if [ -e "${etc_dir}/${name}" ] && [ ! -d "${etc_dir}/${name}" ]; then
+            script="${etc_dir}/${name}"
+        elif [ -e "${usr_dir}/${name}" ] && [ ! -d "${usr_dir}/${name}" ]; then
+            script="${usr_dir}/${name}"
+        else
+            continue
+        fi
+        [ -x "$script" ] || continue
+
+        set +e
+        "$script"
+        rc=$?
+        set -e
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 77 ]; then
+            failed=1
+        fi
+    done
+
+    if [ "$strict" = "1" ] && [ "$failed" -ne 0 ]; then
+        return 1
+    fi
+    return 0
+}
+
+if ! run_dir_checks required.d 1; then
+    echo "blazeos-system-health: required.d checks failed; boot NOT marked good" >&2
+    exit 8
+fi
+
+run_dir_checks wanted.d 0 || true
+
+if [ -x /usr/bin/blaze-recovery ]; then
+    /usr/bin/blaze-recovery --clear-trigger || true
+fi
+if [ -f /boot/grub2/grubenv ]; then
+    grub2-editenv /boot/grub2/grubenv set boot_counter=0 boot_success=1 2>/dev/null || true
+    grub2-editenv /boot/grub2/grubenv unset blaze_recovery 2>/dev/null || true
+fi
+rm -f /var/run/blaze_recovery_trigger /run/blaze_recovery_trigger /var/lib/blaze/berp-trigger /boot/bere/recovery_triggered /etc/blaze_recovery_alert /run/blaze_recovery_alert
+if [ -d /var/lib/blaze ] || [ -f /var/lib/blaze/berp-counter ]; then
+    mkdir -p -m 0755 /var/lib/blaze
+    chmod 0755 /var/lib/blaze 2>/dev/null || true
+    printf '0\n' > /var/lib/blaze/berp-counter
+    chmod 0600 /var/lib/blaze/berp-counter 2>/dev/null || true
+fi
+exit 0

@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        26%{?dist}
+Release:        27%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -310,6 +310,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-27
+- Gate blaze-boot-success.service behind Tier 1 System Health (/usr/libexec/blazeos-system-health) so TRIAL->GOOD sealing requires required.d verification instead of passive graphical.target
+
 * Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-26
 - Keep Plymouth splash visible during post-kernel-update akmods NVIDIA builds via plymouth-quit/plymouth-quit-wait After=akmods.service, akmods status display-message drop-in, and akmods-aware /usr/libexec/blazeos-plymouth-failsafe (900s bounded wait)
 

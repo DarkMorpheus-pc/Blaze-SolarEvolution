@@ -1536,7 +1536,10 @@ name = "solar-session"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
+ "serde_json",
  "solar-common",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

@@ -2452,8 +2452,9 @@ pub fn clear_boot_triggers() {
 
     if Path::new("/var/lib/blaze").exists() || Path::new("/var/lib/blaze/berp-counter").exists() {
         let _ = fs::create_dir_all("/var/lib/blaze");
-        let _ = fs::set_permissions("/var/lib/blaze", fs::Permissions::from_mode(0o700));
+        let _ = fs::set_permissions("/var/lib/blaze", fs::Permissions::from_mode(0o755));
         let _ = fs::write("/var/lib/blaze/berp-counter", "0\n");
+        let _ = fs::set_permissions("/var/lib/blaze/berp-counter", fs::Permissions::from_mode(0o600));
     }
 }
 
@@ -2613,10 +2614,20 @@ fn main() -> Result<()> {
                         .args(["/boot/grub2/grubenv", "set", "blaze_recovery=alert"])
                         .status();
                 }
-                let _ = fs::write("/var/run/blaze_recovery_trigger", "1\n");
+                if fs::write("/var/run/blaze_recovery_trigger", "1\n").is_ok() {
+                    let _ = fs::set_permissions(
+                        "/var/run/blaze_recovery_trigger",
+                        fs::Permissions::from_mode(0o600),
+                    );
+                }
                 if fs::create_dir_all("/var/lib/blaze").is_ok() {
-                    let _ = fs::set_permissions("/var/lib/blaze", fs::Permissions::from_mode(0o700));
-                    let _ = fs::write("/var/lib/blaze/berp-trigger", "1\n");
+                    let _ = fs::set_permissions("/var/lib/blaze", fs::Permissions::from_mode(0o755));
+                    if fs::write("/var/lib/blaze/berp-trigger", "1\n").is_ok() {
+                        let _ = fs::set_permissions(
+                            "/var/lib/blaze/berp-trigger",
+                            fs::Permissions::from_mode(0o600),
+                        );
+                    }
                 }
                 println!("BERP: Acil kurtarma bir sonraki açılış için tetiklendi.");
                 return Ok(());

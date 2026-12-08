@@ -6,6 +6,14 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[lib]
+name = "solar_session"
+path = "src/lib.rs"
+
+[[bin]]
+name = "solar-session"
+path = "src/main.rs"
+
 [dependencies]
 solar-common = { workspace = true }
 tokio = { workspace = true }
@@ -13,3 +21,8 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
+libc = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

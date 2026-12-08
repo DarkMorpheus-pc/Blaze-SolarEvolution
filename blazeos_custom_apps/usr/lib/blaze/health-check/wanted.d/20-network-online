@@ -1,0 +1,46 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health informative check: NetworkManager / DNS resolver health.
+set -euo pipefail
+export LC_ALL=C
+
+TARGET_ROOT="${BLAZE_TARGET_ROOT:-/}"
+FORCE_SYSTEMCTL="${BLAZE_HEALTH_FORCE_SYSTEMCTL:-0}"
+
+if [ "$TARGET_ROOT" != "/" ] && [ "$FORCE_SYSTEMCTL" != "1" ]; then
+    echo "skipped: offline target root without live systemd"
+    exit 77
+fi
+if [ ! -d /run/systemd/system ] && [ "$FORCE_SYSTEMCTL" != "1" ]; then
+    echo "skipped: systemd runtime directory not present"
+    exit 77
+fi
+
+nm_loaded="$(systemctl show -p LoadState --value NetworkManager.service 2>/dev/null || true)"
+nd_loaded="$(systemctl show -p LoadState --value systemd-networkd.service 2>/dev/null || true)"
+
+if [ "$nm_loaded" != "loaded" ] && [ "$nd_loaded" != "loaded" ]; then
+    echo "skipped: no NetworkManager or systemd-networkd unit loaded"
+    exit 77
+fi
+
+if [ "$nm_loaded" = "loaded" ]; then
+    nm_state="$(systemctl show -p ActiveState --value NetworkManager.service 2>/dev/null || true)"
+    if [ "$nm_state" != "active" ]; then
+        echo "warning: NetworkManager.service is ${nm_state:-unknown}" >&2
+        exit 1
+    fi
+elif [ "$nd_loaded" = "loaded" ]; then
+    nd_state="$(systemctl show -p ActiveState --value systemd-networkd.service 2>/dev/null || true)"
+    if [ "$nd_state" != "active" ]; then
+        echo "warning: systemd-networkd.service is ${nd_state:-unknown}" >&2
+        exit 1
+    fi
+fi
+
+if [ "$(systemctl show -p ActiveState --value systemd-resolved.service 2>/dev/null || true)" = "failed" ]; then
+    echo "warning: systemd-resolved.service is failed" >&2
+    exit 1
+fi
+
+echo "network manager services healthy"
+exit 0

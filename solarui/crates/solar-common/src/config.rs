@@ -242,6 +242,11 @@ impl SolarConfig {
         Self::load_from(&Self::config_path())
     }
 
+    /// Parses and validates a `config.toml` at an arbitrary filesystem path.
+    pub fn try_load_from(path: &std::path::Path) -> std::io::Result<Self> {
+        Self::load_from(path)
+    }
+
     fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
         match fs::read_to_string(path) {
             Ok(content) => match toml::from_str(&content) {

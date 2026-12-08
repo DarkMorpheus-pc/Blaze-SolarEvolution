@@ -1,0 +1,130 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health check: critical systemd services & display manager.
+set -euo pipefail
+export LC_ALL=C
+
+TARGET_ROOT="${BLAZE_TARGET_ROOT:-/}"
+FORCE_SYSTEMCTL="${BLAZE_HEALTH_FORCE_SYSTEMCTL:-0}"
+SETTLE_SECS="${BLAZE_HEALTH_SETTLE_SECS:-0.5}"
+PROC_CMDLINE="${BLAZE_PROC_CMDLINE:-/proc/cmdline}"
+
+if [ "$TARGET_ROOT" != "/" ] && [ "$FORCE_SYSTEMCTL" != "1" ]; then
+    echo "skipped: offline target root without live systemd"
+    exit 77
+fi
+if [ ! -d /run/systemd/system ] && [ "$FORCE_SYSTEMCTL" != "1" ]; then
+    echo "skipped: systemd runtime directory not present"
+    exit 77
+fi
+
+unit_prop() {
+    systemctl show -p "$2" --value "$1" 2>/dev/null || true
+}
+
+wait_if_activating() {
+    local unit="$1"
+    local step=0
+    while [ "$step" -lt 50 ]; do
+        local active sub
+        active="$(unit_prop "$unit" ActiveState)"
+        sub="$(unit_prop "$unit" SubState)"
+        if [ "$active" != "activating" ] || [ "$sub" = "auto-restart" ]; then
+            break
+        fi
+        sleep 0.1
+        step=$((step + 1))
+    done
+}
+
+require_active_unit() {
+    local unit="$1"
+    local settle="${2:-0}"
+    wait_if_activating "$unit"
+    local active sub
+    active="$(unit_prop "$unit" ActiveState)"
+    sub="$(unit_prop "$unit" SubState)"
+    if [ "$active" != "active" ] || [ "$sub" = "auto-restart" ]; then
+        echo "critical unit unhealthy: ${unit} (ActiveState=${active:-unknown}, SubState=${sub:-unknown})" >&2
+        return 1
+    fi
+    if [ "$settle" = "1" ] && [ "$SETTLE_SECS" != "0" ]; then
+        sleep "$SETTLE_SECS"
+        active="$(unit_prop "$unit" ActiveState)"
+        sub="$(unit_prop "$unit" SubState)"
+        if [ "$active" != "active" ] || [ "$sub" = "auto-restart" ]; then
+            echo "critical unit crashed during settle window: ${unit} (ActiveState=${active:-unknown}, SubState=${sub:-unknown})" >&2
+            return 1
+        fi
+    fi
+    return 0
+}
+
+failures=0
+
+# 1. Display Manager / Greeter check on graphical boots (does NOT wait for user login).
+expect_graphical=0
+if [ -r "$PROC_CMDLINE" ] && grep -qw 'systemd\.unit=multi-user\.target' "$PROC_CMDLINE" 2>/dev/null; then
+    expect_graphical=0
+elif systemctl is-active --quiet graphical.target 2>/dev/null || [ "$(systemctl get-default 2>/dev/null || true)" = "graphical.target" ]; then
+    expect_graphical=1
+fi
+
+if [ "$expect_graphical" -eq 1 ]; then
+    dm_unit=""
+    for cand in display-manager.service sddm.service gdm.service; do
+        if [ "$(unit_prop "$cand" LoadState)" = "loaded" ]; then
+            dm_unit="$cand"
+            break
+        fi
+    done
+    if [ -z "$dm_unit" ]; then
+        echo "no loaded display-manager/sddm unit on graphical target boot" >&2
+        failures=$((failures + 1))
+    else
+        require_active_unit "$dm_unit" 1 || failures=$((failures + 1))
+    fi
+fi
+
+# 2. Core system D-Bus and logind must be active.
+dbus_unit=""
+for cand in dbus-broker.service dbus.service; do
+    if [ "$(unit_prop "$cand" LoadState)" = "loaded" ]; then
+        dbus_unit="$cand"
+        break
+    fi
+done
+if [ -n "$dbus_unit" ]; then
+    require_active_unit "$dbus_unit" 0 || failures=$((failures + 1))
+else
+    echo "no loaded D-Bus system service found" >&2
+    failures=$((failures + 1))
+fi
+
+if [ "$(unit_prop systemd-logind.service LoadState)" = "loaded" ]; then
+    require_active_unit systemd-logind.service 0 || failures=$((failures + 1))
+fi
+
+# 3. Polkit must not be in a failed or crash-restart state.
+if [ "$(unit_prop polkit.service LoadState)" = "loaded" ]; then
+    p_active="$(unit_prop polkit.service ActiveState)"
+    p_sub="$(unit_prop polkit.service SubState)"
+    p_res="$(unit_prop polkit.service Result)"
+    if [ "$p_active" = "failed" ] || [ "$p_sub" = "auto-restart" ] || { [ -n "$p_res" ] && [ "$p_res" != "success" ]; }; then
+        echo "polkit.service unhealthy (ActiveState=${p_active:-unknown}, SubState=${p_sub:-unknown}, Result=${p_res:-unknown})" >&2
+        failures=$((failures + 1))
+    fi
+fi
+
+# 4. Akrep telemetry daemon (akrepd.service) when installed and enabled.
+if [ "$(unit_prop akrepd.service LoadState)" = "loaded" ]; then
+    ak_uf="$(unit_prop akrepd.service UnitFileState)"
+    if [ "$ak_uf" != "disabled" ] && [ "$ak_uf" != "masked" ]; then
+        require_active_unit akrepd.service 0 || failures=$((failures + 1))
+    fi
+fi
+
+if [ "$failures" -gt 0 ]; then
+    exit 1
+fi
+echo "critical systemd units healthy"
+exit 0

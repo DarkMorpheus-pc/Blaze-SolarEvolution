@@ -1,0 +1,51 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health informative check: VirtualBox host kernel driver.
+set -euo pipefail
+export LC_ALL=C
+
+TARGET_ROOT="${BLAZE_TARGET_ROOT:-/}"
+ROOT_PREFIX="${TARGET_ROOT%/}"
+[ "$TARGET_ROOT" = "/" ] && ROOT_PREFIX=""
+
+KVER="${BLAZE_KERNEL_VERSION:-$(uname -r)}"
+SYS_MOD_DIR="${BLAZE_SYS_MODULE_DIR:-/sys/module}"
+FORCE_SYSTEMCTL="${BLAZE_HEALTH_FORCE_SYSTEMCTL:-0}"
+
+has_vbox_akmod=0
+if [ -e "${ROOT_PREFIX}/usr/src/akmods/VirtualBox-kmod.latest" ]; then
+    has_vbox_akmod=1
+fi
+
+vbox_service_loaded=0
+if { [ -d /run/systemd/system ] && [ "$TARGET_ROOT" = "/" ]; } || [ "$FORCE_SYSTEMCTL" = "1" ]; then
+    if [ "$(systemctl show -p LoadState --value vboxdrv.service 2>/dev/null || true)" = "loaded" ]; then
+        vbox_service_loaded=1
+    fi
+fi
+
+if [ "$has_vbox_akmod" -eq 0 ] && [ "$vbox_service_loaded" -eq 0 ]; then
+    echo "skipped: VirtualBox kernel driver not installed"
+    exit 77
+fi
+
+if [ "$vbox_service_loaded" -eq 1 ]; then
+    if [ "$(systemctl show -p ActiveState --value vboxdrv.service 2>/dev/null || true)" = "failed" ]; then
+        echo "warning: vboxdrv.service is in failed state (non-blocking)" >&2
+        exit 1
+    fi
+fi
+
+if [ -d "${SYS_MOD_DIR}/vboxdrv" ]; then
+    echo "vboxdrv kernel module loaded"
+    exit 0
+fi
+
+for d in "${ROOT_PREFIX}/usr/lib/modules/${KVER}" "${ROOT_PREFIX}/lib/modules/${KVER}"; do
+    if [ -d "$d" ] && find "$d" -type f -name 'vboxdrv.ko*' 2>/dev/null | grep -q .; then
+        echo "vboxdrv kernel module built for ${KVER}"
+        exit 0
+    fi
+done
+
+echo "warning: vboxdrv kernel module unavailable for kernel ${KVER} (non-blocking)" >&2
+exit 1

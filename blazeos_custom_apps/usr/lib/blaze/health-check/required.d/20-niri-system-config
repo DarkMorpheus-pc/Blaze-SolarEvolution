@@ -1,0 +1,61 @@
+#!/usr/bin/bash
+# BlazeOS Tier 1 System Health check: validate system-wide Niri configuration.
+set -euo pipefail
+export LC_ALL=C
+
+TARGET_ROOT="${BLAZE_TARGET_ROOT:-/}"
+ROOT_PREFIX="${TARGET_ROOT%/}"
+[ "$TARGET_ROOT" = "/" ] && ROOT_PREFIX=""
+
+SOLAR_DESKTOP="${ROOT_PREFIX}/usr/share/wayland-sessions/solarui.desktop"
+SYS_CFG="${ROOT_PREFIX}/etc/solarui/niri.kdl"
+SDDM_CFG="${ROOT_PREFIX}/etc/sddm/niri.kdl"
+SELECTED_FILE="${ROOT_PREFIX}/etc/blazeos-selected-session"
+
+if [ ! -f "$SOLAR_DESKTOP" ] && [ ! -d "${ROOT_PREFIX}/etc/solarui" ]; then
+    if [ -r "$SELECTED_FILE" ]; then
+        selected="$(tr -d '[:space:]' < "$SELECTED_FILE" || true)"
+        if [ -n "$selected" ] && [ "$selected" != "solarui.desktop" ]; then
+            echo "skipped: SolarUI removed in favor of ${selected}"
+            exit 77
+        fi
+    fi
+    echo "missing system SolarUI session files under ${ROOT_PREFIX:-/}" >&2
+    exit 1
+fi
+
+NIRI_BIN="${BLAZE_NIRI_BIN:-}"
+if [ -z "$NIRI_BIN" ]; then
+    if [ -x "${ROOT_PREFIX}/usr/bin/niri" ]; then
+        NIRI_BIN="${ROOT_PREFIX}/usr/bin/niri"
+    elif [ -n "$ROOT_PREFIX" ] && [ -x /usr/bin/niri ]; then
+        NIRI_BIN="/usr/bin/niri"
+    fi
+fi
+
+if [ -z "$NIRI_BIN" ] || [ ! -x "$NIRI_BIN" ]; then
+    echo "niri binary not found or not executable (${NIRI_BIN:-unset})" >&2
+    exit 1
+fi
+
+if [ ! -f "$SYS_CFG" ]; then
+    echo "missing system Niri configuration: ${SYS_CFG}" >&2
+    exit 1
+fi
+
+if ! "$NIRI_BIN" validate -c "$SYS_CFG" >/dev/null 2>&1; then
+    echo "system Niri configuration failed validation (${SYS_CFG}):" >&2
+    "$NIRI_BIN" validate -c "$SYS_CFG" 2>&1 || true
+    exit 1
+fi
+
+if [ -f "$SDDM_CFG" ]; then
+    if ! "$NIRI_BIN" validate -c "$SDDM_CFG" >/dev/null 2>&1; then
+        echo "SDDM Niri configuration failed validation (${SDDM_CFG}):" >&2
+        "$NIRI_BIN" validate -c "$SDDM_CFG" 2>&1 || true
+        exit 1
+    fi
+fi
+
+echo "system Niri configs validated cleanly"
+exit 0
