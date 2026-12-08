@@ -55,8 +55,20 @@ if [ -x /usr/libexec/blazeos-offline-easter-ctl ]; then
     EASTER_CTL_PID=$!
 fi
 
-# Create automated rollback snapshot before executing offline update
-if [ -x /usr/bin/blaze-snapshot ]; then
+# Run preflight checks, pre-transaction kernel pinning, and arm /boot power-cut guard
+export BLAZE_OFFLINE_TXN_MANAGED=1
+if [ -x /usr/bin/blaze-bootctl ]; then
+    plymouth_call display-message --text="Sistem bütünlüğü ve alan bütçesi doğrulanıyor…"
+    set +e
+    /usr/bin/blaze-bootctl txn-begin --reason dnf-offline-upgrade --tries 2 >/dev/null 2>&1
+    pre_rc=$?
+    set -e
+    if [ "$pre_rc" -ne 0 ]; then
+        plymouth_call display-message --text="Güncelleme başlatılamadı (yetersiz disk alanı veya düzen uyumsuzluğu). Önceki sistem korunuyor."
+        plymouth_call details
+        exit "$pre_rc"
+    fi
+elif [ -x /usr/bin/blaze-snapshot ]; then
     /usr/bin/blaze-snapshot pre-transaction >/dev/null 2>&1 || :
 fi
 
@@ -77,6 +89,21 @@ fi
 
 if [ -x /usr/bin/blazeos-sync-identity ]; then
     /usr/bin/blazeos-sync-identity --force --quiet || :
+fi
+
+if [ "$dnf_status" -eq 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
+    plymouth_call display-message --text="Çekirdek ve sürücü bütünlüğü doğrulanıyor…"
+    set +e
+    /usr/bin/blaze-bootctl txn-commit >/dev/null 2>&1
+    commit_rc=$?
+    set -e
+    if [ "$commit_rc" -eq 5 ]; then
+        plymouth_call display-message --text="Yeni çekirdek sürücüsü doğrulanamadı; çalışan önceki çekirdek korundu."
+    elif [ "$commit_rc" -ne 0 ]; then
+        plymouth_call display-message --text="Nesil kaydı güncellenemedi (kod=${commit_rc}); bir sonraki açılışta otomatik kontrol edilecek."
+    fi
+elif [ "$dnf_status" -ne 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
+    /usr/bin/blaze-bootctl txn-abort --restore-root --reason "dnf5 offline _execute failed (status=${dnf_status})" >/dev/null 2>&1 || :
 fi
 
 if [ "$dnf_status" -eq 0 ] && [ -f /var/lib/blazeos/bere-vault-needs-refresh ] && [ -x /usr/libexec/blazeos-provision-bere-vault ]; then

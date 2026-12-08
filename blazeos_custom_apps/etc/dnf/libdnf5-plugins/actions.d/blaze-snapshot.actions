@@ -1,3 +1,3 @@
-# BlazeOS automatic Btrfs snapshot trigger for DNF5 transactions
-# Triggers blaze-snapshot before packages are changed/installed/upgraded
-pre_transaction::::/usr/bin/blaze-snapshot pre-transaction
+# BlazeOS transactional Btrfs generation & preflight hooks for DNF5 operations
+pre_transaction:::raise_error=1:/usr/bin/blaze-snapshot pre-transaction
+post_transaction::::/usr/bin/blaze-snapshot post-transaction

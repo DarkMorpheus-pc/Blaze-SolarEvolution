@@ -16,16 +16,45 @@
 #   boot-entries                   (re)generate GRUB/BLS boot entries for all snapshots
 #   promote                        make the currently booted snapshot the new "root"
 #   pre-transaction                used by the dnf5 hook: auto snapshot before changes
+#   post-transaction               used by the dnf5 hook: finalize TRIAL generation
 set -euo pipefail
 export LC_ALL=C.UTF-8
 
 SNAPDIR="/.blaze-snapshots"
 STATE="/var/lib/blaze/snapshot"
-KEEP_DEFAULT="${BLAZE_SNAPSHOT_KEEP:-5}"
+KEEP_DEFAULT="${BLAZE_SNAPSHOT_KEEP:-4}"
 BLS_DIR="/boot/loader/entries"
 TOP_MNT="/mnt/.blaze-btrfs-root"
 GRUB_SNAP_SCRIPT="/etc/grub.d/41_blaze_snapshots"
+BOOTCTL_BIN="${BLAZE_BOOTCTL_BIN:-/usr/bin/blaze-bootctl}"
+BLAZE_STATE_DIR="${BLAZE_STATE_DIR:-/var/lib/blaze}"
 _ACTIVE_MNT=""
+
+bootctl_available() {
+    [ -x "$BOOTCTL_BIN" ]
+}
+
+is_live_or_container() {
+    [ -d /run/initramfs/live ] \
+        || [ -f /run/liveuser ] \
+        || [ -f /.dockerenv ] \
+        || [ -f /run/.containerenv ] \
+        || grep -qE 'rd\.live\.image|root=live:' /proc/cmdline 2>/dev/null
+}
+
+normalize_gen_reason() {
+    case "${1:-manual}" in
+        dnf-offline-upgrade|dnf-upgrade|manual|ai-action|migration|initial|recovery)
+            printf '%s\n' "$1"
+            ;;
+        dnf-pre)
+            printf 'dnf-upgrade\n'
+            ;;
+        *)
+            printf 'manual\n'
+            ;;
+    esac
+}
 
 cleanup_mount() {
     if [ -n "${_ACTIVE_MNT:-}" ]; then
@@ -147,7 +176,7 @@ cmd_status() {
 
 cmd_create() {
     need_root; require_supported; ensure_snapdir
-    local reason="manual" desc="" name
+    local reason="manual" desc="" name gen_reason
     while [ $# -gt 0 ]; do
         case "$1" in
             --reason)
@@ -165,6 +194,11 @@ cmd_create() {
         esac
     done
     [ -n "$desc" ] || desc="$reason"
+    if bootctl_available; then
+        gen_reason="$(normalize_gen_reason "$reason")"
+        "$BOOTCTL_BIN" snapshot-create --reason "$gen_reason" --note "$desc"
+        return 0
+    fi
     name="$(snap_name)"
     btrfs subvolume snapshot -r / "$SNAPDIR/$name" >/dev/null
     printf '%s\n' "$desc" > "$STATE/$name.desc"
@@ -191,6 +225,16 @@ cmd_restore() {
     local SNAP_NAME="${1:-}"
     [ -n "$SNAP_NAME" ] || die "usage: restore <name>"
     [[ "$SNAP_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid snapshot name: $SNAP_NAME"
+
+    if bootctl_available && [ -f "$BLAZE_STATE_DIR/generations/registry.json" ]; then
+        if "$BOOTCTL_BIN" rollback --to "$SNAP_NAME" --reason "blaze-snapshot restore"; then
+            return 0
+        fi
+        # Fall through ONLY when target is an unregistered legacy timestamp snapshot
+        if [ -f "$BLAZE_STATE_DIR/generations/$SNAP_NAME/manifest.json" ]; then
+            die "boot state rollback failed for registered generation '$SNAP_NAME'"
+        fi
+    fi
 
     local dev CURRENT_SUBVOL MOUNT_DIR stamp OLD_SUBVOL SNAP_SRC
     dev="$(root_source)"
@@ -275,6 +319,10 @@ cmd_prune() {
     need_root; require_supported
     local keep="${1:-$KEEP_DEFAULT}" n total i=0
     [[ "$keep" =~ ^[0-9]+$ ]] || die "invalid keep count (expected non-negative integer): $keep"
+    if bootctl_available && [ -f "$BLAZE_STATE_DIR/generations/registry.json" ]; then
+        "$BOOTCTL_BIN" gc --keep-good "$keep"
+        return 0
+    fi
     [ -d "$SNAPDIR" ] || return 0
     total="$(ls -1 "$SNAPDIR" | wc -l)"
     for n in $(ls -1 "$SNAPDIR" | sort); do
@@ -289,6 +337,10 @@ cmd_prune() {
 
 cmd_boot_entries() {
     need_root; require_supported
+    if bootctl_available && [ -f "$BLAZE_STATE_DIR/generations/registry.json" ]; then
+        "$BOOTCTL_BIN" sync-boot-entries
+        return 0
+    fi
     rm -f "$BLS_DIR"/blaze-snap-*.conf
     local n
     for n in $(ls -1 "$SNAPDIR" 2>/dev/null | sort); do write_boot_entry "$n"; done
@@ -301,6 +353,12 @@ cmd_promote() {
         *.blaze-snapshots/*) ;;
         *) die "you are booted from '$cur'. Boot a snapshot from the boot menu first, then run promote." ;;
     esac
+    if bootctl_available && [ -f "$BLAZE_STATE_DIR/generations/registry.json" ]; then
+        local target_snap="${cur##*.blaze-snapshots/}"
+        if "$BOOTCTL_BIN" promote --to "$target_snap" --reason "blaze-snapshot promote"; then
+            return 0
+        fi
+    fi
     local dev; dev="$(root_source)"
     mkdir -p "$TOP_MNT"
     mount -o subvolid=5 "$dev" "$TOP_MNT"
@@ -323,11 +381,27 @@ cmd_promote() {
 }
 
 cmd_pre_transaction() {
-    # Called by the dnf5 actions plugin; never block package operations on failure,
-    # and pass --reason dnf-pre so synchronous grub2-mkconfig is never run on every dnf call.
+    # Called by libdnf5 actions plugin; skips Live/container/offline-managed runs,
+    # and runs preflight + power-cut guard via blaze-bootctl when installed (propagating exit codes).
+    [ "${BLAZE_OFFLINE_TXN_MANAGED:-0}" = "1" ] && exit 0
+    is_live_or_container && exit 0
     supported || exit 0
     [ "$(id -u)" -eq 0 ] || exit 0
+    if bootctl_available; then
+        exec "$BOOTCTL_BIN" txn-begin --reason dnf-upgrade --tries 2 --no-auto-migrate
+    fi
     { cmd_create --reason dnf-pre "before dnf transaction" && cmd_prune "$KEEP_DEFAULT"; } || say "pre-transaction snapshot failed (continuing)" >&2
+    exit 0
+}
+
+cmd_post_transaction() {
+    [ "${BLAZE_OFFLINE_TXN_MANAGED:-0}" = "1" ] && exit 0
+    is_live_or_container && exit 0
+    supported || exit 0
+    [ "$(id -u)" -eq 0 ] || exit 0
+    if bootctl_available && [ -f "$BLAZE_STATE_DIR/active-transaction.json" ]; then
+        "$BOOTCTL_BIN" txn-commit --no-driver-gate || say "post-transaction commit failed (continuing)" >&2
+    fi
     exit 0
 }
 
@@ -341,6 +415,7 @@ case "${1:-status}" in
     boot-entries) cmd_boot_entries ;;
     promote) cmd_promote ;;
     pre-transaction) cmd_pre_transaction ;;
-    -h|--help|help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+    post-transaction) cmd_post_transaction ;;
+    -h|--help|help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command: $1 (try --help)" ;;
 esac

@@ -1,0 +1,596 @@
+//! Bootloader-agnostic boot state representation, `boot-state.json`, and 1024-byte `grubenv` adapter.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use chrono::{SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+use crate::error::BootStateError;
+
+/// Exact byte length required for every GRUB Environment Block (`grubenv`).
+pub const GRUBENV_SIZE: usize = 1024;
+/// Exact GRUB Environment Block magic header.
+pub const GRUBENV_HEADER: &[u8] = b"# GRUB Environment Block\n";
+const BOOT_STATE_FILE: &str = "boot-state.json";
+const DEFAULT_GRUB2_EDITENV: &str = "/usr/bin/grub2-editenv";
+
+/// Persistent transaction progress flag written to `/boot` (`grubenv` + `boot-state.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BootTxnFlag {
+    #[default]
+    Idle,
+    Pending,
+    Done,
+}
+
+impl BootTxnFlag {
+    /// Returns the string stored in `grubenv` under `blaze_txn`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Pending => "pending",
+            Self::Done => "done",
+        }
+    }
+
+    /// Parses `blaze_txn` from `grubenv`.
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "idle" => Some(Self::Idle),
+            "pending" => Some(Self::Pending),
+            "done" => Some(Self::Done),
+            _ => None,
+        }
+    }
+}
+
+/// Supported bootloader adapter backends (`03-acilis-durum-makinesi.md` Section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootloaderKind {
+    Grub,
+    LimineDegraded,
+    SystemdBootStub,
+    FileOnly,
+}
+
+/// Persistent bootloader-independent state synchronized across `/boot/blaze-generations/boot-state.json`
+/// and `/boot/grub2/grubenv`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootAdapterState {
+    pub schema_version: u32,
+    pub blaze_txn: BootTxnFlag,
+    pub boot_tries: u32,
+    pub blaze_active_gen: Option<String>,
+    pub blaze_fallback_gen: Option<String>,
+    pub blaze_fallback_entry: Option<String>,
+    pub boot_counter: u32,
+    pub boot_success: u32,
+    pub bere_escalation: bool,
+    pub post_rollback_guard_gen: Option<String>,
+    pub updated_at: String,
+}
+
+impl Default for BootAdapterState {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            blaze_txn: BootTxnFlag::Idle,
+            boot_tries: 0,
+            blaze_active_gen: None,
+            blaze_fallback_gen: None,
+            blaze_fallback_entry: None,
+            boot_counter: 0,
+            boot_success: 1,
+            bere_escalation: false,
+            post_rollback_guard_gen: None,
+            updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        }
+    }
+}
+
+impl BootAdapterState {
+    /// Validates invariants on deserialized `BootAdapterState`.
+    pub fn validate(&self) -> Result<(), BootStateError> {
+        if self.schema_version != 1 {
+            return Err(BootStateError::Validation(format!(
+                "unsupported boot-state schema_version {} (expected 1)",
+                self.schema_version
+            )));
+        }
+        for (name, val) in [
+            ("blaze_active_gen", &self.blaze_active_gen),
+            ("blaze_fallback_gen", &self.blaze_fallback_gen),
+            ("blaze_fallback_entry", &self.blaze_fallback_entry),
+            ("post_rollback_guard_gen", &self.post_rollback_guard_gen),
+        ] {
+            if let Some(v) = val {
+                validate_env_value(name, v)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Abstract bootloader adapter trait implemented by GRUB, Limine, and systemd-boot adapters.
+pub trait BootloaderAdapter {
+    /// Identifies the active bootloader adapter backend.
+    fn kind(&self) -> BootloaderKind;
+    /// Reads persisted boot state from the adapter backend.
+    fn load_state(&self) -> Result<BootAdapterState, BootStateError>;
+    /// Persists boot state atomically to the adapter backend.
+    fn save_state(&self, state: &BootAdapterState) -> Result<(), BootStateError>;
+}
+
+fn validate_env_key(key: &str) -> Result<(), BootStateError> {
+    if key.is_empty()
+        || key.contains('=')
+        || key.contains('\n')
+        || key.contains('\r')
+        || key.contains('\0')
+        || key.starts_with('#')
+    {
+        return Err(BootStateError::Validation(format!(
+            "invalid grubenv variable key '{key}'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_env_value(key: &str, val: &str) -> Result<(), BootStateError> {
+    if val.contains('\n') || val.contains('\r') || val.contains('\0') {
+        return Err(BootStateError::Validation(format!(
+            "grubenv value for '{key}' contains forbidden control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) -> Result<(), BootStateError> {
+    let f = File::open(dir)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+fn quarantine_corrupt_file(path: &Path, reason: &str) -> BootStateError {
+    let stamp = Utc::now().format("%Y%m%dT%H%M%S%6fZ");
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("boot-state.json");
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut dst = parent.join(format!("{fname}.corrupt-{stamp}"));
+    if dst.exists() {
+        dst = parent.join(format!("{fname}.corrupt-{stamp}.bak"));
+    }
+    let _ = fs::rename(path, &dst);
+    let _ = sync_dir(parent);
+    BootStateError::IntegrityOrCompat(format!(
+        "corrupt state file {} quarantined to {}: {reason}",
+        path.display(),
+        dst.display()
+    ))
+}
+
+fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), BootStateError> {
+    let parent = path.parent().ok_or_else(|| {
+        BootStateError::Validation(format!("path has no parent directory: {}", path.display()))
+    })?;
+    fs::create_dir_all(parent)?;
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|e| BootStateError::Validation(format!("serialize JSON: {e}")))?;
+
+    let mut tmp = NamedTempFile::new_in(parent)?;
+    tmp.write_all(&bytes)?;
+    tmp.write_all(b"\n")?;
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o644))?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| BootStateError::Io(e.error))?;
+    sync_dir(parent)?;
+    Ok(())
+}
+
+/// Parses a raw 1024-byte GRUB Environment Block (`grubenv`).
+pub fn parse_grubenv_block(bytes: &[u8]) -> Result<BTreeMap<String, String>, BootStateError> {
+    if bytes.len() != GRUBENV_SIZE {
+        return Err(BootStateError::IntegrityOrCompat(format!(
+            "invalid grubenv length {} bytes (expected {})",
+            bytes.len(),
+            GRUBENV_SIZE
+        )));
+    }
+    if !bytes.starts_with(GRUBENV_HEADER) {
+        return Err(BootStateError::IntegrityOrCompat(
+            "invalid grubenv header (expected '# GRUB Environment Block\\n')".into(),
+        ));
+    }
+
+    let body = &bytes[GRUBENV_HEADER.len()..];
+    let text = String::from_utf8_lossy(body);
+    let mut map = BTreeMap::new();
+    for raw_line in text.split('\n') {
+        let trimmed = raw_line.trim_end_matches('#');
+        if trimmed.is_empty() || raw_line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = raw_line.split_once('=') {
+            if !k.is_empty() {
+                map.insert(k.to_owned(), v.to_owned());
+            }
+        }
+    }
+    Ok(map)
+}
+
+/// Encodes variables into an exact 1024-byte `#`-padded GRUB Environment Block.
+pub fn encode_grubenv_block(vars: &BTreeMap<String, String>) -> Result<[u8; GRUBENV_SIZE], BootStateError> {
+    let mut out = [b'#'; GRUBENV_SIZE];
+    let mut pos = 0usize;
+    out[..GRUBENV_HEADER.len()].copy_from_slice(GRUBENV_HEADER);
+    pos += GRUBENV_HEADER.len();
+
+    for (k, v) in vars {
+        validate_env_key(k)?;
+        validate_env_value(k, v)?;
+        let line = format!("{k}={v}\n");
+        let line_bytes = line.as_bytes();
+        if pos + line_bytes.len() > GRUBENV_SIZE {
+            return Err(BootStateError::Validation(format!(
+                "grubenv capacity (1024 bytes) exceeded while encoding key '{k}'"
+            )));
+        }
+        out[pos..pos + line_bytes.len()].copy_from_slice(line_bytes);
+        pos += line_bytes.len();
+    }
+    Ok(out)
+}
+
+fn write_grubenv_inplace(path: &Path, block: &[u8; GRUBENV_SIZE]) -> Result<(), BootStateError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(GRUBENV_SIZE as u64)?;
+    file.write_all(block)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644))?;
+    file.sync_all()?;
+    if let Some(parent) = path.parent() {
+        sync_dir(parent)?;
+    }
+    Ok(())
+}
+
+/// Canonical JSON state adapter under `<boot_root>/blaze-generations/boot-state.json`.
+#[derive(Debug, Clone)]
+pub struct FileBootAdapter {
+    path: PathBuf,
+}
+
+impl FileBootAdapter {
+    /// Creates an adapter storing state at `<boot_root>/blaze-generations/boot-state.json`.
+    pub fn from_boot_root(boot_root: &Path) -> Self {
+        Self {
+            path: boot_root.join("blaze-generations").join(BOOT_STATE_FILE),
+        }
+    }
+
+    /// Returns the JSON file path backing this adapter.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl BootloaderAdapter for FileBootAdapter {
+    fn kind(&self) -> BootloaderKind {
+        BootloaderKind::FileOnly
+    }
+
+    fn load_state(&self) -> Result<BootAdapterState, BootStateError> {
+        if !self.path.is_file() {
+            return Ok(BootAdapterState::default());
+        }
+        let raw = fs::read(&self.path)?;
+        let state: BootAdapterState = match serde_json::from_slice(&raw) {
+            Ok(parsed) => parsed,
+            Err(err) => return Err(quarantine_corrupt_file(&self.path, &err.to_string())),
+        };
+        if let Err(err) = state.validate() {
+            return Err(quarantine_corrupt_file(&self.path, &err.to_string()));
+        }
+        Ok(state)
+    }
+
+    fn save_state(&self, state: &BootAdapterState) -> Result<(), BootStateError> {
+        state.validate()?;
+        atomic_write_json(&self.path, state)
+    }
+}
+
+/// GRUB adapter reading and writing `<boot_root>/grub2/grubenv`.
+#[derive(Debug, Clone)]
+pub struct GrubenvAdapter {
+    grubenv_path: PathBuf,
+    editenv_bin: PathBuf,
+}
+
+impl GrubenvAdapter {
+    /// Creates a GRUB `grubenv` adapter respecting `BLAZE_GRUB2_EDITENV_BIN` override.
+    pub fn new(grubenv_path: PathBuf) -> Self {
+        let editenv_bin = std::env::var_os("BLAZE_GRUB2_EDITENV_BIN")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_GRUB2_EDITENV));
+        Self {
+            grubenv_path,
+            editenv_bin,
+        }
+    }
+
+    /// Returns the `<boot_root>/grub2/grubenv` path.
+    pub fn path(&self) -> &Path {
+        &self.grubenv_path
+    }
+
+    /// Reads raw variables stored in `grubenv` (returns empty map if absent).
+    pub fn read_vars(&self) -> Result<BTreeMap<String, String>, BootStateError> {
+        if !self.grubenv_path.is_file() {
+            return Ok(BTreeMap::new());
+        }
+        let bytes = fs::read(&self.grubenv_path)?;
+        parse_grubenv_block(&bytes)
+    }
+
+    /// Applies key updates cleanly via `grub2-editenv` (preserving blocks) or pure-Rust 1024-byte writer.
+    pub fn apply_patch(
+        &self,
+        sets: &[(&str, &str)],
+        unsets: &[&str],
+    ) -> Result<BTreeMap<String, String>, BootStateError> {
+        let mut vars = if self.grubenv_path.is_file() {
+            self.read_vars()?
+        } else {
+            let empty = encode_grubenv_block(&BTreeMap::new())?;
+            write_grubenv_inplace(&self.grubenv_path, &empty)?;
+            BTreeMap::new()
+        };
+
+        for (k, v) in sets {
+            validate_env_key(k)?;
+            validate_env_value(k, v)?;
+            vars.insert((*k).to_owned(), (*v).to_owned());
+        }
+        let existing_unsets: Vec<&str> = unsets
+            .iter()
+            .copied()
+            .filter(|k| vars.contains_key(*k))
+            .collect();
+        for k in unsets {
+            vars.remove(*k);
+        }
+
+        if self.editenv_bin.is_file() {
+            if !sets.is_empty() {
+                let mut cmd = Command::new(&self.editenv_bin);
+                cmd.arg(&self.grubenv_path).arg("set");
+                for (k, v) in sets {
+                    cmd.arg(format!("{k}={v}"));
+                }
+                let out = cmd.output().map_err(|e| BootStateError::CommandFailed {
+                    cmd: self.editenv_bin.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+                if !out.status.success() {
+                    return Err(BootStateError::CommandFailed {
+                        cmd: format!("{} set", self.editenv_bin.display()),
+                        reason: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                    });
+                }
+            }
+            if !existing_unsets.is_empty() {
+                let mut cmd = Command::new(&self.editenv_bin);
+                cmd.arg(&self.grubenv_path).arg("unset");
+                for k in &existing_unsets {
+                    cmd.arg(k);
+                }
+                let out = cmd.output().map_err(|e| BootStateError::CommandFailed {
+                    cmd: self.editenv_bin.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+                if !out.status.success() {
+                    return Err(BootStateError::CommandFailed {
+                        cmd: format!("{} unset", self.editenv_bin.display()),
+                        reason: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                    });
+                }
+            }
+            return self.read_vars();
+        }
+
+        let block = encode_grubenv_block(&vars)?;
+        write_grubenv_inplace(&self.grubenv_path, &block)?;
+        Ok(vars)
+    }
+
+    /// Reads `BootAdapterState` fields present in `grubenv`.
+    pub fn apply_vars_to_state(
+        vars: &BTreeMap<String, String>,
+        state: &mut BootAdapterState,
+    ) {
+        if let Some(txn) = vars.get("blaze_txn").and_then(|v| BootTxnFlag::parse_str(v)) {
+            state.blaze_txn = txn;
+        }
+        if let Some(tries) = vars.get("boot_tries").and_then(|v| v.trim().parse::<u32>().ok()) {
+            state.boot_tries = tries;
+        }
+        if vars.contains_key("blaze_active_gen") {
+            state.blaze_active_gen = vars
+                .get("blaze_active_gen")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+        }
+        if vars.contains_key("blaze_fallback_gen") {
+            state.blaze_fallback_gen = vars
+                .get("blaze_fallback_gen")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+        }
+        if vars.contains_key("blaze_fallback_entry") {
+            state.blaze_fallback_entry = vars
+                .get("blaze_fallback_entry")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+        }
+        if let Some(cnt) = vars
+            .get("boot_counter")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+        {
+            state.boot_counter = cnt;
+        }
+        if let Some(succ) = vars
+            .get("boot_success")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+        {
+            state.boot_success = succ;
+        }
+        if let Some(rec) = vars.get("blaze_recovery") {
+            state.bere_escalation = matches!(rec.trim(), "alert" | "1");
+        }
+    }
+}
+
+impl BootloaderAdapter for GrubenvAdapter {
+    fn kind(&self) -> BootloaderKind {
+        BootloaderKind::Grub
+    }
+
+    fn load_state(&self) -> Result<BootAdapterState, BootStateError> {
+        let mut st = BootAdapterState::default();
+        let vars = self.read_vars()?;
+        Self::apply_vars_to_state(&vars, &mut st);
+        Ok(st)
+    }
+
+    fn save_state(&self, state: &BootAdapterState) -> Result<(), BootStateError> {
+        state.validate()?;
+        let tries_s = state.boot_tries.to_string();
+        let counter_s = state.boot_counter.to_string();
+        let success_s = state.boot_success.to_string();
+
+        let mut sets: Vec<(&str, &str)> = vec![
+            ("blaze_txn", state.blaze_txn.as_str()),
+            ("boot_tries", &tries_s),
+            ("boot_counter", &counter_s),
+            ("boot_success", &success_s),
+        ];
+        let mut unsets: Vec<&str> = Vec::new();
+
+        if let Some(ref g) = state.blaze_active_gen {
+            sets.push(("blaze_active_gen", g.as_str()));
+        } else {
+            unsets.push("blaze_active_gen");
+        }
+        if let Some(ref g) = state.blaze_fallback_gen {
+            sets.push(("blaze_fallback_gen", g.as_str()));
+        } else {
+            unsets.push("blaze_fallback_gen");
+        }
+        if let Some(ref e) = state.blaze_fallback_entry {
+            sets.push(("blaze_fallback_entry", e.as_str()));
+        } else {
+            unsets.push("blaze_fallback_entry");
+        }
+        if state.bere_escalation {
+            sets.push(("blaze_recovery", "alert"));
+        } else {
+            unsets.push("blaze_recovery");
+        }
+
+        self.apply_patch(&sets, &unsets)?;
+        Ok(())
+    }
+}
+
+/// Composite adapter keeping `<boot_root>/blaze-generations/boot-state.json` and
+/// `<boot_root>/grub2/grubenv` synchronized (while reconciling pre-boot GRUB updates).
+#[derive(Debug, Clone)]
+pub struct CompositeBootAdapter {
+    file: FileBootAdapter,
+    grub: GrubenvAdapter,
+    explicit_grubenv: bool,
+}
+
+impl CompositeBootAdapter {
+    /// Constructs a composite adapter from `boot_root` and optional `grubenv` override.
+    pub fn new(boot_root: &Path, grubenv_override: Option<&Path>) -> Self {
+        let env_override = std::env::var_os("BLAZE_GRUBENV_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let explicit = grubenv_override.is_some() || env_override.is_some();
+        let grub_path = grubenv_override
+            .map(Path::to_path_buf)
+            .or(env_override)
+            .unwrap_or_else(|| boot_root.join("grub2/grubenv"));
+        Self {
+            file: FileBootAdapter::from_boot_root(boot_root),
+            grub: GrubenvAdapter::new(grub_path),
+            explicit_grubenv: explicit,
+        }
+    }
+
+    fn grub_active(&self) -> bool {
+        self.explicit_grubenv
+            || self.grub.path().is_file()
+            || self.grub.path().parent().is_some_and(Path::is_dir)
+    }
+
+    /// Returns reference to inner `GrubenvAdapter`.
+    pub fn grub_adapter(&self) -> &GrubenvAdapter {
+        &self.grub
+    }
+
+    /// Returns reference to inner `FileBootAdapter`.
+    pub fn file_adapter(&self) -> &FileBootAdapter {
+        &self.file
+    }
+}
+
+impl BootloaderAdapter for CompositeBootAdapter {
+    fn kind(&self) -> BootloaderKind {
+        if self.grub_active() {
+            BootloaderKind::Grub
+        } else {
+            BootloaderKind::FileOnly
+        }
+    }
+
+    fn load_state(&self) -> Result<BootAdapterState, BootStateError> {
+        let mut st = self.file.load_state()?;
+        if self.grub.path().is_file() {
+            let vars = self.grub.read_vars()?;
+            GrubenvAdapter::apply_vars_to_state(&vars, &mut st);
+        }
+        Ok(st)
+    }
+
+    fn save_state(&self, state: &BootAdapterState) -> Result<(), BootStateError> {
+        let mut stamped = state.clone();
+        stamped.updated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        self.file.save_state(&stamped)?;
+        if self.grub_active() {
+            self.grub.save_state(&stamped)?;
+        }
+        Ok(())
+    }
+}

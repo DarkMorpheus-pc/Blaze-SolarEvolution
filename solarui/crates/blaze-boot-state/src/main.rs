@@ -1,0 +1,458 @@
+//! `blaze-bootctl` CLI entrypoint for the BlazeOS boot state machine and transactional updates.
+
+use std::env;
+use std::path::PathBuf;
+use std::process;
+
+use blaze_boot_state::btrfs_ops::SwapMode;
+use blaze_boot_state::error::{BootStateError, EXIT_OK, EXIT_USAGE};
+use blaze_boot_state::machine::{
+    create_manual_generation, gc_all, inspect_boot_status, manual_rollback, mark_good,
+    reconcile_boot, sync_boot_entries, txn_abort, txn_begin, txn_commit, BootStateOptions,
+    BtrfsRootBackend, ReconcileParams, TxnBeginParams, TxnCommitParams,
+};
+use blaze_generations::gc::GcPolicy;
+use blaze_generations::manifest::GenerationReason;
+use serde::Serialize;
+
+struct GlobalOpts {
+    boot: BootStateOptions,
+    json: bool,
+    args: Vec<String>,
+}
+
+fn print_usage() {
+    eprintln!(
+        "Usage: blaze-bootctl [--target-root <PATH>] [--boot-root <PATH>] [--gen-root <PATH>] [--blaze-state-dir <PATH>] [--grubenv <PATH>] [--btrfs-device <DEV>] [--json] <COMMAND> [ARGS]
+
+Commands:
+  status
+  txn-begin [--id <ID>] [--reason <REASON>] [--tries <N>] [--no-auto-migrate] [--strict-btrfs] [--estimated-kernel-bytes <N>]
+  txn-commit [--gen <ID>] [--kernel <VER>] [--no-driver-gate] [--force-driver-gate] [--critical <KMOD>]
+  txn-abort [--gen <ID>] [--restore-root] [--reason <TEXT>]
+  reconcile-boot [--no-consume-try] [--no-root-swap] [--fail <REASON>]
+  mark-good [--gen <ID>] [--prune-leftovers] [--gc]
+  rollback --to <ID|SNAP> [--reason <TEXT>]
+  promote --to <ID|SNAP> [--reason <TEXT>]
+  snapshot-create [--reason <REASON>] [--note <TEXT>]
+  sync-boot-entries
+  gc [--keep-good <N>] [--keep-failed <N>] [--dry-run]"
+    );
+}
+
+fn parse_global_opts(raw: Vec<String>) -> Result<GlobalOpts, String> {
+    let mut boot = BootStateOptions::default();
+    let mut json = false;
+    let mut rest = Vec::new();
+    let mut i = 0usize;
+
+    while i < raw.len() {
+        let arg = &raw[i];
+        match arg.as_str() {
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--target-root" => {
+                let v = raw.get(i + 1).ok_or("--target-root requires a path")?;
+                boot.target_root = PathBuf::from(v);
+                i += 2;
+            }
+            "--boot-root" => {
+                let v = raw.get(i + 1).ok_or("--boot-root requires a path")?;
+                boot.boot_root = PathBuf::from(v);
+                i += 2;
+            }
+            "--gen-root" => {
+                let v = raw.get(i + 1).ok_or("--gen-root requires a path")?;
+                boot.gen_root = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--blaze-state-dir" => {
+                let v = raw.get(i + 1).ok_or("--blaze-state-dir requires a path")?;
+                boot.blaze_state_dir = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--dracut-state-dir" => {
+                let v = raw.get(i + 1).ok_or("--dracut-state-dir requires a path")?;
+                boot.dracut_state_dir = PathBuf::from(v);
+                i += 2;
+            }
+            "--grubenv" => {
+                let v = raw.get(i + 1).ok_or("--grubenv requires a path")?;
+                boot.grubenv_path = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--btrfs-device" => {
+                let v = raw.get(i + 1).ok_or("--btrfs-device requires a device path")?;
+                boot.btrfs_device = Some(v.clone());
+                i += 2;
+            }
+            "-h" | "--help" if rest.is_empty() => {
+                print_usage();
+                process::exit(EXIT_OK);
+            }
+            _ => {
+                rest.push(arg.clone());
+                i += 1;
+            }
+        }
+    }
+
+    Ok(GlobalOpts {
+        boot,
+        json,
+        args: rest,
+    })
+}
+
+fn require_val<'a>(tail: &'a [String], idx: usize, flag: &str) -> Result<&'a str, (i32, String)> {
+    tail.get(idx)
+        .map(String::as_str)
+        .ok_or_else(|| (EXIT_USAGE, format!("{flag} requires a value")))
+}
+
+fn map_err(err: BootStateError) -> (i32, String) {
+    let code = err.exit_code();
+    (code, err.to_string())
+}
+
+fn print_output<T: Serialize>(json_mode: bool, value: &T, human: &str) {
+    if json_mode {
+        match serde_json::to_string_pretty(value) {
+            Ok(s) => println!("{s}"),
+            Err(err) => eprintln!("JSON serialization error: {err}"),
+        }
+    } else if !human.is_empty() {
+        println!("{human}");
+    }
+}
+
+fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
+    let opts = parse_global_opts(raw).map_err(|e| (EXIT_USAGE, e))?;
+    let Some((cmd, tail)) = opts.args.split_first() else {
+        print_usage();
+        return Err((EXIT_USAGE, "missing command".into()));
+    };
+    let backend = BtrfsRootBackend;
+
+    match cmd.as_str() {
+        "status" => {
+            if !tail.is_empty() {
+                return Err((EXIT_USAGE, "usage: status".into()));
+            }
+            let rep = inspect_boot_status(&opts.boot, &backend).map_err(map_err)?;
+            let human = format!(
+                "adapter={:?} btrfs={} layout={} active_good={} blaze_txn={} boot_tries={} bere={}",
+                rep.adapter_kind,
+                rep.btrfs_supported,
+                rep.layout_version,
+                rep.active_good_id.as_deref().unwrap_or("none"),
+                rep.adapter_state.blaze_txn.as_str(),
+                rep.adapter_state.boot_tries,
+                rep.adapter_state.bere_escalation,
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "txn-begin" => {
+            let mut params = TxnBeginParams::default();
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--id" => {
+                        params.gen_id = Some(require_val(tail, i + 1, "--id")?.to_owned());
+                        i += 2;
+                    }
+                    "--reason" => {
+                        let raw_r = require_val(tail, i + 1, "--reason")?;
+                        params.reason = raw_r.parse().map_err(|e| (EXIT_USAGE, format!("{e}")))?;
+                        i += 2;
+                    }
+                    "--tries" => {
+                        params.max_boot_attempts = require_val(tail, i + 1, "--tries")?
+                            .parse()
+                            .map_err(|_| (EXIT_USAGE, "invalid --tries integer".into()))?;
+                        i += 2;
+                    }
+                    "--no-auto-migrate" => {
+                        params.auto_migrate_v2 = false;
+                        i += 1;
+                    }
+                    "--strict-btrfs" => {
+                        params.strict_btrfs = true;
+                        i += 1;
+                    }
+                    "--estimated-kernel-bytes" => {
+                        params.estimated_new_kernel_bytes = Some(
+                            require_val(tail, i + 1, "--estimated-kernel-bytes")?
+                                .parse()
+                                .map_err(|_| (EXIT_USAGE, "invalid --estimated-kernel-bytes".into()))?,
+                        );
+                        i += 2;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = txn_begin(&opts.boot, &backend, &params).map_err(map_err)?;
+            let human = format!(
+                "outcome={:?} gen={} parent={} migrated_v2={}",
+                rep.outcome,
+                rep.generation_id.as_deref().unwrap_or("none"),
+                rep.parent_good_id.as_deref().unwrap_or("none"),
+                rep.layout_migrated_v2,
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "txn-commit" => {
+            let mut params = TxnCommitParams::default();
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--gen" => {
+                        params.gen_id = Some(require_val(tail, i + 1, "--gen")?.to_owned());
+                        i += 2;
+                    }
+                    "--kernel" => {
+                        params.kernel = Some(require_val(tail, i + 1, "--kernel")?.to_owned());
+                        i += 2;
+                    }
+                    "--no-driver-gate" => {
+                        params.run_driver_gate = false;
+                        i += 1;
+                    }
+                    "--force-driver-gate" => {
+                        params.force_driver_gate = true;
+                        i += 1;
+                    }
+                    "--critical" => {
+                        params.driver_gate_critical.push(
+                            require_val(tail, i + 1, "--critical")?.to_owned(),
+                        );
+                        i += 2;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = txn_commit(&opts.boot, &backend, &params).map_err(map_err)?;
+            let human = format!(
+                "committed={} kernel={} status={} boot_tries={}",
+                rep.generation_id, rep.kernel_version, rep.status, rep.adapter_state.boot_tries
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "txn-abort" => {
+            let mut gen_id = None;
+            let mut restore_root = false;
+            let mut reason = String::from("transaction aborted");
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--gen" => {
+                        gen_id = Some(require_val(tail, i + 1, "--gen")?.to_owned());
+                        i += 2;
+                    }
+                    "--restore-root" => {
+                        restore_root = true;
+                        i += 1;
+                    }
+                    "--reason" => {
+                        reason = require_val(tail, i + 1, "--reason")?.to_owned();
+                        i += 2;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = txn_abort(&opts.boot, &backend, gen_id.as_deref(), restore_root, &reason)
+                .map_err(map_err)?;
+            let human = format!(
+                "aborted={} restored_to={} kernel={}",
+                rep.from_generation_id.as_deref().unwrap_or("none"),
+                rep.to_generation_id,
+                rep.restored_kernel.as_deref().unwrap_or("none")
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "reconcile-boot" => {
+            let mut params = ReconcileParams::default();
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--no-consume-try" => {
+                        params.consume_try = false;
+                        i += 1;
+                    }
+                    "--no-root-swap" => {
+                        params.perform_root_swap = false;
+                        i += 1;
+                    }
+                    "--fail" => {
+                        params.force_fail_reason =
+                            Some(require_val(tail, i + 1, "--fail")?.to_owned());
+                        i += 2;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = reconcile_boot(&opts.boot, &backend, &params).map_err(map_err)?;
+            let human = format!(
+                "outcome={:?} active={} rolled_back_from={} boot_tries={}",
+                rep.outcome,
+                rep.active_generation_id.as_deref().unwrap_or("none"),
+                rep.rolled_back_from.as_deref().unwrap_or("none"),
+                rep.adapter_state.boot_tries,
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "mark-good" => {
+            let mut gen_id = None;
+            let mut prune_leftovers = false;
+            let mut run_gc = false;
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--gen" => {
+                        gen_id = Some(require_val(tail, i + 1, "--gen")?.to_owned());
+                        i += 2;
+                    }
+                    "--prune-leftovers" => {
+                        prune_leftovers = true;
+                        i += 1;
+                    }
+                    "--gc" => {
+                        run_gc = true;
+                        i += 1;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = mark_good(
+                &opts.boot,
+                &backend,
+                gen_id.as_deref(),
+                prune_leftovers,
+                run_gc,
+            )
+            .map_err(map_err)?;
+            let human = format!(
+                "good={} prev_status={} leftovers_removed={}",
+                rep.generation_id,
+                rep.previous_status,
+                rep.removed_leftovers.len()
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "rollback" | "promote" => {
+            let mode = if cmd == "promote" {
+                SwapMode::Promote
+            } else {
+                SwapMode::Restore
+            };
+            let mut to = None;
+            let mut reason = if cmd == "promote" {
+                String::from("manual snapshot promote")
+            } else {
+                String::from("manual rollback")
+            };
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--to" => {
+                        to = Some(require_val(tail, i + 1, "--to")?.to_owned());
+                        i += 2;
+                    }
+                    "--reason" => {
+                        reason = require_val(tail, i + 1, "--reason")?.to_owned();
+                        i += 2;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let target = to.ok_or((EXIT_USAGE, "usage: --to <ID|SNAP>".into()))?;
+            let rep = manual_rollback(&opts.boot, &backend, &target, mode, &reason).map_err(map_err)?;
+            let human = format!(
+                "from={} to={} leftover={} kernel={}",
+                rep.from_generation_id.as_deref().unwrap_or("none"),
+                rep.to_generation_id,
+                rep.leftover_subvolume.as_deref().unwrap_or("none"),
+                rep.restored_kernel.as_deref().unwrap_or("none")
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "snapshot-create" => {
+            let mut reason = GenerationReason::Manual;
+            let mut note = None;
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--reason" => {
+                        reason = require_val(tail, i + 1, "--reason")?
+                            .parse()
+                            .map_err(|e| (EXIT_USAGE, format!("{e}")))?;
+                        i += 2;
+                    }
+                    "--note" => {
+                        note = Some(require_val(tail, i + 1, "--note")?.to_owned());
+                        i += 2;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let manifest = create_manual_generation(&opts.boot, &backend, reason, note.as_deref())
+                .map_err(map_err)?;
+            let human = format!("created={} snapshot={}", manifest.id, manifest.root_snapshot);
+            print_output(opts.json, &manifest, &human);
+        }
+        "sync-boot-entries" => {
+            if !tail.is_empty() {
+                return Err((EXIT_USAGE, "usage: sync-boot-entries".into()));
+            }
+            sync_boot_entries(&opts.boot, &backend).map_err(map_err)?;
+            print_output(opts.json, &serde_json::json!({"synced": true}), "synced=true");
+        }
+        "gc" => {
+            let mut policy = GcPolicy::default();
+            let mut dry_run = false;
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--keep-good" => {
+                        policy.keep_good = require_val(tail, i + 1, "--keep-good")?
+                            .parse()
+                            .map_err(|_| (EXIT_USAGE, "invalid --keep-good".into()))?;
+                        i += 2;
+                    }
+                    "--keep-failed" => {
+                        policy.keep_failed = require_val(tail, i + 1, "--keep-failed")?
+                            .parse()
+                            .map_err(|_| (EXIT_USAGE, "invalid --keep-failed".into()))?;
+                        i += 2;
+                    }
+                    "--dry-run" => {
+                        dry_run = true;
+                        i += 1;
+                    }
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            let rep = gc_all(&opts.boot, &backend, policy, dry_run).map_err(map_err)?;
+            let human = format!(
+                "deleted={} kept={} estimated_reclaim_bytes={}",
+                rep.deleted_generations.len(),
+                rep.kept_generations.len(),
+                rep.estimated_reclaim_bytes
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        other => return Err((EXIT_USAGE, format!("unknown command: {other}"))),
+    }
+
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Err((code, msg)) = run(args) {
+        eprintln!("blaze-bootctl error: {msg}");
+        process::exit(code);
+    }
+}

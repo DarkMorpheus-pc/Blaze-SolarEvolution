@@ -175,6 +175,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-boot-state"
+version = "0.1.0"
+dependencies = [
+ "blaze-generations",
+ "blaze-kernel-pin",
+ "blaze-layout",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "blaze-generations"
 version = "0.1.0"
 dependencies = [

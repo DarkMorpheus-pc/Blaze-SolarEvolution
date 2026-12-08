@@ -1,0 +1,26 @@
+[package]
+name = "blaze-boot-state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "blaze_boot_state"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blaze-bootctl"
+path = "src/main.rs"
+
+[dependencies]
+blaze-generations = { path = "../blaze-generations" }
+blaze-layout = { path = "../blaze-layout" }
+blaze-kernel-pin = { path = "../blaze-kernel-pin" }
+chrono = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
