@@ -190,6 +190,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-config-migrate"
+version = "0.1.0"
+dependencies = [
+ "blaze-generations",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "solar-common",
+ "tempfile",
+ "thiserror",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "blaze-generations"
 version = "0.1.0"
 dependencies = [
@@ -1536,6 +1551,7 @@ name = "solar-session"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blaze-config-migrate",
  "libc",
  "serde_json",
  "solar-common",

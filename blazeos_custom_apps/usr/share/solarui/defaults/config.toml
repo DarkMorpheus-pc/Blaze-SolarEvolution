@@ -1,0 +1,23 @@
+# BlazeOS SolarUI Read-Only Vendor Defaults (Layer 1)
+# Override system-wide in /etc/solarui/config.toml or /etc/solarui/conf.d/*.toml.
+# Per-user customizations are stored as minimal deltas in $XDG_CONFIG_HOME/solarui/config.toml.
+
+[shell]
+engine = "noctalia"
+
+[performance]
+profile = "balanced"
+blur = true
+animations = true
+shadows = true
+
+[taskbar]
+enabled = false
+
+[shortcuts_hud]
+show_at_startup = true
+
+[display]
+scale = 1.0
+text_scale = 1.0
+auto_sync_sddm_wallpaper = true

@@ -13,6 +13,7 @@ members = [
     "crates/blaze-layout",
     "crates/blaze-kernel-pin",
     "crates/blaze-boot-state",
+    "crates/blaze-config-migrate",
     "crates/blaze-akrep-common",
     "crates/blaze-akrep-privd",
     "crates/blaze-akrep-daemon",
@@ -53,3 +54,5 @@ solar-niri = { path = "crates/solar-niri" }
 solar-adapter = { path = "crates/solar-adapter" }
 blaze-sentinel-core = { path = "crates/blaze-sentinel-core" }
 blaze-akrep-common = { path = "crates/blaze-akrep-common" }
+blaze-generations = { path = "crates/blaze-generations" }
+blaze-config-migrate = { path = "crates/blaze-config-migrate" }

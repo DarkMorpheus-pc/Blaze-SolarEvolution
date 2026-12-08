@@ -20,7 +20,9 @@ import sys
 import time
 from typing import Callable, Protocol
 
+DEFAULT_VENDOR_CONFIG_PATH = Path("/usr/share/blazeos/defaults/easter-eggs.conf")
 DEFAULT_CONFIG_PATH = Path("/etc/blazeos/easter-eggs.conf")
+DEFAULT_CONFIG_DROPIN_DIR = Path("/etc/blazeos/easter-eggs.conf.d")
 DEFAULT_AUDIO_PATH = Path("/usr/share/sounds/blazeos/nyan-cat.ogg")
 DEFAULT_SYS_INPUT_ROOT = Path("/sys/class/input")
 DEFAULT_DEV_INPUT_ROOT = Path("/dev/input")
@@ -71,23 +73,64 @@ def _sanitize_chance(raw_value: object) -> int:
     return DEFAULT_CHANCE
 
 
+def _sorted_dropin_confs(dropin_dir: Path) -> list[Path]:
+    if not dropin_dir.is_dir():
+        return []
+    items = []
+    for entry in dropin_dir.iterdir():
+        name = entry.name
+        if (
+            name.startswith(".")
+            or name.endswith(("~", ".bak", ".rpmnew", ".rpmsave", ".orig"))
+            or not name.endswith(".conf")
+            or entry.is_symlink()
+            or not entry.is_file()
+        ):
+            continue
+        items.append(entry)
+    return sorted(items, key=lambda p: p.name.encode("utf-8"))
+
+
 def load_config(path: Path) -> tuple[str, int]:
-    """Load easter-eggs.conf safely, falling back to ('auto', 20) on invalid input."""
+    """Load easter-eggs.conf safely with 3-tier defaults->etc->conf.d layering when using default path."""
     conf_path = Path(path)
-    cp = configparser.ConfigParser(interpolation=None)
-    try:
-        with conf_path.open("r", encoding="utf-8") as fh:
-            cp.read_file(fh)
-    except (OSError, UnicodeDecodeError, configparser.Error):
+    layers: list[Path] = []
+    if conf_path == DEFAULT_CONFIG_PATH:
+        if DEFAULT_VENDOR_CONFIG_PATH.is_file() and not DEFAULT_VENDOR_CONFIG_PATH.is_symlink():
+            layers.append(DEFAULT_VENDOR_CONFIG_PATH)
+        if conf_path.is_file() and not conf_path.is_symlink():
+            layers.append(conf_path)
+        layers.extend(_sorted_dropin_confs(DEFAULT_CONFIG_DROPIN_DIR))
+    elif conf_path.is_file() and not conf_path.is_symlink():
+        layers.append(conf_path)
+
+    if not layers:
         return (DEFAULT_MODE, DEFAULT_CHANCE)
 
-    if not cp.has_section("easter-eggs"):
+    raw_mode = DEFAULT_MODE
+    raw_chance: object = str(DEFAULT_CHANCE)
+    loaded_any_section = False
+    for layer in layers:
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            with layer.open("r", encoding="utf-8") as fh:
+                cp.read_file(fh)
+        except (OSError, UnicodeDecodeError, configparser.Error):
+            if conf_path != DEFAULT_CONFIG_PATH:
+                return (DEFAULT_MODE, DEFAULT_CHANCE)
+            continue
+        if not cp.has_section("easter-eggs"):
+            continue
+        loaded_any_section = True
+        if cp.has_option("easter-eggs", "nyan_update"):
+            raw_mode = cp.get("easter-eggs", "nyan_update").strip()
+        if cp.has_option("easter-eggs", "chance_percent"):
+            raw_chance = cp.get("easter-eggs", "chance_percent")
+
+    if not loaded_any_section:
         return (DEFAULT_MODE, DEFAULT_CHANCE)
 
-    raw_mode = cp.get("easter-eggs", "nyan_update", fallback=DEFAULT_MODE).strip()
     mode = raw_mode if raw_mode in VALID_MODES else DEFAULT_MODE
-
-    raw_chance = cp.get("easter-eggs", "chance_percent", fallback=str(DEFAULT_CHANCE))
     chance = _sanitize_chance(raw_chance)
     return (mode, chance)
 

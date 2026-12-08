@@ -518,6 +518,28 @@ class TestOfflineEasterCtl(unittest.TestCase):
                     break
             self.assertFalse(alive, f"Background child {child_pid} survived cleanup_easter_ctl")
 
+    def test_three_tier_layered_config_precedence(self):
+        ctl = _load_ctl()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vendor = root / "usr_share/easter-eggs.conf"
+            etc_main = root / "etc/easter-eggs.conf"
+            dropin_dir = root / "etc/easter-eggs.conf.d"
+            vendor.parent.mkdir(parents=True)
+            etc_main.parent.mkdir(parents=True)
+            dropin_dir.mkdir(parents=True)
+
+            vendor.write_text("[easter-eggs]\nnyan_update=auto\nchance_percent=20\n", encoding="utf-8")
+            etc_main.write_text("[easter-eggs]\nnyan_update=always\n", encoding="utf-8")
+            (dropin_dir / "10-rate.conf").write_text("[easter-eggs]\nchance_percent=75\n", encoding="utf-8")
+            (dropin_dir / "20-off.conf.rpmnew").write_text("[easter-eggs]\nnyan_update=off\n", encoding="utf-8")
+            (dropin_dir / ".hidden.conf").write_text("[easter-eggs]\nnyan_update=off\n", encoding="utf-8")
+
+            with mock.patch.object(ctl, "DEFAULT_VENDOR_CONFIG_PATH", vendor), \
+                 mock.patch.object(ctl, "DEFAULT_CONFIG_PATH", etc_main), \
+                 mock.patch.object(ctl, "DEFAULT_CONFIG_DROPIN_DIR", dropin_dir):
+                self.assertEqual(ctl.load_config(etc_main), ("always", 75))
+
 
 if __name__ == "__main__":
     unittest.main()

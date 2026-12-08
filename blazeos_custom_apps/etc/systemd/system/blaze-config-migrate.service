@@ -1,0 +1,19 @@
+[Unit]
+Description=BlazeOS Numbered Configuration Migration Engine
+Documentation=https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=display-manager.service multi-user.target shutdown.target
+Conflicts=shutdown.target
+ConditionKernelCommandLine=!rd.live.image
+ConditionPathExists=!/run/initramfs/live
+ConditionPathIsReadWrite=/etc
+ConditionFileIsExecutable=/usr/bin/blaze-config-migrate
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/blaze-config-migrate --scope system apply
+
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        13%{?dist}
+Release:        14%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -64,6 +64,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-14
+- Add 3-tier vendor/etc/conf.d layered configuration resolution in blazeos-offline-easter-ctl and blazeos-update-notifier
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-13
 - Recommend blaze-recovery so generation registry, layout migration, kernel pinning, and boot state binaries accompany transactional update and health scripts by default
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-12

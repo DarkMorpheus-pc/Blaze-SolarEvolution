@@ -1,6 +1,6 @@
 Name:           blaze-release
 Version:        5.05.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Blaze repository definition, GPG key and OS identity guard
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -34,14 +34,6 @@ install -Dpm0644 %{SOURCE0} %{buildroot}/usr/share/dnf5/repos.d/blaze.repo
 install -Dpm0644 %{SOURCE1} %{buildroot}/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
 
 %post
-if [ -d /etc/systemd/system ]; then
-    mkdir -p /etc/systemd/system/multi-user.target.wants
-    ln -sf /etc/systemd/system/blazeos-identity-guard.service \
-           /etc/systemd/system/multi-user.target.wants/blazeos-identity-guard.service 2>/dev/null || :
-fi
-if [ ! -x /usr/bin/gnome-shell ]; then
-    rm -f /etc/dnf/protected.d/fedora-workstation.conf 2>/dev/null || :
-fi
 if [ -x /usr/bin/blazeos-sync-identity ]; then
     /usr/bin/blazeos-sync-identity --force --quiet || :
 fi
@@ -63,11 +55,11 @@ if [ -f /usr/bin/newgidmap ] && [ -x /usr/sbin/setcap ]; then
     chmod 0755 /usr/bin/newgidmap 2>/dev/null || :
     /usr/sbin/setcap cap_setgid+ep /usr/bin/newgidmap 2>/dev/null || chmod 4755 /usr/bin/newgidmap 2>/dev/null || :
 fi
-# Heal dconf baseline icon-theme when Papirus-Dark is not installed so GTK4 symbolic icons resolve via Adwaita
-if [ -f /etc/dconf/db/local.d/00-blaze-theme ] && [ ! -f /usr/share/icons/Papirus-Dark/index.theme ]; then
-    if grep -q "icon-theme='Papirus-Dark'" /etc/dconf/db/local.d/00-blaze-theme 2>/dev/null; then
-        sed -i "s/icon-theme='Papirus-Dark'/icon-theme='Adwaita'/g" /etc/dconf/db/local.d/00-blaze-theme 2>/dev/null || :
-        dconf update 2>/dev/null || :
+# Delegate legacy dconf icon-theme / fedora-workstation cleanup to reversible blaze-config-migrate on live host systems
+if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] \
+   && [ ! -d /run/initramfs/live ] && [ ! -e /dev/mapper/live-base ]; then
+    if [ -x /usr/bin/blaze-config-migrate ]; then
+        /usr/bin/blaze-config-migrate --scope system apply >/dev/null 2>&1 || :
     fi
 fi
 if [ -x /usr/bin/blazeos-sync-identity ]; then
@@ -106,6 +98,8 @@ fi
 /usr/share/dnf5/repos.d/blaze.repo
 /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
 /usr/share/blazeos/identity
+/usr/share/blazeos/defaults/easter-eggs.conf
+/usr/share/blazeos/defaults/update-channel.conf
 %attr(0755,root,root) /usr/bin/blazeos-sync-identity
 /etc/dnf/vars/releasever
 /usr/share/dnf5/vars.d/releasever
@@ -115,11 +109,14 @@ fi
 %attr(0755,root,root) /etc/kernel/install.d/05-blaze-identity.install
 %attr(0755,root,root) /etc/kernel/install.d/99-zz-blaze-identity.install
 /etc/systemd/system/blazeos-identity-guard.service
+/etc/systemd/system/multi-user.target.wants/blazeos-identity-guard.service
 /etc/anaconda/profile.d/blazeos-solarevolution.conf
 %config(noreplace) /etc/blazeos/easter-eggs.conf
-/etc/blazeos/update-channel.conf
+%config(noreplace) /etc/blazeos/update-channel.conf
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
+- Ship multi-user.target.wants/blazeos-identity-guard.service symlink and /usr/share/blazeos/defaults/{easter-eggs.conf,update-channel.conf} declaratively, mark update-channel.conf %%config(noreplace), and replace non-reversible scriptlet rm/sed/ln mutations with blaze-config-migrate
 * Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
 - Ship /etc/blazeos/easter-eggs.conf (noreplace config) default configuration for offline update easter egg mode and trigger probability
 * Sat Nov 28 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5

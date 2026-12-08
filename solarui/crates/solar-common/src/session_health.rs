@@ -20,6 +20,7 @@ use crate::persistence::atomic_write;
 const MAX_BROKEN_BACKUPS_PER_FILE: usize = 10;
 const DEFAULT_SYSTEM_NIRI_PATHS: &[&str] = &[
     "/etc/solarui/niri.kdl",
+    "/usr/share/solarui/defaults/niri.kdl",
     "/usr/share/solarui/niri.kdl",
 ];
 
@@ -509,7 +510,8 @@ fn select_valid_toml_fallback(
             }
         }
     }
-    let body = toml::to_string_pretty(&SolarConfig::default()).unwrap_or_default();
+    let body = crate::layered::serialize_user_delta(&toml::Value::Table(Default::default()))
+        .unwrap_or_else(|_| crate::layered::LAYERED_SCHEMA_HEADER.to_string() + "\n");
     (FallbackConfigSource::SystemDefault, body.into_bytes())
 }
 
@@ -664,13 +666,22 @@ pub fn handle_early_compositor_crash(
         .ok()
         .map(|s| sha256_hex(s.as_bytes()));
     let toml_differs_from_fallback = if toml_path.is_file() {
-        let cur_t = fs::read(&toml_path).ok().map(|b| sha256_hex(&b));
-        let lg_t = if lg_toml_path.is_file() {
-            fs::read(&lg_toml_path).ok().map(|b| sha256_hex(&b))
+        let is_empty_delta = fs::read_to_string(&toml_path)
+            .ok()
+            .and_then(|s| toml::from_str::<toml::Value>(&s).ok())
+            .and_then(|v| v.as_table().map(|t| t.is_empty()))
+            .unwrap_or(false);
+        if is_empty_delta && !lg_toml_path.is_file() {
+            false
         } else {
-            def_t.clone()
-        };
-        cur_t.is_some() && cur_t != lg_t && cur_t != def_t
+            let cur_t = fs::read(&toml_path).ok().map(|b| sha256_hex(&b));
+            let lg_t = if lg_toml_path.is_file() {
+                fs::read(&lg_toml_path).ok().map(|b| sha256_hex(&b))
+            } else {
+                def_t.clone()
+            };
+            cur_t.is_some() && cur_t != lg_t && cur_t != def_t
+        }
     } else {
         false
     };

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        38%{?dist}
+Release:        39%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -45,18 +45,12 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/backgrounds/blazeos/we10x
 /usr/lib64/qt6/qml/M3Shapes
 
-%posttrans
-# Keep end4-pC's Background.qml synchronized on dnf-upgrade systems so SolarWallpaper
-# Continuous Loop shines behind end4-pC without covering desktop widgets on WlrLayer.Bottom.
-if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share/solarui/patches/end4-pC-Background.qml ]; then
-    cp -f /usr/share/solarui/patches/end4-pC-Background.qml /usr/share/quickshell/end4-pC/modules/ii/background/Background.qml 2>/dev/null || :
-    chmod 0644 /usr/share/quickshell/end4-pC/modules/ii/background/Background.qml 2>/dev/null || :
-    if command -v restorecon >/dev/null 2>&1; then
-        restorecon /usr/share/quickshell/end4-pC/modules/ii/background/Background.qml >/dev/null 2>&1 || :
-    fi
-fi
-
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-39
+- Remove non-reversible end4-pC Background.qml %%posttrans overwrite in favor of non-mutating runtime overlay fallback in End4PcProvider
+- Add 3-tier layered configuration defaults and minimal user delta persistence across solar-common, solar-shell, solar-session, and solar-core (shipping /usr/share/solarui/defaults/{config.toml,niri.kdl})
+- Run idempotent reversible user configuration migrations (legacy config.toml delta compaction) at session start in solar-session
+
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-38
 - Add Sprint 1 Tier 2 per-user Session Health validation, automatic last_good_config restoration, and GTK4 session-recovery banner across solar-session and solar-shell without affecting root boot rollback counters
 - Reap welcome and wl-paste helper child processes cleanly across solar-session and solar-shell to eliminate leaked zombie processes, and align solar-core XDG wallpaper portal configuration with blazeos backend

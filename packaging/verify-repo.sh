@@ -24,6 +24,22 @@ REPO
   blaze-layout --help >/dev/null 2>&1
   blaze-kernel-pin --help >/dev/null 2>&1
   blaze-bootctl --help >/dev/null 2>&1
+  blaze-config-migrate --help >/dev/null 2>&1
+  blaze-config-migrate layers --json >/dev/null
+  blaze-config-migrate --scope system --json apply --dry-run >/dev/null
+  rm -rf /tmp/bcm-smoke
+  mkdir -p /tmp/bcm-smoke/etc/xdg /tmp/bcm-smoke/etc/sddm.conf.d /tmp/bcm-smoke/etc/plymouth
+  printf "[Default Applications]\ntext/plain=a.desktop\n" > /tmp/bcm-smoke/etc/xdg/mimeapps.list
+  printf "[Theme]\nCurrent=maldives\n" > /tmp/bcm-smoke/etc/sddm.conf
+  printf "[Daemon]\nTheme=blazeos\n" > /tmp/bcm-smoke/etc/plymouth/plymouthd.conf
+  blaze-config-migrate --scope system --target-root /tmp/bcm-smoke --json apply >/dev/null
+  grep -q "^inode/directory=org.gnome.Nautilus.desktop" /tmp/bcm-smoke/etc/xdg/mimeapps.list
+  grep -q "^Current=pixie" /tmp/bcm-smoke/etc/sddm.conf
+  grep -q "^UseSimpledrm=0" /tmp/bcm-smoke/etc/plymouth/plymouthd.conf
+  blaze-config-migrate --scope system --target-root /tmp/bcm-smoke verify-events >/dev/null
+  blaze-config-migrate --scope system --target-root /tmp/bcm-smoke rollback --to 0 >/dev/null
+  grep -q "^Current=maldives" /tmp/bcm-smoke/etc/sddm.conf
+  rm -rf /tmp/bcm-smoke
   test -x /usr/libexec/blazeos-system-health
   akrepd --version | grep -q "1.0.0"
   akrep-privd --version | grep -q "1.0.0"

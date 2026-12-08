@@ -17,9 +17,86 @@ pub struct End4PcProvider {
     config_dir: PathBuf,
 }
 
+const DEFAULT_END4_PATCH_QML: &str = "/usr/share/solarui/patches/end4-pC-Background.qml";
+
+/// Builds a non-mutating runtime symlink overlay in `runtime_base/end4-pC-overlay` when
+/// an on-disk `stock_dir` has an older `Background.qml` lacking `solarLoopActive`,
+/// eliminating destructive `%posttrans` `cp -f` mutations against package payloads.
+pub fn resolve_runtime_config_dir(
+    stock_dir: &Path,
+    patch_qml: &Path,
+    runtime_base: &Path,
+) -> PathBuf {
+    if !patch_qml.is_file() {
+        return stock_dir.to_path_buf();
+    }
+    let stock_bg = stock_dir.join("modules/ii/background/Background.qml");
+    if let (Ok(cur), Ok(patched)) = (std::fs::read(&stock_bg), std::fs::read(patch_qml)) {
+        if cur == patched
+            || std::str::from_utf8(&cur).is_ok_and(|text| text.contains("solarLoopActive"))
+        {
+            return stock_dir.to_path_buf();
+        }
+    } else if !stock_dir.join("shell.qml").is_file() {
+        return stock_dir.to_path_buf();
+    }
+
+    let overlay = runtime_base.join("end4-pC-overlay");
+    let overlay_bg = overlay.join("modules/ii/background/Background.qml");
+    if overlay.join("shell.qml").exists()
+        && std::fs::read_link(&overlay_bg).is_ok_and(|target| target == patch_qml)
+    {
+        return overlay;
+    }
+    if rebuild_end4_overlay(stock_dir, patch_qml, &overlay).is_ok() {
+        overlay
+    } else {
+        stock_dir.to_path_buf()
+    }
+}
+
+fn symlink_entry_dir(src_dir: &Path, dst_dir: &Path, skip_name: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst_dir)?;
+    for entry in std::fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == std::ffi::OsStr::new(skip_name) {
+            continue;
+        }
+        let target = dst_dir.join(&name);
+        if target.symlink_metadata().is_ok() {
+            continue;
+        }
+        std::os::unix::fs::symlink(entry.path(), &target)?;
+    }
+    Ok(())
+}
+
+fn rebuild_end4_overlay(stock_dir: &Path, patch_qml: &Path, overlay: &Path) -> std::io::Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(overlay) {
+        if meta.file_type().is_symlink() {
+            std::fs::remove_file(overlay)?;
+        } else {
+            std::fs::remove_dir_all(overlay)?;
+        }
+    }
+    symlink_entry_dir(stock_dir, overlay, "modules")?;
+    let src_modules = stock_dir.join("modules");
+    let dst_modules = overlay.join("modules");
+    symlink_entry_dir(&src_modules, &dst_modules, "ii")?;
+    let src_ii = src_modules.join("ii");
+    let dst_ii = dst_modules.join("ii");
+    symlink_entry_dir(&src_ii, &dst_ii, "background")?;
+    let src_bg = src_ii.join("background");
+    let dst_bg = dst_ii.join("background");
+    symlink_entry_dir(&src_bg, &dst_bg, "Background.qml")?;
+    std::os::unix::fs::symlink(patch_qml, dst_bg.join("Background.qml"))?;
+    Ok(())
+}
+
 impl Default for End4PcProvider {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/liveuser".to_string());
+        let home_opt = std::env::var("HOME").ok().filter(|s| !s.trim().is_empty());
         let checkout = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("../../vendor/end4-pC")));
@@ -27,14 +104,19 @@ impl Default for End4PcProvider {
             std::env::var_os("SOLARUI_END4_PC_DIR").map(PathBuf::from),
             Some(PathBuf::from("/usr/share/quickshell/end4-pC")),
             Some(PathBuf::from("/etc/xdg/quickshell/end4-pC")),
-            Some(PathBuf::from(&home).join(".config/quickshell/end4-pC")),
+            home_opt.map(|h| PathBuf::from(h).join(".config/quickshell/end4-pC")),
             checkout,
         ];
-        let config_dir = candidates
+        let base_dir = candidates
             .into_iter()
             .flatten()
             .find(|path| path.join("shell.qml").is_file())
             .unwrap_or_else(|| PathBuf::from("/usr/share/quickshell/end4-pC"));
+        let config_dir = resolve_runtime_config_dir(
+            &base_dir,
+            Path::new(DEFAULT_END4_PATCH_QML),
+            &solar_common::get_solar_runtime_dir(),
+        );
 
         let qs_bin = [
             // end4-pC imports Qt5Compat.GraphicalEffects. The Fedora build is
@@ -278,5 +360,40 @@ mod tests {
                 "Expected {key} to be explicitly removed in End4PcProvider::cmd()"
             );
         }
+    }
+
+    #[test]
+    fn runtime_overlay_replaces_stale_background_without_mutating_usr_share() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stock = tmp.path().join("usr_share_end4");
+        let bg_dir = stock.join("modules/ii/background");
+        std::fs::create_dir_all(&bg_dir).unwrap();
+        std::fs::write(stock.join("shell.qml"), "ShellRoot {}\n").unwrap();
+        std::fs::write(bg_dir.join("Background.qml"), "// legacy without loop watch\n").unwrap();
+        std::fs::write(bg_dir.join("OtherWidget.qml"), "// sibling\n").unwrap();
+
+        let patch = tmp.path().join("end4-pC-Background.qml");
+        std::fs::write(&patch, "// patched solarLoopActive\n").unwrap();
+        let runtime = tmp.path().join("runtime");
+
+        let resolved = resolve_runtime_config_dir(&stock, &patch, &runtime);
+        assert_ne!(resolved, stock);
+        assert_eq!(
+            std::fs::read_to_string(resolved.join("modules/ii/background/Background.qml")).unwrap(),
+            "// patched solarLoopActive\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(resolved.join("modules/ii/background/OtherWidget.qml")).unwrap(),
+            "// sibling\n"
+        );
+        // Stock directory remains completely untouched!
+        assert_eq!(
+            std::fs::read_to_string(bg_dir.join("Background.qml")).unwrap(),
+            "// legacy without loop watch\n"
+        );
+
+        // When stock already matches patch, returns stock directly with zero overlay needed.
+        std::fs::write(bg_dir.join("Background.qml"), "// patched solarLoopActive\n").unwrap();
+        assert_eq!(resolve_runtime_config_dir(&stock, &patch, &runtime), stock);
     }
 }

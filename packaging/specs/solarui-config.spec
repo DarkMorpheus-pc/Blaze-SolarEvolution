@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        27%{?dist}
+Release:        28%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -76,6 +76,7 @@ PY
 /etc/systemd/resolved.conf.d/fallback_dns.conf
 /etc/systemd/system/blaze-boot-reconcile.service
 /etc/systemd/system/blaze-boot-success.service
+/etc/systemd/system/blaze-config-migrate.service
 /etc/systemd/system/blaze-optimization.service
 /etc/systemd/system/blazeos-apply-install-choices.service
 /etc/systemd/system/blazeos-desktop-provision.service
@@ -94,6 +95,7 @@ PY
 /etc/systemd/system/graphical.target.wants/blazeos-desktop-provision.service
 /etc/systemd/system/graphical.target.wants/blazeos-oobe-hygiene.service
 /etc/systemd/system/multi-user.target.wants/blazeos-postinstall.service
+/etc/systemd/system/multi-user.target.wants/blaze-config-migrate.service
 /etc/systemd/system/sysinit.target.wants/blaze-boot-reconcile.service
 /etc/systemd/system-preset/00-blazeos.preset
 /etc/xdg/autostart/blaze-style-center-first-run.desktop
@@ -108,6 +110,8 @@ PY
 /etc/skel/Pictures
 /etc/skel/Resimler
 /usr/lib/modprobe.d/blazeos-usb-quirks.conf
+/usr/lib/sddm/sddm.conf.d/10-blaze-defaults.conf
+/usr/lib/tmpfiles.d/blazeos-sddm.conf
 /usr/lib/systemd/user/blazeos-update-notifier.service
 /usr/lib/systemd/user/blazeos-update-notifier.timer
 /usr/lib/systemd/user/timers.target.wants/blazeos-update-notifier.timer
@@ -121,6 +125,7 @@ PY
 /usr/share/applications/blaze-system-monitor.desktop
 /usr/share/applications/solar-settings.desktop
 /usr/share/applications/solar-welcome.desktop
+/usr/share/applications/solarui-mimeapps.list
 /usr/share/backgrounds/blazeos/default.png
 /usr/share/backgrounds/blazeos/galaxy.png
 /usr/share/backgrounds/blazeos/Wallpaper1s.jpg
@@ -134,6 +139,9 @@ PY
 /usr/share/backgrounds/blazeos/wallpaperyellow.jpeg
 /usr/share/backgrounds/blazeos/solarwallpapers
 /usr/share/blazeos/ascii-logo.txt
+/usr/share/blazeos/defaults/mimeapps.list
+/usr/share/blazeos/defaults/plymouthd.conf
+/usr/share/blazeos/defaults/sddm-10-blaze-theme.conf
 /usr/share/blazeos/fastfetch
 /usr/share/blazeos/gdm
 /usr/share/blazeos/grub-efi-stub.cfg
@@ -177,10 +185,6 @@ PY
 /usr/share/xdg-desktop-portal/solarui-portals.conf
 
 %posttrans
-# Ensure existing systems have Nautilus registered for inode/directory
-if [ -f /etc/xdg/mimeapps.list ] && ! grep -q '^inode/directory=' /etc/xdg/mimeapps.list 2>/dev/null; then
-    sed -i '/^\[Default Applications\]/a inode/directory=org.gnome.Nautilus.desktop' /etc/xdg/mimeapps.list 2>/dev/null || :
-fi
 # Refresh font cache and GSettings schemas for bundled OFL typography and Moga-Cursor defaults
 if command -v fc-cache >/dev/null 2>&1; then
     fc-cache -f /usr/share/fonts/blazeos >/dev/null 2>&1 || :
@@ -191,49 +195,16 @@ fi
 if command -v glib-compile-schemas >/dev/null 2>&1; then
     glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || :
 fi
-# Migrate stock maldives SDDM theme in /etc/sddm.conf to Pixie SDDM with visible Moga-Cursor
-if [ -f /etc/sddm.conf ]; then
-    sed -i -E 's/^Current=maldives$/Current=pixie/' /etc/sddm.conf 2>/dev/null || :
-    if grep -q '^#CursorTheme=' /etc/sddm.conf 2>/dev/null; then
-        sed -i -E 's/^#CursorTheme=.*/CursorTheme=Moga-Cursor\nCursorSize=32/' /etc/sddm.conf 2>/dev/null || :
-    fi
-fi
-# Migrate legacy Weston SDDM compositor drop-in to locked-down Niri greeter compositor (fixes invisible cursor on Intel/NVIDIA)
-if [ -f /etc/sddm.conf.d/10-blaze-theme.conf ] && grep -q '^CompositorCommand=weston' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null; then
-    sed -i -E 's|^CompositorCommand=weston.*|CompositorCommand=/usr/libexec/blazeos-sddm-compositor|' /etc/sddm.conf.d/10-blaze-theme.conf 2>/dev/null || :
-fi
-# Ensure /var/lib/blaze and /var/lib/blaze/sddm are world-traversable (0755) so the unprivileged
-# sddm greeter user can always read synced SDDM backgrounds (/var/lib/blaze/sddm/background.*).
-if [ -d /var/lib/blaze ]; then
-    chmod 0755 /var/lib/blaze 2>/dev/null || :
-fi
-if [ -d /var/lib/blaze/sddm ]; then
-    chmod 0755 /var/lib/blaze/sddm 2>/dev/null || :
-    chmod 0644 /var/lib/blaze/sddm/background.* 2>/dev/null || :
-    if command -v restorecon >/dev/null 2>&1; then
-        restorecon -FR /var/lib/blaze/sddm >/dev/null 2>&1 || :
-    fi
+# Apply declarative tmpfiles rules for SDDM wallpaper state directory without manual chmod/restorecon
+if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/blazeos-sddm.conf >/dev/null 2>&1 || :
 fi
 # On real installed systems (never inside containers, chroots, or live ISO media),
-# ensure the blazeos Plymouth theme waits for real hardware KMS DRM (disabling
-# UseSimpledrm/UseSimpledrmNoLuks so simpledrm->i915/amdgpu modeset handoff never
-# stalls or skips the animation) and regenerate installed kernel initramfs images
-# so RPM updates deliver the smooth animated boot splash on next reboot.
+# run idempotent reversible system migrations before Plymouth KMS checks and dracut sync.
 if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] \
    && [ ! -d /run/initramfs/live ] && [ ! -e /dev/mapper/live-base ]; then
-    if [ -f /etc/plymouth/plymouthd.conf ]; then
-        if grep -q '^DeviceTimeout=' /etc/plymouth/plymouthd.conf 2>/dev/null; then
-            sed -i -E 's/^DeviceTimeout=.*/DeviceTimeout=4/' /etc/plymouth/plymouthd.conf 2>/dev/null || :
-        elif grep -q '^\[Daemon\]' /etc/plymouth/plymouthd.conf 2>/dev/null; then
-            sed -i '/^\[Daemon\]/a DeviceTimeout=4' /etc/plymouth/plymouthd.conf 2>/dev/null || :
-        fi
-        for _ply_key in UseSimpledrm UseSimpledrmNoLuks; do
-            if grep -q "^${_ply_key}=" /etc/plymouth/plymouthd.conf 2>/dev/null; then
-                sed -i -E "s/^${_ply_key}=.*/${_ply_key}=0/" /etc/plymouth/plymouthd.conf 2>/dev/null || :
-            elif grep -q '^\[Daemon\]' /etc/plymouth/plymouthd.conf 2>/dev/null; then
-                sed -i "/^\[Daemon\]/a ${_ply_key}=0" /etc/plymouth/plymouthd.conf 2>/dev/null || :
-            fi
-        done
+    if [ -x /usr/bin/blaze-config-migrate ]; then
+        /usr/bin/blaze-config-migrate --scope system apply >/dev/null 2>&1 || :
     fi
     if command -v plymouth-set-default-theme >/dev/null 2>&1; then
         plymouth-set-default-theme blazeos >/dev/null 2>&1 || :
@@ -310,6 +281,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-28
+- Replace non-reversible %%posttrans sed mutations (mimeapps, sddm.conf, plymouthd.conf) and manual /var/lib/blaze/sddm chmod/restorecon with declarative vendor defaults, /usr/lib/tmpfiles.d/blazeos-sddm.conf, and blaze-config-migrate.service
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-27
 - Gate blaze-boot-success.service behind Tier 1 System Health (/usr/libexec/blazeos-system-health) so TRIAL->GOOD sealing requires required.d verification instead of passive graphical.target
 - Ship blaze-boot-reconcile.service early-boot reconciliation unit (plus preset enablement) and delegate %%posttrans initramfs rebuilds to hash-gated blaze-kernel-pin dracut-sync when available

@@ -237,16 +237,58 @@ impl SolarConfig {
         crate::get_solar_config_dir().join("config.toml")
     }
 
-    /// Missing configuration uses defaults; corrupt or unreadable configuration is an error.
+    /// Loads system base (`SolarConfig::default()` + vendor defaults + `/etc/solarui` overrides).
+    pub fn try_load_system_base_with_paths(
+        paths: &crate::layered::LayeredConfigPaths,
+    ) -> std::io::Result<(toml::Value, Self)> {
+        let mut base = toml::Value::try_from(Self::default()).map_err(std::io::Error::other)?;
+        crate::layered::apply_layer_file(&paths.vendor_config_toml, &mut base, true, None)?;
+        crate::layered::apply_layer_file(&paths.system_config_toml, &mut base, true, None)?;
+        for dropin in crate::layered::list_toml_dropins(&paths.system_conf_d)? {
+            crate::layered::apply_layer_file(&dropin, &mut base, true, None)?;
+        }
+        let cfg: Self = base
+            .clone()
+            .try_into()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let canonical = toml::Value::try_from(&cfg).map_err(std::io::Error::other)?;
+        Ok((canonical, cfg))
+    }
+
+    /// Resolves effective configuration across all 3 layers (vendor -> `/etc` -> XDG user delta).
+    pub fn try_load_layered(paths: &crate::layered::LayeredConfigPaths) -> std::io::Result<Self> {
+        let report = crate::layered::inspect_layers(paths)?;
+        Ok(report.effective_config)
+    }
+
+    /// Missing configuration uses layered system defaults; corrupt user config is an error.
     pub fn try_load() -> std::io::Result<Self> {
-        Self::load_from(&Self::config_path())
+        Self::try_load_layered(&crate::layered::LayeredConfigPaths::from_env())
     }
 
-    /// Parses and validates a `config.toml` at an arbitrary filesystem path.
+    /// Parses and validates a single `config.toml` overlaid onto system defaults.
     pub fn try_load_from(path: &std::path::Path) -> std::io::Result<Self> {
-        Self::load_from(path)
+        let (mut base, base_cfg) =
+            Self::try_load_system_base_with_paths(&crate::layered::LayeredConfigPaths::from_env())?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("expected regular config file at {}", path.display()),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(base_cfg),
+            Err(e) => return Err(e),
+        }
+        let parsed = crate::layered::parse_toml_value_file(path)?;
+        crate::layered::merge_toml_values(&mut base, parsed);
+        base.try_into()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
+    #[allow(dead_code)]
     fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
         match fs::read_to_string(path) {
             Ok(content) => match toml::from_str(&content) {
@@ -275,7 +317,7 @@ impl SolarConfig {
 
     /// Merges duplicate `[section]` headers and duplicate `key = value` lines within the same section
     /// (preserving the latest assignment, e.g. when a user appends `[omnibar]` at the end of `config.toml`).
-    fn dedup_toml_sections(content: &str) -> String {
+    pub(crate) fn dedup_toml_sections(content: &str) -> String {
         let mut section_order: Vec<String> = Vec::new();
         let mut sections: std::collections::HashMap<String, Vec<(Option<String>, String)>> =
             std::collections::HashMap::new();
@@ -373,23 +415,55 @@ impl SolarConfig {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::config_path();
-        let lock = crate::persistence::open_lock(&path.with_extension("lock"))?;
+        self.save_layered(&crate::layered::LayeredConfigPaths::from_env())
+    }
+
+    /// Persists only user-layer delta relative to vendor + system layers into `paths.user_config_toml`.
+    pub fn save_layered(&self, paths: &crate::layered::LayeredConfigPaths) -> std::io::Result<()> {
+        let lock = crate::persistence::open_lock(&paths.user_config_toml.with_extension("lock"))?;
         lock.lock()?;
-        // Do not silently overwrite an invalid file with fallback defaults.
-        Self::load_from(&path)?;
-        self.save_to(&path)
+        // Do not silently overwrite a corrupt user file.
+        if paths.user_config_toml.exists() {
+            crate::layered::parse_toml_value_file(&paths.user_config_toml)?;
+            let _ = Self::try_load_layered(paths)?;
+        }
+        let (base_val, _) = Self::try_load_system_base_with_paths(paths)?;
+        self.save_delta_to(&paths.user_config_toml, &base_val)
     }
 
     pub fn update(edit: impl FnOnce(&mut Self)) -> std::io::Result<()> {
-        let path = Self::config_path();
-        let lock = crate::persistence::open_lock(&path.with_extension("lock"))?;
-        lock.lock()?;
-        let mut config = Self::load_from(&path)?;
-        edit(&mut config);
-        config.save_to(&path)
+        Self::update_layered(&crate::layered::LayeredConfigPaths::from_env(), edit)
     }
 
+    /// Applies an edit callback atomically against layered configuration and writes only the Layer 3 delta.
+    pub fn update_layered(
+        paths: &crate::layered::LayeredConfigPaths,
+        edit: impl FnOnce(&mut Self),
+    ) -> std::io::Result<()> {
+        let lock = crate::persistence::open_lock(&paths.user_config_toml.with_extension("lock"))?;
+        lock.lock()?;
+        let (base_val, _) = Self::try_load_system_base_with_paths(paths)?;
+        let mut config = Self::try_load_layered(paths)?;
+        edit(&mut config);
+        config.save_delta_to(&paths.user_config_toml, &base_val)
+    }
+
+    /// Resets `paths.user_config_toml` to an empty 0-key delta while preserving system/vendor layers.
+    pub fn reset_user_layer(paths: &crate::layered::LayeredConfigPaths) -> std::io::Result<()> {
+        let lock = crate::persistence::open_lock(&paths.user_config_toml.with_extension("lock"))?;
+        lock.lock()?;
+        let content = crate::layered::serialize_user_delta(&toml::Value::Table(Default::default()))?;
+        crate::persistence::atomic_write(&paths.user_config_toml, content.as_bytes())
+    }
+
+    fn save_delta_to(&self, path: &std::path::Path, base_val: &toml::Value) -> std::io::Result<()> {
+        let target_val = toml::Value::try_from(self).map_err(std::io::Error::other)?;
+        let delta = crate::layered::compute_toml_delta(base_val, &target_val);
+        let content = crate::layered::serialize_user_delta(&delta)?;
+        crate::persistence::atomic_write(path, content.as_bytes())
+    }
+
+    #[allow(dead_code)]
     fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         let content = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         crate::persistence::atomic_write(path, content.as_bytes())

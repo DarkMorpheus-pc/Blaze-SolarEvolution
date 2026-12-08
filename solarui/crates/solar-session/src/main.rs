@@ -231,6 +231,16 @@ fn main() -> Result<()> {
     let runtime_dir = solar_common::get_solar_runtime_dir();
     let _ = std::fs::create_dir_all(&runtime_dir);
 
+    // 2.5. Run idempotent reversible user configuration migrations (e.g. delta compaction)
+    match blaze_config_migrate::run_default_user_migrations() {
+        Ok(rep) if !rep.applied.is_empty() => info!(
+            "Applied user configuration migration(s): {}",
+            rep.applied.join(", ")
+        ),
+        Ok(_) => {}
+        Err(err) => tracing::warn!("Non-fatal user configuration migration notice: {err}"),
+    }
+
     // 3. Validate and prepare Solar Niri config (Tier 2 Session Health pre-flight)
     let health_paths = SessionHealthPaths::from_env();
     let prepared = reconcile_and_validate_session_configs(&health_paths);

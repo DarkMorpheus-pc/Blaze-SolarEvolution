@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
 Version:        5.05.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -51,6 +51,7 @@ fi
 /usr/bin/blaze-layout
 /usr/bin/blaze-kernel-pin
 /usr/bin/blaze-bootctl
+/usr/bin/blaze-config-migrate
 /usr/bin/berp-recovery-gui
 /usr/bin/blaze-recovery-gui-launcher
 /usr/bin/blaze-death-screen
@@ -72,6 +73,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
+- Ship Sprint 2 Stage 1 reversible numbered configuration migration CLI (/usr/bin/blaze-config-migrate) with SHA-256 pre-image backups and hash-chained audit ledger
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
 - Ship Sprint 1 reliability engines (blaze-gen, blaze-layout, blaze-kernel-pin, blaze-bootctl), integrate 09_berp GRUB boot-counting rollback adapter, and update blaze-recovery Tier 2 per-user session config awareness
 * Sat Dec 05 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5

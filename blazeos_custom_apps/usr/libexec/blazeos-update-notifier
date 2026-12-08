@@ -20,7 +20,9 @@ import sys
 import tempfile
 from typing import Any
 
+VENDOR_CHANNEL_CONF_PATH = Path("/usr/share/blazeos/defaults/update-channel.conf")
 CHANNEL_CONF_PATH = Path("/etc/blazeos/update-channel.conf")
+CHANNEL_CONF_DROPIN_DIR = Path("/etc/blazeos/update-channel.conf.d")
 MAX_MANIFEST_BYTES = 262144
 DEFAULT_CHANNEL_URL = "https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo/channel.json"
 
@@ -373,7 +375,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     conf: dict[str, str] = {}
-    if args.channel_conf.is_file():
+    if args.channel_conf == CHANNEL_CONF_PATH:
+        if VENDOR_CHANNEL_CONF_PATH.is_file() and not VENDOR_CHANNEL_CONF_PATH.is_symlink():
+            conf.update(parse_kv_conf(VENDOR_CHANNEL_CONF_PATH.read_text(encoding="utf-8", errors="ignore")))
+        if args.channel_conf.is_file() and not args.channel_conf.is_symlink():
+            conf.update(parse_kv_conf(args.channel_conf.read_text(encoding="utf-8", errors="ignore")))
+        if CHANNEL_CONF_DROPIN_DIR.is_dir():
+            for entry in sorted(CHANNEL_CONF_DROPIN_DIR.iterdir(), key=lambda p: p.name.encode("utf-8")):
+                if (
+                    not entry.name.startswith(".")
+                    and not entry.name.endswith(("~", ".bak", ".rpmnew", ".rpmsave", ".orig"))
+                    and entry.name.endswith(".conf")
+                    and not entry.is_symlink()
+                    and entry.is_file()
+                ):
+                    conf.update(parse_kv_conf(entry.read_text(encoding="utf-8", errors="ignore")))
+    elif args.channel_conf.is_file():
         conf = parse_kv_conf(args.channel_conf.read_text(encoding="utf-8", errors="ignore"))
 
     manifest_url = args.manifest_url or conf.get("repo_manifest_url") or DEFAULT_CHANNEL_URL
