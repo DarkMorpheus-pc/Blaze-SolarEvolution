@@ -6,8 +6,8 @@ Bu belge, üst üste gelen güncellemelerin ve yeni arka plan özelliklerinin Bl
 
 ## 1. Ölçüm Yöntemi
 
-- **Canlı ISO Kurulum Ölçümü:** `2 vCPU / 4 GB RAM`, hızlandırmasız (`-virgl`) UEFI QEMU içinde çalıştırılan oturum profilleme betiği (`scratch/profile_live_installer.py` — repo dışında, oturum çalışma artifaktı olarak tutulur; Sprint 1'de `tests/e2e/` altına alınacaktır) yöntemi kullanılır (`/proc/pressure/cpu`, `/proc/meminfo MemAvailable`, süreç grupları bazında `/proc/<pid>/smaps_rollup` PSS toplamları ve `t≈95 sn` ekran görüntüsü doğrulaması). Aşağıdaki çalışma zamanı sayıları bu VM ölçümlerinden ve referans makine teşhislerinden alınmıştır.
-- **Kurulu Sistem Ölçümü (Sprint 1):** Mevcut [gate_akrep_v1.py](../../tests/e2e/gate_akrep_v1.py) ve [test_bere_benchmark.py](../../tests/e2e/test_bere_benchmark.py) içindeki otomatik `kickstart` kurulumlu UEFI QCOW2 diski üzerinden login/masaya oturma sonrası ilk 120 saniye ve boştaki durum örneklenir.
+- **Canlı ISO Kurulum Ölçümü:** `2 vCPU / 4 GB RAM`, hızlandırmasız (`-virgl`) BIOS/UEFI QEMU içinde çalıştırılan [profile_live_installer.py](../../tests/e2e/profile_live_installer.py) + [performance_budget.py](../../tests/reliability/performance_budget.py) yöntemi kullanılır (`/proc/pressure/cpu`, `/proc/meminfo MemAvailable`, süreç grupları bazında `/proc/<pid>/smaps_rollup` PSS toplamları, zombi süreç denetimi ve görsel ekran görüntüsü doğrulaması). Aşağıdaki çalışma zamanı sayıları bu VM ölçümlerinden ve referans makine teşhislerinden alınmıştır.
+- **Kurulu Sistem Ölçümü (Sprint 1):** [verify_stage8_upgrade_fault_kvm.py](../../tests/reliability/verify_stage8_upgrade_fault_kvm.py) içindeki gerçek `N-1 -> N` yükseltilmiş Legacy BIOS / UEFI OVMF diskleri ile [gate_akrep_v1.py](../../tests/e2e/gate_akrep_v1.py) / [test_bere_benchmark.py](../../tests/e2e/test_bere_benchmark.py) kurulu QCOW2 ortamlarında `performance_budget.py` üzerinden örneklenir.
 
 ---
 
@@ -15,12 +15,13 @@ Bu belge, üst üste gelen güncellemelerin ve yeni arka plan özelliklerinin Bl
 
 ### A. Canlı ISO İlk Açılış ve Kurulum (`2 vCPU / 4 GB`, `-virgl` VM)
 
-| Metrik | Önce (`-36` ISO) | Sonra (`-37` / `-26` / `-9` ISO) | Not |
-| --- | --- | --- | --- |
-| Tepe Firefox PSS (Anaconda WebUI) | `739 MB` (`13–15` süreç) | `578 MB` (`9–10` süreç) | Tek-süreç + düşük telemetri (`zz-blaze-live-installer.js`) |
-| En düşük `MemAvailable` | `1300 MB` | `1444 MB` | `+144 MB` rahatlama |
-| Tepe CPU PSI (`some avg10`) | `66.45` (`t=41 sn`) | `60.42` (`t=42 sn`) | Masaüstü yerleşme beklemesi + `CPUWeight=40` |
-| Tepe Anaconda modül PSS | `637 MB` | `634 MB` | Python arka plan modülleri sabit |
+| Metrik | Önce (`-36` ISO) | Önceki `-37` Anlık Örnek (`t=42–84 sn`) | Çift Bellenim `-37` Profili (`12 x 7.5 sn` BIOS / UEFI) | Not |
+| --- | --- | --- | --- | --- |
+| Tepe Firefox PSS (Anaconda WebUI) | `739 MB` (`13–15` süreç) | `578 MB` (`9–10` süreç) | `705.73 MB` / `764.96 MB` (yerleşik: `650.90` / `669.12 MB`) | WebUI "Hoş Geldiniz" DOM render piki (`sample 9`) |
+| En düşük `MemAvailable` | `1300 MB` | `1444 MB` | `1326.23 MB` / `1220.74 MB` (yerleşik: `1344.43` / `1318.60 MB`) | `-37` ISO üzerinde eşik altı marj (`1400 MB` hedefi için Sprint 2+ iyileştirmesi) |
+| Tepe CPU PSI (`some avg10`) | `66.45` (`t=41 sn`) | `60.42` (`t=42 sn`) | `61.39` / `62.99` (yerleşik: `1.37` / `1.84`) | BIOS geçiyor; UEFI açılışta `+0.99` pik |
+| Zombi süreçler (sızan / tepe) | — | — | `0` / `0` (`BIOS & UEFI 24/24` örnek) | Sızan zombi yok |
+| Tepe Anaconda modül PSS | `637 MB` | `634 MB` | `601.46 MB` / `623.88 MB` | Python arka plan modülleri |
 
 ### B. Kurulu Sistem (Host Referans Gözlemi)
 
@@ -49,11 +50,12 @@ Aşağıdaki eşikler Sprint 1 taban çizgisi olarak onaylanmıştır; kurulu go
 
 ### Canlı ISO İlk Açılış (`2 vCPU / 4 GB` VM)
 
-| Metrik | Eşik | Mevcut `-37` |
+| Metrik | Eşik | `-37` Çift Bellenim Gözlemi (`BIOS / UEFI`) |
 | --- | --- | --- |
-| Tepe Firefox PSS (WebUI açıkken) | `<= 600 MB` | `578 MB` (Geçiyor) |
-| En düşük `MemAvailable` | `>= 1400 MB` | `1444 MB` (Geçiyor) |
-| Tepe CPU PSI (`some avg10`) | `<= 62.0` *(mevcut WebUI ile; Sprint 2+ düşüş hedeflenir)* | `60.42` (Geçiyor) |
+| Tepe Firefox PSS (WebUI açıkken) | `<= 600 MB` | `705.73 MB` / `764.96 MB` (`WARN_VIOLATIONS`; WebUI DOM render piki — eşikler gevşetilmez) |
+| En düşük `MemAvailable` | `>= 1400 MB` | `1326.23 MB` / `1220.74 MB` (`WARN_VIOLATIONS`; yerleşik `1344` / `1318 MB`) |
+| Tepe CPU PSI (`some avg10`) | `<= 62.0` *(mevcut WebUI ile; Sprint 2+ düşüş hedeflenir)* | `61.39` (BIOS Geçti) / `62.99` (UEFI `+0.99`, yerleşik `1.84`) |
+| Zombi süreç sayısı (`Z`) | `0` | `0 / 0` (BIOS & UEFI 24/24 örnek Geçti) |
 
 ---
 

@@ -413,16 +413,22 @@ fn seed_or_reconcile_user_niri(
     let legacy_kdl = paths.legacy_niri_kdl();
     let _ = fs::create_dir_all(&paths.user_solar_dir);
 
-    if !user_kdl.exists() {
+    if fs::symlink_metadata(&user_kdl).is_err() {
         if let Ok(meta) = fs::symlink_metadata(&legacy_kdl) {
-            if !meta.file_type().is_symlink() && legacy_kdl.is_file() {
-                let _ = fs::copy(&legacy_kdl, &user_kdl);
+            if !meta.file_type().is_symlink() && meta.file_type().is_file() {
+                if let Ok(bytes) = fs::read(&legacy_kdl) {
+                    let _ = atomic_write(&user_kdl, &bytes);
+                }
             }
         }
-        if !user_kdl.exists() {
+        if fs::symlink_metadata(&user_kdl).is_err() {
             for sys_p in &paths.system_niri_paths {
-                if sys_p.is_file() && fs::copy(sys_p, &user_kdl).is_ok() {
-                    break;
+                if sys_p.is_file() {
+                    if let Ok(bytes) = fs::read(sys_p) {
+                        if atomic_write(&user_kdl, &bytes).is_ok() {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -433,7 +439,7 @@ fn seed_or_reconcile_user_niri(
     if let Ok(meta) = fs::symlink_metadata(&legacy_kdl) {
         if !meta.file_type().is_symlink() && legacy_kdl.is_file() {
             let legacy_mtime = meta.modified().ok();
-            let solar_mtime = fs::metadata(&user_kdl).ok().and_then(|m| m.modified().ok());
+            let solar_mtime = fs::symlink_metadata(&user_kdl).ok().and_then(|m| m.modified().ok());
             let newer = match (legacy_mtime, solar_mtime) {
                 (Some(l), Some(s)) => l > s,
                 (Some(_), None) => true,
@@ -442,7 +448,9 @@ fn seed_or_reconcile_user_niri(
             if newer {
                 match validate_niri_config(&paths.niri_bin, &legacy_kdl) {
                     Ok(()) => {
-                        let _ = fs::copy(&legacy_kdl, &user_kdl);
+                        if let Ok(bytes) = fs::read(&legacy_kdl) {
+                            let _ = atomic_write(&user_kdl, &bytes);
+                        }
                     }
                     Err(e) => {
                         if let Ok(bak) = quarantine_broken_file(paths, &legacy_kdl) {

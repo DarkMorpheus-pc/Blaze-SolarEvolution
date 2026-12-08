@@ -278,11 +278,11 @@ async fn main() -> Result<()> {
                 tracing::error!("Failed to reconcile shell engine on autostart: {}", e);
             }
 
-            // Start clipboard history daemon (cliphist + wl-paste)
+            // Start clipboard history daemon (cliphist + wl-paste) and reap it cleanly inside the thread.
             std::thread::spawn(|| {
                 let _ = std::process::Command::new("wl-paste")
                     .args(["--watch", "cliphist", "store"])
-                    .spawn();
+                    .status();
             });
 
             // Start live GSettings wallpaper bridge (syncs Nautilus "Set as Wallpaper" & BlazeHouse to Noctalia/We10X/Caelestia/end4-pC)
@@ -323,7 +323,7 @@ async fn main() -> Result<()> {
                     std::thread::sleep(std::time::Duration::from_millis(2000));
                     let _ = std::process::Command::new("solar-shell")
                         .arg("welcome")
-                        .spawn();
+                        .status();
                 });
             }
 
@@ -1282,9 +1282,16 @@ fn ensure_portal_and_graphical_session() {
         let portal_dir = home_path.join(".config/xdg-desktop-portal");
         let _ = std::fs::create_dir_all(&portal_dir);
         let portal_conf = portal_dir.join("solarui-portals.conf");
-        if !portal_conf.exists() {
-            let content = "[preferred]\ndefault=gnome;gtk;\norg.freedesktop.impl.portal.Access=gtk;\norg.freedesktop.impl.portal.Notification=gtk;\norg.freedesktop.impl.portal.Secret=gnome-keyring;\n";
-            let _ = std::fs::write(&portal_conf, content);
+        let desired_portals = "[preferred]\ndefault=gtk;\norg.freedesktop.impl.portal.FileChooser=gtk;\norg.freedesktop.impl.portal.AppChooser=gtk;\norg.freedesktop.impl.portal.Print=gtk;\norg.freedesktop.impl.portal.Access=gtk;\norg.freedesktop.impl.portal.Notification=gtk;\norg.freedesktop.impl.portal.Secret=gnome-keyring;\norg.freedesktop.impl.portal.ScreenCast=gnome;\norg.freedesktop.impl.portal.Screenshot=gnome;\norg.freedesktop.impl.portal.Wallpaper=blazeos;\n";
+        let should_update = if !portal_conf.exists() {
+            true
+        } else if let Ok(existing) = std::fs::read_to_string(&portal_conf) {
+            existing.contains("default=gnome;gtk;") && !existing.contains("org.freedesktop.impl.portal.Wallpaper=")
+        } else {
+            false
+        };
+        if should_update {
+            let _ = std::fs::write(&portal_conf, desired_portals);
         }
 
         let systemd_dir = home_path.join(".config/systemd/user");

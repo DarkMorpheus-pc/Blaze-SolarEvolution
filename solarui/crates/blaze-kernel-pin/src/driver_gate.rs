@@ -71,6 +71,13 @@ impl DriverGateConfig {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(default))
         };
+        let env_critical = std::env::var("BLAZE_DRIVER_GATE_CRITICAL")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
         Self {
             new_kernel,
             prev_kernel,
@@ -79,7 +86,7 @@ impl DriverGateConfig {
             mokutil_bin: env_path("BLAZE_MOKUTIL_BIN", "/usr/bin/mokutil"),
             grubby_bin: env_path("BLAZE_GRUBBY_BIN", "/usr/bin/grubby"),
             pci_devices_dir: env_path("BLAZE_PCI_DEVICES_DIR", "/sys/bus/pci/devices"),
-            critical_overrides: Vec::new(),
+            critical_overrides: env_critical,
         }
     }
 }
@@ -138,6 +145,34 @@ pub fn has_nvidia_pci_device(pci_devices_dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// Reads `<target_root>/etc/blazeos/critical-akmods.d/*.conf` for explicit critical kmod names.
+pub fn discover_critical_akmod_configs(target_root: &Path) -> Vec<String> {
+    let dir = target_root.join("etc/blazeos/critical-akmods.d");
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut set = BTreeSet::new();
+    let mut paths: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("conf"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for raw in content.lines() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            set.insert(trimmed.to_owned());
+        }
+    }
+    set.into_iter().collect()
 }
 
 /// Lists installed akmod names under `<target_root>/usr/src/akmods/*-kmod.latest`.
@@ -341,10 +376,13 @@ pub fn run_driver_gate(
     let (secure_boot_enabled, mok_enrolled, sb_error) =
         check_secure_boot_and_mok(&opts.target_root, &cfg.mokutil_bin);
 
+    let mut effective_critical = cfg.critical_overrides.clone();
+    effective_critical.extend(discover_critical_akmod_configs(&opts.target_root));
+
     let classified: Vec<(String, DriverTier)> = kmods
         .into_iter()
         .map(|k| {
-            let tier = classify_kmod(&k, nvidia_gpu_present, &cfg.critical_overrides);
+            let tier = classify_kmod(&k, nvidia_gpu_present, &effective_critical);
             (k, tier)
         })
         .collect();
@@ -459,4 +497,67 @@ pub fn run_driver_gate(
         optional_failures,
         results,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+
+    #[test]
+    fn critical_akmods_d_config_promotes_custom_kmod_to_critical_and_blocks() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("target");
+        let boot = tmp.path().join("boot");
+        let gen_root = tmp.path().join("gen");
+        let state = tmp.path().join("state");
+        fs::create_dir_all(target.join("usr/src/akmods")).unwrap();
+        fs::create_dir_all(target.join("etc/blazeos/critical-akmods.d")).unwrap();
+        fs::create_dir_all(&boot).unwrap();
+        fs::create_dir_all(&state).unwrap();
+
+        fs::write(target.join("usr/src/akmods/failtest-kmod.latest"), "1.0\n").unwrap();
+        fs::write(
+            target.join("etc/blazeos/critical-akmods.d/failtest.conf"),
+            "# comment\nfailtest\n",
+        )
+        .unwrap();
+        fs::write(boot.join("vmlinuz-7.3.6-old"), b"OLD").unwrap();
+
+        let akmods = tmp.path().join("mock-akmods");
+        fs::write(&akmods, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&akmods, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let grubby = tmp.path().join("mock-grubby");
+        let marker = tmp.path().join("grubby.called");
+        fs::write(
+            &grubby,
+            format!("#!/bin/sh\necho \"$*\" > {}\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&grubby, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let opts = PinOptions {
+            target_root: target,
+            boot_root: boot,
+            gen_root: Some(gen_root),
+            state_dir: state,
+        };
+        let mut cfg = DriverGateConfig::from_env(
+            "7.3.9-fail".into(),
+            Some("7.3.6-old".into()),
+            None,
+        );
+        cfg.akmods_bin = akmods;
+        cfg.mokutil_bin = tmp.path().join("missing-mokutil");
+        cfg.grubby_bin = grubby;
+        cfg.pci_devices_dir = tmp.path().join("no-pci");
+
+        let err = run_driver_gate(&opts, &cfg).unwrap_err();
+        assert!(matches!(err, PinError::DriverGateBlocked { .. }));
+        assert!(fs::read_to_string(&marker)
+            .unwrap()
+            .contains("--set-default="));
+    }
 }

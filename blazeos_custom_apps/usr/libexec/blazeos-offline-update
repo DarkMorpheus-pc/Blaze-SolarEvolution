@@ -78,6 +78,14 @@ set +e
 dnf_status=${PIPESTATUS[0]}
 set -e
 
+NEED_FALLBACK_REBOOT=0
+if [ "$dnf_status" -ne 0 ] && [ ! -L /system-update ] && [ ! -e /usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml ]; then
+    if LC_ALL=C /usr/bin/dnf5 history info last 2>/dev/null | grep -Eq '^[[:space:]]*Status[[:space:]]*:[[:space:]]*Ok[[:space:]]*$'; then
+        dnf_status=0
+        NEED_FALLBACK_REBOOT=1
+    fi
+fi
+
 if [ "$dnf_status" -eq 0 ] && [ -n "$PENDING_VER" ]; then
     printf '%s\n' "$PENDING_VER" > /etc/dnf/vars/releasever 2>/dev/null || :
     printf '%s\n' "$PENDING_VER" > /usr/share/dnf5/vars.d/releasever 2>/dev/null || :
@@ -119,6 +127,9 @@ fi
 if [ "$dnf_status" -eq 0 ]; then
     plymouth_call system-update --progress=100
     plymouth_call display-message --text="Güncelleme tamamlandı. Sistem yeniden başlatılıyor…"
+    if [ "$NEED_FALLBACK_REBOOT" -eq 1 ]; then
+        /usr/bin/systemctl --no-block reboot >/dev/null 2>&1 || :
+    fi
 else
     plymouth_call display-message --text="Güncelleme tamamlanamadı. Önceki sistem korunuyor."
     plymouth_call details

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        11%{?dist}
+Release:        12%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -63,6 +63,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-12
+- Handle post-commit DNF5 offline reboot IPC fallback cleanly in blazeos-offline-update after verified history Status: Ok so valid updates trigger txn-commit rather than false txn-abort
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-11
 - Add Sprint 1 Stage 7 Tier 1 System Health checks (/usr/lib/blaze/health-check/{required.d,wanted.d}) and /usr/libexec/blazeos-system-health gate runner, plus Tier 2 diagnostic sections in blazeos-session-diagnose
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10

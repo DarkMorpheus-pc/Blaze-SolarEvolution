@@ -1061,7 +1061,12 @@ pub fn txn_begin(
 
     let prev_good_id = ensure_baseline_good(opts, backend, &store)?;
     let pin_opts = opts.pin_options();
-    let pre_kernel = detect_target_kernel(&opts.target_root, &opts.boot_root, None).ok();
+    let pre_kernel = store
+        .load_manifest(&prev_good_id)
+        .ok()
+        .and_then(|m| m.active_kernel)
+        .filter(|kv| opts.boot_root.join(format!("vmlinuz-{kv}")).is_file())
+        .or_else(|| detect_target_kernel(&opts.target_root, &opts.boot_root, None).ok());
     pin_retained_pre_transaction(&pin_opts, pre_kernel.as_deref())?;
 
     let new_gen_id = match &params.gen_id {
@@ -1203,7 +1208,11 @@ pub fn txn_commit(
             pre_kernel.clone(),
             Some(gen_id.clone()),
         );
-        dg_cfg.critical_overrides = params.driver_gate_critical.clone();
+        for extra in &params.driver_gate_critical {
+            if !extra.trim().is_empty() && !dg_cfg.critical_overrides.iter().any(|c| c.eq_ignore_ascii_case(extra)) {
+                dg_cfg.critical_overrides.push(extra.trim().to_owned());
+            }
+        }
         if let Err(pin_err) = run_driver_gate(&pin_opts, &dg_cfg) {
             if let blaze_kernel_pin::error::PinError::DriverGateBlocked { kver, reason } = pin_err {
                 let alert = serde_json::json!({
