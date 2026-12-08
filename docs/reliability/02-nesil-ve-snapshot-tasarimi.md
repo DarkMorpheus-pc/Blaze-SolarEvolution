@@ -10,104 +10,71 @@ Bu belge, `blaze-snapshot` mekanizmasını tek tek root alt hacmi klonlamak yeri
 
 1. **Veri ve günlük karışması:** Kurulu sistemde `/var` dizini `root` alt hacminin içindedir (`01-mevcut-durum-denetimi.md` Bölüm 1). `root` geri alındığında `/var/log/journal` ile `/var/lib/blaze` da geri döner ve hatanın kanıtı kaybolur.
 2. **`/boot` ayrıklığı:** `/boot` (`ext4`) ve `/boot/efi` (`vfat`) Btrfs dışında olduğundan, snapshot alındığında çekirdek (`vmlinuz-*`) ve `initramfs-*` dondurulmaz; `installonly_limit=3` zamanla eski nesillerin çekirdeğini siler.
-3. **Kullanıcı verisi sınırı:** `/home` ayrı Btrfs alt hacmi olduğu için varsayılan rollback dışında tutulmalıdır (`99-blazeos.conf`). Ancak uygulama konteynerleri/Flatpak (`/var/lib/flatpak`, `/var/lib/containers`, `/var/lib/libvirt`) için karar henüz açıktır ([07-acik-kararlar.md](./07-acik-kararlar.md)).
+3. **Kullanıcı ve konteyner verisi sınırı:** `/home`, `/var/log`, `/var/lib/blaze` ile `/var/lib/{flatpak,containers,libvirt}` kalıcı veri alt hacimleri olarak root rollback **dışında** tutulur ([07-acik-kararlar.md](./07-acik-kararlar.md) Karar 1–2, [09-kalici-durum-gocu.md](./09-kalici-durum-gocu.md)).
 
 ---
 
-## 2. Önerilen Alt Hacim ve Defter Düzeni
+## 2. Onaylı Alt Hacim ve Defter Düzeni
 
-Mevcut kurulumlar için tek seferlik güvenli bir göç ve yeni kurulumlar için varsayılan yerleşim:
+Mevcut kurulumlar (`offline-update`) ve yeni kurulumlar (`postinstall`) için ortak göç aracıyla uygulanan kesinleştirilmiş Btrfs yerleşimi:
 
 | Alt Hacim / Dizin | Konum | Rollback Kapsamında mı? | Amaç |
 | --- | --- | --- | --- |
-| `root` (`/`) | Btrfs `@root` | **Evet** | İşletim sistemi, `/usr`, `/etc`, RPM/DNF5 veritabanı (`/usr/lib/sysimage/{rpm,libdnf5}`) |
-| `home` (`/home`) | Btrfs `@home` | **Hayır** | Kullanıcı dosyaları ve uygulama tercihleri (oturum seviyesi yedek ayrı) |
-| `var-log` (`/var/log`) | Btrfs alt hacmi (önerilen) | **Hayır** | Hata sonrası sistem geri alınsa bile `journald`, `dnf5.log` ve açılış kanıtları korunur |
-| `var-lib-blaze` (`/var/lib/blaze`) | Btrfs alt hacmi (önerilen) | **Hayır** | **Nesil Defteri (`generations/`)**, durum bayrakları ve **AI hash-zincirli işlem defteri (`ai-audit.jsonl`)** |
-| `/var/lib/{flatpak,containers,libvirt}` | Açık karar | Tartışmalı | Büyük disk kullanımı vs sistem uyumu ([07-acik-kararlar.md](./07-acik-kararlar.md)) |
+| `root` (`/`) | Btrfs `@root` | **Evet** | İşletim sistemi, `/usr`, `/etc` (dâhil: `/etc/{flatpak,containers,libvirt}`), RPM/DNF5 veritabanı |
+| `home` (`/home`) | Btrfs `@home` | **Hayır** | Kullanıcı dosyaları ve oturum tercihleri (`last_good_config` kullanıcıya izole) |
+| `var-log` (`/var/log`) | Btrfs `var-log` | **Hayır** | Hata sonrası sistem geri alınsa bile `journald`, `dnf5.log` ve açılış kanıtları korunur |
+| `var-lib-blaze` (`/var/lib/blaze`) | Btrfs `var-lib-blaze` | **Hayır** | **Nesil Defteri (`generations/`)**, düzen durumu ve **AI hash-zincirli işlem defteri (`ai-audit.jsonl`)** |
+| `var-lib-flatpak` (`/var/lib/flatpak`) | Btrfs `var-lib-flatpak` | **Hayır** | Flatpak uygulama ve runtime verileri korunur (yükseltmelerde şema uyumu denetlenir) |
+| `var-lib-containers` (`/var/lib/containers`) | Btrfs `var-lib-containers` | **Hayır** | Podman konteyner imajları, birimler ve kullanıcı verileri korunur |
+| `var-lib-libvirt` (`/var/lib/libvirt`) | Btrfs `var-lib-libvirt` | **Hayır** | Sanal makine disk imajları ve kalıcı VM durumları korunur |
 
-> **Önemli Kural (Btrfs qgroups):** Btrfs kota grupları (`qgroups`) snapshot oluşturma, silme ve DNF5 I/O performansını ciddi biçimde düşürebildiğinden **varsayılan olarak etkinleştirilmeyecektir.** Boş alan kontrolü standart `statvfs` / `btrfs filesystem usage` üzerinden yapılır.
+> **Önemli Kural (Btrfs qgroups):** Btrfs kota grupları (`qgroups`) snapshot oluşturma, silme ve DNF5 I/O performansını ciddi biçimde düşürebildiğinden **varsayılan olarak etkinleştirilmeyecektir.** Boş alan kontrolü `statvfs` ve `/sys/fs/btrfs/<UUID>/allocation/{data,metadata}/` üzerinden yapılır.
 
 ```mermaid
 flowchart LR
-    BTRFS["Btrfs Havuzu"] --> ROOT["root (Rollback Icinde)"]
+    BTRFS["Btrfs Havuzu (layout_version=2)"] --> ROOT["root (Rollback Icinde + /etc)"]
     BTRFS --> SNAPS[".blaze-snapshots (Nesil Kokleri)"]
     BTRFS --> HOME["home (Rollback Disinda)"]
     BTRFS --> VLOG["var-log (Rollback Disinda)"]
     BTRFS --> VBLAZE["var-lib-blaze (Defter ve AI Audit)"]
-    EXT4["/boot ext4"] --> KERN["vmlinuz + initramfs + BLS + grubenv"]
+    BTRFS --> VPERSIST["var-lib-{flatpak,containers,libvirt} (Rollback Disinda)"]
+    EXT4["/boot ext4"] --> KERN["vmlinuz + initramfs + /boot/blaze-generations/ + grubenv"]
 ```
 
 ---
 
-## 3. Sistem Nesli (Generation) Manifest JSON Şeması
+## 3. Sistem Nesli (Generation) Manifest Şeması
 
-Her nesil `/var/lib/blaze/generations/<id>/manifest.json` dosyası olarak **rollback dışındaki** `var-lib-blaze` alt hacminde saklanır:
+Her neslin `/var/lib/blaze/generations/<id>/manifest.json` ve genel `registry.json` + hash-zincirli `events.jsonl` sözleşmesi **`08-generation-registry.md`** içinde tam ve bağlayıcı biçimde tanımlanmıştır:
 
-```json
-{
-  "schema_version": 1,
-  "id": "gen-20261208T041000Z",
-  "created_at": "2026-12-08T04:10:00Z",
-  "parent_id": "gen-20261207T153500Z",
-  "reason": "dnf-offline-upgrade",
-  "status": "good",
-  "bootloader_state": "GOOD",
-  "boot_attempts": 1,
-  "subvolumes": {
-    "root_snapshot": ".blaze-snapshots/20261208T041000Z",
-    "excluded": ["/home", "/var/log", "/var/lib/blaze"]
-  },
-  "kernels": [
-    {
-      "version": "7.3.8-300.fc45.x86_64",
-      "vmlinuz_path": "/boot/vmlinuz-7.3.8-300.fc45.x86_64",
-      "vmlinuz_sha256": "...",
-      "initramfs_path": "/boot/initramfs-7.3.8-300.fc45.img",
-      "initramfs_sha256": "...",
-      "bls_entry_id": "blaze-gen-20261208T041000Z-7.3.8-300.fc45.x86_64"
-    }
-  ],
-  "active_kernel": "7.3.8-300.fc45.x86_64",
-  "package_set_sha256": "<sorted rpm -qa sha256>",
-  "blaze_packages": {
-    "solarui": "5.05.1-37.blaze",
-    "solarui-config": "5.05.1-26.blaze",
-    "blaze-tools": "5.05.1-9.blaze"
-  },
-  "ai_transaction_id": null
-}
-```
-
-### Nesil Durumları (`status`)
-
-- `staging`: Güncelleme başlamadan hemen önce oluşturulan ön kayıt.
-- `pending_txn`: Paket işlemi veya Yapay Zekâ işlemi şu anda yürütülüyor (elektrik kesintisi koruması).
-- `trial`: İşlem tamamlandı; bir sonraki açılış denemesi altında doğrulanıyor.
-- `good`: İki seviyeli sağlık kontrolleri geçti; güvenli geri dönüş adayı.
-- `bad`: Deneme haklarını tüketti veya sağlık kapısından geçemedi; GRUB/Limine tarafından otomatik atlanır.
-- `rolled_back`: Kullanıcı veya otomatik kurtarma tarafından bu nesilden geriye dönüldü (inceleme günlükleri saklanır).
+- Tüm şema alanları, geçiş kuralları ve atomik kilit protokolü için bkz. **[08-generation-registry.md](./08-generation-registry.md)**.
+- **Durum semantiği özeti:**
+  - `staging` -> `pending_txn` -> `trial` -> `good` normal yaşam döngüsünü oluşturur.
+  - **`bad`:** Deneme haklarını tüketen, sağlık kapısından geçemeyen veya doğrulaması başarısız olan **arızalı/reddedilmiş nesil** durumudur.
+  - **`rolled_back`:** Başarılı çalışmış (`good`) bir neslin kullanıcı talebiyle veya kurtarma akışıyla **bilinçli olarak terk edilip** başka bir nesle dönülmesi durumudur; geri alma işleminin `from` ve `to` kimlikleri hash-zincirli `events.jsonl` içindeki `rollback` olayına yazılır.
 
 ---
 
 ## 4. Çekirdek Koruma (Kernel Pinning) Tasarımı
 
-`installonly_limit = 3` ayarı korunan tüm sistem nesillerinin ihtiyaç duyduğu eski çekirdekleri `/boot`'tan silebilir. Üç olası mekanizma değerlendirilmektedir ([07-acik-kararlar.md](./07-acik-kararlar.md)):
+Kesinleştirilmiş karar ([07-acik-kararlar.md](./07-acik-kararlar.md) Karar 5) uyarınca `/boot` üzerinde **`/boot/blaze-generations/<gen_id>/` hardlink pinning** mekanizması uygulanır:
 
-1. **Seçenek A — `dnf5` Koruma / Hariç Tutma Kancası:** Saklanan `GOOD` nesillerin `kernels[*].version` listesini `/etc/dnf/protected.d/` veya libdnf5 pre-transaction kontrolüne yazarak `dnf5`'in bu çekirdekleri silmesini engellemek (`/boot` boyutu sınırlıdır; 1 GiB `/boot` içinde en fazla 3–5 çekirdek sığar).
-2. **Seçenek B — `/boot/blaze-generations/<id>/` Kopyalama:** Her neslin aktif `vmlinuz` + `initramfs` dosyasını kendi alt klasörüne kopyalayıp BLS girdisini buraya bağlamak (`ext4` içinde hardlink veya kopya; çekirdek başına `~200 MiB` ek alan gerektirir, `keep` sayısını 3–4 ile sınırlar).
-3. **Seçenek C — Hibrit (Önerilen):** `/boot` üzerinde hardlink kullanılabiliyorsa (`/boot` tek `ext4` bölümüdür) ek disk alanı tüketmeden `/boot/blaze-generations/<id>/vmlinuz-*` ve `initramfs-*` için **hardlink** oluşturmak; `dnf5` eski paketi kaldırsa bile inode korunur, yalnızca nesil `prune` edildiğinde silinir. *(Gerekli açık karar: `/boot` boyut bütçesi ve saklanacak nesil sayısı.)*
+1. Güncelleme sırasında `dnf5` eski çekirdek paketlerini kaldırmadan **önce** (`pre_transaction`), korunan tüm nesillerin çekirdek ve `initramfs` dosyaları `/boot/blaze-generations/<id>/` altına hardlinklenir.
+2. `dnf5` ve `akmods` tamamlandıktan sonra (`post_transaction`) yeni `TRIAL` neslinin artifaktları arşivlenir ve `artifacts.json` içine SHA-256 + `(dev, ino)` bilgisi işlenir.
+3. Hardlink paylaşımının bozulmaması için `solarui-config.spec` içindeki koşulsuz `dracut --force` yenilemesi **Sprint 1 Aşama 3** içinde hash-kapılı hâle getirilir.
+4. Ayrıntılı dosya yerleşimi, in-place değiştirme koruması ve kopya fallback kuralları için bkz. **[10-kernel-artifact-pinning.md](./10-kernel-artifact-pinning.md)**.
 
 ---
 
 ## 5. Ön Kontrol (Preflight), Saklama (Retention) ve Temizlik
 
 - **Boş Alan Ön Kontrolü (`Preflight Space Check`):**
-  - `/` (Btrfs) üzerinde güncelleme boyutu + güvenlik payı (ör. en az `5 GiB` kullanılabilir alan) yoksa **işlem başlamadan** reddedilir.
-  - `/boot` (`ext4`) üzerinde yeni çekirdek/initramfs ve BERE payı için en az `250 MiB` boş alan yoksa güncelleme başlamaz.
+  - Btrfs havuzu üzerinde en az **`5 GiB` + tahmini işlem yazma boyutu** kadar boş alan yoksa (hem **data** hem **metadata** tahsis uzayı denetlenir) işlem başlamadan reddedilir.
+  - `/boot` (`ext4`) üzerinde yeni kurulacak **çekirdek + initramfs boyutu + `250 MiB`** güvenlik payı yoksa güncelleme başlamaz.
 - **Saklama Politikası (`Retention`):**
-  - Mevcut çalışan `GOOD` nesil + en az son `N` (varsayılan öneri: `4` veya `5`) otomatik nesil + kullanıcı tarafından sabitlenmiş (`pinned`) nesiller korunur.
-  - Asla şu anda boot edilmiş snapshot veya bir önceki tek `GOOD` geri dönüş adayı silinmez.
+  - `KEEP_GENERATIONS = 4` yalnızca `GOOD` durumundaki nesilleri sayar ve **aktif çalışan `GOOD` nesil bu 4 kotasına dahildir**.
+  - `staging`, `pending_txn` ve `trial` nesilleri `4` kotasına **dahil edilmez** ve silinmez (`pinned` ve şu an boot edilmiş nesil de asla silinmez).
+  - Göç öncesi (`layout_version < 2`) nesiller otomatik rollback adayı yapılmaz; geçici kurtarma penceresi dışında temizlenebilir.
 - **Artık Alt Hacim Temizliği (`_old_` / `before-rollback`):**
   - `blaze-snapshot restore` ve `promote` işlemlerinin bıraktığı `${CURRENT_SUBVOL}_old_<stamp>` ve `root.before-rollback-<stamp>` alt hacimleri `generations` defterine kaydedilir; hedef nesil `GOOD` olarak işaretlendikten sonraki bakım zamanlayıcısında (veya alan baskısı altında) yalnızca defter onayıyla temizlenir.
 

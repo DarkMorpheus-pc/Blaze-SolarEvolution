@@ -15,20 +15,23 @@ Bugünkü akışta (`dnf5 offline _execute`) yeni çekirdek kurulduğunda `kerne
 
 ---
 
-## 2. Çevrimdışı Güncelleme Sırasındaki Kapı Akışı
+## 2. Çevrimdışı Güncelleme Sırasındaki Kapı ve Pinning Akışı
 
 ```mermaid
 flowchart TD
-    DNF["dnf5 offline _execute bitti"] --> CHK{"Yeni cekirdek kuruldu mu?"}
-    CHK -- "Hayir" --> SEAL["Nesli TRIAL yap ve reboot et"]
+    PRE["pre_transaction: Korunan nesil cekirdeklerini /boot/blaze-generations/ altina pinle"] --> DNF["dnf5 offline _execute calisir ve biter"]
+    DNF --> CHK{"Yeni cekirdek kuruldu mu?"}
+    CHK -- "Hayir" --> ARCH["Yeni TRIAL nesli icin mevcut cekirdegi arsivle ve reboot et"]
     CHK -- "Evet" --> AKQ{"akmods paketleri mevcut mu?"}
-    AKQ -- "Hayir" --> SEAL
+    AKQ -- "Hayir" --> ARCH
     AKQ -- "Evet" --> BLD["Plymouth: Surucu hazirlaniyor -> akmods --kernels NEW_KVER"]
     BLD --> CRIT{"Kritik GPU kmod (orn. nvidia) basarili mi?"}
-    CRIT -- "Evet" --> DEF["Yeni cekirdegi default + TRIAL yap"]
+    CRIT -- "Evet" --> DEF["Yeni cekirdegi arsivle + default + TRIAL yap"]
     CRIT -- "Hayir" --> HOLD["Onceki calisan cekirdek grubby --set-default ile korunur"]
     HOLD --> WARN["Yeni cekirdek BAD isaretlenir + kullaniciya acilista rapor gosterilir"]
 ```
+
+> **Önemli Sıra Kuralı:** `dnf5` işlemi sırasında `installonly_limit=3` eski çekirdeği silmeden **önce** (`pre_transaction`) korunan nesillerin çekirdek ve `initramfs` artifaktları hardlinklenmelidir. Yeni `TRIAL` neslinin artifaktları ise `dnf5` ve `akmods` tamamlandıktan sonra (`post_transaction`) arşivlenir. Ayrıntılar için bkz. [10-kernel-artifact-pinning.md](./10-kernel-artifact-pinning.md).
 
 ### İki Tüketici Sınıfı
 
@@ -36,7 +39,7 @@ Referans makinede iki gerçek `akmods` tüketicisi gözlemlenmiştir: `akmod-nvi
 
 | Sınıf | Kapsam | Derleme Başarısız Olursa Eylem |
 | --- | --- | --- |
-| **Kritik (Boot-Blocking)** | GPU ve depolama modülleri (NVIDIA donanımı mevcutsa `akmod-nvidia`) | Yeni çekirdek varsayılan YAPILMAZ (`grubby --set-default` ile çalışan önceki çekirdek korunur); yeni çekirdek için `TRIAL` yerine `DRIVER_FAILED` kaydı düşülür |
+| **Kritik (Boot-Blocking)** | GPU ve depolama modülleri (NVIDIA donanımı mevcutsa `akmod-nvidia`) | Yeni çekirdek varsayılan YAPILMAZ (`grubby --set-default` ile çalışan önceki çekirdek korunur); yeni nesil `TRIAL` yerine `bad` durumuna geçirilir ve `notes`/`detail` alanına `DRIVER_FAILED` teşhis kaydı düşülür |
 | **Opsiyonel (Non-Blocking)** | `akmod-VirtualBox`, üçüncü taraf ikincil modüller | Eski çekirdeğe dönmeye gerek kalmadan açılışa izin verilir; hata `blaze-doctor` / `System Doctor` uyarı listesine kaydedilir (`vboxdrv` örneğindeki gibi) |
 
 ---

@@ -1,6 +1,6 @@
 # Performans Bütçesi ve Regresyon Kapısı (Performance Budgets)
 
-Bu belge, üst üste gelen güncellemelerin ve yeni arka plan özelliklerinin BlazeOS'u zamanla ağırlaştırmasını engellemek için ölçülecek metrikleri, ölçüm yöntemini ve önerilen sürüm engelleme (regression gate) eşiklerini tanımlar.
+Bu belge, üst üste gelen güncellemelerin ve yeni arka plan özelliklerinin BlazeOS'u zamanla ağırlaştırmasını engellemek için ölçülecek metrikleri, ölçüm yöntemini ve onaylı sürüm engelleme (regression gate) eşiklerini tanımlar.
 
 ---
 
@@ -32,13 +32,13 @@ Bu belge, üst üste gelen güncellemelerin ve yeni arka plan özelliklerinin Bl
 
 ---
 
-## 3. Önerilen Sürüm Bütçeleri *(öneri — onay bekliyor)*
+## 3. Onaylı Sürüm Bütçeleri
 
-Aşağıdaki eşikler başlangıç önerisidir; Sprint 1'de kurulu golden QCOW2 imajı ölçümleri tamamlandığında kesinleştirilecek ve herhangi bir sürümde eşik aşılırsa yayın kapısı (`Release Gate`) uyarı/engel üretecektir.
+Aşağıdaki eşikler Sprint 1 taban çizgisi olarak onaylanmıştır; kurulu golden QCOW2 imajı ölçümleri tamamlandığında kesin kalibrasyonu yapılır ve herhangi bir sürümde eşik aşılırsa yayın kapısı (`Release Gate`) uyarı/engel üretecektir.
 
-### Kurulu Masaüstü (Varsayılan Statik Duvar Kâğıdı, Boşta 60. sn) *(öneri — onay bekliyor)*
+### Kurulu Masaüstü (Varsayılan Statik Duvar Kâğıdı, Boşta 60. sn)
 
-| Metrik | Öneri Eşik | Açıklama |
+| Metrik | Eşik | Açıklama |
 | --- | --- | --- |
 | Blaze süreçleri toplam boşta CPU% | `<= %5` (tek çekirdek eşdeğeri) | `niri`, `noctalia`, `solar-shell`, `akrepd` toplamı *(not: mevcut `ffmpeg` canlı duvar kâğıdı kapalı/GPU modundayken)* |
 | Blaze süreçleri toplam PSS | `<= 550 MB` | Oturum kabuğu + arka plan yardımcıları toplam bellek ayak izi |
@@ -47,15 +47,17 @@ Aşağıdaki eşikler başlangıç önerisidir; Sprint 1'de kurulu golden QCOW2 
 | Masaüstü hazır süresi (Autologin -> Niri + Kabuk) | `<= 8 sn` | Oturum yöneticisinden kabuğun ilk çizimine |
 | İlk 120 sn Tepe CPU PSI (`some avg10`) | `<= 35.0` | Açılış sonrası arka plan servislerinin masaüstünü boğmaması |
 
-### Canlı ISO İlk Açılış (`2 vCPU / 4 GB` VM) *(öneri — onay bekliyor)*
+### Canlı ISO İlk Açılış (`2 vCPU / 4 GB` VM)
 
-| Metrik | Öneri Eşik | Mevcut `-37` |
+| Metrik | Eşik | Mevcut `-37` |
 | --- | --- | --- |
 | Tepe Firefox PSS (WebUI açıkken) | `<= 600 MB` | `578 MB` (Geçiyor) |
 | En düşük `MemAvailable` | `>= 1400 MB` | `1444 MB` (Geçiyor) |
 | Tepe CPU PSI (`some avg10`) | `<= 62.0` *(mevcut WebUI ile; Sprint 2+ düşüş hedeflenir)* | `60.42` (Geçiyor) |
 
 ---
+
+> **Disk Bütçesi ve `dracut` Önkoşulu:** Her çekirdek + initramfs çifti `/boot` üzerinde yaklaşık `203 MiB` yer tutar (`initramfs ~184 MiB`). Eski nesillerle hardlink paylaşımını korumak ve gereksiz `/boot` şişmesini önlemek için `solarui-config.spec` içindeki koşulsuz `dracut --force` yenilemesinin **hash-kapılı hâle getirilmesi Sprint 1 Aşama 3'e** çekilmiştir ([10-kernel-artifact-pinning.md](./10-kernel-artifact-pinning.md)).
 
 ## 4. Arka Plan Servis Kaynak Kuralları (İlke 6)
 
