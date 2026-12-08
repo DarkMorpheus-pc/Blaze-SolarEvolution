@@ -312,6 +312,7 @@ fi
 %changelog
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-27
 - Gate blaze-boot-success.service behind Tier 1 System Health (/usr/libexec/blazeos-system-health) so TRIAL->GOOD sealing requires required.d verification instead of passive graphical.target
+- Ship blaze-boot-reconcile.service early-boot reconciliation unit (plus preset enablement) and delegate %%posttrans initramfs rebuilds to hash-gated blaze-kernel-pin dracut-sync when available
 
 * Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-26
 - Keep Plymouth splash visible during post-kernel-update akmods NVIDIA builds via plymouth-quit/plymouth-quit-wait After=akmods.service, akmods status display-message drop-in, and akmods-aware /usr/libexec/blazeos-plymouth-failsafe (900s bounded wait)

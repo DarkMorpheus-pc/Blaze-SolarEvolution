@@ -1,6 +1,6 @@
 # BlazeOS Güvenilirlik ve Sistem Zekası Mimarisi: Temel İlkeler
 
-Bu belge dizisi, BlazeOS / Blaze SolarEvolution için onaylanmış güvenilirlik, kurtarma, bakım ve sistem zekası yol haritasının Sprint 0–1 mimari denetim ve uygulama spesifikasyonudur.
+Bu belge dizisi, BlazeOS / Blaze SolarEvolution için onaylanmış güvenilirlik, kurtarma, bakım ve sistem zekası yol haritasının Sprint 0–2 mimari denetim ve uygulama spesifikasyonudur.
 
 ## 1. Değiştirilemez Mimari İlkeler
 
@@ -23,8 +23,8 @@ Bu belge dizisi, BlazeOS / Blaze SolarEvolution için onaylanmış güvenilirlik
 | Faz | Ad | Odak ve Bileşenler |
 | --- | --- | --- |
 | **P0 · Tamamlandı** | **Sprint 0 – Architecture Audit** | `blaze-snapshot` ve `blaze-boot-success.service` denetimi, 7 nihai mimari karar ([07-acik-kararlar.md](./07-acik-kararlar.md)), nesil defteri (`08`), kalıcı durum göçü (`09`) ve çekirdek koruma (`10`) spesifikasyonları. |
-| **P0 · Tamamlandı** | **Sprint 1 – System Reliability** | 8 aşamalı sırayla tamamlanıp Legacy BIOS + UEFI OVMF QEMU doğrulamalarından geçirilmiştir. |
-| **P1 · Kararlılık** | **Sprint 2 – System Maintenance** | Layered Settings (sistem varsayılanları + kullanıcı katmanı), numaralı Configuration Migration Engine, deterministik `blaze-doctor`, Background Service Management (`Weight`/`MemoryHigh`/zombie düzeltmesi), GPU duvar kâğıdı + Hardware Health Monitor. *(Not: Hash-kapılı `dracut` Sprint 1 Aşama 3'e, `welcome` zombi süreç düzeltmesi Sprint 1 Aşama 8'e çekilmiştir.)* |
+| **P0 · Tamamlandı** | **Sprint 1 – System Reliability** | 8 aşamalı sırayla tamamlanıp Legacy BIOS + UEFI OVMF QEMU doğrulamalarından geçirilmiş ve imzalı RPM güncellemesi yayınlanmıştır. |
+| **P1 · Planlandı** | **Sprint 2 – System Maintenance** | Katmanlı Yapılandırma + numaralı Göç Motoru, deterministik `blaze-doctor` + ortak `blaze-diag`, Arka Plan Servis Yönetimi (`Weight`/`MemoryHigh`/MGLRU), GPU/sıfır-boşta-atık hareketli duvar kâğıdı + Donanım Sağlığı İzleyicisi, Canlı ISO bellek bütçesi (`<= 600 MB` Firefox PSS / `>= 1400 MB` `MemAvailable`) + ISO + Çift Bellenimli QEMU E2E + imzalı RPM yayını ([11-sprint2-sistem-bakimi.md](./11-sprint2-sistem-bakimi.md)). *(Not: Hash-kapılı `dracut` Sprint 1 Aşama 3'e, `welcome` ve `wl-paste` zombi süreç düzeltmesi Sprint 1 Aşama 8'e çekilmiştir.)* |
 | **P2 · Akıllı İşletim Sistemi** | **Sprint 3 – Blaze Intelligence** | Blaze System Doctor (AI açıklamalı katman), AI Action Transactions (Polkit + snapshot/geri alma), Blaze Intents (D-Bus eylem arayüzü), AI Transparency Log, Per-App Time Machine, AI Virtual Display (izole Niri sanal ekranı) araştırması. |
 | **2027 · Uzun Vadeli** | **Sprint 4 – BlazeOS Atomic** | `bootc` / OSTree / `composefs` değerlendirmesi, kriptografik imzalı sistem imajları, salt-okunur sistem mimarisi, imaj tabanlı güncelleme ve rollback prototipi, GRUB / Limine uyumluluk araştırması. |
 
@@ -42,6 +42,16 @@ Bu belge dizisi, BlazeOS / Blaze SolarEvolution için onaylanmış güvenilirlik
 | **Aşama 8** | **QEMU Upgrade & Fault Injection Suite** | Eski (`N-1`) sürümden gerçek HTTP/DNF5 çevrimdışı yükseltme + `T1a`/`T1b`/`T1c` elektrik kesintisi, `T2` bozuk çekirdek, `T3` sahte başarısız kritik `akmod-failtest`, `T4` oturum kurtarma, `T5` servis çökmesi, `T8` disk doluluğu, `T9` BERE eskalasyonu (`verify_stage8_upgrade_fault_kvm.py`) ve `profile_live_installer.py` + `performance_budget.py` performans bütçesi kapısı. | [05-test-matrisi.md](./05-test-matrisi.md) |
 
 > **Sprint 1 Bitirme Kriteri:** Tüm 8 aşama tamamlanıp [05-test-matrisi.md](./05-test-matrisi.md) ve [06-performans-butcesi.md](./06-performans-butcesi.md) içindeki QEMU yükseltme + hata enjeksiyonu testleri hem Legacy BIOS hem UEFI OVMF üzerinde sıfır insan müdahalesiyle geçmeden Sprint 1 tamamlanmış sayılmaz.
+
+### Sprint 2 Aşamalı Uygulama Planı (5 Aşama)
+
+| Aşama | Bileşen | Kapsam ve Teslimat | Spesifikasyon |
+| --- | --- | --- | --- |
+| **Aşama 1** | **Katmanlı Yapılandırma & Göç Motoru** | `/usr/share` varsayılan + `/etc` sistem + `$XDG_CONFIG_HOME` kullanıcı farkı katmanı; numaralı geri alınabilir göç motoru (`blaze-config-migrate`); `%posttrans` tek yönlü `sed`/`cp` mutasyonlarının temizlenmesi. | [11-sprint2-sistem-bakimi.md](./11-sprint2-sistem-bakimi.md) |
+| **Aşama 2** | **Ortak Teşhis Arka Ucu (`blaze-diag`) & `blaze-doctor`** | Yapay zekâdan bağımsız, deterministik `check` / `explain` kuralları; Polkit yetkili, geri alınabilir ve hash-zincirli (`/var/lib/blaze/doctor/events.jsonl`) `fix` / `undo`. | [11-sprint2-sistem-bakimi.md](./11-sprint2-sistem-bakimi.md) |
+| **Aşama 3** | **Arka Plan Servis Yönetimi & Seçmeli MGLRU** | Birinci taraf birimlerde `CPUWeight` / `IOWeight` / `MemoryHigh`, socket/D-Bus/boşta yaşam döngüsü, donanım/RAM/PSI eşikli seçmeli MGLRU (`sched_ext` kapalı). | [11-sprint2-sistem-bakimi.md](./11-sprint2-sistem-bakimi.md) |
+| **Aşama 4** | **GPU Hareketli Duvar Kâğıdı & Donanım Sağlığı** | `ffmpeg` MJPEG CPU döngüsünün yerine GPU hızlandırmalı ve örtülü masaüstünde `%0.0` CPU duraklatmalı oynatıcı; `btrfs device stats`, SMART, termal ve ZRAM/PSI izleme. | [11-sprint2-sistem-bakimi.md](./11-sprint2-sistem-bakimi.md) |
+| **Aşama 5** | **Canlı ISO Bellek Bütçesi, ISO Derlemesi, QEMU E2E & RPM Yayını** | `Firefox PSS <= 600 MB`, `MemAvailable >= 1400 MB` bütçe kapısı (`--enforce-budget`), `build_f45_final.sh` ISO, çift bellenimli QEMU E2E + imzalı DNF5 RPM yayını. | [11-sprint2-sistem-bakimi.md](./11-sprint2-sistem-bakimi.md) |
 
 ---
 

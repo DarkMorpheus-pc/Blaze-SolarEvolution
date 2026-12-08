@@ -35,6 +35,10 @@
   "lic": "GPL-3.0-or-later",
   "files": [
    "/usr/bin/blaze-recovery",
+   "/usr/bin/blaze-gen",
+   "/usr/bin/blaze-layout",
+   "/usr/bin/blaze-kernel-pin",
+   "/usr/bin/blaze-bootctl",
    "/usr/bin/berp-recovery-gui",
    "/usr/bin/blaze-recovery-gui-launcher",
    "/usr/bin/blaze-death-screen",

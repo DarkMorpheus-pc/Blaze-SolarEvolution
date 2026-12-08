@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        37%{?dist}
+Release:        38%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -57,6 +57,10 @@ if [ -d /usr/share/quickshell/end4-pC/modules/ii/background ] && [ -f /usr/share
 fi
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-38
+- Add Sprint 1 Tier 2 per-user Session Health validation, automatic last_good_config restoration, and GTK4 session-recovery banner across solar-session and solar-shell without affecting root boot rollback counters
+- Reap welcome and wl-paste helper child processes cleanly across solar-session and solar-shell to eliminate leaked zombie processes, and align solar-core XDG wallpaper portal configuration with blazeos backend
+
 * Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-37
 - Wait for desktop shell readiness and settled CPU PSI before auto-launching Anaconda liveinst on Live ISO boot, and run liveinst inside a low-priority systemd user scope (CPUWeight=40, IOWeight=40) with clean fallback
 

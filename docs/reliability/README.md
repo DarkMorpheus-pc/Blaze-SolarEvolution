@@ -1,6 +1,6 @@
-# BlazeOS Güvenilirlik ve Sistem Zekası Mimarisi (Sprint 0–1)
+# BlazeOS Güvenilirlik ve Sistem Zekası Mimarisi (Sprint 0–2)
 
-Bu dizin, BlazeOS / Blaze SolarEvolution için onaylanmış kararlılık, otomatik kurtarma, performans bütçesi ve Yapay Zekâ işlem güvenliği mimarisinin Sprint 0 denetim belgelerini ve Sprint 1 nihai mühendislik spesifikasyonlarını içerir.
+Bu dizin, BlazeOS / Blaze SolarEvolution için onaylanmış kararlılık, otomatik kurtarma, bakım hijyeni, performans bütçesi ve Yapay Zekâ işlem güvenliği mimarisinin Sprint 0 denetim belgelerini, Sprint 1 mühendislik spesifikasyonlarını ve Sprint 2 sistem bakımı planını içerir.
 
 ## Belgeler
 
@@ -15,3 +15,4 @@ Bu dizin, BlazeOS / Blaze SolarEvolution için onaylanmış kararlılık, otomat
 9. [08-generation-registry.md](./08-generation-registry.md) — **Sprint 1 Aşama 1 Sözleşmesi:** `blaze-generations` Rust kütüphanesi ve `blaze-gen` CLI tasarımı, şema v1, durum geçişleri, dosya kilitleme, bozuk dosya karantinası, SHA-256 hash-zincirli `events.jsonl` ve saf `gc_plan` mantığı.
 10. [09-kalici-durum-gocu.md](./09-kalici-durum-gocu.md) — **Sprint 1 Aşama 2 Sözleşmesi:** Kalıcı durum düzeni `v1 -> v2` tek seferlik Btrfs alt hacim göçü (`var-log`, `var-lib-blaze`, `var-lib-{flatpak,containers,libvirt}`), elektrik kesintisine dayanıklı adımlar ve geri alma prosedürü.
 11. [10-kernel-artifact-pinning.md](./10-kernel-artifact-pinning.md) — **Sprint 1 Aşama 3 Sözleşmesi:** `/boot/blaze-generations/<gen>/` hardlink çekirdek koruma, DNF öncesi/sonrası sıralama, in-place değişim koruması, `/boot` kapasite bütçesi ve hash-kapılı `dracut` önkoşulu.
+12. [11-sprint2-sistem-bakimi.md](./11-sprint2-sistem-bakimi.md) — **Sprint 2 Spesifikasyonu (5 Aşama):** Katmanlı yapılandırma ve numaralı göç motoru, deterministik `blaze-doctor` CLI + ortak `blaze-diag`, arka plan servis QoS + seçmeli MGLRU, GPU/sıfır-boşta-atık hareketli duvar kâğıdı + donanım sağlığı izleyicisi, Canlı ISO bellek optimizasyonu + çift bellenimli QEMU E2E + imzalı RPM güncelleme yayını.

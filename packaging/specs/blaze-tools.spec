@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        12%{?dist}
+Release:        13%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -12,6 +12,7 @@ Source0:        %{name}-%{version}.tar
 BuildArch:      noarch
 Requires:       bash
 Requires:       python3
+Recommends:     blaze-recovery
 
 %description
 Post-install, desktop provisioning, NVIDIA/Waydroid/Limine helpers, bootloader switcher, optimizer, session diagnostics and the solar-torture soak test.
@@ -63,6 +64,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-13
+- Recommend blaze-recovery so generation registry, layout migration, kernel pinning, and boot state binaries accompany transactional update and health scripts by default
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-12
 - Handle post-commit DNF5 offline reboot IPC fallback cleanly in blazeos-offline-update after verified history Status: Ok so valid updates trigger txn-commit rather than false txn-abort
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-11

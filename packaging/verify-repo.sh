@@ -20,6 +20,11 @@ REPO
   rpm -q blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house solarui solarui-config blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui
   echo "--- sentinel & akrep smoke test:"
   blaze-sentinel status | head -6
+  blaze-gen --help >/dev/null 2>&1
+  blaze-layout --help >/dev/null 2>&1
+  blaze-kernel-pin --help >/dev/null 2>&1
+  blaze-bootctl --help >/dev/null 2>&1
+  test -x /usr/libexec/blazeos-system-health
   akrepd --version | grep -q "1.0.0"
   akrep-privd --version | grep -q "1.0.0"
   akrep-ui --version | grep -q "1.0.0"
