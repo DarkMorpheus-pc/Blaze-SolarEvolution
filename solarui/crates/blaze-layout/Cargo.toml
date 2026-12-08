@@ -1,0 +1,25 @@
+[package]
+name = "blaze-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "blaze_layout"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blaze-layout"
+path = "src/main.rs"
+
+[dependencies]
+blaze-generations = { path = "../blaze-generations" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+walkdir = { workspace = true }
+libc = "0.2"
+tempfile = "3"

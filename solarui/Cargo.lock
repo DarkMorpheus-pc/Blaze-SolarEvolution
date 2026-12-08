@@ -187,6 +187,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-layout"
+version = "0.1.0"
+dependencies = [
+ "blaze-generations",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "walkdir",
+]
+
+[[package]]
 name = "blaze-recovery"
 version = "0.1.0"
 dependencies = [
