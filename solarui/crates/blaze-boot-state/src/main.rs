@@ -4,12 +4,14 @@ use std::env;
 use std::path::PathBuf;
 use std::process;
 
+use blaze_boot_state::adapter::BootloaderKind;
 use blaze_boot_state::btrfs_ops::SwapMode;
 use blaze_boot_state::error::{BootStateError, EXIT_OK, EXIT_USAGE};
 use blaze_boot_state::machine::{
     create_manual_generation, gc_all, inspect_boot_status, manual_rollback, mark_good,
-    reconcile_boot, sync_boot_entries, sync_grub_config, txn_abort, txn_begin, txn_commit,
-    BootStateOptions, BtrfsRootBackend, ReconcileParams, TxnBeginParams, TxnCommitParams,
+    reconcile_boot, sync_boot_entries, sync_grub_config, sync_limine_config, txn_abort,
+    txn_begin, txn_commit, BootStateOptions, BtrfsRootBackend, ReconcileParams, TxnBeginParams,
+    TxnCommitParams,
 };
 use blaze_generations::gc::GcPolicy;
 use blaze_generations::manifest::GenerationReason;
@@ -23,7 +25,7 @@ struct GlobalOpts {
 
 fn print_usage() {
     eprintln!(
-        "Usage: blaze-bootctl [--target-root <PATH>] [--boot-root <PATH>] [--gen-root <PATH>] [--blaze-state-dir <PATH>] [--grubenv <PATH>] [--btrfs-device <DEV>] [--json] <COMMAND> [ARGS]
+        "Usage: blaze-bootctl [--target-root <PATH>] [--boot-root <PATH>] [--esp-root <PATH>] [--gen-root <PATH>] [--blaze-state-dir <PATH>] [--grubenv <PATH>] [--btrfs-device <DEV>] [--bootloader <auto|grub|limine>] [--json] <COMMAND> [ARGS]
 
 Commands:
   status
@@ -37,6 +39,7 @@ Commands:
   snapshot-create [--reason <REASON>] [--note <TEXT>]
   sync-boot-entries
   grub-sync [--force-mkconfig] [--no-mkconfig]
+  limine-sync
   gc [--keep-good <N>] [--keep-failed <N>] [--dry-run]"
     );
 }
@@ -62,6 +65,28 @@ fn parse_global_opts(raw: Vec<String>) -> Result<GlobalOpts, String> {
             "--boot-root" => {
                 let v = raw.get(i + 1).ok_or("--boot-root requires a path")?;
                 boot.boot_root = PathBuf::from(v);
+                i += 2;
+            }
+            "--esp-root" => {
+                let v = raw.get(i + 1).ok_or("--esp-root requires a path")?;
+                boot.esp_root = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--bootloader" => {
+                let v = raw
+                    .get(i + 1)
+                    .ok_or("--bootloader requires auto|grub|limine")?;
+                boot.bootloader_override = match v.trim().to_ascii_lowercase().as_str() {
+                    "auto" => None,
+                    "grub" | "grub2" => Some(BootloaderKind::Grub),
+                    "limine" | "limine_degraded" => Some(BootloaderKind::LimineDegraded),
+                    "file" | "file_only" => Some(BootloaderKind::FileOnly),
+                    other => {
+                        return Err(format!(
+                            "invalid --bootloader '{other}' (expected auto|grub|limine)"
+                        ))
+                    }
+                };
                 i += 2;
             }
             "--gen-root" => {
@@ -457,6 +482,23 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
                 rep.support.grub_save_env_supported,
                 rep.mkconfig_regenerated,
                 &rep.grub_scripts_sha256[..12.min(rep.grub_scripts_sha256.len())],
+            );
+            print_output(opts.json, &rep, &human);
+        }
+        "limine-sync" => {
+            if !tail.is_empty() {
+                return Err((EXIT_USAGE, "usage: limine-sync".into()));
+            }
+            let rep = sync_limine_config(&opts.boot, &backend).map_err(map_err)?;
+            let human = format!(
+                "esp_fs={} degraded={} default_entry={} reason={} slots={} snapshots={} bere_entry={}",
+                rep.support.esp_fstype,
+                rep.support.degraded_mode,
+                rep.default_entry,
+                rep.default_reason,
+                rep.synced_slots.len(),
+                rep.snapshot_entries_count,
+                rep.bere_entry_index,
             );
             print_output(opts.json, &rep, &human);
         }

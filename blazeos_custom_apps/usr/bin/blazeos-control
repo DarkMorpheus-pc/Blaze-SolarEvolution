@@ -576,8 +576,8 @@ class BlazeControlWindow(Adw.PreferencesWindow):
         # Limine / GRUB Bootloader
         row_lim = Adw.ActionRow(
             title="Önyükleyici Yöneticisi (Limine / GRUB2)" if self.is_tr else "Bootloader Manager (Limine / GRUB2)",
-            subtitle="Ultra hızlı modern Limine veya klasik GRUB2 arasında geçiş yap." if self.is_tr
-                     else "Switch between ultra-fast Limine and standard GNU GRUB2."
+            subtitle="GRUB2: tam önyükleme öncesi otomatik geri alma · Limine: hızlı UEFI önyükleme (kısıtlı erken-kullanıcı-alanı kurtarma; erken paniklerde manuel menü seçimi)." if self.is_tr
+                     else "GRUB2: full pre-boot automatic rollback · Limine: fast UEFI boot (degraded early-userspace rollback; manual menu selection on early kernel panic)."
         )
         btn_lim = Gtk.Button(label="Limine'ye Geç" if self.is_tr else "Switch to Limine", valign=Gtk.Align.CENTER)
         btn_lim.connect("clicked", lambda _: self.run_task(

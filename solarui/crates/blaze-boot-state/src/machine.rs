@@ -18,7 +18,7 @@ use blaze_kernel_pin::archive::{
     archive_root, gc_prune, pin_generation, pin_retained_pre_transaction, verify_or_repair_pinned,
     BootGcReport, PinOptions,
 };
-use blaze_kernel_pin::budget::{check_boot_budget, DEFAULT_BOOT_FLOOR_BYTES};
+use blaze_kernel_pin::budget::{check_boot_budget, statvfs_bavail_bytes, DEFAULT_BOOT_FLOOR_BYTES};
 use blaze_kernel_pin::driver_gate::{run_driver_gate, DriverGateConfig};
 use blaze_layout::compat::check_persistent_compat;
 use blaze_layout::engine::{is_live_system_root, migrate_to_v2, run_preflight, LayoutOptions, MigrationContext};
@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::adapter::{
-    compute_grub_scripts_sha256, inspect_grub_support, neutralize_ostree_fallback_counting,
-    run_atomic_grub_mkconfig, BootAdapterState, BootTxnFlag, BootloaderAdapter, BootloaderKind,
-    CompositeBootAdapter, GrubSupportInfo,
+    atomic_write_json, compute_grub_scripts_sha256, inspect_grub_support,
+    neutralize_ostree_fallback_counting, run_atomic_grub_mkconfig, BootAdapterState, BootTxnFlag,
+    BootloaderAdapter, BootloaderKind, CompositeBootAdapter, GrubSupportInfo,
 };
 use crate::btrfs_ops::{
     cleanup_approved_leftovers, create_readonly_snapshot, delete_snapshot_if_exists,
@@ -40,6 +40,9 @@ use crate::btrfs_ops::{
     LeftoverSubvolEntry, SwapMode,
 };
 use crate::error::BootStateError;
+use crate::limine::{
+    inspect_limine_support, sync_limine_esp_and_config, LimineSupportInfo, LimineSyncReport,
+};
 
 const ACTIVE_TXN_FILE: &str = "active-transaction.json";
 const DRIVER_GATE_ALERT_FILE: &str = "driver-gate-alert.json";
@@ -53,11 +56,13 @@ const DEFAULT_MAX_BOOT_ATTEMPTS: u32 = 2;
 pub struct BootStateOptions {
     pub target_root: PathBuf,
     pub boot_root: PathBuf,
+    pub esp_root: Option<PathBuf>,
     pub gen_root: Option<PathBuf>,
     pub blaze_state_dir: Option<PathBuf>,
     pub dracut_state_dir: PathBuf,
     pub grubenv_path: Option<PathBuf>,
     pub btrfs_device: Option<String>,
+    pub bootloader_override: Option<BootloaderKind>,
 }
 
 impl Default for BootStateOptions {
@@ -65,16 +70,48 @@ impl Default for BootStateOptions {
         Self {
             target_root: PathBuf::from("/"),
             boot_root: PathBuf::from("/boot"),
+            esp_root: None,
             gen_root: None,
             blaze_state_dir: None,
             dracut_state_dir: PathBuf::from("/var/lib/blaze/dracut-state"),
             grubenv_path: None,
             btrfs_device: None,
+            bootloader_override: None,
         }
     }
 }
 
 impl BootStateOptions {
+    /// Resolves EFI System Partition root (`esp_root`, `BLAZE_ESP_ROOT`, `<boot_root>/efi`,
+    /// or `<target_root>/boot/efi`).
+    pub fn resolve_esp_root(&self) -> PathBuf {
+        if let Some(ref custom) = self.esp_root {
+            return custom.clone();
+        }
+        if let Some(env_esp) = std::env::var_os("BLAZE_ESP_ROOT").filter(|v| !v.is_empty()) {
+            return PathBuf::from(env_esp);
+        }
+        let boot_efi = self.boot_root.join("efi");
+        if boot_efi.is_dir() {
+            return boot_efi;
+        }
+        if is_live_system_root(&self.target_root) {
+            return boot_efi;
+        }
+        self.target_root.join("boot/efi")
+    }
+
+    /// Builds the composite bootloader adapter for these options.
+    pub fn composite_adapter(&self) -> CompositeBootAdapter {
+        CompositeBootAdapter::from_options(
+            &self.target_root,
+            &self.boot_root,
+            &self.resolve_esp_root(),
+            self.grubenv_path.as_deref(),
+            self.bootloader_override,
+        )
+    }
+
     /// Resolves `/var/lib/blaze/generations` (honoring `gen_root` and `BLAZE_GEN_ROOT`).
     pub fn resolve_gen_root(&self) -> PathBuf {
         if let Some(ref custom) = self.gen_root {
@@ -140,6 +177,7 @@ pub struct BootStatusReport {
     pub active_transaction: Option<ActiveTransactionRecord>,
     pub adapter_state: BootAdapterState,
     pub grub_support: GrubSupportInfo,
+    pub limine_support: LimineSupportInfo,
     pub leftovers_pending: usize,
 }
 
@@ -460,21 +498,29 @@ impl BootStateLock {
     }
 }
 
-fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), BootStateError> {
-    let parent = path.parent().ok_or_else(|| {
-        BootStateError::Validation(format!("path has no parent directory: {}", path.display()))
-    })?;
-    fs::create_dir_all(parent)?;
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|e| BootStateError::Validation(format!("serialize JSON: {e}")))?;
-    let mut tmp = NamedTempFile::new_in(parent)?;
-    tmp.write_all(&bytes)?;
-    tmp.write_all(b"\n")?;
-    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o644))?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| BootStateError::Io(e.error))?;
-    if let Ok(d) = File::open(parent) {
-        let _ = d.sync_all();
+fn check_limine_esp_budget(
+    opts: &BootStateOptions,
+    kind: BootloaderKind,
+    estimated_new_kernel_bytes: Option<u64>,
+) -> Result<(), BootStateError> {
+    if kind != BootloaderKind::LimineDegraded {
+        return Ok(());
+    }
+    let esp_root = opts.resolve_esp_root();
+    if !esp_root.is_dir() {
+        return Ok(());
+    }
+    let Ok(avail) = statvfs_bavail_bytes(&esp_root) else {
+        return Ok(());
+    };
+    let required = estimated_new_kernel_bytes.unwrap_or(64 * 1024 * 1024);
+    if avail < required {
+        return Err(BootStateError::SpaceLow(format!(
+            "EFI System Partition {} lacks space for Limine kernel update (required {} bytes, available {} bytes)",
+            esp_root.display(),
+            required,
+            avail
+        )));
     }
     Ok(())
 }
@@ -703,10 +749,38 @@ fn mark_generation_bad_without_fallback(
     Ok(())
 }
 
+fn sync_limine_if_active_locked(
+    opts: &BootStateOptions,
+    adapter: &CompositeBootAdapter,
+    store: Option<&GenerationStore>,
+    active_root_subvol: Option<&str>,
+    state: &BootAdapterState,
+) -> Result<(), BootStateError> {
+    if adapter.kind() != BootloaderKind::LimineDegraded {
+        return Ok(());
+    }
+    let esp_root = opts.resolve_esp_root();
+    if !esp_root.is_dir() {
+        return Ok(());
+    }
+    sync_limine_esp_and_config(
+        &opts.target_root,
+        &opts.boot_root,
+        &esp_root,
+        store,
+        active_root_subvol,
+        state,
+    )?;
+    Ok(())
+}
+
 fn arm_bere_and_err(
-    adapter: &dyn BootloaderAdapter,
+    opts: &BootStateOptions,
+    adapter: &CompositeBootAdapter,
     state: &mut BootAdapterState,
     state_dir: &Path,
+    store: Option<&GenerationStore>,
+    active_subvol: Option<&str>,
     reason: String,
 ) -> BootStateError {
     state.blaze_txn = BootTxnFlag::Idle;
@@ -716,6 +790,7 @@ fn arm_bere_and_err(
     state.boot_success = 0;
     state.bere_escalation = true;
     let _ = adapter.save_state(state);
+    let _ = sync_limine_if_active_locked(opts, adapter, store, active_subvol, state);
     remove_active_txn(state_dir);
     BootStateError::BereEscalation(reason)
 }
@@ -830,6 +905,7 @@ fn execute_rollback_to_target(
         adapter.set_saved_entry(e)?;
     }
     next_state = adapter.load_state()?;
+    sync_limine_if_active_locked(opts, adapter, Some(store), Some(&effective_subvol), &next_state)?;
 
     Ok((leftover, restored_kver, next_state))
 }
@@ -839,10 +915,12 @@ pub fn inspect_boot_status(
     opts: &BootStateOptions,
     backend: &dyn RootBackend,
 ) -> Result<BootStatusReport, BootStateError> {
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let adapter_state = adapter.load_state()?;
     let grub_support =
         inspect_grub_support(&opts.target_root, &opts.boot_root, opts.grubenv_path.as_deref())?;
+    let limine_support =
+        inspect_limine_support(&opts.target_root, &opts.boot_root, &opts.resolve_esp_root())?;
     let info = backend.detect_root(opts)?;
     let store = GenerationStore::new(opts.resolve_gen_root());
     let index = if store.root().join("registry.json").is_file() {
@@ -868,6 +946,7 @@ pub fn inspect_boot_status(
         active_transaction: active_txn,
         adapter_state,
         grub_support,
+        limine_support,
         leftovers_pending: leftovers.len(),
     })
 }
@@ -881,7 +960,7 @@ pub fn txn_begin(
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
 
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let Some(info) = backend.detect_root(opts)? else {
         if params.strict_btrfs {
             return Err(BootStateError::UnsupportedFs("non-btrfs".into()));
@@ -901,6 +980,7 @@ pub fn txn_begin(
         Some(DEFAULT_BOOT_FLOOR_BYTES),
         params.estimated_new_kernel_bytes,
     )?;
+    check_limine_esp_budget(opts, adapter.kind(), params.estimated_new_kernel_bytes)?;
     let compat = check_persistent_compat(&opts.target_root)?;
     if compat.blocking_drift_detected {
         return Err(BootStateError::IntegrityOrCompat(
@@ -1004,6 +1084,8 @@ pub fn txn_begin(
         },
     )?;
 
+    sync_limine_if_active_locked(opts, &adapter, Some(&store), Some(&info.root_subvol), &boot_state)?;
+
     Ok(TxnBeginReport {
         outcome: TxnBeginOutcome::Started,
         generation_id: Some(new_gen_id),
@@ -1067,7 +1149,8 @@ pub fn txn_commit(
     let root_snapshot = backend.create_snapshot(opts, &gen_id)?;
     let target_kver = detect_target_kernel(&opts.target_root, &opts.boot_root, params.kernel.as_deref())?;
     let pin_opts = opts.pin_options();
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
+    let btrfs_info = backend.detect_root(opts)?;
 
     let kernel_changed = pre_kernel.as_deref() != Some(target_kver.as_str());
     if params.run_driver_gate && (kernel_changed || params.force_driver_gate) {
@@ -1090,7 +1173,7 @@ pub fn txn_commit(
                 let held_entry = pre_kernel
                     .as_deref()
                     .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
-                let _ = adapter.save_state(&BootAdapterState {
+                let held_state = BootAdapterState {
                     schema_version: 1,
                     blaze_txn: BootTxnFlag::Idle,
                     boot_tries: 0,
@@ -1104,10 +1187,18 @@ pub fn txn_commit(
                     bere_escalation: false,
                     post_rollback_guard_gen: None,
                     updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-                });
+                };
+                let _ = adapter.save_state(&held_state);
                 if let Some(ref entry) = held_entry {
                     let _ = adapter.set_saved_entry(entry);
                 }
+                let _ = sync_limine_if_active_locked(
+                    opts,
+                    &adapter,
+                    Some(&store),
+                    btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
+                    &held_state,
+                );
                 remove_active_txn(&state_dir);
                 return Err(BootStateError::DriverGateBlocked { kver, reason });
             }
@@ -1116,9 +1207,19 @@ pub fn txn_commit(
     }
 
     pin_generation(&pin_opts, &gen_id, &target_kver, false)?;
+    if kernel_changed && adapter.kind() == BootloaderKind::LimineDegraded {
+        let k_bytes = fs::metadata(opts.boot_root.join(format!("vmlinuz-{target_kver}")))
+            .map(|m| m.len())
+            .unwrap_or(0)
+            .saturating_add(
+                fs::metadata(opts.boot_root.join(format!("initramfs-{target_kver}.img")))
+                    .map(|m| m.len())
+                    .unwrap_or(0),
+            );
+        check_limine_esp_budget(opts, adapter.kind(), Some(k_bytes))?;
+    }
     store.transition(&gen_id, GenerationStatus::Trial, Some("txn-commit"))?;
 
-    let btrfs_info = backend.detect_root(opts)?;
     let _ = sync_snapshot_bls_entries(
         &opts.target_root,
         &opts.boot_root,
@@ -1147,6 +1248,13 @@ pub fn txn_commit(
     if let Some(ref entry) = active_entry {
         adapter.set_saved_entry(entry)?;
     }
+    sync_limine_if_active_locked(
+        opts,
+        &adapter,
+        Some(&store),
+        btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
+        &trial_state,
+    )?;
     remove_active_txn(&state_dir);
 
     Ok(TxnCommitReport {
@@ -1172,10 +1280,11 @@ pub fn txn_abort(
 
     let store = GenerationStore::new(opts.resolve_gen_root());
     let state_dir = opts.resolve_blaze_state_dir();
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let cur_state = adapter.load_state()?;
     let active_rec = load_active_txn(&state_dir)?;
     let index = store.load_index()?;
+    let btrfs_info = backend.detect_root(opts)?;
 
     let from_id = gen_id_override
         .map(str::to_owned)
@@ -1203,7 +1312,15 @@ pub fn txn_abort(
         if let Ok(mf) = m {
             let _ = mark_generation_bad_without_fallback(&store, &mf, reason);
         }
-        arm_bere_and_err(&adapter, &mut s, &state_dir, "no eligible GOOD fallback target during txn-abort".into())
+        arm_bere_and_err(
+            opts,
+            &adapter,
+            &mut s,
+            &state_dir,
+            Some(&store),
+            btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
+            "no eligible GOOD fallback target during txn-abort".into(),
+        )
     })?;
 
     let (leftover, restored_kver, next_state) = execute_rollback_to_target(
@@ -1254,7 +1371,7 @@ pub fn reconcile_boot(
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
 
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let Some(btrfs_info) = backend.detect_root(opts)? else {
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::SkippedUnsupportedFs,
@@ -1355,9 +1472,12 @@ pub fn reconcile_boot(
                 );
             }
             return Err(arm_bere_and_err(
+                opts,
                 &adapter,
                 &mut state,
                 &state_dir,
+                Some(&store),
+                Some(&btrfs_info.root_subvol),
                 "interrupted pending_txn with no eligible GOOD rollback target".into(),
             ));
         };
@@ -1392,17 +1512,23 @@ pub fn reconcile_boot(
     if let Some(ref guarded_id) = state.post_rollback_guard_gen.clone() {
         if let Some(ref reason) = params.force_fail_reason {
             return Err(arm_bere_and_err(
+                opts,
                 &adapter,
                 &mut state,
                 &state_dir,
+                Some(&store),
+                Some(&btrfs_info.root_subvol),
                 format!("post-rollback system '{guarded_id}' failed ({reason})"),
             ));
         }
         if state.boot_counter >= 3 {
             return Err(arm_bere_and_err(
+                opts,
                 &adapter,
                 &mut state,
                 &state_dir,
+                Some(&store),
+                Some(&btrfs_info.root_subvol),
                 format!("post-rollback boot loop detected on '{guarded_id}' (boot_counter >= 3)"),
             ));
         }
@@ -1410,6 +1536,15 @@ pub fn reconcile_boot(
             state.boot_counter = state.boot_counter.saturating_add(1);
             adapter.save_state(&state)?;
             state = adapter.load_state()?;
+            if state.boot_counter >= 3 {
+                sync_limine_if_active_locked(
+                    opts,
+                    &adapter,
+                    Some(&store),
+                    Some(&btrfs_info.root_subvol),
+                    &state,
+                )?;
+            }
         }
         if !booted_from_snapshot {
             write_live_reconcile_stamp(stamp_path.as_deref());
@@ -1476,9 +1611,12 @@ pub fn reconcile_boot(
             let Some(fallback_id) = fallback_opt else {
                 let _ = mark_generation_bad_without_fallback(&store, &manifest, reason);
                 return Err(arm_bere_and_err(
+                    opts,
                     &adapter,
                     &mut state,
                     &state_dir,
+                    Some(&store),
+                    Some(&btrfs_info.root_subvol),
                     format!("rollback of '{trial_id}' failed: no eligible GOOD generation"),
                 ));
             };
@@ -1516,6 +1654,17 @@ pub fn reconcile_boot(
             state.boot_success = 0;
             adapter.save_state(&state)?;
             state = adapter.load_state()?;
+            if state.boot_tries == 0 {
+                // On Limine (degraded), this is the final trial attempt: pre-arm fallback
+                // snapshot in `limine.conf` so an unhandled crash before `mark-good` recovers.
+                sync_limine_if_active_locked(
+                    opts,
+                    &adapter,
+                    Some(&store),
+                    Some(&btrfs_info.root_subvol),
+                    &state,
+                )?;
+            }
             if !booted_from_snapshot {
                 write_live_reconcile_stamp(stamp_path.as_deref());
             }
@@ -1574,7 +1723,7 @@ pub fn mark_good(
     let _lock = BootStateLock::acquire_exclusive(opts)?;
 
     let store = GenerationStore::new(opts.resolve_gen_root());
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let index = store.load_index()?;
     let cur_state = adapter.load_state()?;
 
@@ -1662,12 +1811,23 @@ pub fn mark_good(
         None
     };
 
+    let final_state = adapter.load_state()?;
+    if !run_gc {
+        sync_limine_if_active_locked(
+            opts,
+            &adapter,
+            Some(&store),
+            btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
+            &final_state,
+        )?;
+    }
+
     Ok(MarkGoodReport {
         generation_id: target_id,
         previous_status,
         removed_leftovers,
         gc_report,
-        adapter_state: adapter.load_state()?,
+        adapter_state: final_state,
     })
 }
 
@@ -1684,7 +1844,7 @@ pub fn manual_rollback(
     let _lock = BootStateLock::acquire_exclusive(opts)?;
 
     let store = GenerationStore::new(opts.resolve_gen_root());
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let index = store.load_index()?;
 
     let to_id = if store.load_manifest(to_id_or_snap).is_ok() {
@@ -1755,7 +1915,9 @@ pub fn manual_rollback(
         if let Some(ref entry) = restored_entry {
             adapter.set_saved_entry(entry)?;
         }
-        (Some(entry), rk, adapter.load_state()?)
+        let reloaded = adapter.load_state()?;
+        sync_limine_if_active_locked(opts, &adapter, Some(&store), Some("root"), &reloaded)?;
+        (Some(entry), rk, reloaded)
     };
 
     Ok(RollbackReport {
@@ -1809,7 +1971,7 @@ pub fn create_manual_generation(
     store.transition(&id, GenerationStatus::Trial, note)?;
     let manifest = store.transition(&id, GenerationStatus::Good, note)?;
 
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let active_entry = resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, &kver);
     let mut st = adapter.load_state()?;
     st.blaze_active_gen = Some(id);
@@ -1829,6 +1991,7 @@ pub fn create_manual_generation(
         Some(&info.root_subvol),
         &store,
     );
+    sync_limine_if_active_locked(opts, &adapter, Some(&store), Some(&info.root_subvol), &st)?;
     Ok(manifest)
 }
 
@@ -1862,15 +2025,14 @@ fn gc_generations_and_snapshots_locked(
             active_root_subvol.or_else(|| (index.layout_version >= 1).then_some("root")),
             store,
         );
-        let guard_inactive = matches!(
-            CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref()).load_state(),
-            Ok(ref st) if st.post_rollback_guard_gen.is_none()
-        );
-        if guard_inactive {
+        let adapter = opts.composite_adapter();
+        let state = adapter.load_state().unwrap_or_default();
+        if state.post_rollback_guard_gen.is_none() {
             if let Ok(Some(info)) = backend.detect_root(opts) {
                 let _ = backend.cleanup_leftovers(opts, &info, store);
             }
         }
+        let _ = sync_limine_if_active_locked(opts, &adapter, Some(store), active_root_subvol, &state);
     }
     Ok(rep)
 }
@@ -1948,7 +2110,7 @@ pub fn sync_grub_config(
     let _lock = BootStateLock::acquire_exclusive(opts)?;
 
     let fallback_counting_neutralized = neutralize_ostree_fallback_counting(&opts.target_root)?;
-    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let adapter = opts.composite_adapter();
     let store = GenerationStore::new(opts.resolve_gen_root());
     let btrfs_info = backend.detect_root(opts)?;
     let mut snapshot_entries_synced = false;
@@ -2046,4 +2208,31 @@ pub fn sync_grub_config(
         mkconfig_regenerated,
         grub_scripts_sha256: cur_hash,
     })
+}
+
+/// Synchronizes content-addressed ESP kernel slots and writes deterministic `limine.conf`
+/// entries aligned with the current `BootAdapterState` (including `PENDING_TXN`, `TRIAL(N)`
+/// final-attempt fallback pre-arming, and T9 `BERE` escalation).
+pub fn sync_limine_config(
+    opts: &BootStateOptions,
+    backend: &dyn RootBackend,
+) -> Result<LimineSyncReport, BootStateError> {
+    ensure_mutate_allowed(opts)?;
+    let _lock = BootStateLock::acquire_exclusive(opts)?;
+
+    let adapter = opts.composite_adapter();
+    let state = adapter.load_state()?;
+    let store = GenerationStore::new(opts.resolve_gen_root());
+    let btrfs_info = backend.detect_root(opts)?;
+    let esp_root = opts.resolve_esp_root();
+    let store_opt = store.root().join("registry.json").is_file().then_some(&store);
+
+    sync_limine_esp_and_config(
+        &opts.target_root,
+        &opts.boot_root,
+        &esp_root,
+        store_opt,
+        btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
+        &state,
+    )
 }

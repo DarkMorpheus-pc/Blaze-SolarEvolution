@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -53,8 +53,11 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/libexec/livesys/sessions.d/livesys-solarui
 %config(noreplace) /etc/udev/rules.d/60-blaze-io-schedulers.rules
 /etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions
+%attr(0755,root,root) /etc/kernel/install.d/96-blaze-limine.install
 
 %changelog
+* Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10
+- Add Sprint 1 Stage 6 degraded early-userspace Limine rollback integration, kernel-install sync hook (96-blaze-limine.install), and honest UI/CLI disclosures
 * Mon Dec 07 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-9
 - Write live-only Firefox single-process and zero-telemetry preferences (zz-blaze-live-installer.js) inside livesys-solarui to reduce Anaconda WebUI Live ISO memory and CPU contention, and ensure blazeos-postinstall cleans them up on installed boots
 

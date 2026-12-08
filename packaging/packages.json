@@ -105,7 +105,8 @@
    "/usr/libexec/blazeos-welcome-helper",
    "/usr/libexec/livesys/sessions.d/livesys-solarui",
    "/etc/udev/rules.d/60-blaze-io-schedulers.rules",
-   "/etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions"
+   "/etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions",
+   "/etc/kernel/install.d/96-blaze-limine.install"
   ],
   "req": [
    "bash",

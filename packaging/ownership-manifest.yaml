@@ -234,6 +234,9 @@ rules:
   - prefix: "etc/dnf/libdnf5-plugins/actions.d/blaze-snapshot.actions"
     class: "first-party-rpm"
     owner_rpm: "blaze-tools"
+  - prefix: "etc/kernel/install.d/96-blaze-limine.install"
+    class: "first-party-rpm"
+    owner_rpm: "blaze-tools"
 
   - prefix: "usr/bin/solar-shell"
     class: "first-party-rpm"

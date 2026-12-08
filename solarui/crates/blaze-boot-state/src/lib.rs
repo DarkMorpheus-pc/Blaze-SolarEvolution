@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod btrfs_ops;
 pub mod error;
+pub mod limine;
 pub mod machine;
 
 #[cfg(test)]
@@ -18,16 +19,18 @@ mod tests {
 
     use crate::adapter::{
         encode_grubenv_block, parse_grubenv_block, BootAdapterState, BootTxnFlag,
-        BootloaderAdapter, CompositeBootAdapter, GrubenvAdapter, GRUBENV_SIZE,
+        BootloaderAdapter, BootloaderKind, CompositeBootAdapter, GrubenvAdapter, GRUBENV_SIZE,
     };
     use crate::btrfs_ops::{BtrfsRootInfo, LeftoverSubvolEntry, SwapMode};
     use crate::error::{
         BootStateError, EXIT_BERE_ESCALATION, EXIT_DOMAIN_ERR, EXIT_PERMISSION_DENIED,
     };
+    use crate::limine::LIMINE_DEGRADED_NOTICE_EN;
     use crate::machine::{
-        ensure_mutate_allowed_for_euid, manual_rollback, mark_good, reconcile_boot, txn_begin,
-        txn_commit, BootStateOptions, ReconcileOutcome, ReconcileParams, RootBackend,
-        TxnBeginOutcome, TxnBeginParams, TxnCommitParams,
+        ensure_mutate_allowed_for_euid, gc_all, inspect_boot_status, manual_rollback, mark_good,
+        reconcile_boot, sync_limine_config, txn_begin, txn_commit, BootStateOptions,
+        ReconcileOutcome, ReconcileParams, RootBackend, TxnBeginOutcome, TxnBeginParams,
+        TxnCommitParams,
     };
 
     struct MockBackend {
@@ -152,16 +155,34 @@ mod tests {
             let empty_block = encode_grubenv_block(&BTreeMap::new()).unwrap();
             fs::write(boot.join("grub2/grubenv"), empty_block).unwrap();
 
+            let esp = boot.join("efi");
+            fs::create_dir_all(esp.join("EFI/BOOT")).unwrap();
+
             let opts = BootStateOptions {
                 target_root: root,
                 boot_root: boot.clone(),
+                esp_root: Some(esp),
                 gen_root: None,
                 blaze_state_dir: None,
                 dracut_state_dir: tmp.path().join("dracut-state"),
                 grubenv_path: Some(boot.join("grub2/grubenv")),
                 btrfs_device: Some("/dev/vdc".into()),
+                bootloader_override: None,
             };
             Self { _tmp: tmp, opts }
+        }
+
+        fn enable_limine(&self) {
+            let esp = self.opts.resolve_esp_root();
+            fs::create_dir_all(esp.join("EFI/limine")).unwrap();
+            fs::create_dir_all(esp.join("EFI/BOOT")).unwrap();
+            fs::write(esp.join("EFI/limine/BOOTX64.EFI"), b"MOCK_LIMINE_12").unwrap();
+            fs::write(esp.join("EFI/BOOT/BOOTX64.EFI"), b"MOCK_LIMINE_12").unwrap();
+            fs::write(
+                self.opts.target_root.join("etc/blazeos-bootloader-choice"),
+                "limine\n",
+            )
+            .unwrap();
         }
 
         fn seed_kernel(&self, kver: &str, payload: &[u8]) {
@@ -685,6 +706,258 @@ mod tests {
             Some("aaaabbbbccccddddeeeeffff11112222-7.3.6-test"),
             "rollback must restore saved_entry to previous GOOD kernel"
         );
+    }
+
+    #[test]
+    fn limine_detection_isolates_boot_state_from_stale_grubenv_and_mirrors_saves() {
+        let env = FakeEnv::new();
+        env.enable_limine();
+        let adapter = env.opts.composite_adapter();
+        assert_eq!(adapter.kind(), BootloaderKind::LimineDegraded);
+
+        // Save canonical state through Limine adapter -> mirrors to grubenv too.
+        let mut st = BootAdapterState::default();
+        st.blaze_txn = BootTxnFlag::Done;
+        st.boot_tries = 2;
+        st.boot_success = 0;
+        st.blaze_active_gen = Some("gen-limine".into());
+        adapter.save_state(&st).unwrap();
+
+        // Corrupt/poison grubenv with stale GRUB values; Limine must treat boot-state.json as
+        // authoritative and ignore stale grubenv overrides.
+        adapter
+            .grub_adapter()
+            .apply_patch(&[("boot_tries", "0"), ("blaze_txn", "pending")], &[])
+            .unwrap();
+
+        let reloaded = adapter.load_state().unwrap();
+        assert_eq!(reloaded.boot_tries, 2);
+        assert_eq!(reloaded.blaze_txn, BootTxnFlag::Done);
+        assert_eq!(reloaded.blaze_active_gen.as_deref(), Some("gen-limine"));
+
+        let backend = MockBackend::new(true);
+        let status = inspect_boot_status(&env.opts, &backend).unwrap();
+        assert_eq!(status.adapter_kind, BootloaderKind::LimineDegraded);
+        assert!(status.limine_support.degraded_mode);
+        assert!(status
+            .limine_support
+            .degraded_early_panic_warning
+            .contains("manual Limine menu selection"));
+        assert_eq!(
+            status.limine_support.degraded_early_panic_warning,
+            LIMINE_DEGRADED_NOTICE_EN
+        );
+    }
+
+    #[test]
+    fn limine_esp_slot_deduplication_and_gc_pruning() {
+        let env = FakeEnv::new();
+        env.enable_limine();
+        let backend = MockBackend::new(true);
+        let esp = env.opts.resolve_esp_root();
+
+        env.seed_kernel("7.3.6-lim", b"SHARED_K736");
+        for i in 1..=5 {
+            let gid = format!("gen-v{i}");
+            txn_begin(
+                &env.opts,
+                &backend,
+                &TxnBeginParams {
+                    gen_id: Some(gid),
+                    auto_migrate_v2: false,
+                    ..TxnBeginParams::default()
+                },
+            )
+            .unwrap();
+            txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
+            mark_good(&env.opts, &backend, None, false, false).unwrap();
+        }
+
+        // Gen-v6 uses a brand new distinct kernel (`7.3.8-lim`).
+        env.seed_kernel("7.3.8-lim", b"NEW_K738");
+        txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-v6".into()),
+                auto_migrate_v2: false,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
+        mark_good(&env.opts, &backend, None, false, false).unwrap();
+
+        let kernels_dir = esp.join("blazeos/kernels");
+        let slots_before: Vec<String> = fs::read_dir(&kernels_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect();
+        // 6 generations total (`v1..v5` share 7.3.6-lim, `v6` uses 7.3.8-lim) -> only 2 slots!
+        assert_eq!(slots_before.len(), 2, "expected 2 deduplicated ESP slots, got {slots_before:?}");
+        assert!(
+            !esp.join("blazeos/vmlinuz").exists() && !esp.join("blazeos/initramfs.img").exists(),
+            "legacy flat ESP kernel copies must not duplicate active slot storage"
+        );
+
+        // Now move v7 onto `7.3.9-lim` and GC down to keep_good=1 -> old `7.3.6-lim` & `7.3.8-lim` slots pruned!
+        env.seed_kernel("7.3.9-lim", b"LATEST_K739");
+        txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-v7".into()),
+                auto_migrate_v2: false,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
+        mark_good(&env.opts, &backend, None, false, false).unwrap();
+
+        gc_all(
+            &env.opts,
+            &backend,
+            blaze_generations::gc::GcPolicy {
+                keep_good: 1,
+                keep_failed: 0,
+            },
+            false,
+        )
+        .unwrap();
+
+        let slots_after: Vec<String> = fs::read_dir(&kernels_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect();
+        assert_eq!(slots_after.len(), 1, "GC must prune unreferenced ESP kernel slots: {slots_after:?}");
+        assert!(slots_after[0].starts_with("7.3.9-lim-"));
+    }
+
+    #[test]
+    fn limine_lifecycle_prearms_pending_and_final_trial_and_escalates_bere() {
+        let env = FakeEnv::new();
+        env.enable_limine();
+        let backend = MockBackend::new(true);
+        let esp = env.opts.resolve_esp_root();
+        let conf_path = esp.join("EFI/limine/limine.conf");
+
+        env.seed_kernel("7.3.6-lim", b"K736");
+        txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-v1".into()),
+                auto_migrate_v2: false,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
+        mark_good(&env.opts, &backend, None, false, false).unwrap();
+
+        // 1. txn_begin must pre-arm default_entry: 2 (fallback GOOD snapshot) while blaze_txn=pending.
+        env.seed_kernel("7.3.8-lim", b"K738");
+        txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-v2".into()),
+                max_boot_attempts: 2,
+                auto_migrate_v2: false,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        let conf_pending = fs::read_to_string(&conf_path).unwrap();
+        assert!(conf_pending.contains("remember_last_entry: no"));
+        assert!(conf_pending.contains("default_entry: 2"), "pending_txn conf:\n{conf_pending}");
+
+        // 2. txn_commit restores default_entry: 1 for TRIAL(2).
+        txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
+        let conf_trial = fs::read_to_string(&conf_path).unwrap();
+        assert!(conf_trial.contains("default_entry: 1"), "trial commit conf:\n{conf_trial}");
+
+        // 3. First early-userspace boot (`boot_tries` 2 -> 1): stays default_entry: 1.
+        let r1 = reconcile_boot(&env.opts, &backend, &ReconcileParams::default()).unwrap();
+        assert_eq!(r1.outcome, ReconcileOutcome::TrialAttemptRecorded);
+        assert_eq!(r1.adapter_state.boot_tries, 1);
+        let conf_try1 = fs::read_to_string(&conf_path).unwrap();
+        assert!(conf_try1.contains("default_entry: 1"));
+
+        // 4. Second (final) trial boot (`boot_tries` 1 -> 0): pre-arms default_entry: 2 so if
+        //    this boot crashes before `mark-good`, the next reboot boots `gen-v1` snapshot!
+        let r2 = reconcile_boot(&env.opts, &backend, &ReconcileParams::default()).unwrap();
+        assert_eq!(r2.outcome, ReconcileOutcome::TrialAttemptRecorded);
+        assert_eq!(r2.adapter_state.boot_tries, 0);
+        let conf_try2 = fs::read_to_string(&conf_path).unwrap();
+        assert!(conf_try2.contains("default_entry: 2"), "final trial attempt must pre-arm fallback:\n{conf_try2}");
+        assert!(conf_try2.contains("blaze.snapshot_gen=gen-v1"));
+
+        // 5. Simulate next reboot from snapshot (`default_entry: 2`) -> third call sees `boot_tries == 0`
+        //    -> rolls back `gen-v2` to `gen-v1` and resets `default_entry: 1`.
+        let r3 = reconcile_boot(&env.opts, &backend, &ReconcileParams::default()).unwrap();
+        assert_eq!(r3.outcome, ReconcileOutcome::RolledBackTrialExhausted);
+        assert_eq!(r3.active_generation_id.as_deref(), Some("gen-v1"));
+        let conf_restored = fs::read_to_string(&conf_path).unwrap();
+        assert!(conf_restored.contains("default_entry: 1"), "post-rollback conf:\n{conf_restored}");
+
+        // 6. T9 second fault while post_rollback_guard_gen active -> switches default_entry to BERE index!
+        let sync_before = sync_limine_config(&env.opts, &backend).unwrap();
+        let bere_idx = sync_before.bere_entry_index;
+        let err = reconcile_boot(
+            &env.opts,
+            &backend,
+            &ReconcileParams {
+                force_fail_reason: Some("second fault under Limine".into()),
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, BootStateError::BereEscalation(_)));
+        let conf_bere = fs::read_to_string(&conf_path).unwrap();
+        assert!(
+            conf_bere.contains(&format!("default_entry: {bere_idx}")),
+            "T9 escalation must arm default_entry: {bere_idx}:\n{conf_bere}"
+        );
+
+        // 7. When booted from a snapshot (`root/.blaze-snapshots/gen-v1`), the nested
+        //    `.blaze-snapshots` mountpoint inside that snapshot appears empty — sync must still
+        //    preserve retained GOOD snapshot entries!
+        let stub_target = env.opts.target_root.join("snap-stub-target");
+        fs::create_dir_all(stub_target.join(".blaze-snapshots")).unwrap();
+        let snap_sync = crate::limine::sync_limine_esp_and_config(
+            &stub_target,
+            &env.opts.boot_root,
+            &esp,
+            Some(&GenerationStore::new(env.opts.resolve_gen_root())),
+            Some("root/.blaze-snapshots/gen-v1"),
+            &env.opts.composite_adapter().load_state().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            snap_sync.snapshot_entries_count >= 1,
+            "snapshot boot must preserve retained GOOD snapshot entries"
+        );
+
+        // 8. A leftover `root_old_*` reported in mountinfo right after an in-place rollback must
+        //    normalize back to `root` inside generated `limine.conf` entries (never reboot onto `_old_`).
+        let old_mount_sync = crate::limine::sync_limine_esp_and_config(
+            &env.opts.target_root,
+            &env.opts.boot_root,
+            &esp,
+            Some(&GenerationStore::new(env.opts.resolve_gen_root())),
+            Some("root_old_20261208T132950Z"),
+            &env.opts.composite_adapter().load_state().unwrap(),
+        )
+        .unwrap();
+        assert!(old_mount_sync.snapshot_entries_count >= 1);
+        let conf_after_old = fs::read_to_string(&conf_path).unwrap();
+        assert!(!conf_after_old.contains("root_old_"), "conf must never reference _old_ subvol:\n{conf_after_old}");
     }
 
     use std::path::PathBuf;

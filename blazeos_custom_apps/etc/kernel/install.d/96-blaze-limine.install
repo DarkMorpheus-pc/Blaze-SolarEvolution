@@ -1,0 +1,37 @@
+#!/usr/bin/bash
+# Sync Limine ESP kernel slots and limine.conf after standalone kernel add/remove
+# when Limine is the active bootloader (skipped on Live ISO or managed offline txns).
+COMMAND="${1:-}"
+KERNEL_VERSION="${2:-}"
+
+case "$COMMAND" in
+    add|remove) ;;
+    *) exit 0 ;;
+esac
+
+case "$KERNEL_VERSION" in
+    *rescue*) exit 0 ;;
+esac
+
+# Skip on live media or when blazeos-offline-update owns the transaction (post-driver-gate commit).
+if [ -e /run/initramfs/live ] || [ -e /dev/mapper/live-base ] || [ "${BLAZE_OFFLINE_TXN_MANAGED:-0}" = "1" ]; then
+    exit 0
+fi
+
+LIMINE_ACTIVE=0
+if [ -f /etc/blazeos-bootloader-choice ]; then
+    if [ "$(tr -d ' \n\r' < /etc/blazeos-bootloader-choice 2>/dev/null || true)" = "limine" ]; then
+        LIMINE_ACTIVE=1
+    fi
+elif [ -f /boot/efi/EFI/limine/limine.conf ] && [ -f /boot/efi/EFI/BOOT/BOOTX64.EFI.grub-backup ]; then
+    LIMINE_ACTIVE=1
+fi
+
+[ "$LIMINE_ACTIVE" -eq 1 ] || exit 0
+
+if [ -x /usr/bin/blaze-bootctl ]; then
+    /usr/bin/blaze-bootctl limine-sync >/dev/null 2>&1 || true
+elif [ -x /usr/bin/blaze-bootloader ]; then
+    /usr/bin/blaze-bootloader update >/dev/null 2>&1 || true
+fi
+exit 0

@@ -103,6 +103,9 @@ if [ "$dnf_status" -eq 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
         plymouth_call display-message --text="Nesil kaydı güncellenemedi (kod=${commit_rc}); bir sonraki açılışta otomatik kontrol edilecek."
     else
         /usr/bin/blaze-bootctl grub-sync >/dev/null 2>&1 || :
+        if [ -f /etc/blazeos-bootloader-choice ] && [ "$(tr -d ' \n\r' < /etc/blazeos-bootloader-choice 2>/dev/null || true)" = "limine" ]; then
+            /usr/bin/blaze-bootctl limine-sync >/dev/null 2>&1 || :
+        fi
     fi
 elif [ "$dnf_status" -ne 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
     /usr/bin/blaze-bootctl txn-abort --restore-root --reason "dnf5 offline _execute failed (status=${dnf_status})" >/dev/null 2>&1 || :

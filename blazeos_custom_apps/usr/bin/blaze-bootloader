@@ -105,6 +105,19 @@ find_root_subvol() {
     fi
 }
 
+LIMINE_DEGRADED_WARN_TR="Limine v12.x kısıtlı erken-kullanıcı-alanı geri alma modunda çalışır: güncelleme kesintileri ve erken sistem hataları otomatik geri alınır; initramfs öncesi erken çekirdek paniklerinde Limine menüsünden manuel önceki nesil seçimi gerekir."
+
+write_bootloader_choice() {
+    local choice="$1"
+    local choice_file="${SYSROOT}/etc/blazeos-bootloader-choice"
+    if [[ -n "$SYSROOT" ]]; then
+        mkdir -p "${SYSROOT}/etc" 2>/dev/null || return 0
+        printf '%s\n' "$choice" > "$choice_file" 2>/dev/null || true
+    elif [[ -w /etc || -w "$choice_file" ]]; then
+        printf '%s\n' "$choice" > "$choice_file" 2>/dev/null || true
+    fi
+}
+
 do_status() {
     echo -e "${C_CYAN}${C_BOLD}=== [ BlazeOS Önyükleyici (Bootloader) Durumu ] ===${C_RESET}\n"
     
@@ -115,10 +128,18 @@ do_status() {
         return 1
     fi
     echo -e "  ${C_BOLD}EFI Bölümü:${C_RESET} $esp"
+
+    local choice_file="${SYSROOT}/etc/blazeos-bootloader-choice"
+    if [[ -f "$choice_file" ]]; then
+        local active_choice
+        active_choice=$(tr -d ' \n\r' < "$choice_file")
+        echo -e "  ${C_BOLD}Seçili Önyükleyici:${C_RESET} ${active_choice}"
+    fi
     
     # Check Limine installation
     if [[ -f "$esp/EFI/limine/BOOTX64.EFI" ]]; then
         echo -e "  ${C_BOLD}Limine Bootloader:${C_RESET} ${C_GREEN}Kurulu${C_RESET} ($esp/EFI/limine/BOOTX64.EFI)"
+        log_warn "$LIMINE_DEGRADED_WARN_TR"
     else
         echo -e "  ${C_BOLD}Limine Bootloader:${C_RESET} ${C_YELLOW}Kurulu değil${C_RESET}"
     fi
@@ -173,7 +194,7 @@ do_switch_to_limine() {
     cp -f "$limine_src" "$esp/EFI/limine/BOOTX64.EFI"
     log_ok "Limine EFI ikilisi kopyalandı: $esp/EFI/limine/BOOTX64.EFI"
 
-    # 2. Sync newest kernel & initramfs to $esp/blazeos/
+    # 2. Locate newest kernel & initramfs for BIOS fallback staging (and unprivileged fallback sync)
     local boot_dir="${SYSROOT}/boot"
     local kern
     local init
@@ -184,18 +205,6 @@ do_switch_to_limine() {
         log_warn "Çekirdek veya initramfs $boot_dir altında bulunamadı. Mevcut /boot aranıyor..."
         kern=$(ls -v /boot/vmlinuz-* 2>/dev/null | grep -v rescue | tail -1 || true)
         init=$(ls -v /boot/initramfs-*.img 2>/dev/null | grep -v rescue | tail -1 || true)
-    fi
-
-    mkdir -p "$esp/blazeos"
-    if [[ -n "$kern" && -n "$init" ]]; then
-        local kern_ver
-        kern_ver=$(basename "$kern" | sed 's/vmlinuz-//')
-        log_info "En güncel çekirdek tespit edildi: $kern_ver"
-        cp -f "$kern" "$esp/blazeos/vmlinuz"
-        cp -f "$init" "$esp/blazeos/initramfs.img"
-        log_ok "Çekirdek ve initramfs EFI bölümüne senkronize edildi ($esp/blazeos/)."
-    else
-        log_warn "Çekirdek kopyalanamadı, limine.conf varolan dosyaları referans alacak."
     fi
 
     # 3. Create limine.conf (using dedicated BLAZE_REC vault for BERE/BERP when present!)
@@ -212,19 +221,22 @@ do_switch_to_limine() {
     local bere_gui_cmd="root=${root_spec} ${root_subvol_flag} ro quiet rhgb systemd.unit=blaze-recovery-gui.target systemd.mask=sddm.service systemd.mask=display-manager.service"
     local berp_tui_cmd="root=${root_spec} ${root_subvol_flag} ro quiet rhgb console=tty1 systemd.unit=blaze-recovery.target"
 
-    local bere_vault_dev
-    bere_vault_dev=$(blkid -L BLAZE_REC 2>/dev/null || true)
+    local bere_vault_dev=""
+    if [[ -z "$SYSROOT" && "${EUID:-$(id -u)}" -eq 0 ]]; then
+        bere_vault_dev=$(blkid -L BLAZE_REC 2>/dev/null || true)
+    fi
     if [[ -n "$bere_vault_dev" && -b "$bere_vault_dev" ]]; then
         local bere_vault_uuid
         bere_vault_uuid=$(blkid -s UUID -o value "$bere_vault_dev" 2>/dev/null || true)
         local tmp_vault
-        tmp_vault=$(mktemp -d /run/limine-bere-vault.XXXXXX)
-        if mount -o ro "$bere_vault_dev" "$tmp_vault" 2>/dev/null; then
+        tmp_vault=$(mktemp -d /run/limine-bere-vault.XXXXXX 2>/dev/null || true)
+        if [[ -n "$tmp_vault" ]] && mount -o ro "$bere_vault_dev" "$tmp_vault" 2>/dev/null; then
             if [[ -f "$tmp_vault/boot/vmlinuz-bere" && -f "$tmp_vault/boot/initrd-bere.img" ]]; then
                 mkdir -p "$esp/bere"
                 cp -f "$tmp_vault/boot/vmlinuz-bere" "$esp/bere/vmlinuz-bere" 2>/dev/null || true
                 cp -f "$tmp_vault/boot/initrd-bere.img" "$esp/bere/initrd-bere.img" 2>/dev/null || true
                 if [[ -f "$esp/bere/vmlinuz-bere" && -f "$esp/bere/initrd-bere.img" && -n "$bere_vault_uuid" ]]; then
+                    printf '%s\n' "$bere_vault_uuid" > "$esp/bere/vault-uuid" 2>/dev/null || true
                     bere_kern_path="boot():/bere/vmlinuz-bere"
                     bere_init_path="boot():/bere/initrd-bere.img"
                     bere_gui_cmd="root=live:UUID=${bere_vault_uuid} rd.live.image ro quiet systemd.unit=blaze-recovery-gui.target systemd.mask=sddm.service systemd.mask=display-manager.service"
@@ -234,19 +246,63 @@ do_switch_to_limine() {
             fi
             umount "$tmp_vault" 2>/dev/null || true
         fi
-        rmdir "$tmp_vault" 2>/dev/null || true
+        [[ -n "$tmp_vault" ]] && rmdir "$tmp_vault" 2>/dev/null || true
     fi
 
-    cat > "$esp/EFI/limine/limine.conf" << LIMEOF
+    write_bootloader_choice "limine"
+
+    # Backup and install default UEFI fallback (/EFI/BOOT/BOOTX64.EFI) BEFORE syncing
+    # so `blaze-bootctl` bootloader detection sees consistent Limine markers.
+    mkdir -p "$esp/EFI/BOOT"
+    if [[ -f "$esp/EFI/BOOT/BOOTX64.EFI" && ! -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup" ]]; then
+        cp -f "$esp/EFI/BOOT/BOOTX64.EFI" "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup"
+    fi
+    cp -f "$limine_src" "$esp/EFI/BOOT/BOOTX64.EFI"
+    log_ok "Limine UEFI fallback (/EFI/BOOT/BOOTX64.EFI) olarak da kuruldu."
+
+    local synced_via_bootctl=0
+    local bootctl_bin=""
+    if command -v blaze-bootctl &>/dev/null; then
+        bootctl_bin=$(command -v blaze-bootctl)
+    elif [[ -x "${SYSROOT}/usr/bin/blaze-bootctl" ]]; then
+        bootctl_bin="${SYSROOT}/usr/bin/blaze-bootctl"
+    fi
+
+    if [[ -n "$bootctl_bin" && "${EUID:-$(id -u)}" -eq 0 ]]; then
+        if "$bootctl_bin" \
+            --target-root "${SYSROOT:-/}" \
+            --boot-root "${boot_dir}" \
+            --esp-root "$esp" \
+            --bootloader limine \
+            limine-sync >/dev/null 2>&1; then
+            synced_via_bootctl=1
+            log_ok "Limine nesil slotları ve limine.conf (blaze-bootctl) senkronize edildi."
+        fi
+    fi
+
+    if [[ "$synced_via_bootctl" -eq 0 ]]; then
+        mkdir -p "$esp/blazeos"
+        if [[ -n "$kern" && -n "$init" ]]; then
+            local kern_ver
+            kern_ver=$(basename "$kern" | sed 's/vmlinuz-//')
+            log_info "En güncel çekirdek tespit edildi: $kern_ver"
+            cp -f "$kern" "$esp/blazeos/vmlinuz"
+            cp -f "$init" "$esp/blazeos/initramfs.img"
+            log_ok "Çekirdek ve initramfs EFI bölümüne senkronize edildi ($esp/blazeos/)."
+        else
+            log_warn "Çekirdek kopyalanamadı, limine.conf varolan dosyaları referans alacak."
+        fi
+        cat > "$esp/EFI/limine/limine.conf" << LIMEOF
 # ==============================================================================
 # Blaze SolarEvolution — Limine Bootloader Configuration
-# Ultra-fast, responsive, modern UEFI boot menu
 # ==============================================================================
 timeout: 5
 graphics: yes
+serial: yes
+remember_last_entry: no
 default_entry: 1
 
-interface_branding: Blaze SolarEvolution (Limine Bootloader)
+interface_branding: Blaze SolarEvolution (Limine Bootloader - Degraded Rollback)
 interface_branding_colour: 6
 
 /Blaze SolarEvolution Linux
@@ -277,17 +333,10 @@ interface_branding_colour: 6
     protocol: efi
     path: boot():/EFI/fedora/shimx64.efi
 LIMEOF
-    mkdir -p "$esp/EFI/BOOT"
-    cp -f "$esp/EFI/limine/limine.conf" "$esp/EFI/BOOT/limine.conf" 2>/dev/null || true
-    cp -f "$esp/EFI/limine/limine.conf" "$esp/limine.conf" 2>/dev/null || true
-    log_ok "Limine yapılandırması oluşturuldu: $esp/EFI/limine/limine.conf"
-
-    # Also install as default UEFI fallback (/EFI/BOOT/BOOTX64.EFI)
-    if [[ -f "$esp/EFI/BOOT/BOOTX64.EFI" && ! -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup" ]]; then
-        cp -f "$esp/EFI/BOOT/BOOTX64.EFI" "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup"
+        cp -f "$esp/EFI/limine/limine.conf" "$esp/EFI/BOOT/limine.conf" 2>/dev/null || true
+        cp -f "$esp/EFI/limine/limine.conf" "$esp/limine.conf" 2>/dev/null || true
+        log_ok "Limine yapılandırması oluşturuldu: $esp/EFI/limine/limine.conf"
     fi
-    cp -f "$limine_src" "$esp/EFI/BOOT/BOOTX64.EFI"
-    log_ok "Limine UEFI fallback (/EFI/BOOT/BOOTX64.EFI) olarak da kuruldu."
 
     # 4. BIOS Limine Support: install limine-bios.sys and limine.conf to all candidate locations
     local bios_sys="/usr/share/limine/limine-bios.sys"
@@ -384,6 +433,7 @@ LIMEOF
         fi
     fi
 
+    log_warn "$LIMINE_DEGRADED_WARN_TR"
     log_ok "Limine önyükleyicisi başarıyla etkinleştirildi!"
 }
 
@@ -394,7 +444,26 @@ do_switch_to_grub() {
     esp=$(find_esp_dir || true)
     if [[ -n "$esp" && -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup" ]]; then
         cp -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup" "$esp/EFI/BOOT/BOOTX64.EFI"
+        rm -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup"
         log_ok "UEFI fallback ($esp/EFI/BOOT/BOOTX64.EFI) GRUB2 olarak geri yüklendi."
+    fi
+
+    write_bootloader_choice "grub2"
+
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+        local bootctl_bin=""
+        if command -v blaze-bootctl &>/dev/null; then
+            bootctl_bin=$(command -v blaze-bootctl)
+        elif [[ -x "${SYSROOT}/usr/bin/blaze-bootctl" ]]; then
+            bootctl_bin="${SYSROOT}/usr/bin/blaze-bootctl"
+        fi
+        if [[ -n "$bootctl_bin" ]]; then
+            "$bootctl_bin" \
+                --target-root "${SYSROOT:-/}" \
+                --boot-root "${SYSROOT}/boot" \
+                --bootloader grub \
+                grub-sync --no-mkconfig >/dev/null 2>&1 || true
+        fi
     fi
 
     if [[ -d /sys/firmware/efi ]] && command -v efibootmgr &>/dev/null; then
@@ -448,6 +517,15 @@ case "$COMMAND" in
         do_switch_to_grub
         ;;
     update)
+        if [[ -f "${SYSROOT}/etc/blazeos-bootloader-choice" ]]; then
+            _cur_bl=$(tr -d ' \n\r' < "${SYSROOT}/etc/blazeos-bootloader-choice")
+            if [[ "$_cur_bl" == "grub" || "$_cur_bl" == "grub2" ]]; then
+                if command -v blaze-bootctl &>/dev/null && [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+                    blaze-bootctl --target-root "${SYSROOT:-/}" --boot-root "${SYSROOT}/boot" --bootloader grub grub-sync >/dev/null 2>&1 || true
+                fi
+                exit 0
+            fi
+        fi
         do_switch_to_limine
         ;;
     *)

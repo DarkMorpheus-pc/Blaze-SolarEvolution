@@ -191,7 +191,7 @@ fn quarantine_corrupt_file(path: &Path, reason: &str) -> BootStateError {
     ))
 }
 
-fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), BootStateError> {
+pub(crate) fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), BootStateError> {
     let parent = path.parent().ok_or_else(|| {
         BootStateError::Validation(format!("path has no parent directory: {}", path.display()))
     })?;
@@ -580,18 +580,91 @@ impl BootloaderAdapter for GrubenvAdapter {
     }
 }
 
-/// Composite adapter keeping `<boot_root>/blaze-generations/boot-state.json` and
-/// `<boot_root>/grub2/grubenv` synchronized (while reconciling pre-boot GRUB updates).
+/// Detects the active bootloader adapter (`Grub`, `LimineDegraded`, or `FileOnly`) from explicit
+/// overrides, `BLAZE_BOOTLOADER`, `/etc/blazeos-bootloader-choice`, and on-disk ESP markers.
+pub fn detect_active_bootloader(
+    target_root: &Path,
+    boot_root: &Path,
+    esp_root: &Path,
+    explicit_grubenv: bool,
+    grub_path: &Path,
+    bootloader_override: Option<BootloaderKind>,
+) -> BootloaderKind {
+    if let Some(kind) = bootloader_override {
+        return kind;
+    }
+    if let Some(raw_env) = std::env::var_os("BLAZE_BOOTLOADER").filter(|v| !v.is_empty()) {
+        match raw_env.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+            "limine" | "limine_degraded" | "limine-degraded" => {
+                return BootloaderKind::LimineDegraded
+            }
+            "grub" | "grub2" => return BootloaderKind::Grub,
+            "file" | "file_only" | "file-only" => return BootloaderKind::FileOnly,
+            _ => {}
+        }
+    }
+
+    let choice_path = target_root.join("etc/blazeos-bootloader-choice");
+    let choice = fs::read_to_string(&choice_path)
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase());
+    let has_limine_bin = esp_root.join("EFI/limine/BOOTX64.EFI").is_file()
+        || esp_root.join("EFI/limine/limine.conf").is_file()
+        || boot_root.join("limine-bios.sys").is_file()
+        || boot_root.join("limine/limine-bios.sys").is_file();
+    let has_limine_fallback_marker = esp_root.join("EFI/limine/limine.conf").is_file()
+        && esp_root.join("EFI/BOOT/BOOTX64.EFI.grub-backup").is_file();
+
+    let grub_present =
+        explicit_grubenv || grub_path.is_file() || grub_path.parent().is_some_and(Path::is_dir);
+
+    match choice.as_deref() {
+        Some("limine") if has_limine_bin || has_limine_fallback_marker => {
+            BootloaderKind::LimineDegraded
+        }
+        Some("grub") | Some("grub2") if grub_present => BootloaderKind::Grub,
+        _ if has_limine_fallback_marker => BootloaderKind::LimineDegraded,
+        _ if grub_present => BootloaderKind::Grub,
+        _ => BootloaderKind::FileOnly,
+    }
+}
+
+/// Composite adapter keeping `<boot_root>/blaze-generations/boot-state.json`,
+/// `<boot_root>/grub2/grubenv`, and Limine ESP configuration synchronized.
 #[derive(Debug, Clone)]
 pub struct CompositeBootAdapter {
     file: FileBootAdapter,
     grub: GrubenvAdapter,
     explicit_grubenv: bool,
+    detected_kind: BootloaderKind,
 }
 
 impl CompositeBootAdapter {
     /// Constructs a composite adapter from `boot_root` and optional `grubenv` override.
     pub fn new(boot_root: &Path, grubenv_override: Option<&Path>) -> Self {
+        let inferred_target = boot_root
+            .parent()
+            .filter(|_| boot_root.file_name().and_then(|n| n.to_str()) == Some("boot"))
+            .unwrap_or_else(|| Path::new("/"));
+        let inferred_esp = boot_root.join("efi");
+        Self::from_options(
+            inferred_target,
+            boot_root,
+            &inferred_esp,
+            grubenv_override,
+            None,
+        )
+    }
+
+    /// Constructs a composite adapter with explicit `target_root`, `boot_root`, `esp_root`,
+    /// optional `grubenv` path, and optional bootloader kind override.
+    pub fn from_options(
+        target_root: &Path,
+        boot_root: &Path,
+        esp_root: &Path,
+        grubenv_override: Option<&Path>,
+        bootloader_override: Option<BootloaderKind>,
+    ) -> Self {
         let env_override = std::env::var_os("BLAZE_GRUBENV_PATH")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -600,14 +673,23 @@ impl CompositeBootAdapter {
             .map(Path::to_path_buf)
             .or(env_override)
             .unwrap_or_else(|| boot_root.join("grub2/grubenv"));
+        let detected_kind = detect_active_bootloader(
+            target_root,
+            boot_root,
+            esp_root,
+            explicit,
+            &grub_path,
+            bootloader_override,
+        );
         Self {
             file: FileBootAdapter::from_boot_root(boot_root),
             grub: GrubenvAdapter::new(grub_path),
             explicit_grubenv: explicit,
+            detected_kind,
         }
     }
 
-    fn grub_active(&self) -> bool {
+    fn grub_present(&self) -> bool {
         self.explicit_grubenv
             || self.grub.path().is_file()
             || self.grub.path().parent().is_some_and(Path::is_dir)
@@ -623,7 +705,7 @@ impl CompositeBootAdapter {
         &self.file
     }
 
-    /// Reads GRUB's `saved_entry` when GRUB is active.
+    /// Reads GRUB's `saved_entry` when GRUB is active or mirrored.
     pub fn read_saved_entry(&self) -> Result<Option<String>, BootStateError> {
         if !self.grub.path().is_file() {
             return Ok(None);
@@ -631,9 +713,11 @@ impl CompositeBootAdapter {
         self.grub.read_saved_entry()
     }
 
-    /// Sets GRUB's `saved_entry` when the GRUB adapter is active.
+    /// Sets GRUB's `saved_entry` when the GRUB environment file/directory is present.
     pub fn set_saved_entry(&self, entry_id: &str) -> Result<(), BootStateError> {
-        if self.grub_active() && !entry_id.trim().is_empty() {
+        if (self.detected_kind == BootloaderKind::Grub || self.grub_present())
+            && !entry_id.trim().is_empty()
+        {
             self.grub.set_saved_entry(entry_id)?;
         }
         Ok(())
@@ -642,16 +726,12 @@ impl CompositeBootAdapter {
 
 impl BootloaderAdapter for CompositeBootAdapter {
     fn kind(&self) -> BootloaderKind {
-        if self.grub_active() {
-            BootloaderKind::Grub
-        } else {
-            BootloaderKind::FileOnly
-        }
+        self.detected_kind
     }
 
     fn load_state(&self) -> Result<BootAdapterState, BootStateError> {
         let mut st = self.file.load_state()?;
-        if self.grub.path().is_file() {
+        if self.detected_kind == BootloaderKind::Grub && self.grub.path().is_file() {
             let vars = self.grub.read_vars()?;
             GrubenvAdapter::apply_vars_to_state(&vars, &mut st);
         }
@@ -662,7 +742,7 @@ impl BootloaderAdapter for CompositeBootAdapter {
         let mut stamped = state.clone();
         stamped.updated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         self.file.save_state(&stamped)?;
-        if self.grub_active() {
+        if self.detected_kind == BootloaderKind::Grub || self.grub_present() {
             self.grub.save_state(&stamped)?;
         }
         Ok(())
@@ -705,7 +785,7 @@ fn detect_fstype_statfs(path: &Path) -> Option<String> {
     Some(name.to_owned())
 }
 
-fn detect_boot_fstype(boot_root: &Path) -> String {
+pub(crate) fn detect_boot_fstype(boot_root: &Path) -> String {
     if let Some(fs_name) = detect_fstype_statfs(boot_root) {
         return fs_name;
     }
@@ -794,6 +874,46 @@ pub fn neutralize_ostree_fallback_counting(target_root: &Path) -> Result<bool, B
     Ok(true)
 }
 
+/// Computes hex-encoded SHA-256 of arbitrary bytes using `/usr/bin/sha256sum`
+/// (or `BLAZE_SHA256SUM_BIN`).
+pub(crate) fn sha256_bytes(payload: &[u8]) -> Result<String, BootStateError> {
+    let bin = std::env::var_os("BLAZE_SHA256SUM_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SHA256SUM_BIN));
+
+    let mut child = Command::new(&bin)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| BootStateError::CommandFailed {
+            cmd: bin.display().to_string(),
+            reason: e.to_string(),
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(payload)?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(BootStateError::CommandFailed {
+            cmd: bin.display().to_string(),
+            reason: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        });
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let digest = stdout.split_whitespace().next().unwrap_or("").to_owned();
+    if digest.len() != 64 {
+        return Err(BootStateError::CommandFailed {
+            cmd: bin.display().to_string(),
+            reason: format!("unexpected sha256sum output '{stdout}'"),
+        });
+    }
+    Ok(digest)
+}
+
 /// Computes a deterministic SHA-256 hex digest over `<target_root>/etc/default/grub` and all
 /// executable scripts under `<target_root>/etc/grub.d/`.
 pub fn compute_grub_scripts_sha256(target_root: &Path) -> Result<String, BootStateError> {
@@ -830,41 +950,7 @@ pub fn compute_grub_scripts_sha256(target_root: &Path) -> Result<String, BootSta
         payload.push(b'\n');
     }
 
-    let bin = std::env::var_os("BLAZE_SHA256SUM_BIN")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_SHA256SUM_BIN));
-
-    let mut child = Command::new(&bin)
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| BootStateError::CommandFailed {
-            cmd: bin.display().to_string(),
-            reason: e.to_string(),
-        })?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&payload)?;
-    }
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        return Err(BootStateError::CommandFailed {
-            cmd: bin.display().to_string(),
-            reason: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        });
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let digest = stdout.split_whitespace().next().unwrap_or("").to_owned();
-    if digest.len() != 64 {
-        return Err(BootStateError::CommandFailed {
-            cmd: bin.display().to_string(),
-            reason: format!("unexpected sha256sum output '{stdout}'"),
-        });
-    }
-    Ok(digest)
+    sha256_bytes(&payload)
 }
 
 fn find_first_executable(env_var: &str, candidates: &[&str]) -> Option<PathBuf> {
