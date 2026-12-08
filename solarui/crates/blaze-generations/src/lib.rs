@@ -414,6 +414,89 @@ mod tests {
     }
 
     #[test]
+    fn update_kernel_artifacts_and_delete_generation_enforce_protections() {
+        let dir = TempDir::new().unwrap();
+        let store = GenerationStore::new(dir.path().to_path_buf());
+        store.init(2).unwrap();
+
+        // Create a generation initially without artifacts, update post-DNF, then transition to trial
+        let mut p = sample_params("gen-k1");
+        p.artifacts.clear();
+        p.active_kernel = None;
+        store.create_generation(p).unwrap();
+        store
+            .transition("gen-k1", GenerationStatus::PendingTxn, None)
+            .unwrap();
+
+        let art = KernelArtifact {
+            version: "7.3.8-300.fc45.x86_64".into(),
+            vmlinuz_path: "/boot/blaze-generations/gen-k1/vmlinuz-7.3.8-300.fc45.x86_64".into(),
+            vmlinuz_sha256: "d".repeat(64),
+            initramfs_path: "/boot/blaze-generations/gen-k1/initramfs-7.3.8-300.fc45.x86_64.img"
+                .into(),
+            initramfs_sha256: "e".repeat(64),
+            bls_entry_id: "blaze-gen-gen-k1-7.3.8-300.fc45.x86_64".into(),
+        };
+        let updated = store
+            .update_kernel_artifacts(
+                "gen-k1",
+                Some("7.3.8-300.fc45.x86_64".into()),
+                vec![art],
+                Some("pinned post-dnf"),
+            )
+            .unwrap();
+        assert_eq!(updated.artifacts.len(), 1);
+        assert_eq!(updated.notes.as_deref(), Some("pinned post-dnf"));
+
+        store
+            .transition("gen-k1", GenerationStatus::Trial, None)
+            .unwrap();
+
+        // In-flight trial cannot be deleted
+        assert!(matches!(
+            store.delete_generation("gen-k1"),
+            Err(RegistryError::Validation(_))
+        ));
+
+        // Good generation promoted as active_good_id cannot be deleted until another takes over
+        store
+            .transition("gen-k1", GenerationStatus::Good, None)
+            .unwrap();
+        assert!(matches!(
+            store.delete_generation("gen-k1"),
+            Err(RegistryError::Validation(_))
+        ));
+
+        // Pin protection also blocks deletion
+        store.create_generation(sample_params("gen-k2")).unwrap();
+        store
+            .transition("gen-k2", GenerationStatus::PendingTxn, None)
+            .unwrap();
+        store
+            .transition("gen-k2", GenerationStatus::Trial, None)
+            .unwrap();
+        store
+            .transition("gen-k2", GenerationStatus::Good, None)
+            .unwrap();
+        store.set_pinned("gen-k1", true).unwrap();
+        assert!(matches!(
+            store.delete_generation("gen-k1"),
+            Err(RegistryError::Validation(_))
+        ));
+
+        // Unpin gen-k1 -> now deletable since gen-k2 is active_good_id & current_boot_id
+        store.set_pinned("gen-k1", false).unwrap();
+        store.delete_generation("gen-k1").unwrap();
+        assert!(!dir.path().join("gen-k1").exists());
+        assert!(!store
+            .load_index()
+            .unwrap()
+            .generations
+            .iter()
+            .any(|g| g.id == "gen-k1"));
+    }
+
+    #[test]
     fn root_precedence_and_euid_guard() {
         let cli = Path::new("/tmp/cli-root");
         assert_eq!(resolve_root(Some(cli)), cli);

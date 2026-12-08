@@ -610,6 +610,97 @@ impl GenerationStore {
         Ok(out)
     }
 
+    /// Updates a generation's `active_kernel`, pinned `artifacts`, and optional diagnostic `notes`.
+    /// Keeps schema v1 and `events.jsonl` compatibility untouched.
+    pub fn update_kernel_artifacts(
+        &self,
+        id: &str,
+        active_kernel: Option<String>,
+        artifacts: Vec<KernelArtifact>,
+        append_note: Option<&str>,
+    ) -> Result<Manifest, RegistryError> {
+        ensure_write_allowed(&self.root)?;
+        let _lock = AdvisoryLock::acquire_exclusive(&self.root)?;
+
+        let mut index = self.read_and_validate_index()?;
+        let mut manifest = self.read_and_validate_manifest(id)?;
+
+        manifest.active_kernel = active_kernel;
+        manifest.artifacts = artifacts;
+        if let Some(note) = append_note.filter(|n| !n.trim().is_empty()) {
+            manifest.notes = Some(match manifest.notes {
+                Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{note}"),
+                _ => note.to_owned(),
+            });
+        }
+        manifest.validate()?;
+
+        atomic_write_json(&self.manifest_path(id), &manifest)?;
+        index.upsert_summary(GenerationSummary::from(&manifest));
+        atomic_write_json(&self.registry_path(), &index)?;
+        Ok(manifest)
+    }
+
+    /// Deletes a pruned, unpinned, non-active, non-in-flight generation from index and disk.
+    pub fn delete_generation(&self, id: &str) -> Result<(), RegistryError> {
+        ensure_write_allowed(&self.root)?;
+        let _lock = AdvisoryLock::acquire_exclusive(&self.root)?;
+        validate_gen_id(id)?;
+
+        let mut index = self.read_and_validate_index()?;
+        let gen_dir = self.root.join(id);
+        let summary_opt = index.generations.iter().find(|g| g.id == id).cloned();
+        if summary_opt.is_none() && !gen_dir.exists() {
+            return Err(RegistryError::NotFound(format!("generation '{id}'")));
+        }
+
+        if index.active_good_id.as_deref() == Some(id) {
+            return Err(RegistryError::Validation(format!(
+                "refusing to delete active_good_id generation '{id}'"
+            )));
+        }
+        if index.current_boot_id.as_deref() == Some(id) {
+            return Err(RegistryError::Validation(format!(
+                "refusing to delete current_boot_id generation '{id}'"
+            )));
+        }
+
+        let manifest_opt = if self.manifest_path(id).is_file() {
+            Some(self.read_and_validate_manifest(id)?)
+        } else {
+            None
+        };
+
+        let is_pinned = summary_opt.as_ref().is_some_and(|s| s.pinned)
+            || manifest_opt.as_ref().is_some_and(|m| m.pinned);
+        if is_pinned {
+            return Err(RegistryError::Validation(format!(
+                "refusing to delete pinned generation '{id}'"
+            )));
+        }
+
+        let in_flight = summary_opt
+            .as_ref()
+            .is_some_and(|s| s.status.is_in_flight())
+            || manifest_opt
+                .as_ref()
+                .is_some_and(|m| m.status.is_in_flight());
+        if in_flight {
+            return Err(RegistryError::Validation(format!(
+                "refusing to delete in-flight generation '{id}'"
+            )));
+        }
+
+        index.generations.retain(|g| g.id != id);
+        atomic_write_json(&self.registry_path(), &index)?;
+
+        if gen_dir.exists() {
+            fs::remove_dir_all(&gen_dir)?;
+            sync_dir(&self.root)?;
+        }
+        Ok(())
+    }
+
     /// Computes a pure `GcPlan` for the current registry state.
     pub fn gc_plan(&self, policy: GcPolicy) -> Result<GcPlan, RegistryError> {
         let index = self.load_index()?;

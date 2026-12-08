@@ -236,8 +236,36 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
     if command -v plymouth-set-default-theme >/dev/null 2>&1; then
         plymouth-set-default-theme blazeos >/dev/null 2>&1 || :
     fi
-    if [ -x /usr/bin/dracut ] && [ -d /boot ]; then
-        _rebuilt=0
+    if [ -x /usr/bin/blaze-kernel-pin ]; then
+        /usr/bin/blaze-kernel-pin dracut-sync >/dev/null 2>&1 || :
+    elif [ -x /usr/bin/dracut ] && [ -d /boot ]; then
+        _state_dir="/var/lib/blaze/dracut-state"
+        _input_hash=""
+        if command -v sha256sum >/dev/null 2>&1; then
+            _input_hash="$(
+                LC_ALL=C
+                for _p in \
+                    /etc/dracut.conf \
+                    /etc/dracut.conf.d \
+                    /etc/kernel/cmdline \
+                    /etc/modules-load.d/blazeos-uinput.conf \
+                    /etc/plymouth/plymouthd.conf \
+                    /etc/udev/rules.d/99-blaze-recovery-vault.rules \
+                    /usr/bin/blaze-death-screen \
+                    /usr/bin/blaze-recovery \
+                    /usr/lib/dracut/modules.d/99blaze-bere \
+                    /usr/lib/modprobe.d/blazeos-usb-quirks.conf \
+                    /usr/share/plymouth/plymouthd.defaults \
+                    /usr/share/plymouth/themes/blazeos; do
+                    [ -e "$_p" ] || continue
+                    find "$_p" -type f 2>/dev/null || :
+                done | LC_ALL=C sort -u | while IFS= read -r _f; do
+                    [ -n "$_f" ] || continue
+                    sha256sum -- "$_f" 2>/dev/null || :
+                done | sha256sum | awk '{print $1}'
+            )"
+        fi
+        _found_kernel=0
         for _img in /boot/initramfs-*.img; do
             [ -f "$_img" ] || continue
             case "$_img" in
@@ -246,10 +274,26 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
             _kver="${_img#/boot/initramfs-}"
             _kver="${_kver%.img}"
             if [ -n "$_kver" ] && [ -d "/lib/modules/${_kver}" ]; then
-                dracut --force "$_img" "$_kver" >/dev/null 2>&1 && _rebuilt=1 || :
+                _found_kernel=1
+                _stamp="${_state_dir}/${_kver}.stamp"
+                _img_stat="$(stat -c '%d:%i:%s' "$_img" 2>/dev/null || true)"
+                _cur_stamp="${_input_hash} ${_img_stat}"
+                if [ -n "$_input_hash" ] && [ -f "$_stamp" ] && [ "$(cat "$_stamp" 2>/dev/null || true)" = "$_cur_stamp" ]; then
+                    continue
+                fi
+                _tmp_img="/boot/.initramfs-${_kver}.img.dracut-tmp"
+                rm -f "$_tmp_img" 2>/dev/null || :
+                if dracut --force "$_tmp_img" "$_kver" >/dev/null 2>&1 && [ -s "$_tmp_img" ] && mv -f "$_tmp_img" "$_img" >/dev/null 2>&1; then
+                    if [ -n "$_input_hash" ] && mkdir -p "$_state_dir" 2>/dev/null; then
+                        _new_stat="$(stat -c '%d:%i:%s' "$_img" 2>/dev/null || true)"
+                        printf '%s %s\n' "$_input_hash" "$_new_stat" > "${_stamp}.tmp" 2>/dev/null && mv -f "${_stamp}.tmp" "$_stamp" 2>/dev/null || rm -f "${_stamp}.tmp" 2>/dev/null || :
+                    fi
+                else
+                    rm -f "$_tmp_img" 2>/dev/null || :
+                fi
             fi
         done
-        if [ "$_rebuilt" -eq 0 ] && command -v plymouth-set-default-theme >/dev/null 2>&1; then
+        if [ "$_found_kernel" -eq 0 ] && command -v plymouth-set-default-theme >/dev/null 2>&1; then
             plymouth-set-default-theme -R blazeos >/dev/null 2>&1 || :
         fi
     fi
