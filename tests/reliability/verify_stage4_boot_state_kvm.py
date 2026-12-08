@@ -456,8 +456,9 @@ chroot /target blaze-bootctl --btrfs-device /dev/vdc --json mark-good >/dev/null
 # Exercise manual snapshot + BLS generation + manual restore
 chroot /target env BLAZE_BOOTCTL_BIN=/usr/bin/blaze-bootctl blaze-snapshot create --reason manual "before-tweak"
 chroot /target env BLAZE_BOOTCTL_BIN=/usr/bin/blaze-bootctl blaze-snapshot boot-entries
-grep -q "/blaze-generations/gen-u1/vmlinuz-${K1}" /target/boot/loader/entries/blaze-snap-gen-u1.conf \
-    || fail "Test E: blaze-snap-gen-u1.conf does not point at pinned archive"
+SNAP_ENTRY=$(ls -1 /target/boot/loader/entries/*0-blaze-snap-gen-u1.conf 2>/dev/null | head -n1 || true)
+[ -n "$SNAP_ENTRY" ] && grep -q "/blaze-generations/gen-u1/vmlinuz-${K1}" "$SNAP_ENTRY" \
+    || fail "Test E: snapshot BLS entry for gen-u1 missing or does not point at pinned archive"
 
 chroot /target env BLAZE_BOOTCTL_BIN=/usr/bin/blaze-bootctl blaze-snapshot restore gen-u1
 remount_target_v2

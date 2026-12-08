@@ -187,8 +187,10 @@ mod tests {
             blaze_txn: BootTxnFlag::Done,
             boot_tries: 3,
             blaze_active_gen: Some("gen-trial".into()),
+            blaze_active_entry: Some("aaaabbbbccccddddeeeeffff11112222-7.3.6-test".into()),
             blaze_fallback_gen: Some("gen-good".into()),
-            blaze_fallback_entry: Some("blaze-snap-gen-good".into()),
+            blaze_fallback_entry: Some("aaaabbbbccccddddeeeeffff11112222-0-blaze-snap-gen-good".into()),
+            blaze_boot_mode: Some("trial".into()),
             boot_counter: 0,
             boot_success: 0,
             bere_escalation: false,
@@ -585,6 +587,104 @@ mod tests {
         .unwrap();
         assert_eq!(b3.outcome, ReconcileOutcome::RolledBackTrialExhausted);
         assert_eq!(b3.active_generation_id.as_deref(), Some("gen-v1"));
+    }
+
+    #[test]
+    fn grub_snapshot_bls_naming_ro_options_and_double_panic_fallback_work() {
+        let env = FakeEnv::new();
+        let backend = MockBackend::new(true);
+        let mid = "aaaabbbbccccddddeeeeffff11112222";
+        fs::write(env.opts.target_root.join("etc/machine-id"), format!("{mid}\n")).unwrap();
+
+        // Seed v1 with explicit `rw` kernel option to ensure snapshot entry rewrites `rw` -> `ro`.
+        env.seed_kernel("7.3.6-test", b"K736");
+        let v1_bls = env
+            .opts
+            .boot_root
+            .join(format!("loader/entries/{mid}-7.3.6-test.conf"));
+        fs::write(
+            &v1_bls,
+            "title Blaze (7.3.6-test)\nversion 7.3.6-test\nlinux /vmlinuz-7.3.6-test\ninitrd /initramfs-7.3.6-test.img\noptions root=LABEL=BLAZE rw quiet rootflags=subvol=root\n",
+        )
+        .unwrap();
+        // Plant legacy stale `blaze-snap-old.conf` to verify stale cleanup removes it.
+        let stale_snap = env.opts.boot_root.join("loader/entries/blaze-snap-old.conf");
+        fs::write(&stale_snap, "title Stale\n").unwrap();
+
+        txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-v1".into()),
+                auto_migrate_v2: false,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
+        let mg = mark_good(&env.opts, &backend, None, false, false).unwrap();
+        assert_eq!(
+            mg.adapter_state.blaze_active_entry.as_deref(),
+            Some("aaaabbbbccccddddeeeeffff11112222-7.3.6-test")
+        );
+        let grub = CompositeBootAdapter::new(&env.opts.boot_root, env.opts.grubenv_path.as_deref());
+        assert_eq!(
+            grub.read_saved_entry().unwrap().as_deref(),
+            Some("aaaabbbbccccddddeeeeffff11112222-7.3.6-test")
+        );
+
+        let v1_snap_conf = env
+            .opts
+            .boot_root
+            .join(format!("loader/entries/{mid}-0-blaze-snap-gen-v1.conf"));
+        assert!(v1_snap_conf.is_file(), "canonical snapshot BLS file must exist");
+        assert!(!stale_snap.exists(), "stale legacy blaze-snap-* file must be cleaned up");
+        let snap_txt = fs::read_to_string(&v1_snap_conf).unwrap();
+        assert!(snap_txt.contains("options root=LABEL=BLAZE ro quiet rootflags=subvol=root/.blaze-snapshots/gen-v1"));
+        assert!(!snap_txt.contains(" rw "));
+        assert!(snap_txt.contains(&format!("id {mid}-0-blaze-snap-gen-v1")));
+
+        // Start v2 transaction -> fallback snapshot entry MUST already be armed before commit.
+        env.seed_kernel("7.3.8-test", b"K738");
+        let begin_v2 = txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-v2".into()),
+                auto_migrate_v2: false,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            begin_v2.adapter_state.blaze_fallback_entry.as_deref(),
+            Some("aaaabbbbccccddddeeeeffff11112222-0-blaze-snap-gen-v1")
+        );
+        txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
+        assert_eq!(
+            grub.read_saved_entry().unwrap().as_deref(),
+            Some("aaaabbbbccccddddeeeeffff11112222-7.3.8-test")
+        );
+
+        // Simulate two early kernel panics before Linux userland ever ran (`boot_attempts == 0` in store,
+        // GRUB exhausted `boot_tries` -> 0 and set `blaze_boot_mode=fallback_exhausted`).
+        grub.grub_adapter()
+            .apply_patch(
+                &[
+                    ("boot_tries", "0"),
+                    ("blaze_boot_mode", "fallback_exhausted"),
+                ],
+                &[],
+            )
+            .unwrap();
+        let rec = reconcile_boot(&env.opts, &backend, &ReconcileParams::default()).unwrap();
+        assert_eq!(rec.outcome, ReconcileOutcome::RolledBackTrialExhausted);
+        assert_eq!(rec.active_generation_id.as_deref(), Some("gen-v1"));
+        assert_eq!(
+            grub.read_saved_entry().unwrap().as_deref(),
+            Some("aaaabbbbccccddddeeeeffff11112222-7.3.6-test"),
+            "rollback must restore saved_entry to previous GOOD kernel"
+        );
     }
 
     use std::path::PathBuf;

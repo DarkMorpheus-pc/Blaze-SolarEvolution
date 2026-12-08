@@ -328,10 +328,16 @@ if [ -f /etc/blazeos-bootloader-choice ]; then
     fi
 fi
 
-# 6. Rebuild the real GRUB configuration, then repair the small EFI redirect.
+# 6. Neutralize OSTree fallback_counting, sync GRUB boot state, rebuild grub.cfg, and repair EFI redirect.
 # Fedora's UEFI grub.cfg under EFI/fedora must remain a stub; writing the full
 # grub2-mkconfig output there can leave firmware at a bare `grub>` prompt.
 echo "Ensuring GRUB and its EFI redirect are up-to-date..."
+if [ -f /etc/grub.d/08_fallback_counting ]; then
+    chmod 0644 /etc/grub.d/08_fallback_counting 2>/dev/null || true
+fi
+if [ -x /usr/bin/blaze-bootctl ]; then
+    /usr/bin/blaze-bootctl grub-sync --no-mkconfig >/dev/null 2>&1 || true
+fi
 if [ -d /boot/grub2 ]; then
     grub2-mkconfig -o /boot/grub2/grub.cfg || true
 fi

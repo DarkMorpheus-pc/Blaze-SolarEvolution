@@ -1,6 +1,7 @@
 # BlazeOS Optimization & Telemetry Reduction Preset
 enable sddm.service
 enable blaze-sentinel.service
+enable blaze-boot-reconcile.service
 enable blaze-boot-success.service
 enable blazeos-postinstall.service
 enable blazeos-apply-install-choices.service

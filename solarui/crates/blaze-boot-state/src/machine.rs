@@ -27,17 +27,24 @@ use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::adapter::{BootAdapterState, BootTxnFlag, BootloaderAdapter, BootloaderKind, CompositeBootAdapter};
+use crate::adapter::{
+    compute_grub_scripts_sha256, inspect_grub_support, neutralize_ostree_fallback_counting,
+    run_atomic_grub_mkconfig, BootAdapterState, BootTxnFlag, BootloaderAdapter, BootloaderKind,
+    CompositeBootAdapter, GrubSupportInfo,
+};
 use crate::btrfs_ops::{
     cleanup_approved_leftovers, create_readonly_snapshot, delete_snapshot_if_exists,
-    detect_btrfs_root, load_leftover_ledger, record_leftover_subvol, restore_pinned_kernel_to_boot,
-    short_snapshot_name, swap_root_subvolume, sync_snapshot_bls_entries, BtrfsRootInfo,
+    detect_btrfs_root, load_leftover_ledger, record_leftover_subvol,
+    resolve_active_bls_entry_id, restore_pinned_kernel_to_boot, short_snapshot_name,
+    snapshot_bls_entry_id, swap_root_subvolume, sync_snapshot_bls_entries, BtrfsRootInfo,
     LeftoverSubvolEntry, SwapMode,
 };
 use crate::error::BootStateError;
 
 const ACTIVE_TXN_FILE: &str = "active-transaction.json";
 const DRIVER_GATE_ALERT_FILE: &str = "driver-gate-alert.json";
+const GRUB_SCRIPTS_HASH_FILE: &str = "grub-scripts.sha256";
+const LIVE_RECONCILE_STAMP: &str = "/run/blaze/boot-reconciled";
 const LOCK_FILE: &str = "boot-state.lock";
 const DEFAULT_MAX_BOOT_ATTEMPTS: u32 = 2;
 
@@ -132,7 +139,18 @@ pub struct BootStatusReport {
     pub current_boot_id: Option<String>,
     pub active_transaction: Option<ActiveTransactionRecord>,
     pub adapter_state: BootAdapterState,
+    pub grub_support: GrubSupportInfo,
     pub leftovers_pending: usize,
+}
+
+/// Output summary returned by `grub-sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrubSyncReport {
+    pub support: GrubSupportInfo,
+    pub fallback_counting_neutralized: bool,
+    pub snapshot_entries_synced: bool,
+    pub mkconfig_regenerated: bool,
+    pub grub_scripts_sha256: String,
 }
 
 /// Options for `txn_begin`.
@@ -216,6 +234,7 @@ pub struct ReconcileParams {
     pub consume_try: bool,
     pub perform_root_swap: bool,
     pub force_fail_reason: Option<String>,
+    pub once_per_boot: bool,
 }
 
 impl Default for ReconcileParams {
@@ -224,6 +243,7 @@ impl Default for ReconcileParams {
             consume_try: true,
             perform_root_swap: true,
             force_fail_reason: None,
+            once_per_boot: false,
         }
     }
 }
@@ -248,6 +268,8 @@ pub struct ReconcileReport {
     pub rolled_back_from: Option<String>,
     pub leftover_subvolume: Option<String>,
     pub restored_kernel: Option<String>,
+    pub booted_from_snapshot: bool,
+    pub reboot_recommended: bool,
     pub adapter_state: BootAdapterState,
 }
 
@@ -689,6 +711,7 @@ fn arm_bere_and_err(
 ) -> BootStateError {
     state.blaze_txn = BootTxnFlag::Idle;
     state.boot_tries = 0;
+    state.blaze_boot_mode = None;
     state.boot_counter = 3;
     state.boot_success = 0;
     state.bere_escalation = true;
@@ -739,7 +762,7 @@ fn validate_rollback_preconditions(
 fn execute_rollback_to_target(
     opts: &BootStateOptions,
     backend: &dyn RootBackend,
-    adapter: &dyn BootloaderAdapter,
+    adapter: &CompositeBootAdapter,
     store: &GenerationStore,
     from_id: &str,
     to_id: &str,
@@ -783,13 +806,19 @@ fn execute_rollback_to_target(
         store,
     );
 
+    let restored_entry = restored_kver
+        .as_deref()
+        .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
+
     let mut next_state = BootAdapterState {
         schema_version: 1,
         blaze_txn: BootTxnFlag::Idle,
         boot_tries: 0,
         blaze_active_gen: Some(to_id.to_owned()),
+        blaze_active_entry: restored_entry.clone(),
         blaze_fallback_gen: None,
         blaze_fallback_entry: None,
+        blaze_boot_mode: None,
         boot_counter: boot_counter_after,
         boot_success: if arm_guard { 0 } else { 1 },
         bere_escalation: false,
@@ -797,6 +826,9 @@ fn execute_rollback_to_target(
         updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
     };
     adapter.save_state(&next_state)?;
+    if let Some(ref e) = restored_entry {
+        adapter.set_saved_entry(e)?;
+    }
     next_state = adapter.load_state()?;
 
     Ok((leftover, restored_kver, next_state))
@@ -809,6 +841,8 @@ pub fn inspect_boot_status(
 ) -> Result<BootStatusReport, BootStateError> {
     let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
     let adapter_state = adapter.load_state()?;
+    let grub_support =
+        inspect_grub_support(&opts.target_root, &opts.boot_root, opts.grubenv_path.as_deref())?;
     let info = backend.detect_root(opts)?;
     let store = GenerationStore::new(opts.resolve_gen_root());
     let index = if store.root().join("registry.json").is_file() {
@@ -833,6 +867,7 @@ pub fn inspect_boot_status(
         current_boot_id: index.and_then(|i| i.current_boot_id),
         active_transaction: active_txn,
         adapter_state,
+        grub_support,
         leftovers_pending: leftovers.len(),
     })
 }
@@ -931,13 +966,22 @@ pub fn txn_begin(
         notes: Some(format!("root={} parent={}", info.root_subvol, prev_good_id)),
     })?;
 
+    // Ensure fallback snapshot BLS entry exists on /boot BEFORE writing blaze_txn=pending.
+    sync_snapshot_bls_entries(&opts.target_root, &opts.boot_root, Some(&info.root_subvol), &store)?;
+    let active_entry = pre_kernel
+        .as_deref()
+        .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
+    let fallback_entry = snapshot_bls_entry_id(&opts.target_root, &prev_good_id);
+
     // Persist power-cut detection flag to /boot BEFORE entering package mutation (`pending_txn`).
     let mut boot_state = adapter.load_state()?;
     boot_state.blaze_txn = BootTxnFlag::Pending;
     boot_state.boot_tries = 0;
     boot_state.blaze_active_gen = Some(new_gen_id.clone());
+    boot_state.blaze_active_entry = active_entry;
     boot_state.blaze_fallback_gen = Some(prev_good_id.clone());
-    boot_state.blaze_fallback_entry = Some(format!("blaze-snap-{prev_good_id}"));
+    boot_state.blaze_fallback_entry = Some(fallback_entry);
+    boot_state.blaze_boot_mode = None;
     boot_state.boot_success = 0;
     boot_state.bere_escalation = false;
     adapter.save_state(&boot_state)?;
@@ -1043,19 +1087,27 @@ pub fn txn_commit(
                     "timestamp": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
                 });
                 let _ = atomic_write_json(&state_dir.join(DRIVER_GATE_ALERT_FILE), &alert);
+                let held_entry = pre_kernel
+                    .as_deref()
+                    .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
                 let _ = adapter.save_state(&BootAdapterState {
                     schema_version: 1,
-                    blaze_txn: BootTxnFlag::Done,
+                    blaze_txn: BootTxnFlag::Idle,
                     boot_tries: 0,
                     blaze_active_gen: Some(parent_good_id.clone()),
-                    blaze_fallback_gen: Some(parent_good_id.clone()),
-                    blaze_fallback_entry: Some(format!("blaze-snap-{parent_good_id}")),
+                    blaze_active_entry: held_entry.clone(),
+                    blaze_fallback_gen: None,
+                    blaze_fallback_entry: None,
+                    blaze_boot_mode: None,
                     boot_counter: 0,
                     boot_success: 1,
                     bere_escalation: false,
                     post_rollback_guard_gen: None,
                     updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
                 });
+                if let Some(ref entry) = held_entry {
+                    let _ = adapter.set_saved_entry(entry);
+                }
                 remove_active_txn(&state_dir);
                 return Err(BootStateError::DriverGateBlocked { kver, reason });
             }
@@ -1074,13 +1126,17 @@ pub fn txn_commit(
         &store,
     );
 
+    let active_entry = resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, &target_kver);
+    let fallback_entry = snapshot_bls_entry_id(&opts.target_root, &parent_good_id);
     let trial_state = BootAdapterState {
         schema_version: 1,
         blaze_txn: BootTxnFlag::Done,
         boot_tries: manifest.max_boot_attempts,
         blaze_active_gen: Some(gen_id.clone()),
+        blaze_active_entry: active_entry.clone(),
         blaze_fallback_gen: Some(parent_good_id.clone()),
-        blaze_fallback_entry: Some(format!("blaze-snap-{parent_good_id}")),
+        blaze_fallback_entry: Some(fallback_entry),
+        blaze_boot_mode: None,
         boot_counter: 0,
         boot_success: 0,
         bere_escalation: false,
@@ -1088,6 +1144,9 @@ pub fn txn_commit(
         updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
     };
     adapter.save_state(&trial_state)?;
+    if let Some(ref entry) = active_entry {
+        adapter.set_saved_entry(entry)?;
+    }
     remove_active_txn(&state_dir);
 
     Ok(TxnCommitReport {
@@ -1171,6 +1230,20 @@ pub fn txn_abort(
     })
 }
 
+fn reconcile_stamp_path(opts: &BootStateOptions) -> Option<PathBuf> {
+    is_live_system_root(&opts.target_root).then(|| PathBuf::from(LIVE_RECONCILE_STAMP))
+}
+
+fn write_live_reconcile_stamp(path: Option<&Path>) {
+    let Some(p) = path else {
+        return;
+    };
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(p, b"1\n");
+}
+
 /// Evaluates boot-time state on startup: catches interrupted `PENDING_TXN` power cuts,
 /// decrements `TRIAL(N)` boot counters or triggers rollback on exhaustion, and enforces T9 `BERE`.
 pub fn reconcile_boot(
@@ -1182,26 +1255,38 @@ pub fn reconcile_boot(
     let _lock = BootStateLock::acquire_exclusive(opts)?;
 
     let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
-    let Some(_) = backend.detect_root(opts)? else {
+    let Some(btrfs_info) = backend.detect_root(opts)? else {
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::SkippedUnsupportedFs,
             active_generation_id: None,
             rolled_back_from: None,
             leftover_subvolume: None,
             restored_kernel: None,
+            booted_from_snapshot: false,
+            reboot_recommended: false,
             adapter_state: adapter.load_state()?,
         });
     };
 
+    let booted_from_snapshot = btrfs_info.root_subvol.contains(".blaze-snapshots/")
+        || btrfs_info.root_subvol.contains(".snapshots/");
+    let stamp_path = reconcile_stamp_path(opts);
+
     let store = GenerationStore::new(opts.resolve_gen_root());
     if !store.root().join("registry.json").is_file() {
+        let st = adapter.load_state()?;
+        if !booted_from_snapshot {
+            write_live_reconcile_stamp(stamp_path.as_deref());
+        }
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::SteadyGood,
             active_generation_id: None,
             rolled_back_from: None,
             leftover_subvolume: None,
             restored_kernel: None,
-            adapter_state: adapter.load_state()?,
+            booted_from_snapshot,
+            reboot_recommended: false,
+            adapter_state: st,
         });
     }
 
@@ -1221,6 +1306,37 @@ pub fn reconcile_boot(
                 .find(|g| g.status == GenerationStatus::Staging)
         })
         .map(|g| g.id.clone());
+
+    if params.once_per_boot
+        && params.force_fail_reason.is_none()
+        && state.blaze_txn != BootTxnFlag::Pending
+        && interrupted_id.is_none()
+        && !booted_from_snapshot
+        && stamp_path.as_deref().is_some_and(Path::is_file)
+    {
+        if let Some(trial) = index.generations.iter().find(|g| g.status == GenerationStatus::Trial) {
+            return Ok(ReconcileReport {
+                outcome: ReconcileOutcome::TrialAttemptRecorded,
+                active_generation_id: Some(trial.id.clone()),
+                rolled_back_from: None,
+                leftover_subvolume: None,
+                restored_kernel: None,
+                booted_from_snapshot: false,
+                reboot_recommended: false,
+                adapter_state: state,
+            });
+        }
+        return Ok(ReconcileReport {
+            outcome: ReconcileOutcome::SteadyGood,
+            active_generation_id: index.active_good_id,
+            rolled_back_from: None,
+            leftover_subvolume: None,
+            restored_kernel: None,
+            booted_from_snapshot: false,
+            reboot_recommended: false,
+            adapter_state: state,
+        });
+    }
 
     if state.blaze_txn == BootTxnFlag::Pending || interrupted_id.is_some() {
         let from_id = interrupted_id
@@ -1266,6 +1382,8 @@ pub fn reconcile_boot(
             rolled_back_from: Some(from_id),
             leftover_subvolume: leftover.map(|l| l.subvol_name),
             restored_kernel: restored_kver,
+            booted_from_snapshot,
+            reboot_recommended: params.perform_root_swap && booted_from_snapshot,
             adapter_state: next_state,
         });
     }
@@ -1293,12 +1411,17 @@ pub fn reconcile_boot(
             adapter.save_state(&state)?;
             state = adapter.load_state()?;
         }
+        if !booted_from_snapshot {
+            write_live_reconcile_stamp(stamp_path.as_deref());
+        }
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::SteadyGood,
             active_generation_id: Some(guarded_id.clone()),
             rolled_back_from: None,
             leftover_subvolume: None,
             restored_kernel: None,
+            booted_from_snapshot,
+            reboot_recommended: false,
             adapter_state: state,
         });
     }
@@ -1313,6 +1436,8 @@ pub fn reconcile_boot(
     if let Some(ts) = trial_summary {
         let trial_id = ts.id.clone();
         let mut manifest = store.load_manifest(&trial_id)?;
+        let grub_reported_exhausted =
+            state.blaze_boot_mode.as_deref() == Some("fallback_exhausted") || booted_from_snapshot;
 
         // Reconcile any pre-boot GRUB decrements on `boot_tries` into GenerationStore.
         let mut preboot_consumed = false;
@@ -1333,8 +1458,9 @@ pub fn reconcile_boot(
                 params.force_fail_reason.as_deref().unwrap_or("system health gate failed"),
                 ReconcileOutcome::RolledBackHealthFailed,
             ))
-        } else if !preboot_consumed
-            && (state.boot_tries == 0 || manifest.boot_attempts >= manifest.max_boot_attempts)
+        } else if grub_reported_exhausted
+            || (!preboot_consumed
+                && (state.boot_tries == 0 || manifest.boot_attempts >= manifest.max_boot_attempts))
         {
             Some((
                 "trial boot attempts exhausted; rolled back to previous GOOD",
@@ -1375,6 +1501,8 @@ pub fn reconcile_boot(
                 rolled_back_from: Some(trial_id),
                 leftover_subvolume: leftover.map(|l| l.subvol_name),
                 restored_kernel: restored_kver,
+                booted_from_snapshot,
+                reboot_recommended: params.perform_root_swap && booted_from_snapshot,
                 adapter_state: next_state,
             });
         }
@@ -1388,32 +1516,47 @@ pub fn reconcile_boot(
             state.boot_success = 0;
             adapter.save_state(&state)?;
             state = adapter.load_state()?;
+            if !booted_from_snapshot {
+                write_live_reconcile_stamp(stamp_path.as_deref());
+            }
             return Ok(ReconcileReport {
                 outcome: ReconcileOutcome::TrialAttemptRecorded,
                 active_generation_id: Some(trial_id),
                 rolled_back_from: None,
                 leftover_subvolume: None,
                 restored_kernel: None,
+                booted_from_snapshot,
+                reboot_recommended: false,
                 adapter_state: state,
             });
         }
 
+        if !booted_from_snapshot {
+            write_live_reconcile_stamp(stamp_path.as_deref());
+        }
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::TrialAttemptRecorded,
             active_generation_id: Some(trial_id),
             rolled_back_from: None,
             leftover_subvolume: None,
             restored_kernel: None,
+            booted_from_snapshot,
+            reboot_recommended: false,
             adapter_state: state,
         });
     }
 
+    if !booted_from_snapshot {
+        write_live_reconcile_stamp(stamp_path.as_deref());
+    }
     Ok(ReconcileReport {
         outcome: ReconcileOutcome::SteadyGood,
         active_generation_id: index.active_good_id,
         rolled_back_from: None,
         leftover_subvolume: None,
         restored_kernel: None,
+        booted_from_snapshot,
+        reboot_recommended: false,
         adapter_state: state,
     })
 }
@@ -1464,13 +1607,20 @@ pub fn mark_good(
         )));
     }
 
+    let active_entry = manifest
+        .active_kernel
+        .as_deref()
+        .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
+
     let next_state = BootAdapterState {
         schema_version: 1,
         blaze_txn: BootTxnFlag::Idle,
         boot_tries: 0,
         blaze_active_gen: Some(target_id.clone()),
+        blaze_active_entry: active_entry.clone(),
         blaze_fallback_gen: None,
         blaze_fallback_entry: None,
+        blaze_boot_mode: None,
         boot_counter: 0,
         boot_success: 1,
         bere_escalation: false,
@@ -1478,6 +1628,9 @@ pub fn mark_good(
         updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
     };
     adapter.save_state(&next_state)?;
+    if let Some(ref entry) = active_entry {
+        adapter.set_saved_entry(entry)?;
+    }
     let btrfs_info = backend.detect_root(opts)?;
     let _ = sync_snapshot_bls_entries(
         &opts.target_root,
@@ -1585,12 +1738,23 @@ pub fn manual_rollback(
         } else {
             target_manifest.active_kernel
         };
+        let _ = sync_snapshot_bls_entries(&opts.target_root, &opts.boot_root, Some("root"), &store);
+        let restored_entry = rk
+            .as_deref()
+            .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
         let mut st = adapter.load_state()?;
         st.blaze_active_gen = Some(to_id.clone());
+        st.blaze_active_entry = restored_entry.clone();
+        st.blaze_fallback_gen = None;
+        st.blaze_fallback_entry = None;
+        st.blaze_boot_mode = None;
         st.boot_tries = 0;
         st.boot_counter = 0;
         st.boot_success = 1;
         adapter.save_state(&st)?;
+        if let Some(ref entry) = restored_entry {
+            adapter.set_saved_entry(entry)?;
+        }
         (Some(entry), rk, adapter.load_state()?)
     };
 
@@ -1646,12 +1810,18 @@ pub fn create_manual_generation(
     let manifest = store.transition(&id, GenerationStatus::Good, note)?;
 
     let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let active_entry = resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, &kver);
     let mut st = adapter.load_state()?;
     st.blaze_active_gen = Some(id);
+    st.blaze_active_entry = active_entry.clone();
+    st.blaze_boot_mode = None;
     st.boot_tries = 0;
     st.boot_counter = 0;
     st.boot_success = 1;
     adapter.save_state(&st)?;
+    if let Some(ref entry) = active_entry {
+        adapter.set_saved_entry(entry)?;
+    }
 
     let _ = sync_snapshot_bls_entries(
         &opts.target_root,
@@ -1729,7 +1899,7 @@ pub fn gc_all(
     )
 }
 
-/// Regenerates `/boot/loader/entries/blaze-snap-*.conf` entries for all retained generations.
+/// Regenerates `<boot_root>/loader/entries/<machine-id>-0-blaze-snap-<id>.conf` entries.
 pub fn sync_boot_entries(
     opts: &BootStateOptions,
     backend: &dyn RootBackend,
@@ -1747,4 +1917,133 @@ pub fn sync_boot_entries(
         btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
         &store,
     )
+}
+
+fn atomic_write_text(path: &Path, body: &str) -> Result<(), BootStateError> {
+    let parent = path.parent().ok_or_else(|| {
+        BootStateError::Validation(format!("path has no parent directory: {}", path.display()))
+    })?;
+    fs::create_dir_all(parent)?;
+    let mut tmp = NamedTempFile::new_in(parent)?;
+    tmp.write_all(body.as_bytes())?;
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o644))?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| BootStateError::Io(e.error))?;
+    if let Ok(d) = File::open(parent) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// Synchronizes the GRUB bootloader adapter: neutralizes `08_fallback_counting`, refreshes
+/// snapshot BLS entries, aligns `blaze_active_entry`/`saved_entry`, and runs hash-gated atomic
+/// `grub2-mkconfig` + `grub2-script-check` when `/etc/grub.d` inputs change.
+pub fn sync_grub_config(
+    opts: &BootStateOptions,
+    backend: &dyn RootBackend,
+    force_mkconfig: bool,
+    skip_mkconfig: bool,
+) -> Result<GrubSyncReport, BootStateError> {
+    ensure_mutate_allowed(opts)?;
+    let _lock = BootStateLock::acquire_exclusive(opts)?;
+
+    let fallback_counting_neutralized = neutralize_ostree_fallback_counting(&opts.target_root)?;
+    let adapter = CompositeBootAdapter::new(&opts.boot_root, opts.grubenv_path.as_deref());
+    let store = GenerationStore::new(opts.resolve_gen_root());
+    let btrfs_info = backend.detect_root(opts)?;
+    let mut snapshot_entries_synced = false;
+
+    if store.root().join("registry.json").is_file() {
+        sync_snapshot_bls_entries(
+            &opts.target_root,
+            &opts.boot_root,
+            btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
+            &store,
+        )?;
+        snapshot_entries_synced = true;
+
+        let index = store.load_index()?;
+        let active_gen = index
+            .generations
+            .iter()
+            .find(|g| g.status == GenerationStatus::Trial)
+            .map(|g| g.id.clone())
+            .or(index.active_good_id.clone());
+
+        if let Some(ref aid) = active_gen {
+            if let Ok(m) = store.load_manifest(aid) {
+                let mut st = adapter.load_state()?;
+                let mut changed = false;
+
+                if let Some(entry_id) = m
+                    .active_kernel
+                    .as_deref()
+                    .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv))
+                {
+                    if st.blaze_active_entry.as_deref() != Some(entry_id.as_str()) {
+                        st.blaze_active_entry = Some(entry_id.clone());
+                        changed = true;
+                    }
+                    if adapter.read_saved_entry()?.as_deref() != Some(entry_id.as_str()) {
+                        adapter.set_saved_entry(&entry_id)?;
+                    }
+                }
+                if m.status == GenerationStatus::Trial {
+                    if let Some(ref fid) = st.blaze_fallback_gen {
+                        let fb_entry = snapshot_bls_entry_id(&opts.target_root, fid);
+                        if st.blaze_fallback_entry.as_deref() != Some(fb_entry.as_str()) {
+                            st.blaze_fallback_entry = Some(fb_entry);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    adapter.save_state(&st)?;
+                }
+            }
+        }
+    }
+
+    let cur_hash = compute_grub_scripts_sha256(&opts.target_root)?;
+    let state_dir = opts.resolve_blaze_state_dir();
+    let hash_path = state_dir.join(GRUB_SCRIPTS_HASH_FILE);
+    let prev_hash = fs::read_to_string(&hash_path)
+        .ok()
+        .map(|s| s.trim().to_owned());
+
+    let in_live_iso = is_live_system_root(&opts.target_root)
+        && (Path::new("/run/initramfs/live").exists()
+            || Path::new("/dev/mapper/live-base").exists());
+    let grub_cfg_exists = opts.boot_root.join("grub2/grub.cfg").is_file();
+    let need_mkconfig = !skip_mkconfig
+        && !in_live_iso
+        && (force_mkconfig || !grub_cfg_exists || prev_hash.as_deref() != Some(cur_hash.as_str()));
+
+    let mkconfig_regenerated = if need_mkconfig {
+        let ran = run_atomic_grub_mkconfig(&opts.target_root, &opts.boot_root)?;
+        if ran {
+            atomic_write_text(&hash_path, &format!("{cur_hash}\n"))?;
+        }
+        ran
+    } else {
+        if !skip_mkconfig
+            && !in_live_iso
+            && grub_cfg_exists
+            && prev_hash.as_deref() != Some(cur_hash.as_str())
+        {
+            let _ = atomic_write_text(&hash_path, &format!("{cur_hash}\n"));
+        }
+        false
+    };
+
+    let support =
+        inspect_grub_support(&opts.target_root, &opts.boot_root, opts.grubenv_path.as_deref())?;
+
+    Ok(GrubSyncReport {
+        support,
+        fallback_counting_neutralized,
+        snapshot_entries_synced,
+        mkconfig_regenerated,
+        grub_scripts_sha256: cur_hash,
+    })
 }

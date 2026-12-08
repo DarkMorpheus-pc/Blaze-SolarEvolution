@@ -1,27 +1,104 @@
 #!/usr/bin/sh -e
-# Blaze Emergency Recovery Protocol (BERP) watchdog & alert hook
+# Blaze Emergency Recovery Protocol (BERP) & Boot State Machine GRUB2 Adapter
 
 cat << 'BERPEOF'
-# GRUB keystatus is unreliable on some UEFI/USB keyboards and can report a
-# phantom Shift press, booting recovery forever. Recovery remains available
-# from the visible menu and its Space/B hotkeys, or automatically after 3
-# consecutive failed boot attempts (reset by blaze-boot-success.service).
+# 1. Explicit BERE emergency escalation always wins.
 if [ "${blaze_recovery}" = "alert" -o "${blaze_recovery}" = "1" ]; then
   set default="BlazeOS Recovery Environment (BERE - Powered by BERP)"
   set timeout=0
-elif [ -n "${boot_counter}" ]; then
-  if [ "${boot_counter}" -ge 3 ]; then
+# 2. Power-cut or interrupted package/AI transaction: never boot half-written root.
+elif [ "${blaze_txn}" = "pending" ]; then
+  set blaze_boot_mode=fallback_powercut
+  if [ "${env_block}" ]; then
+    save_env -f "${env_block}" blaze_boot_mode
+  else
+    save_env blaze_boot_mode
+  fi
+  if [ -n "${blaze_fallback_entry}" ]; then
+    set default="${blaze_fallback_entry}"
+  else
     set default="BlazeOS Recovery Environment (BERE - Powered by BERP)"
+  fi
+  set timeout=2
+# 3. Trial generation boot counting: decrement pre-boot tries, or switch to fallback on 0.
+elif [ "${blaze_txn}" = "done" -a "${boot_success}" != "1" ]; then
+  if [ -z "${boot_tries}" -o "${boot_tries}" = "0" ]; then
+    set boot_tries=0
+    set blaze_boot_mode=fallback_exhausted
+    if [ "${env_block}" ]; then
+      save_env -f "${env_block}" boot_tries blaze_boot_mode
+    else
+      save_env boot_tries blaze_boot_mode
+    fi
+    if [ -n "${blaze_fallback_entry}" ]; then
+      set default="${blaze_fallback_entry}"
+    else
+      set default="BlazeOS Recovery Environment (BERE - Powered by BERP)"
+    fi
     set timeout=2
   else
-    if [ "${boot_counter}" = "0" ]; then
+    if [ "${boot_tries}" = "1" ]; then
+      set boot_tries=0
+    elif [ "${boot_tries}" = "2" ]; then
+      set boot_tries=1
+    elif [ "${boot_tries}" = "3" ]; then
+      set boot_tries=2
+    elif [ "${boot_tries}" = "4" ]; then
+      set boot_tries=3
+    elif [ "${boot_tries}" = "5" ]; then
+      set boot_tries=4
+    else
+      insmod increment
+      decrement boot_tries
+    fi
+    set blaze_boot_mode=trial
+    if [ "${env_block}" ]; then
+      save_env -f "${env_block}" boot_tries blaze_boot_mode
+    else
+      save_env boot_tries blaze_boot_mode
+    fi
+    if [ -z "${boot_once}" -a -n "${blaze_active_entry}" ]; then
+      set default="${blaze_active_entry}"
+    fi
+  fi
+# 4. Steady GOOD / post-rollback guard & legacy BERP 3-strike watchdog.
+else
+  if [ -z "${boot_once}" -a -n "${blaze_active_entry}" ]; then
+    set default="${blaze_active_entry}"
+  fi
+  if [ -n "${boot_counter}" ]; then
+    if [ "${boot_counter}" = "-1" ]; then
       set boot_counter=1
+      if [ "${env_block}" ]; then
+        save_env -f "${env_block}" boot_counter
+      else
+        save_env boot_counter
+      fi
+    elif [ "${boot_counter}" = "0" ]; then
+      set boot_counter=1
+      if [ "${env_block}" ]; then
+        save_env -f "${env_block}" boot_counter
+      else
+        save_env boot_counter
+      fi
     elif [ "${boot_counter}" = "1" ]; then
       set boot_counter=2
+      if [ "${env_block}" ]; then
+        save_env -f "${env_block}" boot_counter
+      else
+        save_env boot_counter
+      fi
     elif [ "${boot_counter}" = "2" ]; then
       set boot_counter=3
+      if [ "${env_block}" ]; then
+        save_env -f "${env_block}" boot_counter
+      else
+        save_env boot_counter
+      fi
+    else
+      set default="BlazeOS Recovery Environment (BERE - Powered by BERP)"
+      set timeout=2
     fi
-    save_env boot_counter
   fi
 fi
 BERPEOF

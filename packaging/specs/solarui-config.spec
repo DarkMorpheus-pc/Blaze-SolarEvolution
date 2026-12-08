@@ -74,6 +74,7 @@ PY
 %config(noreplace) /etc/solarui/niri.kdl
 %config(noreplace) /etc/sysctl.d/99-blaze-optimization.conf
 /etc/systemd/resolved.conf.d/fallback_dns.conf
+/etc/systemd/system/blaze-boot-reconcile.service
 /etc/systemd/system/blaze-boot-success.service
 /etc/systemd/system/blaze-optimization.service
 /etc/systemd/system/blazeos-apply-install-choices.service
@@ -93,6 +94,7 @@ PY
 /etc/systemd/system/graphical.target.wants/blazeos-desktop-provision.service
 /etc/systemd/system/graphical.target.wants/blazeos-oobe-hygiene.service
 /etc/systemd/system/multi-user.target.wants/blazeos-postinstall.service
+/etc/systemd/system/sysinit.target.wants/blaze-boot-reconcile.service
 /etc/systemd/system-preset/00-blazeos.preset
 /etc/xdg/autostart/blaze-style-center-first-run.desktop
 %config(noreplace) /etc/xdg/mimeapps.list

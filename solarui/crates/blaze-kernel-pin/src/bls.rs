@@ -28,7 +28,10 @@ pub fn find_bls_template(boot_root: &Path, kver: &str) -> Option<PathBuf> {
                 && !name.contains("rescue")
                 && !name.contains("~debug")
                 && !name.starts_with("blaze-snap-")
+                && !name.starts_with("0-blaze-snap-")
+                && !name.contains("-0-blaze-snap-")
                 && !name.starts_with("blaze-gen-")
+                && !name.starts_with("blaze-rollback-")
         })
         .collect();
     files.sort();

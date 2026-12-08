@@ -1,0 +1,21 @@
+[Unit]
+Description=BlazeOS Early Boot Generation Reconcile & Snapshot Recovery
+DefaultDependencies=no
+After=local-fs.target
+RequiresMountsFor=/boot
+Before=sysinit.target shutdown.target display-manager.service blaze-boot-success.service
+Conflicts=shutdown.target
+ConditionPathExists=!/run/initramfs/live
+ConditionPathExists=!/dev/mapper/live-base
+ConditionVirtualization=!container
+ConditionKernelCommandLine=!rd.live.image
+ConditionKernelCommandLine=!systemd.unit=blaze-recovery.target
+ConditionKernelCommandLine=!systemd.unit=blaze-recovery-gui.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/bin/sh -c 'if [ -x /usr/bin/blaze-bootctl ]; then /usr/bin/blaze-bootctl reconcile-boot --once-per-boot --reboot-if-snapshot-boot; fi'
+
+[Install]
+WantedBy=sysinit.target

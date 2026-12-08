@@ -11,6 +11,7 @@ use std::process::Command;
 use blaze_generations::manifest::{GenerationStatus, RegistryIndex};
 use blaze_generations::registry::GenerationStore;
 use blaze_kernel_pin::archive::{archive_root, sha256_file, verify_or_repair_pinned, ArtifactsRecord, PinOptions};
+use blaze_kernel_pin::bls::find_bls_template;
 use blaze_layout::mountinfo::{extract_named_root_subvol, find_covering_mount, read_system_mountinfo};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -491,6 +492,54 @@ fn ensure_boot_artifact_from_archive(
     Ok(())
 }
 
+/// Reads `<target_root>/etc/machine-id` if valid (non-empty hex identifier, max 64 chars).
+pub fn read_machine_id(target_root: &Path) -> Option<String> {
+    let raw = fs::read_to_string(target_root.join("etc/machine-id")).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Computes the canonical BLS entry ID and filename stem (`<mid>-0-blaze-snap-<gen_id>`) so
+/// snapshot entries always sort strictly below all live kernels in both `sort -Vr` and RPM `vercmp`.
+pub fn snapshot_bls_entry_id(target_root: &Path, gen_id: &str) -> String {
+    match read_machine_id(target_root) {
+        Some(mid) => format!("{mid}-0-blaze-snap-{gen_id}"),
+        None => format!("0-blaze-snap-{gen_id}"),
+    }
+}
+
+/// Resolves the active GRUB/BLS entry ID (`filename` stem) for `kver`.
+pub fn resolve_active_bls_entry_id(
+    target_root: &Path,
+    boot_root: &Path,
+    kver: &str,
+) -> Option<String> {
+    if let Some(path) = find_bls_template(boot_root, kver) {
+        if let Some(stem) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|s| s.strip_suffix(".conf"))
+        {
+            if !stem.is_empty() {
+                return Some(stem.to_owned());
+            }
+        }
+    }
+    if boot_root.join("loader/entries").is_dir() && boot_root.join(format!("vmlinuz-{kver}")).is_file()
+    {
+        if let Some(mid) = read_machine_id(target_root) {
+            return Some(format!("{mid}-{kver}"));
+        }
+    }
+    None
+}
+
 /// Verifies `gen_id`'s pinned `/boot/blaze-generations/<gen_id>/` archive (healing if needed)
 /// and ensures its `vmlinuz-<kver>`, `initramfs-<kver>.img`, and a valid BLS entry exist
 /// at top-level `/boot` so rollback boots cleanly even if `installonly_limit=3` removed them.
@@ -518,10 +567,7 @@ pub fn restore_pinned_kernel_to_boot(
 
     let entries_dir = pin_opts.boot_root.join("loader/entries");
     if entries_dir.is_dir() {
-        let machine_id = fs::read_to_string(pin_opts.target_root.join("etc/machine-id"))
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+        let machine_id = read_machine_id(&pin_opts.target_root).unwrap_or_default();
         let has_native_bls = if !machine_id.is_empty() {
             entries_dir
                 .join(format!("{machine_id}-{}.conf", rec.kernel_version))
@@ -532,18 +578,19 @@ pub fn restore_pinned_kernel_to_boot(
 
         if !has_native_bls {
             let pinned_conf = fs::read_to_string(gen_dir.join("boot-entry.conf"))?;
+            let out_stem = if !machine_id.is_empty() {
+                format!("{machine_id}-{}", rec.kernel_version)
+            } else {
+                format!("blaze-rollback-{gen_id}")
+            };
             let bls_out = render_top_level_bls_from_pinned(
                 &pinned_conf,
                 gen_id,
                 &rec.kernel_version,
                 subvol_name,
+                &out_stem,
             );
-            let out_name = if !machine_id.is_empty() {
-                format!("{machine_id}-{}.conf", rec.kernel_version)
-            } else {
-                format!("blaze-rollback-{gen_id}.conf")
-            };
-            let out_path = entries_dir.join(out_name);
+            let out_path = entries_dir.join(format!("{out_stem}.conf"));
             let mut tmp = NamedTempFile::new_in(&entries_dir)?;
             tmp.write_all(bls_out.as_bytes())?;
             fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o644))?;
@@ -569,16 +616,45 @@ fn rewrite_rootflags_subvol(options_line: &str, subvol: &str) -> String {
     format!("options {}", parts.join(" "))
 }
 
+fn rewrite_snapshot_readonly_options(options_line: &str, subvol: &str) -> String {
+    let body = options_line
+        .strip_prefix("options ")
+        .unwrap_or(options_line)
+        .trim();
+    let mut parts: Vec<String> = Vec::new();
+    let mut saw_ro = false;
+    for tok in body.split_whitespace() {
+        if tok.starts_with("rootflags=subvol=") {
+            continue;
+        }
+        if tok == "rw" || tok == "ro" {
+            if !saw_ro {
+                parts.push("ro".to_owned());
+                saw_ro = true;
+            }
+            continue;
+        }
+        parts.push(tok.to_owned());
+    }
+    if !saw_ro {
+        parts.push("ro".to_owned());
+    }
+    parts.push(format!("rootflags=subvol={subvol}"));
+    format!("options {}", parts.join(" "))
+}
+
 fn render_top_level_bls_from_pinned(
     pinned_conf: &str,
     gen_id: &str,
     kver: &str,
     subvol: &str,
+    entry_id: &str,
 ) -> String {
     let gen_prefix = format!("/blaze-generations/{gen_id}/");
     let boot_gen_prefix = format!("/boot/blaze-generations/{gen_id}/");
     let mut out = Vec::new();
     let mut saw_options = false;
+    let mut saw_id = false;
     for line in pinned_conf.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("title ") {
@@ -594,21 +670,26 @@ fn render_top_level_bls_from_pinned(
             saw_options = true;
             out.push(rewrite_rootflags_subvol(trimmed, subvol));
         } else if trimmed.starts_with("id ") {
-            out.push(format!("id blaze-gen-{gen_id}"));
+            saw_id = true;
+            out.push(format!("id {entry_id}"));
         } else {
             out.push(line.to_owned());
         }
     }
+    if !saw_id {
+        out.push(format!("id {entry_id}"));
+    }
     if !saw_options {
-        out.push(format!("options rootflags=subvol={subvol}"));
+        out.push(format!("options ro rootflags=subvol={subvol}"));
     }
     let mut text = out.join("\n");
     text.push('\n');
     text
 }
 
-/// Synchronizes `<boot_root>/loader/entries/blaze-snap-<id>.conf` entries for retained
-/// `Good`/`Trial` generations so GRUB/BLS snapshots always point at pinned kernel archives.
+/// Synchronizes `<boot_root>/loader/entries/<machine-id>-0-blaze-snap-<id>.conf` entries for
+/// retained `Good`/`Trial` generations so GRUB/BLS snapshots always sort below live kernels,
+/// mount read-only (`ro`), and point at pinned kernel archives.
 pub fn sync_snapshot_bls_entries(
     target_root: &Path,
     boot_root: &Path,
@@ -646,36 +727,57 @@ pub fn sync_snapshot_bls_entries(
             Some(c) if c.starts_with(".blaze-snapshots/") || c.starts_with(".snapshots/") => {
                 format!(".blaze-snapshots/{short}")
             }
+            Some(c) if c.contains("/.blaze-snapshots/") || c.contains("/.snapshots/") => {
+                let base = c
+                    .split("/.blaze-snapshots/")
+                    .next()
+                    .and_then(|s| s.split("/.snapshots/").next())
+                    .unwrap_or("")
+                    .trim_matches('/');
+                if base.is_empty() {
+                    format!(".blaze-snapshots/{short}")
+                } else {
+                    format!("{base}/.blaze-snapshots/{short}")
+                }
+            }
             Some(c) => format!("{}/.blaze-snapshots/{short}", c.trim_start_matches('/')),
         };
 
+        let entry_id = snapshot_bls_entry_id(target_root, &summary.id);
         let raw = fs::read_to_string(&pinned_entry)?;
         let kver = manifest.active_kernel.as_deref().unwrap_or("unknown");
         let mut lines = Vec::new();
+        let mut saw_version = false;
         let mut saw_id = false;
         let mut saw_opts = false;
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("title ") {
                 lines.push(format!("title Blaze snapshot {} (kernel {kver})", summary.id));
+            } else if trimmed.starts_with("version ") {
+                saw_version = true;
+                lines.push(format!("version 0-blaze-snap-{}", summary.id));
             } else if trimmed.starts_with("id ") {
                 saw_id = true;
-                lines.push(format!("id blaze-snap-{}", summary.id));
+                lines.push(format!("id {entry_id}"));
             } else if trimmed.starts_with("options ") {
                 saw_opts = true;
-                lines.push(rewrite_rootflags_subvol(trimmed, &subvol_opt));
+                lines.push(rewrite_snapshot_readonly_options(trimmed, &subvol_opt));
             } else {
                 lines.push(line.to_owned());
             }
         }
+        if !saw_version {
+            lines.push(format!("version 0-blaze-snap-{}", summary.id));
+        }
         if !saw_opts {
-            lines.push(format!("options rootflags=subvol={subvol_opt}"));
+            lines.push(format!("options ro rootflags=subvol={subvol_opt}"));
         }
         if !saw_id {
-            lines.push(format!("id blaze-snap-{}", summary.id));
+            lines.push(format!("id {entry_id}"));
         }
 
-        let file_name = format!("blaze-snap-{}.conf", summary.id);
+        let file_name = format!("{entry_id}.conf");
         let dst = entries_dir.join(&file_name);
         let mut tmp = NamedTempFile::new_in(&entries_dir)?;
         tmp.write_all(lines.join("\n").as_bytes())?;
@@ -691,7 +793,10 @@ pub fn sync_snapshot_bls_entries(
             let Some(fname) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if fname.starts_with("blaze-snap-") && fname.ends_with(".conf") && !valid_ids.contains(&fname) {
+            let is_blaze_snap = fname.starts_with("blaze-snap-")
+                || fname.starts_with("0-blaze-snap-")
+                || fname.contains("-0-blaze-snap-");
+            if is_blaze_snap && fname.ends_with(".conf") && !valid_ids.contains(&fname) {
                 let _ = fs::remove_file(entry.path());
             }
         }

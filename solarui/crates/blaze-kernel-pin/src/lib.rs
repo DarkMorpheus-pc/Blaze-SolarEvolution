@@ -545,4 +545,33 @@ done | sha256sum | awk '{print $1}'
             Err(PinError::PermissionDenied(_))
         ));
     }
+
+    #[test]
+    fn find_bls_template_ignores_snapshot_and_rollback_entries() {
+        use crate::bls::find_bls_template;
+        let env = FakeEnv::new();
+        let entries = env.opts.boot_root.join("loader/entries");
+        let kver = "7.3.8-300.fc45.x86_64";
+        let mid = "00112233445566778899aabbccddeeff";
+        fs::write(
+            entries.join(format!("{mid}-0-blaze-snap-gen-v1.conf")),
+            format!("title Snap\nlinux /vmlinuz-{kver}\n"),
+        )
+        .unwrap();
+        fs::write(
+            entries.join("0-blaze-snap-gen-v1.conf"),
+            format!("title Snap2\nlinux /vmlinuz-{kver}\n"),
+        )
+        .unwrap();
+        fs::write(
+            entries.join("blaze-rollback-gen-v1.conf"),
+            format!("title RB\nlinux /vmlinuz-{kver}\n"),
+        )
+        .unwrap();
+        assert!(find_bls_template(&env.opts.boot_root, kver).is_none());
+
+        let expected = entries.join(format!("{mid}-{kver}.conf"));
+        fs::write(&expected, format!("title Live\nlinux /vmlinuz-{kver}\n")).unwrap();
+        assert_eq!(find_bls_template(&env.opts.boot_root, kver), Some(expected));
+    }
 }

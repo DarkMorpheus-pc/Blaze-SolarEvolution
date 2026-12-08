@@ -8,8 +8,8 @@ use blaze_boot_state::btrfs_ops::SwapMode;
 use blaze_boot_state::error::{BootStateError, EXIT_OK, EXIT_USAGE};
 use blaze_boot_state::machine::{
     create_manual_generation, gc_all, inspect_boot_status, manual_rollback, mark_good,
-    reconcile_boot, sync_boot_entries, txn_abort, txn_begin, txn_commit, BootStateOptions,
-    BtrfsRootBackend, ReconcileParams, TxnBeginParams, TxnCommitParams,
+    reconcile_boot, sync_boot_entries, sync_grub_config, txn_abort, txn_begin, txn_commit,
+    BootStateOptions, BtrfsRootBackend, ReconcileParams, TxnBeginParams, TxnCommitParams,
 };
 use blaze_generations::gc::GcPolicy;
 use blaze_generations::manifest::GenerationReason;
@@ -30,12 +30,13 @@ Commands:
   txn-begin [--id <ID>] [--reason <REASON>] [--tries <N>] [--no-auto-migrate] [--strict-btrfs] [--estimated-kernel-bytes <N>]
   txn-commit [--gen <ID>] [--kernel <VER>] [--no-driver-gate] [--force-driver-gate] [--critical <KMOD>]
   txn-abort [--gen <ID>] [--restore-root] [--reason <TEXT>]
-  reconcile-boot [--no-consume-try] [--no-root-swap] [--fail <REASON>]
+  reconcile-boot [--no-consume-try] [--no-root-swap] [--fail <REASON>] [--once-per-boot] [--reboot-if-snapshot-boot]
   mark-good [--gen <ID>] [--prune-leftovers] [--gc]
   rollback --to <ID|SNAP> [--reason <TEXT>]
   promote --to <ID|SNAP> [--reason <TEXT>]
   snapshot-create [--reason <REASON>] [--note <TEXT>]
   sync-boot-entries
+  grub-sync [--force-mkconfig] [--no-mkconfig]
   gc [--keep-good <N>] [--keep-failed <N>] [--dry-run]"
     );
 }
@@ -274,6 +275,7 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
         }
         "reconcile-boot" => {
             let mut params = ReconcileParams::default();
+            let mut reboot_if_snapshot = false;
             let mut i = 0;
             while i < tail.len() {
                 match tail[i].as_str() {
@@ -283,6 +285,14 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
                     }
                     "--no-root-swap" => {
                         params.perform_root_swap = false;
+                        i += 1;
+                    }
+                    "--once-per-boot" => {
+                        params.once_per_boot = true;
+                        i += 1;
+                    }
+                    "--reboot-if-snapshot-boot" => {
+                        reboot_if_snapshot = true;
                         i += 1;
                     }
                     "--fail" => {
@@ -295,13 +305,27 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
             }
             let rep = reconcile_boot(&opts.boot, &backend, &params).map_err(map_err)?;
             let human = format!(
-                "outcome={:?} active={} rolled_back_from={} boot_tries={}",
+                "outcome={:?} active={} rolled_back_from={} boot_tries={} snapshot_boot={} reboot={}",
                 rep.outcome,
                 rep.active_generation_id.as_deref().unwrap_or("none"),
                 rep.rolled_back_from.as_deref().unwrap_or("none"),
                 rep.adapter_state.boot_tries,
+                rep.booted_from_snapshot,
+                rep.reboot_recommended,
             );
             print_output(opts.json, &rep, &human);
+            if reboot_if_snapshot && rep.reboot_recommended {
+                unsafe {
+                    libc::sync();
+                }
+                let sys_ok = process::Command::new("/usr/bin/systemctl")
+                    .args(["--no-block", "reboot"])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !sys_ok {
+                    let _ = process::Command::new("/usr/sbin/reboot").status();
+                }
+            }
         }
         "mark-good" => {
             let mut gen_id = None;
@@ -408,6 +432,33 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
             }
             sync_boot_entries(&opts.boot, &backend).map_err(map_err)?;
             print_output(opts.json, &serde_json::json!({"synced": true}), "synced=true");
+        }
+        "grub-sync" => {
+            let mut force_mkconfig = false;
+            let mut skip_mkconfig = false;
+            for arg in tail {
+                match arg.as_str() {
+                    "--force-mkconfig" => force_mkconfig = true,
+                    "--no-mkconfig" => skip_mkconfig = true,
+                    other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
+                }
+            }
+            if force_mkconfig && skip_mkconfig {
+                return Err((
+                    EXIT_USAGE,
+                    "--force-mkconfig and --no-mkconfig are mutually exclusive".into(),
+                ));
+            }
+            let rep = sync_grub_config(&opts.boot, &backend, force_mkconfig, skip_mkconfig)
+                .map_err(map_err)?;
+            let human = format!(
+                "boot_fs={} save_env={} mkconfig={} sha256={}",
+                rep.support.boot_fstype,
+                rep.support.grub_save_env_supported,
+                rep.mkconfig_regenerated,
+                &rep.grub_scripts_sha256[..12.min(rep.grub_scripts_sha256.len())],
+            );
+            print_output(opts.json, &rep, &human);
         }
         "gc" => {
             let mut policy = GcPolicy::default();

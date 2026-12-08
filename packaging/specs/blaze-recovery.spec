@@ -28,6 +28,12 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %posttrans
 if [ ! -e /run/initramfs/live ] && [ ! -e /dev/mapper/live-base ]; then
     if ! (command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --container --quiet 2>/dev/null); then
+        if [ -f /etc/grub.d/08_fallback_counting ]; then
+            chmod 0644 /etc/grub.d/08_fallback_counting 2>/dev/null || :
+        fi
+        if [ -f /boot/grub2/grub.cfg ] && [ -x /usr/bin/blaze-bootctl ]; then
+            /usr/bin/blaze-bootctl grub-sync >/dev/null 2>&1 || :
+        fi
         if command -v blkid >/dev/null 2>&1 && [ -n "$(blkid -L BLAZE_REC 2>/dev/null || true)" ]; then
             mkdir -p -m 0755 /var/lib/blazeos 2>/dev/null || :
             printf 'rpm:blaze-recovery-%{version}-%{release}\n' > /var/lib/blazeos/bere-vault-needs-refresh 2>/dev/null || :
