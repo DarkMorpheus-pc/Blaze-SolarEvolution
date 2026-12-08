@@ -9,6 +9,7 @@ members = [
     "crates/solar-session",
     "crates/blaze-sentinel-core",
     "crates/blaze-recovery",
+    "crates/blaze-generations",
     "crates/blaze-akrep-common",
     "crates/blaze-akrep-privd",
     "crates/blaze-akrep-daemon",

@@ -175,6 +175,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-generations"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "blaze-recovery"
 version = "0.1.0"
 dependencies = [
