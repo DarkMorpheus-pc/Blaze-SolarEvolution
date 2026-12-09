@@ -61,6 +61,15 @@ REPO
   blaze-doctor --target-root /tmp/bdoc-smoke verify-audit >/dev/null
   rm -rf /tmp/bdoc-smoke /tmp/bdoc-fix.json
   test -x /usr/libexec/blazeos-system-health
+  test -x /usr/libexec/blazeos-mglru-policy
+  test -f /usr/share/blazeos/defaults/qos-mglru.conf
+  test -f /usr/lib/systemd/user/niri.service.d/10-blaze-qos.conf
+  test -f /usr/lib/systemd/user/pipewire.service.d/10-blaze-qos.conf
+  test -f /usr/lib/systemd/user/wireplumber.service.d/10-blaze-qos.conf
+  test -f /etc/systemd/system/akmods.service.d/20-blaze-qos.conf
+  /usr/libexec/blazeos-mglru-policy status --json | grep -q "\"default_scheduler\": \"EEVDF\""
+  /usr/libexec/blazeos-mglru-policy status --json | grep -q "\"sched_ext_policy\": \"disabled\""
+  /usr/bin/blaze-optimize mglru status --json | grep -q "\"target_min_ttl_ms\":"
   akrepd --version | grep -q "1.0.0"
   akrep-privd --version | grep -q "1.0.0"
   akrep-ui --version | grep -q "1.0.0"

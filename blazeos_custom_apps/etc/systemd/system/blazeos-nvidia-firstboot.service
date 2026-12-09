@@ -12,6 +12,11 @@ Type=oneshot
 Environment=LC_ALL=C.UTF-8
 ExecCondition=/usr/bin/sh -c 'LC_ALL=C.UTF-8 /usr/bin/lspci 2>/dev/null | LC_ALL=C.UTF-8 /usr/bin/grep -iq nvidia'
 ExecStart=/usr/bin/blazeos-nvidia-setup
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUWeight=25
+IOWeight=25
 StandardOutput=journal
 StandardError=journal
 TimeoutStartSec=600

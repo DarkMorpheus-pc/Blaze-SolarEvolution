@@ -1,0 +1,432 @@
+#!/usr/bin/python3
+"""BlazeOS hardware-profiled selective MGLRU and scheduler boundary policy engine."""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import json
+import os
+import sys
+from pathlib import Path
+
+VENDOR_DEFAULT_PATH = "/usr/share/blazeos/defaults/qos-mglru.conf"
+ETC_OVERRIDE_PATH = "/etc/blazeos/qos-mglru.conf"
+ETC_DROPIN_DIR = "/etc/blazeos/qos-mglru.conf.d"
+IGNORED_DROPIN_SUFFIXES = (".rpmnew", ".rpmsave", ".dpkg-dist", ".bak", ".tmp", "~")
+
+VALID_MODES = ("auto", "always", "off")
+VALID_PROFILES = ("auto", "balanced", "gaming", "powersave")
+ALLOWED_MIN_TTL_RANGE = (0, 10000)
+
+
+def _is_safe_config_file(path: Path) -> bool:
+    name = path.name
+    if name.startswith(".") or not name.endswith(".conf"):
+        return False
+    if any(name.endswith(sfx) for sfx in IGNORED_DROPIN_SUFFIXES):
+        return False
+    if path.is_symlink():
+        return False
+    return path.is_file()
+
+
+def _parse_bool(raw: str, default: bool) -> bool:
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _parse_int(raw: str, default: int, low: int, high: int) -> int:
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        return default
+    return max(low, min(high, parsed))
+
+
+def _parse_float(raw: str, default: float, low: float, high: float) -> float:
+    try:
+        parsed = float(raw.strip())
+    except ValueError:
+        return default
+    return max(low, min(high, parsed))
+
+
+def load_layered_config(
+    vendor_default: Path = Path(VENDOR_DEFAULT_PATH),
+    etc_override: Path = Path(ETC_OVERRIDE_PATH),
+    dropin_dir: Path = Path(ETC_DROPIN_DIR),
+) -> tuple[dict[str, object], list[str]]:
+    cfg: dict[str, object] = {
+        "mode": "auto",
+        "min_ram_mib": 15360,
+        "require_zram": True,
+        "healthy_min_ttl_ms": 1000,
+        "powersave_min_ttl_ms": 0,
+        "psi_memory_some_avg10_max": 15.0,
+        "psi_io_some_avg10_max": 25.0,
+        "sched_ext_policy": "disabled",
+    }
+    sources: list[str] = []
+
+    candidates: list[Path] = []
+    if vendor_default.exists() and not vendor_default.is_symlink() and vendor_default.is_file():
+        candidates.append(vendor_default)
+    if etc_override.exists() and not etc_override.is_symlink() and etc_override.is_file():
+        candidates.append(etc_override)
+    if dropin_dir.is_dir() and not dropin_dir.is_symlink():
+        for entry in sorted(dropin_dir.iterdir(), key=lambda p: p.name):
+            if _is_safe_config_file(entry):
+                candidates.append(entry)
+
+    for path in candidates:
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            read_ok = parser.read(path, encoding="utf-8")
+        except (OSError, configparser.Error):
+            continue
+        if not read_ok:
+            continue
+        sources.append(str(path))
+        if parser.has_section("mglru"):
+            sec = parser["mglru"]
+            if "mode" in sec:
+                mode_val = sec["mode"].strip().lower()
+                if mode_val in VALID_MODES:
+                    cfg["mode"] = mode_val
+            if "min_ram_mib" in sec:
+                cfg["min_ram_mib"] = _parse_int(sec["min_ram_mib"], 15360, 512, 1048576)
+            if "require_zram" in sec:
+                cfg["require_zram"] = _parse_bool(sec["require_zram"], True)
+            if "healthy_min_ttl_ms" in sec:
+                cfg["healthy_min_ttl_ms"] = _parse_int(
+                    sec["healthy_min_ttl_ms"],
+                    1000,
+                    ALLOWED_MIN_TTL_RANGE[0],
+                    ALLOWED_MIN_TTL_RANGE[1],
+                )
+            if "powersave_min_ttl_ms" in sec:
+                cfg["powersave_min_ttl_ms"] = _parse_int(
+                    sec["powersave_min_ttl_ms"],
+                    0,
+                    ALLOWED_MIN_TTL_RANGE[0],
+                    ALLOWED_MIN_TTL_RANGE[1],
+                )
+            if "psi_memory_some_avg10_max" in sec:
+                cfg["psi_memory_some_avg10_max"] = _parse_float(
+                    sec["psi_memory_some_avg10_max"], 15.0, 0.1, 100.0
+                )
+            if "psi_io_some_avg10_max" in sec:
+                cfg["psi_io_some_avg10_max"] = _parse_float(
+                    sec["psi_io_some_avg10_max"], 25.0, 0.1, 100.0
+                )
+        if parser.has_section("scheduler"):
+            sched = parser["scheduler"]
+            if "sched_ext_policy" in sched:
+                val = sched["sched_ext_policy"].strip().lower()
+                if val in ("disabled", "manual-only"):
+                    cfg["sched_ext_policy"] = val
+
+    return cfg, sources
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def read_mem_total_mib(sys_root: Path) -> int:
+    text = _read_text(sys_root / "proc/meminfo")
+    if not text:
+        return 0
+    for line in text.splitlines():
+        if line.startswith("MemTotal:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    kb = int(parts[1])
+                    return max(0, kb // 1024)
+                except ValueError:
+                    return 0
+    return 0
+
+
+def detect_zram_active(sys_root: Path) -> bool:
+    swaps = _read_text(sys_root / "proc/swaps")
+    if swaps:
+        for line in swaps.splitlines()[1:]:
+            fields = line.split()
+            if fields and "zram" in fields[0]:
+                try:
+                    size_kb = int(fields[2])
+                    if size_kb > 0:
+                        return True
+                except (IndexError, ValueError):
+                    return True
+    disksize = _read_text(sys_root / "sys/block/zram0/disksize")
+    if disksize:
+        try:
+            return int(disksize.strip()) > 0
+        except ValueError:
+            return False
+    return False
+
+
+def _parse_psi_some_avg10(path: Path) -> float | None:
+    text = _read_text(path)
+    if not text:
+        return None
+    for line in text.splitlines():
+        if not line.startswith("some "):
+            continue
+        for token in line.split():
+            if token.startswith("avg10="):
+                try:
+                    return float(token.split("=", 1)[1])
+                except ValueError:
+                    return None
+    return None
+
+
+def probe_system_signals(sys_root: Path) -> dict[str, object]:
+    lru_dir = sys_root / "sys/kernel/mm/lru_gen"
+    lru_enabled_raw = _read_text(lru_dir / "enabled")
+    lru_min_ttl_raw = _read_text(lru_dir / "min_ttl_ms")
+    sched_ext_state = _read_text(sys_root / "sys/kernel/sched_ext/state")
+
+    psi_mem_some = _parse_psi_some_avg10(sys_root / "proc/pressure/memory")
+    psi_io_some = _parse_psi_some_avg10(sys_root / "proc/pressure/io")
+
+    current_min_ttl: int | None = None
+    if lru_min_ttl_raw is not None:
+        try:
+            current_min_ttl = int(lru_min_ttl_raw.strip())
+        except ValueError:
+            current_min_ttl = None
+
+    return {
+        "ram_mib": read_mem_total_mib(sys_root),
+        "zram_active": detect_zram_active(sys_root),
+        "psi_available": psi_mem_some is not None or psi_io_some is not None,
+        "psi_memory_some_avg10": psi_mem_some,
+        "psi_io_some_avg10": psi_io_some,
+        "lru_gen_available": (lru_dir / "min_ttl_ms").is_file()
+        and not (lru_dir / "min_ttl_ms").is_symlink(),
+        "lru_gen_enabled": None if lru_enabled_raw is None else lru_enabled_raw.strip(),
+        "lru_gen_min_ttl_ms": current_min_ttl,
+        "sched_ext_state": "unavailable"
+        if sched_ext_state is None
+        else sched_ext_state.strip(),
+    }
+
+
+def evaluate_policy(
+    cfg: dict[str, object],
+    signals: dict[str, object],
+    profile: str = "balanced",
+    config_sources: list[str] | None = None,
+) -> dict[str, object]:
+    norm_profile = profile if profile in VALID_PROFILES else "balanced"
+    mode = str(cfg.get("mode", "auto"))
+    min_ram_mib = int(cfg["min_ram_mib"])
+    require_zram = bool(cfg["require_zram"])
+    healthy_ttl = int(cfg["healthy_min_ttl_ms"])
+    powersave_ttl = int(cfg["powersave_min_ttl_ms"])
+    mem_psi_max = float(cfg["psi_memory_some_avg10_max"])
+    io_psi_max = float(cfg["psi_io_some_avg10_max"])
+
+    ram_mib = int(signals["ram_mib"])
+    zram_active = bool(signals["zram_active"])
+    psi_mem = signals["psi_memory_some_avg10"]
+    psi_io = signals["psi_io_some_avg10"]
+
+    target_min_ttl_ms = 0
+    decision_reason = "uninitialized"
+    selective_eligible = True
+
+    if mode == "off":
+        target_min_ttl_ms = 0
+        selective_eligible = False
+        decision_reason = "config_mode_off"
+    elif mode == "always":
+        if norm_profile == "powersave":
+            target_min_ttl_ms = powersave_ttl
+            decision_reason = "powersave_profile_backoff"
+        else:
+            target_min_ttl_ms = healthy_ttl
+            decision_reason = "config_mode_always"
+    else:
+        # Selective auto mode (Principle 5): protect >=16 GiB ZRAM hosts without active thrashing.
+        if ram_mib < min_ram_mib:
+            target_min_ttl_ms = 0
+            selective_eligible = False
+            decision_reason = "ram_below_16gib_oom_guard"
+        elif require_zram and not zram_active:
+            target_min_ttl_ms = 0
+            selective_eligible = False
+            decision_reason = "zram_inactive_guard"
+        elif norm_profile == "powersave":
+            target_min_ttl_ms = powersave_ttl
+            decision_reason = "powersave_profile_backoff"
+        elif isinstance(psi_mem, float) and psi_mem > mem_psi_max:
+            target_min_ttl_ms = 0
+            decision_reason = "psi_memory_pressure_backoff"
+        elif isinstance(psi_io, float) and psi_io > io_psi_max:
+            target_min_ttl_ms = 0
+            decision_reason = "psi_io_pressure_backoff"
+        else:
+            target_min_ttl_ms = healthy_ttl
+            decision_reason = "healthy_16gib_zram_calm_psi"
+
+    return {
+        "mode": mode,
+        "profile": norm_profile,
+        "selective_eligible": selective_eligible,
+        "target_min_ttl_ms": target_min_ttl_ms,
+        "decision_reason": decision_reason,
+        "scheduler": {
+            "default_scheduler": "EEVDF",
+            "sched_ext_policy": str(cfg.get("sched_ext_policy", "disabled")),
+            "sched_ext_kernel_state": signals["sched_ext_state"],
+        },
+        "thresholds": {
+            "min_ram_mib": min_ram_mib,
+            "require_zram": require_zram,
+            "healthy_min_ttl_ms": healthy_ttl,
+            "powersave_min_ttl_ms": powersave_ttl,
+            "psi_memory_some_avg10_max": mem_psi_max,
+            "psi_io_some_avg10_max": io_psi_max,
+        },
+        "signals": signals,
+        "config_sources": [] if config_sources is None else list(config_sources),
+    }
+
+
+def apply_policy(
+    evaluation: dict[str, object],
+    sys_root: Path,
+) -> tuple[bool, str]:
+    try:
+        is_real_root = sys_root.resolve() == Path("/")
+    except OSError:
+        is_real_root = True
+    if is_real_root and os.geteuid() != 0:
+        return False, "root_required"
+
+    lru_dir = sys_root / "sys/kernel/mm/lru_gen"
+    min_ttl_path = lru_dir / "min_ttl_ms"
+    enabled_path = lru_dir / "enabled"
+
+    if lru_dir.is_symlink() or min_ttl_path.is_symlink() or not min_ttl_path.is_file():
+        return False, "lru_gen_unavailable"
+
+    target_ttl = int(evaluation["target_min_ttl_ms"])
+    try:
+        if target_ttl > 0 and enabled_path.is_file() and not enabled_path.is_symlink():
+            cur_enabled = enabled_path.read_text(encoding="utf-8", errors="replace").strip()
+            try:
+                is_zero = int(cur_enabled, 0) == 0
+            except ValueError:
+                is_zero = cur_enabled in ("0", "n", "N", "false")
+            if is_zero:
+                enabled_path.write_text("y\n", encoding="utf-8")
+
+        min_ttl_path.write_text(f"{target_ttl}\n", encoding="utf-8")
+    except OSError as exc:
+        return False, f"sysfs_write_failed:{exc.errno}"
+
+    return True, "applied"
+
+
+def _format_human(report: dict[str, object]) -> str:
+    signals = report["signals"]
+    sched = report["scheduler"]
+    psi_mem = signals["psi_memory_some_avg10"]
+    psi_io = signals["psi_io_some_avg10"]
+    psi_mem_str = "N/A" if psi_mem is None else f"{psi_mem:.2f}"
+    psi_io_str = "N/A" if psi_io is None else f"{psi_io:.2f}"
+    lines = [
+        f"mglru_mode={report['mode']} profile={report['profile']} "
+        f"target_min_ttl_ms={report['target_min_ttl_ms']} reason={report['decision_reason']}",
+        f"ram_mib={signals['ram_mib']} zram_active={str(signals['zram_active']).lower()} "
+        f"psi_mem_avg10={psi_mem_str} psi_io_avg10={psi_io_str}",
+        f"kernel_lru_gen_available={str(signals['lru_gen_available']).lower()} "
+        f"current_min_ttl_ms={signals['lru_gen_min_ttl_ms']}",
+        f"default_scheduler={sched['default_scheduler']} "
+        f"sched_ext_policy={sched['sched_ext_policy']} "
+        f"sched_ext_state={sched['sched_ext_kernel_state']}",
+    ]
+    if "applied" in report:
+        lines.append(
+            f"applied={str(report['applied']).lower()} apply_status={report['apply_status']}"
+        )
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="blazeos-mglru-policy",
+        description="BlazeOS selective MGLRU and EEVDF/sched_ext policy engine",
+    )
+    parser.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=("status", "evaluate", "apply"),
+    )
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    parser.add_argument(
+        "--profile",
+        default="balanced",
+        choices=VALID_PROFILES,
+        help="Active power/performance profile context",
+    )
+    parser.add_argument("--sys-root", default="/", help="Alternate sys/proc root for testing")
+    parser.add_argument("--vendor-default", default=VENDOR_DEFAULT_PATH)
+    parser.add_argument("--etc-override", default=ETC_OVERRIDE_PATH)
+    parser.add_argument("--dropin-dir", default=ETC_DROPIN_DIR)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    sys_root = Path(args.sys_root)
+
+    cfg, sources = load_layered_config(
+        vendor_default=Path(args.vendor_default),
+        etc_override=Path(args.etc_override),
+        dropin_dir=Path(args.dropin_dir),
+    )
+    signals = probe_system_signals(sys_root)
+    report = evaluate_policy(
+        cfg,
+        signals,
+        profile=args.profile,
+        config_sources=sources,
+    )
+
+    exit_code = 0
+    if args.action == "apply":
+        applied, apply_status = apply_policy(report, sys_root=sys_root)
+        report["applied"] = applied
+        report["apply_status"] = apply_status
+        if apply_status == "root_required" or apply_status.startswith("sysfs_write_failed:"):
+            exit_code = 1
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(_format_human(report))
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

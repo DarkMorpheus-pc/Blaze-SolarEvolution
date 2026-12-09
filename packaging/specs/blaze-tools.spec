@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        14%{?dist}
+Release:        15%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -44,6 +44,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-snapshot
 %attr(0755,root,root) /usr/libexec/blaze-style-center-first-run
 %attr(0755,root,root) /usr/libexec/blazeos-apply-logos
+%attr(0755,root,root) /usr/libexec/blazeos-mglru-policy
 %attr(0755,root,root) /usr/libexec/blazeos-offline-easter-ctl
 %attr(0755,root,root) /usr/libexec/blazeos-offline-progress-filter
 %attr(0755,root,root) /usr/libexec/blazeos-offline-update
@@ -64,6 +65,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-15
+- Ship /usr/libexec/blazeos-mglru-policy selective MGLRU and EEVDF/sched_ext boundary engine and integrate mglru policy evaluation/application into blaze-optimize
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-14
 - Add 3-tier vendor/etc/conf.d layered configuration resolution in blazeos-offline-easter-ctl and blazeos-update-notifier
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-13

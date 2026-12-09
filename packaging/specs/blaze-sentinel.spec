@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-sentinel
 Version:        0.3.1
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Blaze Sentinel security posture inspector
 License:        MIT or GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -29,6 +29,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /etc/systemd/system/blaze-sentinel.service
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 0.3.1-4
+- Fix priority inversion on blaze-sentinel.service (Nice=-5 -> Nice=19) and add background CPUWeight/IOWeight/MemoryHigh limits
 * Thu Nov 26 2026 Blaze Release <release@blazeos.com.tr> - 0.3.1-3
 - Refresh stripped blaze-sentinel binary for 5.05.1-2 repository release
 * Tue Nov 24 2026 Blaze Release <release@blazeos.com.tr> - 0.3.1-2

@@ -18,8 +18,10 @@ ProtectSystem=strict
 ProtectHome=yes
 ProtectControlGroups=yes
 ProtectKernelModules=yes
-MemoryMax=96M
-CPUQuota=15%
+Nice=10
+CPUWeight=25
+IOWeight=25
+MemoryHigh=96M
 StandardOutput=journal
 StandardError=journal
 

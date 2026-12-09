@@ -9,4 +9,7 @@ Type=oneshot
 ExecStart=/usr/libexec/blazeos-update-notifier
 Nice=19
 IOSchedulingClass=idle
+CPUWeight=15
+IOWeight=15
+MemoryHigh=64M
 NoNewPrivileges=yes

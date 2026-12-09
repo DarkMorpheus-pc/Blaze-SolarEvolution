@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 
 import gi
@@ -22,6 +23,46 @@ BUS_NAME = "org.blazeos.WallpaperPortal"
 OBJ_PATH = "/org/freedesktop/portal/desktop"
 IFACE_NAME = "org.freedesktop.impl.portal.Wallpaper"
 MAX_IMAGE_BYTES = 50 * 1024 * 1024  # 50 MiB safety ceiling
+DEFAULT_IDLE_TIMEOUT_SECS = 60
+
+
+def resolve_idle_timeout_secs(env=None) -> int:
+    source = os.environ if env is None else env
+    raw = str(source.get("BLAZE_PORTAL_IDLE_SECS", "")).strip()
+    if not raw:
+        return DEFAULT_IDLE_TIMEOUT_SECS
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return DEFAULT_IDLE_TIMEOUT_SECS
+    return max(0, parsed)
+
+
+class IdleExitController:
+    """Tracks D-Bus request activity and exits when idle past timeout."""
+
+    def __init__(self, timeout_secs: float = DEFAULT_IDLE_TIMEOUT_SECS, now_fn=None):
+        self.timeout_secs = float(timeout_secs)
+        self._now = time.monotonic if now_fn is None else now_fn
+        self._in_flight = 0
+        self._last_activity = self._now()
+
+    def touch(self) -> None:
+        self._last_activity = self._now()
+
+    def begin_request(self) -> None:
+        self._in_flight += 1
+        self._last_activity = self._now()
+
+    def end_request(self) -> None:
+        if self._in_flight > 0:
+            self._in_flight -= 1
+        self._last_activity = self._now()
+
+    def should_exit(self) -> bool:
+        if self.timeout_secs <= 0 or self._in_flight > 0:
+            return False
+        return (self._now() - self._last_activity) >= self.timeout_secs
 
 INTROSPECTION_XML = """
 <node>
@@ -146,7 +187,7 @@ def apply_wallpaper(uri: str) -> int:
     notify_bin = shutil.which("notify-send")
     if notify_bin:
         try:
-            subprocess.Popen(
+            subprocess.run(
                 [
                     notify_bin,
                     "-a",
@@ -158,8 +199,10 @@ def apply_wallpaper(uri: str) -> int:
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=False,
             )
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
     return 0
 
@@ -172,19 +215,35 @@ def on_method_call(
     method_name,
     parameters,
     invocation,
+    idle_ctrl=None,
 ):
-    if method_name == "SetWallpaperURI":
-        _handle, _app_id, _parent_window, uri, _options = parameters.unpack()
-        code = apply_wallpaper(uri)
-        invocation.return_value(GLib.Variant("(u)", (code,)))
-        return
-    invocation.return_dbus_error(
-        "org.freedesktop.DBus.Error.UnknownMethod",
-        f"Unknown method: {method_name}",
-    )
+    if idle_ctrl is not None:
+        idle_ctrl.begin_request()
+    try:
+        if method_name == "SetWallpaperURI":
+            _handle, _app_id, _parent_window, uri, _options = parameters.unpack()
+            code = apply_wallpaper(uri)
+            invocation.return_value(GLib.Variant("(u)", (code,)))
+            return
+        invocation.return_dbus_error(
+            "org.freedesktop.DBus.Error.UnknownMethod",
+            f"Unknown method: {method_name}",
+        )
+    finally:
+        if idle_ctrl is not None:
+            idle_ctrl.end_request()
 
 
-def on_get_property(_connection, _sender, _object_path, _interface_name, property_name):
+def on_get_property(
+    _connection,
+    _sender,
+    _object_path,
+    _interface_name,
+    property_name,
+    idle_ctrl=None,
+):
+    if idle_ctrl is not None:
+        idle_ctrl.touch()
     if property_name == "version":
         return GLib.Variant("u", 1)
     return None
@@ -197,18 +256,49 @@ def main() -> int:
     node_info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
     iface_info = node_info.interfaces[0]
     loop = GLib.MainLoop()
+    idle_ctrl = IdleExitController(timeout_secs=resolve_idle_timeout_secs())
+
+    def handle_method_call(
+        connection, sender, object_path, interface_name, method_name, parameters, invocation
+    ):
+        on_method_call(
+            connection,
+            sender,
+            object_path,
+            interface_name,
+            method_name,
+            parameters,
+            invocation,
+            idle_ctrl=idle_ctrl,
+        )
+
+    def handle_get_property(connection, sender, object_path, interface_name, property_name):
+        return on_get_property(
+            connection,
+            sender,
+            object_path,
+            interface_name,
+            property_name,
+            idle_ctrl=idle_ctrl,
+        )
 
     def on_bus_acquired(connection, _name):
         connection.register_object(
             OBJ_PATH,
             iface_info,
-            on_method_call,
-            on_get_property,
+            handle_method_call,
+            handle_get_property,
             None,
         )
 
     def on_name_lost(_connection, _name):
         loop.quit()
+
+    def on_idle_tick() -> bool:
+        if idle_ctrl.should_exit():
+            loop.quit()
+            return False
+        return True
 
     owner_id = Gio.bus_own_name(
         Gio.BusType.SESSION,
@@ -218,6 +308,10 @@ def main() -> int:
         None,
         on_name_lost,
     )
+    if idle_ctrl.timeout_secs > 0:
+        poll_secs = max(1, min(5, int(idle_ctrl.timeout_secs)))
+        GLib.timeout_add_seconds(poll_secs, on_idle_tick)
+
     try:
         loop.run()
     finally:

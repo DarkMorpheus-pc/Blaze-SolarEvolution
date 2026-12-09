@@ -7,7 +7,12 @@ Type=simple
 ExecStart=/usr/bin/blaze-sentinel --daemon
 Restart=always
 RestartSec=10
-Nice=-5
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUWeight=15
+IOWeight=15
+MemoryHigh=64M
 
 [Install]
 WantedBy=multi-user.target

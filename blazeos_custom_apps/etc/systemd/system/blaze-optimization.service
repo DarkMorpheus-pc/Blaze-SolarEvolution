@@ -6,6 +6,9 @@ Before=display-manager.service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/blaze-optimize auto
+Nice=10
+CPUWeight=30
+IOWeight=30
 RemainAfterExit=yes
 
 [Install]

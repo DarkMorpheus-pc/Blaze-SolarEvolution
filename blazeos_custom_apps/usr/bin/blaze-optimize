@@ -30,6 +30,20 @@ check_root() {
     fi
 }
 
+resolve_mglru_policy_bin() {
+    if [ -x /usr/libexec/blazeos-mglru-policy ]; then
+        printf '%s\n' "/usr/libexec/blazeos-mglru-policy"
+        return 0
+    fi
+    local self_dir
+    self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -x "${self_dir}/../libexec/blazeos-mglru-policy" ]; then
+        printf '%s\n' "${self_dir}/../libexec/blazeos-mglru-policy"
+        return 0
+    fi
+    return 1
+}
+
 show_status() {
     print_banner
     echo -e "${COLOR_BOLD}=== [ Sistem ve Donanım Durumu ] ===${COLOR_RESET}"
@@ -65,7 +79,24 @@ show_status() {
     echo -e "  ${COLOR_CYAN}vm.vfs_cache_pressure:${COLOR_RESET} $(sysctl -n vm.vfs_cache_pressure 2>/dev/null || echo 'N/A')"
     echo -e "  ${COLOR_CYAN}vm.max_map_count:${COLOR_RESET}    $(sysctl -n vm.max_map_count 2>/dev/null || echo 'N/A')"
     echo -e "  ${COLOR_CYAN}tcp_congestion:${COLOR_RESET}      $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo 'N/A')"
+    local mglru_bin=""
+    if mglru_bin="$(resolve_mglru_policy_bin)"; then
+        local mglru_out mglru_line sched_line
+        mglru_out="$("$mglru_bin" status 2>/dev/null || true)"
+        mglru_line="$(printf '%s\n' "$mglru_out" | head -n 1)"
+        sched_line="$(printf '%s\n' "$mglru_out" | tail -n 1)"
+        echo -e "  ${COLOR_CYAN}mglru_policy:${COLOR_RESET}        ${mglru_line:-N/A}"
+        echo -e "  ${COLOR_CYAN}scheduler_policy:${COLOR_RESET}    ${sched_line:-default_scheduler=EEVDF}"
+    fi
     echo ""
+}
+
+apply_mglru_policy() {
+    local profile="${1:-balanced}"
+    local mglru_bin=""
+    if [ "$(id -u)" -eq 0 ] && mglru_bin="$(resolve_mglru_policy_bin)"; then
+        "$mglru_bin" apply --profile "$profile" >/dev/null 2>&1 || true
+    fi
 }
 
 apply_sysctl() {
@@ -126,6 +157,8 @@ set_gaming_profile() {
         echo 0 > /proc/sys/kernel/split_lock_mitigate 2>/dev/null || true
     fi
 
+    apply_mglru_policy gaming
+
     echo -e "${COLOR_GREEN}✓ Oyun & Yüksek Performans Modu Başarıyla Etkinleştirildi!${COLOR_RESET}\n"
     show_status
 }
@@ -155,6 +188,8 @@ set_balanced_profile() {
         echo "auto" > /sys/class/drm/card0/device/power_dpm_force_performance_level 2>/dev/null || true
     fi
 
+    apply_mglru_policy balanced
+
     echo -e "${COLOR_GREEN}✓ Dengeli Profil Başarıyla Etkinleştirildi!${COLOR_RESET}\n"
     show_status
 }
@@ -182,6 +217,8 @@ set_powersave_profile() {
         echo "low" > /sys/class/drm/card0/device/power_dpm_force_performance_level 2>/dev/null || true
     fi
 
+    apply_mglru_policy powersave
+
     echo -e "${COLOR_GREEN}✓ Güç Tasarrufu Profili Başarıyla Etkinleştirildi!${COLOR_RESET}\n"
     show_status
 }
@@ -202,9 +239,23 @@ case "${1:-status}" in
     auto)
         apply_sysctl
         apply_zram
+        apply_mglru_policy auto
+        ;;
+    mglru)
+        shift || true
+        if [ $# -eq 0 ]; then
+            set -- status
+        fi
+        mglru_bin=""
+        if mglru_bin="$(resolve_mglru_policy_bin)"; then
+            "$mglru_bin" "$@"
+        else
+            echo "blazeos-mglru-policy bulunamadı" >&2
+            exit 1
+        fi
         ;;
     *)
-        echo "Kullanım: $0 {status|gaming|balanced|powersave|auto}"
+        echo "Kullanım: $0 {status|gaming|balanced|powersave|auto|mglru}"
         exit 1
         ;;
 esac

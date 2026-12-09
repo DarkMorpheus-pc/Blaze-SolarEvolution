@@ -11,6 +11,9 @@ Type=oneshot
 ExecStart=/usr/libexec/blazeos-provision-bere-vault --update-bere
 Nice=19
 IOSchedulingClass=idle
+CPUWeight=15
+IOWeight=15
+MemoryHigh=128M
 
 [Install]
 WantedBy=multi-user.target

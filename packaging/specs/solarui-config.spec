@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        28%{?dist}
+Release:        29%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -115,6 +115,9 @@ PY
 /usr/lib/systemd/user/blazeos-update-notifier.service
 /usr/lib/systemd/user/blazeos-update-notifier.timer
 /usr/lib/systemd/user/timers.target.wants/blazeos-update-notifier.timer
+/usr/lib/systemd/user/niri.service.d
+/usr/lib/systemd/user/pipewire.service.d
+/usr/lib/systemd/user/wireplumber.service.d
 %attr(0755,root,root) /usr/local/bin/gnome-control-center
 /usr/share/blaze-kinetic-glass
 /usr/share/applications/blaze-gamezone.desktop
@@ -142,6 +145,7 @@ PY
 /usr/share/blazeos/defaults/mimeapps.list
 /usr/share/blazeos/defaults/plymouthd.conf
 /usr/share/blazeos/defaults/sddm-10-blaze-theme.conf
+/usr/share/blazeos/defaults/qos-mglru.conf
 /usr/share/blazeos/fastfetch
 /usr/share/blazeos/gdm
 /usr/share/blazeos/grub-efi-stub.cfg
@@ -281,6 +285,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-29
+- Ship interactive desktop/audio QoS drop-ins (niri, pipewire, wireplumber, akmods), background unit QoS weighting, wallpaper-portal idle-exit + child reaping, and Layer 1 qos-mglru.conf defaults
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-28
 - Replace non-reversible %%posttrans sed mutations (mimeapps, sddm.conf, plymouthd.conf) and manual /var/lib/blaze/sddm chmod/restorecon with declarative vendor defaults, /usr/lib/tmpfiles.d/blazeos-sddm.conf, and blaze-config-migrate.service
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-27
