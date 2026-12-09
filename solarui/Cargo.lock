@@ -205,6 +205,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-diag"
+version = "0.1.0"
+dependencies = [
+ "blaze-boot-state",
+ "blaze-config-migrate",
+ "blaze-generations",
+ "blaze-kernel-pin",
+ "blaze-layout",
+ "chrono",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "solar-common",
+ "tempfile",
+ "thiserror",
+ "toml 0.8.23",
+ "walkdir",
+]
+
+[[package]]
 name = "blaze-generations"
 version = "0.1.0"
 dependencies = [

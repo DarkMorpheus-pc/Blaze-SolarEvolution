@@ -40,6 +40,26 @@ REPO
   blaze-config-migrate --scope system --target-root /tmp/bcm-smoke rollback --to 0 >/dev/null
   grep -q "^Current=maldives" /tmp/bcm-smoke/etc/sddm.conf
   rm -rf /tmp/bcm-smoke
+  test -f /usr/share/polkit-1/actions/tr.com.blazeos.doctor.policy
+  blaze-doctor --help >/dev/null 2>&1
+  blaze-doctor explain --list --json | grep -q "GEN-001"
+  blaze-doctor explain GEN-001 --lang tr --json | grep -q "\"lang\": \"tr\""
+  blaze-doctor check --json >/dev/null || true
+  rm -rf /tmp/bdoc-smoke
+  mkdir -p /tmp/bdoc-smoke/etc /tmp/bdoc-smoke/boot/loader/entries /tmp/bdoc-smoke/var/lib/blaze
+  ln -s /nonexistent-dnf-offline /tmp/bdoc-smoke/system-update
+  printf "[Theme]\nCurrent=maldives\n" > /tmp/bdoc-smoke/etc/sddm.conf
+  blaze-doctor --target-root /tmp/bdoc-smoke --boot-root /tmp/bdoc-smoke/boot --gen-root /tmp/bdoc-smoke/var/lib/blaze/generations fix --all-safe --json > /tmp/bdoc-fix.json
+  test ! -e /tmp/bdoc-smoke/system-update && test ! -L /tmp/bdoc-smoke/system-update
+  grep -q "^Current=pixie" /tmp/bdoc-smoke/etc/sddm.conf
+  blaze-doctor --target-root /tmp/bdoc-smoke verify-audit >/dev/null
+  for op in $(python3 -c "import json,sys; d=json.load(open(\"/tmp/bdoc-fix.json\")); print(\" \".join(x[\"op_id\"] for x in reversed(d[\"applied\"]) if x.get(\"op_id\")))"); do
+    blaze-doctor --target-root /tmp/bdoc-smoke undo "$op" --json >/dev/null
+  done
+  test -L /tmp/bdoc-smoke/system-update
+  grep -q "^Current=maldives" /tmp/bdoc-smoke/etc/sddm.conf
+  blaze-doctor --target-root /tmp/bdoc-smoke verify-audit >/dev/null
+  rm -rf /tmp/bdoc-smoke /tmp/bdoc-fix.json
   test -x /usr/libexec/blazeos-system-health
   akrepd --version | grep -q "1.0.0"
   akrep-privd --version | grep -q "1.0.0"

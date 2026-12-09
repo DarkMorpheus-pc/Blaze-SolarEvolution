@@ -14,6 +14,7 @@ members = [
     "crates/blaze-kernel-pin",
     "crates/blaze-boot-state",
     "crates/blaze-config-migrate",
+    "crates/blaze-diag",
     "crates/blaze-akrep-common",
     "crates/blaze-akrep-privd",
     "crates/blaze-akrep-daemon",
@@ -55,4 +56,7 @@ solar-adapter = { path = "crates/solar-adapter" }
 blaze-sentinel-core = { path = "crates/blaze-sentinel-core" }
 blaze-akrep-common = { path = "crates/blaze-akrep-common" }
 blaze-generations = { path = "crates/blaze-generations" }
+blaze-layout = { path = "crates/blaze-layout" }
+blaze-kernel-pin = { path = "crates/blaze-kernel-pin" }
+blaze-boot-state = { path = "crates/blaze-boot-state" }
 blaze-config-migrate = { path = "crates/blaze-config-migrate" }

@@ -1,0 +1,32 @@
+[package]
+name = "blaze-diag"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "blaze_diag"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blaze-doctor"
+path = "src/main.rs"
+
+[dependencies]
+solar-common = { workspace = true }
+blaze-generations = { workspace = true }
+blaze-layout = { workspace = true }
+blaze-kernel-pin = { workspace = true }
+blaze-boot-state = { workspace = true }
+blaze-config-migrate = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+libc = { workspace = true }
+regex = { workspace = true }
+tempfile = { workspace = true }
+toml = { workspace = true }
+walkdir = { workspace = true }

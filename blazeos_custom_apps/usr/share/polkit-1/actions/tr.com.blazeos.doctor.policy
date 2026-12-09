@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/polkit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>BlazeOS</vendor>
+  <vendor_url>https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution</vendor_url>
+
+  <action id="tr.com.blazeos.doctor.fix">
+    <description>Run deterministic BlazeOS system repair or undo via blaze-doctor</description>
+    <description xml:lang="tr">blaze-doctor ile deterministik BlazeOS sistem onarimi veya geri alma calistir</description>
+    <message>Administrator authentication is required to apply or undo a deterministic system repair.</message>
+    <message xml:lang="tr">Deterministik bir sistem onarimini uygulamak veya geri almak icin yonetici kimlik dogrulamasi gereklidir.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/blaze-doctor</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

@@ -40,6 +40,8 @@
    "/usr/bin/blaze-kernel-pin",
    "/usr/bin/blaze-bootctl",
    "/usr/bin/blaze-config-migrate",
+   "/usr/bin/blaze-doctor",
+   "/usr/share/polkit-1/actions/tr.com.blazeos.doctor.policy",
    "/usr/bin/berp-recovery-gui",
    "/usr/bin/blaze-recovery-gui-launcher",
    "/usr/bin/blaze-death-screen",
