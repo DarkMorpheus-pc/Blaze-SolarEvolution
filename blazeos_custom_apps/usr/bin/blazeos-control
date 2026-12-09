@@ -201,7 +201,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
 
         # Drivers & Kernel
         row_drv = Adw.ActionRow(
-            title="Sürücüler ve Çekirdek" if self.is_tr else "Drivers & Kernel Only",
+            title="Sürücüler ve Çekirdek" if self.is_tr else "Drivers &amp; Kernel Only",
             subtitle="Kernel, Mesa, Vulkan, firmware ve donanım modülleri." if self.is_tr
                      else "Linux kernel, system firmware, Mesa 3D and graphics drivers."
         )
@@ -229,7 +229,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
 
         # DNF Cache Cleaner
         row_clean = Adw.ActionRow(
-            title="Önbellek ve Paket Temizliği" if self.is_tr else "Clean DNF Cache & Packages",
+            title="Önbellek ve Paket Temizliği" if self.is_tr else "Clean DNF Cache &amp; Packages",
             subtitle="İndirme önbelleğini temizler ve disk alanı kurtarır." if self.is_tr
                      else "Cleans downloaded package cache and frees disk space."
         )
@@ -243,7 +243,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
 
         # Log & Output Group
         log_group = Adw.PreferencesGroup(
-            title="İşlem Çıktısı ve Günlükler" if self.is_tr else "Process Output & Logs"
+            title="İşlem Çıktısı ve Günlükler" if self.is_tr else "Process Output &amp; Logs"
         )
         page.add(log_group)
 
@@ -357,7 +357,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
         page.set_name("desktop")
 
         pref_group = Adw.PreferencesGroup(
-            title="Masaüstü Ortamı ve Oturum Seçimi" if self.is_tr else "Desktop Environment & Session",
+            title="Masaüstü Ortamı ve Oturum Seçimi" if self.is_tr else "Desktop Environment &amp; Session",
             description="Varsayılan masaüstü ortamını belirleyin veya yeni bir ortam kurun." if self.is_tr
                         else "Choose your default desktop session or install additional environments."
         )
@@ -437,7 +437,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
         page.set_name("performance")
 
         pref_group = Adw.PreferencesGroup(
-            title="Performans ve Donanım Profili" if self.is_tr else "Performance & Hardware Tuning",
+            title="Performans ve Donanım Profili" if self.is_tr else "Performance &amp; Hardware Tuning",
             description="Oyun modu, ZRAM bellek sıkıştırması ve güç optimizasyonları." if self.is_tr
                         else "GameMode daemon, ZRAM RAM compression, and system power profiles."
         )
@@ -491,7 +491,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
 
         # Kernel Optimizer Tool
         row_opt = Adw.ActionRow(
-            title="BlazeOS Çekirdek ve G/Ç İyileştirmesi" if self.is_tr else "BlazeOS Kernel & I/O Optimizer",
+            title="BlazeOS Çekirdek ve G/Ç İyileştirmesi" if self.is_tr else "BlazeOS Kernel &amp; I/O Optimizer",
             subtitle="BBR TCP, vm.swappiness, vm.max_map_count ve disk G/Ç parametrelerini uygular." if self.is_tr
                      else "Applies kernel sysctl tweaks, BBR TCP, swappiness, and I/O scheduler."
         )
@@ -515,7 +515,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
         page.set_name("tools")
 
         pref_group = Adw.PreferencesGroup(
-            title="BlazeOS Araçları ve Kurulum Sihirbazları" if self.is_tr else "BlazeOS Tools & Installers",
+            title="BlazeOS Araçları ve Kurulum Sihirbazları" if self.is_tr else "BlazeOS Tools &amp; Installers",
             description="Uygulama mağazası, Android altsistemi, önyükleyici ve donanım sürücüleri." if self.is_tr
                         else "App store, Waydroid Android container, bootloader, and proprietary drivers."
         )
@@ -619,7 +619,7 @@ class BlazeControlWindow(Adw.PreferencesWindow):
         page.set_name("info")
 
         pref_group = Adw.PreferencesGroup(
-            title="Sistem ve Donanım Bilgisi" if self.is_tr else "System & Hardware Specs",
+            title="Sistem ve Donanım Bilgisi" if self.is_tr else "System &amp; Hardware Specs",
             description=f"{DISTRO_NAME} donanım ve yazılım özeti." if self.is_tr else f"{DISTRO_NAME} system overview."
         )
         page.add(pref_group)

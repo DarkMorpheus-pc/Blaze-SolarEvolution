@@ -65,6 +65,8 @@ REPO
   test -x /usr/libexec/blazeos-system-health
   test -x /usr/libexec/blazeos-mglru-policy
   test -f /usr/share/blazeos/defaults/qos-mglru.conf
+  test -f /etc/systemd/zram-generator.conf.d/10-blazeos.conf
+  grep -q "compression-algorithm = zstd" /etc/systemd/zram-generator.conf.d/10-blazeos.conf
   test -f /usr/lib/systemd/user/niri.service.d/10-blaze-qos.conf
   test -f /usr/lib/systemd/user/pipewire.service.d/10-blaze-qos.conf
   test -f /usr/lib/systemd/user/wireplumber.service.d/10-blaze-qos.conf

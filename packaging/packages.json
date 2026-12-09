@@ -175,6 +175,7 @@
    "/etc/solarui/niri.kdl",
    "/etc/sysctl.d/99-blaze-optimization.conf",
    "/etc/systemd/resolved.conf.d/fallback_dns.conf",
+   "/etc/systemd/zram-generator.conf.d/10-blazeos.conf",
    "/etc/systemd/system/blaze-boot-reconcile.service",
    "/etc/systemd/system/blaze-boot-success.service",
    "/etc/systemd/system/blaze-config-migrate.service",

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
 Version:        5.05.1
-Release:        15%{?dist}
+Release:        16%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -65,6 +65,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-16
+- Expand Live ISO Firefox 158 auxiliary-process, ML/translations, cache, VM software-WebRender, and deferred cgroup v2 MemoryHigh/reclaim controls in livesys-solarui
+- Escape all Pango markup ampersands (&amp;) in blazeos-control Adwaita row and group titles so English-locale rows never render blank
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-15
 - Ship /usr/libexec/blazeos-mglru-policy selective MGLRU and EEVDF/sched_ext boundary engine and integrate mglru policy evaluation/application into blaze-optimize
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-14

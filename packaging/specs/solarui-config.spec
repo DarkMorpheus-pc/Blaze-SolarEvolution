@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        29%{?dist}
+Release:        30%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -74,6 +74,8 @@ PY
 %config(noreplace) /etc/solarui/niri.kdl
 %config(noreplace) /etc/sysctl.d/99-blaze-optimization.conf
 /etc/systemd/resolved.conf.d/fallback_dns.conf
+%dir /etc/systemd/zram-generator.conf.d
+%config(noreplace) /etc/systemd/zram-generator.conf.d/10-blazeos.conf
 /etc/systemd/system/blaze-boot-reconcile.service
 /etc/systemd/system/blaze-boot-success.service
 /etc/systemd/system/blaze-config-migrate.service
@@ -285,6 +287,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-30
+- Ship /etc/systemd/zram-generator.conf.d/10-blazeos.conf with zstd ZRAM compression and tune Anaconda WebUI Live Firefox memory/process budget in firefox-theme/live/user.js
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-29
 - Ship interactive desktop/audio QoS drop-ins (niri, pipewire, wireplumber, akmods), background unit QoS weighting, wallpaper-portal idle-exit + child reaping, and Layer 1 qos-mglru.conf defaults
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-28

@@ -371,6 +371,34 @@ class HarnessUnitTests(unittest.TestCase):
             f.write_bytes(b"blazeos")
             self.assertEqual(len(sha256_file(f)), 64)
 
+            # Verify initrd zstd extractor preserves valid raw frames ending in 0x00 and
+            # only falls back to stripping 1-3 trailing NUL padding bytes on zstd error.
+            from tests.e2e.harness import iso_inspect
+
+            calls: list[bytes] = []
+
+            def fake_pipeline(zst_file: Path, cpio_args, cwd=None):
+                raw = zst_file.read_bytes()
+                calls.append(raw)
+                if raw == b"ZSTD_VALID_ENDS_ZERO\x00":
+                    return "etc/os-release\n"
+                if raw == b"ZSTD_PADDED_FRAME":
+                    return "usr/lib/plymouth/script.so\n"
+                raise RuntimeError("zstd -d failed (rc=1): unknown header")
+
+            with mock.patch.object(iso_inspect, "_run_zstd_cpio_pipeline", side_effect=fake_pipeline):
+                out_raw_zero = iso_inspect._run_zstd_cpio_with_eof_padding_fallback(
+                    b"ZSTD_VALID_ENDS_ZERO\x00", ["-it", "--quiet"], Path(tmp)
+                )
+                self.assertEqual(out_raw_zero, "etc/os-release\n")
+                self.assertEqual(calls[-1], b"ZSTD_VALID_ENDS_ZERO\x00")
+
+                out_padded = iso_inspect._run_zstd_cpio_with_eof_padding_fallback(
+                    b"ZSTD_PADDED_FRAME\x00\x00", ["-it", "--quiet"], Path(tmp)
+                )
+                self.assertEqual(out_padded, "usr/lib/plymouth/script.so\n")
+                self.assertEqual(calls[-1], b"ZSTD_PADDED_FRAME")
+
     def test_run_e2e_cli_help_dry_run_and_flag_propagation(self):
         res_help = subprocess.run(
             [sys.executable, "-m", "tests.e2e.run_e2e", "--help"],

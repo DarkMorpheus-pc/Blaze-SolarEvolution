@@ -151,7 +151,9 @@ class Tier5ShellAndSystemAdversarialTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_qs.chmod(0o755)
-            patched = src.replace("/usr/bin/quickshell.bin", str(fake_qs))
+            patched = src.replace("/usr/bin/quickshell.bin", str(fake_qs)).replace(
+                "/usr/bin/quickshell-fedora", str(t / "no-quickshell-fedora")
+            )
             subprocess.run(
                 ["sh", "-c", patched, "quickshell", "-p", "/tmp/a b/shell.qml"],
                 env={"PATH": "/usr/bin:/bin"},

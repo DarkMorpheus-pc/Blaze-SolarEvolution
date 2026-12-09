@@ -1,6 +1,6 @@
 # Sprint 2 Spesifikasyonu: Sistem Bakımı, Katmanlı Yapılandırma, Teşhis ve Performans Hijyeni
 
-**Durum:** Planlandı (Sprint 1 Sistem Güvenilirliği tamamlanıp imzalı RPM güncellemesi yayınlandıktan sonraki faz)  
+**Durum:** TAMAMLANDI — 2026-12-09 (Aşama 1–5 tamamlandı, çift bellenimli QEMU + Adversarial QA doğrulandı, imzalı DNF5 RPM deposu `gh-pages` üzerinde yayınlandı)  
 **Dayanak İlkeler:** [00-ilkeler.md](./00-ilkeler.md) (İlke 1–6, 8–11), [01-mevcut-durum-denetimi.md](./01-mevcut-durum-denetimi.md) (Bölüm 5–6), [06-performans-butcesi.md](./06-performans-butcesi.md)
 
 ---
@@ -135,9 +135,13 @@ Sprint 2 ise işletim sisteminin uzun ömürlü **bakım, teşhis, yapılandırm
 
 ---
 
-## 5. Başarı Ölçütleri
+## 5. Başarı Ölçütleri ve Aşama 5 Doğrulama Durumu (TAMAMLANDI — 2026-12-09)
 
-- `rpm -V blaze-release solarui solarui-config blaze-tools blaze-recovery` temiz kurulmuş ve yükseltilmiş sistemlerde paket dışı scriptlet sapması üretmez.
+- `rpm -V blaze-release solarui solarui-config blaze-tools blaze-recovery` temiz kurulmuş ve yükseltilmiş sistemlerde paket dışı scriptlet sapması üretmez (`packaging/verify-repo.sh` exit `0`).
 - `blaze-doctor check --json` sıfır ağ ve sıfır AI ile 8 kural kategorisini deterministik raporlar; `blaze-doctor fix` + `undo` hash-zincirli denetim defteri bozulmadan geri dönüş sağlar.
 - Örtülü masaüstünde hareketli duvar kâğıdı `%0.0` CPU kullanır; oturumda sıfır `<defunct>` zombi bulunur.
-- Canlı ISO hem BIOS hem UEFI üzerinde `Firefox PSS <= 600 MB`, `MemAvailable >= 1400 MB` bütçesini aşmadan açılır ve imzalı DNF5 RPM güncellemesi `gh-pages` üzerinde yayınlanır.
+- **Altın Live ISO (`Blaze-SolarEvolution-5.05.1-RC-x86_64.iso`, SHA-256 `6613e4c52e8069de58fea42b8db5b9a59b87ca0db31b50946e4edc9b7c2945dd`, `checkisomd5: PASS`):**
+  - **4 GiB Bütçe Kapısı (eşikler gevşetilmeden):** BIOS `Firefox PSS = 435.93 MB`, `Min MemAvailable = 1470.68 MB`, `CPU PSI = 60.80`, `Zombies = 0` (`PASS`); UEFI `Firefox PSS = 457.60 MB`, `Min MemAvailable = 1455.30 MB`, `CPU PSI = 59.83`, `Zombies = 0` (`PASS`).
+  - **Çift Bellenimli QEMU E2E (BIOS + UEFI):** Plymouth, SolarUI masaüstü, We10X, FireHub ve Anaconda WebUI görsel olarak doğrulandı (`0` başarısız systemd birimi).
+  - **4 Aşamalı Adversarial QA Kıyaslaması (`SELinux=Enforcing` + `auditd`):** `12/12` çekirdek uygulama + 15x boyutlandırma, `15/15` ardışık kabuk hot-swap (`-172 MB` delta, `0` zombi), FireHub + BlazeHouse + indirme iptali, 80 spam tıklama + 63 hatalı girdi fuzz testi (`0` coredump, `0` BlazeOS SELinux AVC, `FUZZ_PANICS=0`, `FUZZ_INJECTED=0`) -> ayrıntılar [QA_BENCHMARK_REPORT.md](../../QA_BENCHMARK_REPORT.md).
+  - **İmzalı DNF5 RPM Yayını:** `solarui-5.05.1-41`, `blaze-tools-5.05.1-16`, `solarui-config-5.05.1-30` ve tüm 13 imzalı paket `gh-pages` deposuna yayınlandı.

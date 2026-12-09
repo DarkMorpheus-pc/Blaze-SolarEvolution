@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        40%{?dist}
+Release:        41%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -47,6 +47,10 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-41
+- Eliminate bogus sudo -n /usr/bin/blaze-gamemode auth errors in GameZone (apply powerprofilesctl directly without passwordless sudo spam) and silence fallback CDN 404 stderr noise
+- Fix blaze-style-center silently exiting without a window on SolarUI sessions by presenting an Adw.ApplicationWindow StatusPage with an Open SolarUI Settings action
+
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-40
 - Replace continuous ffmpeg MJPEG wallpaper decoding with adaptive GPU/Qt6Multimedia or one-shot cached frame-ring playback and event-driven Niri/lock/DPMS/powersave 0-CPU auto-pause in solar_wallpaper.rs and solarwallpaper-bg/shell.qml
 

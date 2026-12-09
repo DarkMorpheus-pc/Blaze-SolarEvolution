@@ -23,10 +23,10 @@ DONE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "blaze
 
 LANG = (locale.getlocale()[0] or os.environ.get("LANG", "en")).split("_")[0].lower()
 TEXT = {
-    "en": {"Blaze Görünüm Merkezi": "Blaze Appearance Center", "İlk oturum görünümünü seçin": "Choose your first-session appearance", "Yedeği geri yükle": "Restore backup", "Tamam": "Done", "hazır görünümleri": "presets", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Your current settings are backed up before applying a preset. You can restore them at any time.", "paket bulunamadı": "package unavailable", "uygulandı": "applied", "Uygulanamadı": "Could not apply", "Kurulum öncesi görünüm geri yüklendi": "The previous appearance was restored", "Bu oturum için görünüm paketi yok": "No appearance pack for this session", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "Blaze Appearance Center currently supports GNOME and KDE Plasma sessions.", "Kapat": "Close"},
-    "de": {"Blaze Görünüm Merkezi": "Blaze-Erscheinungsbild", "İlk oturum görünümünü seçin": "Erscheinungsbild für die erste Sitzung wählen", "Yedeği geri yükle": "Sicherung wiederherstellen", "Tamam": "Fertig", "hazır görünümleri": "Vorlagen", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Vor dem Anwenden werden Ihre Einstellungen gesichert und können jederzeit wiederhergestellt werden.", "paket bulunamadı": "Paket nicht verfügbar", "uygulandı": "angewendet", "Uygulanamadı": "Anwenden fehlgeschlagen", "Kurulum öncesi görünüm geri yüklendi": "Vorheriges Erscheinungsbild wiederhergestellt", "Bu oturum için görünüm paketi yok": "Kein Erscheinungsbildpaket für diese Sitzung", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "Blaze-Erscheinungsbild unterstützt derzeit GNOME und KDE Plasma.", "Kapat": "Schließen"},
-    "es": {"Blaze Görünüm Merkezi": "Centro de apariencia Blaze", "İlk oturum görünümünü seçin": "Elija la apariencia de la primera sesión", "Yedeği geri yükle": "Restaurar copia", "Tamam": "Terminar", "hazır görünümleri": "ajustes predefinidos", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Se guardan sus ajustes antes de aplicar un estilo y puede restaurarlos cuando quiera.", "paket bulunamadı": "paquete no disponible", "uygulandı": "aplicado", "Uygulanamadı": "No se pudo aplicar", "Kurulum öncesi görünüm geri yüklendi": "Se restauró la apariencia anterior", "Bu oturum için görünüm paketi yok": "No hay estilos para esta sesión", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "El Centro de apariencia Blaze admite GNOME y KDE Plasma.", "Kapat": "Cerrar"},
-    "ru": {"Blaze Görünüm Merkezi": "Центр оформления Blaze", "İlk oturum görünümünü seçin": "Выберите оформление первого сеанса", "Yedeği geri yükle": "Восстановить копию", "Tamam": "Готово", "hazır görünümleri": "готовые стили", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Перед применением создаётся резервная копия настроек, которую можно восстановить.", "paket bulunamadı": "пакет недоступен", "uygulandı": "применено", "Uygulanamadı": "Не удалось применить", "Kurulum öncesi görünüm geri yüklendi": "Предыдущее оформление восстановлено", "Bu oturum için görünüm paketi yok": "Для этого сеанса нет пакета оформления", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "Центр оформления Blaze поддерживает GNOME и KDE Plasma.", "Kapat": "Закрыть"},
+    "en": {"Blaze Görünüm Merkezi": "Blaze Appearance Center", "İlk oturum görünümünü seçin": "Choose your first-session appearance", "Yedeği geri yükle": "Restore backup", "Tamam": "Done", "hazır görünümleri": "presets", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Your current settings are backed up before applying a preset. You can restore them at any time.", "paket bulunamadı": "package unavailable", "uygulandı": "applied", "Uygulanamadı": "Could not apply", "Kurulum öncesi görünüm geri yüklendi": "The previous appearance was restored", "Bu oturum için görünüm paketi yok": "No appearance pack for this session", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "Blaze Appearance Center currently supports GNOME and KDE Plasma sessions.", "SolarUI Ayarlarını Aç": "Open SolarUI Settings", "Kapat": "Close"},
+    "de": {"Blaze Görünüm Merkezi": "Blaze-Erscheinungsbild", "İlk oturum görünümünü seçin": "Erscheinungsbild für die erste Sitzung wählen", "Yedeği geri yükle": "Sicherung wiederherstellen", "Tamam": "Fertig", "hazır görünümleri": "Vorlagen", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Vor dem Anwenden werden Ihre Einstellungen gesichert und können jederzeit wiederhergestellt werden.", "paket bulunamadı": "Paket nicht verfügbar", "uygulandı": "angewendet", "Uygulanamadı": "Anwenden fehlgeschlagen", "Kurulum öncesi görünüm geri yüklendi": "Vorheriges Erscheinungsbild wiederhergestellt", "Bu oturum için görünüm paketi yok": "Kein Erscheinungsbildpaket für diese Sitzung", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "Blaze-Erscheinungsbild unterstützt derzeit GNOME und KDE Plasma.", "SolarUI Ayarlarını Aç": "SolarUI-Einstellungen öffnen", "Kapat": "Schließen"},
+    "es": {"Blaze Görünüm Merkezi": "Centro de apariencia Blaze", "İlk oturum görünümünü seçin": "Elija la apariencia de la primera sesión", "Yedeği geri yükle": "Restaurar copia", "Tamam": "Terminar", "hazır görünümleri": "ajustes predefinidos", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Se guardan sus ajustes antes de aplicar un estilo y puede restaurarlos cuando quiera.", "paket bulunamadı": "paquete no disponible", "uygulandı": "aplicado", "Uygulanamadı": "No se pudo aplicar", "Kurulum öncesi görünüm geri yüklendi": "Se restauró la apariencia anterior", "Bu oturum için görünüm paketi yok": "No hay estilos para esta sesión", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "El Centro de apariencia Blaze admite GNOME y KDE Plasma.", "SolarUI Ayarlarını Aç": "Abrir configuración de SolarUI", "Kapat": "Cerrar"},
+    "ru": {"Blaze Görünüm Merkezi": "Центр оформления Blaze", "İlk oturum görünümünü seçin": "Выберите оформление первого сеанса", "Yedeği geri yükle": "Восстановить копию", "Tamam": "Готово", "hazır görünümleri": "готовые стили", "Bir görünüm seçildiğinde önce mevcut ayarlarınız yedeklenir. İstediğiniz zaman geri dönebilirsiniz.": "Перед применением создаётся резервная копия настроек, которую можно восстановить.", "paket bulunamadı": "пакет недоступен", "uygulandı": "применено", "Uygulanamadı": "Не удалось применить", "Kurulum öncesi görünüm geri yüklendi": "Предыдущее оформление восстановлено", "Bu oturum için görünüm paketi yok": "Для этого сеанса нет пакета оформления", "Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor.": "Центр оформления Blaze поддерживает GNOME и KDE Plasma.", "SolarUI Ayarlarını Aç": "Открыть настройки SolarUI", "Kapat": "Закрыть"},
 }
 
 
@@ -460,12 +460,44 @@ class StyleApp(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
 
+    def _build_unsupported_window(self) -> Adw.ApplicationWindow:
+        win = Adw.ApplicationWindow(application=self)
+        win.set_title(tr("Blaze Görünüm Merkezi"))
+        win.set_default_size(520, 340)
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+        status = Adw.StatusPage(
+            icon_name="preferences-desktop-theme-symbolic",
+            title=tr("Bu oturum için görünüm paketi yok"),
+            description=tr("Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor."),
+        )
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, halign=Gtk.Align.CENTER)
+        solar_bin = shutil.which("solar-settings")
+        if solar_bin:
+            open_btn = Gtk.Button(label=tr("SolarUI Ayarlarını Aç"))
+            open_btn.add_css_class("suggested-action")
+            open_btn.add_css_class("pill")
+
+            def _open_solar(_btn):
+                subprocess.Popen([solar_bin], start_new_session=True)
+                win.close()
+
+            open_btn.connect("clicked", _open_solar)
+            btn_box.append(open_btn)
+        close_btn = Gtk.Button(label=tr("Kapat"))
+        close_btn.add_css_class("pill")
+        close_btn.connect("clicked", lambda _btn: win.close())
+        btn_box.append(close_btn)
+        status.set_child(btn_box)
+        toolbar.set_content(status)
+        win.set_content(toolbar)
+        return win
+
     def do_activate(self):
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         if desktop() == "unsupported":
-            dialog = Adw.AlertDialog(heading=tr("Bu oturum için görünüm paketi yok"), body=tr("Blaze Görünüm Merkezi şu anda GNOME ve KDE Plasma oturumlarını destekliyor."))
-            dialog.add_response("close", tr("Kapat"))
-            dialog.present(self.props.active_window)
+            window = self.props.active_window or self._build_unsupported_window()
+            window.present()
             return
         window = self.props.active_window or StyleWindow(self)
         window.present()

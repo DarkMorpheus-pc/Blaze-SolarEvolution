@@ -15,13 +15,15 @@ Bu belge, üst üste gelen güncellemelerin ve yeni arka plan özelliklerinin Bl
 
 ### A. Canlı ISO İlk Açılış ve Kurulum (`2 vCPU / 4 GB`, `-virgl` VM)
 
-| Metrik | Önce (`-36` ISO) | Önceki `-37` Anlık Örnek (`t=42–84 sn`) | Çift Bellenim `-37` Profili (`12 x 7.5 sn` BIOS / UEFI) | Not |
+| Metrik | Önce (`-36` ISO) | Sprint 1 `-37` Profili (`BIOS / UEFI`) | Sprint 2 Aşama 5 Altın ISO (`-41` / `BIOS / UEFI`) | Durum |
 | --- | --- | --- | --- | --- |
-| Tepe Firefox PSS (Anaconda WebUI) | `739 MB` (`13–15` süreç) | `578 MB` (`9–10` süreç) | `705.73 MB` / `764.96 MB` (yerleşik: `650.90` / `669.12 MB`) | WebUI "Hoş Geldiniz" DOM render piki (`sample 9`) |
-| En düşük `MemAvailable` | `1300 MB` | `1444 MB` | `1326.23 MB` / `1220.74 MB` (yerleşik: `1344.43` / `1318.60 MB`) | `-37` ISO üzerinde eşik altı marj (`1400 MB` hedefi için Sprint 2+ iyileştirmesi) |
-| Tepe CPU PSI (`some avg10`) | `66.45` (`t=41 sn`) | `60.42` (`t=42 sn`) | `61.39` / `62.99` (yerleşik: `1.37` / `1.84`) | BIOS geçiyor; UEFI açılışta `+0.99` pik |
-| Zombi süreçler (sızan / tepe) | — | — | `0` / `0` (`BIOS & UEFI 24/24` örnek) | Sızan zombi yok |
-| Tepe Anaconda modül PSS | `637 MB` | `634 MB` | `601.46 MB` / `623.88 MB` | Python arka plan modülleri |
+| Tepe Firefox PSS (Anaconda WebUI) | `739 MB` (`13–15` süreç) | `705.73 MB` / `764.96 MB` | **`435.93 MB` / `457.60 MB`** (`5` süreç; yerleşik `339.46` / `371.21 MB`) | **GEÇTİ** (`<= 600 MB`, `-270/-307 MB` düşüş) |
+| En düşük `MemAvailable` | `1300 MB` | `1326.23 MB` / `1220.74 MB` | **`1470.68 MB` / `1455.30 MB`** (yerleşik `1757.78` / `1665.49 MB`) | **GEÇTİ** (`>= 1400 MB`, `+144/+235 MB` artış) |
+| Tepe CPU PSI (`some avg10`) | `66.45` (`t=41 sn`) | `61.39` / `62.99` | **`60.80` / `59.83`** (yerleşik `2.14` / `5.06`) | **GEÇTİ** (`<= 62.0`, 0 ihlal) |
+| Zombi süreçler (sızan / tepe) | — | `0` / `0` | **`0` / `0`** (`BIOS & UEFI`) | **GEÇTİ** (`== 0`) |
+| ZRAM Yapılandırması | Varsayılan (`lzo-rle`) | Varsayılan | `zram-size = min(ram, 8192)`, `compression-algorithm = zstd` (`10-blazeos.conf`) | Etkin (`~3.9x` sıkıştırma) |
+
+*(Altın ISO SHA-256: `6613e4c52e8069de58fea42b8db5b9a59b87ca0db31b50946e4edc9b7c2945dd`; `solarui-5.05.1-41`, `blaze-tools-5.05.1-16`, `solarui-config-5.05.1-30`. Önceki `-37` profilinde bütçe eşikleri gevşetilmeden Firefox 158 yardımcı süreçlerinin kapatılması, VM yazılım WebRender, ertelenmiş cgroup v2 `MemoryHigh` + `memory.reclaim` kapsamları ve `zstd` ZRAM ile hem BIOS hem UEFI `0` ihlalle geçmiştir.)*
 
 ### B. Kurulu Sistem (Host Referans Gözlemi)
 
@@ -50,12 +52,12 @@ Aşağıdaki eşikler Sprint 1 taban çizgisi olarak onaylanmıştır; kurulu go
 
 ### Canlı ISO İlk Açılış (`2 vCPU / 4 GB` VM)
 
-| Metrik | Eşik | `-37` Çift Bellenim Gözlemi (`BIOS / UEFI`) |
+| Metrik | Eşik | Sprint 2 Aşama 5 Altın ISO (`BIOS / UEFI`) |
 | --- | --- | --- |
-| Tepe Firefox PSS (WebUI açıkken) | `<= 600 MB` | `705.73 MB` / `764.96 MB` (`WARN_VIOLATIONS`; WebUI DOM render piki — eşikler gevşetilmez) |
-| En düşük `MemAvailable` | `>= 1400 MB` | `1326.23 MB` / `1220.74 MB` (`WARN_VIOLATIONS`; yerleşik `1344` / `1318 MB`) |
-| Tepe CPU PSI (`some avg10`) | `<= 62.0` *(mevcut WebUI ile; Sprint 2+ düşüş hedeflenir)* | `61.39` (BIOS Geçti) / `62.99` (UEFI `+0.99`, yerleşik `1.84`) |
-| Zombi süreç sayısı (`Z`) | `0` | `0 / 0` (BIOS & UEFI 24/24 örnek Geçti) |
+| Tepe Firefox PSS (WebUI açıkken) | `<= 600 MB` | **`435.93 MB` / `457.60 MB`** (`PASS`, 0 ihlal — eşikler gevşetilmedi) |
+| En düşük `MemAvailable` | `>= 1400 MB` | **`1470.68 MB` / `1455.30 MB`** (`PASS`, yerleşik `1757.78` / `1665.49 MB`) |
+| Tepe CPU PSI (`some avg10`) | `<= 62.0` | **`60.80` / `59.83`** (`PASS`, yerleşik `2.14` / `5.06`) |
+| Zombi süreç sayısı (`Z`) | `0` | **`0` / `0`** (`PASS`) |
 
 ---
 

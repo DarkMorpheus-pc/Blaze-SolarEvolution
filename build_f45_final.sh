@@ -379,7 +379,7 @@ echo "  -> Trimming Workstation host payload from the SolarUI core image..."
 # VirtualBox guest service) stays in the image so BlazeOS still works in VMs.
 mapfile -t CORE_TRIM < <(
     rpm --root "$ROOTFS" -qa --qf "%{NAME}\n" | grep -E \
-        "^(libreoffice($|-)|qemu-(audio|block|char|common$|device|img$|kvm|pr-helper|system|ui)|libvirt($|-)|edk2-ovmf$|spice-server$)" || true
+        "^(libreoffice($|-)|qemu-(audio|block|char|common$|device|img$|kvm|pr-helper|system|ui)|libvirt($|-)|edk2-ovmf$|spice-server$|uresourced$|stratisd-dracut$)" || true
 )
 if ((${#CORE_TRIM[@]})); then
     rpm --root "$ROOTFS" -e --nodeps --noscripts "${CORE_TRIM[@]}"
@@ -425,12 +425,9 @@ for unit in \
     multi-user.target.wants/mdmonitor.service; do
     rm -f "$ROOTFS/etc/systemd/system/$unit"
 done
+rm -f "$ROOTFS/etc/systemd/system/uresourced.service" \
+      "$ROOTFS/etc/systemd/user/uresourced.service"
 ln -sf /dev/null "$ROOTFS/etc/systemd/system/systemd-homed.service"
-ln -sf /dev/null "$ROOTFS/etc/systemd/system/uresourced.service"
-systemctl --root="$ROOTFS" --global mask uresourced.service 2>/dev/null || {
-    mkdir -p "$ROOTFS/etc/systemd/user"
-    ln -sf /dev/null "$ROOTFS/etc/systemd/user/uresourced.service"
-}
 systemctl --root="$ROOTFS" preset \
     sddm.service \
     blaze-sentinel.service \
@@ -646,7 +643,7 @@ ln -sf /usr/lib/systemd/system/sddm.service "$ROOTFS/etc/systemd/system/multi-us
 ln -sf /usr/lib/systemd/system/graphical.target "$ROOTFS/etc/systemd/system/default.target"
 ln -sf /dev/null "$ROOTFS/etc/systemd/system/gdm.service"
 ln -sf /usr/lib/systemd/system/polkit.service "$ROOTFS/etc/systemd/system/dbus-org.freedesktop.PolicyKit1.service"
-ln -sf /etc/systemd/system/blazeos-identity-guard.service "$ROOTFS/etc/systemd/system/multi-user.target.wants/blazeos-identity-guard.service"
+ln -sf ../blazeos-identity-guard.service "$ROOTFS/etc/systemd/system/multi-user.target.wants/blazeos-identity-guard.service"
 
 test -f "$ROOTFS/usr/bin/blaze-optimize"
 echo "  -> Applying BlazeOS identity & logos..."

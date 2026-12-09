@@ -199,14 +199,34 @@ if grep -q 'blaze\.autoinstaller=1' /proc/cmdline 2>/dev/null; then
 fi
 
 # Slim down Firefox multi-process overhead for the Live ISO installer session only.
-# Installed systems never run livesys-solarui and blazeos-postinstall also removes this file.
+# Guard explicitly with rd.live.image / /run/initramfs/live so invoking this script
+# outside a live boot never mutates installed system files.
+if grep -qE 'rd\.live\.image|root=live:' /proc/cmdline 2>/dev/null || [ -d /run/initramfs/live ]; then
 if [ -d /usr/lib64/firefox/browser/defaults/preferences ]; then
     cat > /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js << 'FFPREF'
 pref("fission.autostart", false);
 pref("dom.ipc.processCount", 1);
 pref("dom.ipc.processCount.webIsolated", 1);
+pref("dom.ipc.processCount.file", 1);
+pref("dom.ipc.processCount.extension", 0);
+pref("dom.ipc.processCount.privilegedabout", 0);
+pref("dom.ipc.processCount.privilegedmozilla", 0);
+pref("dom.ipc.processCount.inference", 0);
 pref("dom.ipc.processPrelaunch.enabled", false);
+pref("dom.ipc.forkserver.enable", false);
+pref("extensions.webextensions.remote", false);
 pref("extensions.pocket.enabled", false);
+pref("browser.tabs.remote.separatePrivilegedContentProcess", false);
+pref("browser.tabs.remote.separatePrivilegedMozillaWebContentProcess", false);
+pref("browser.tabs.remote.separateFileUriProcess", false);
+pref("network.process.enabled", false);
+pref("media.rdd-process.enabled", false);
+pref("media.utility-process.enabled", false);
+pref("media.gmp-provider.enabled", false);
+pref("browser.ml.enable", false);
+pref("browser.ml.chat.enabled", false);
+pref("browser.ml.linkPreview.enabled", false);
+pref("browser.translations.enable", false);
 pref("browser.safebrowsing.malware.enabled", false);
 pref("browser.safebrowsing.phishing.enabled", false);
 pref("datareporting.healthreport.uploadEnabled", false);
@@ -215,8 +235,76 @@ pref("toolkit.telemetry.enabled", false);
 pref("app.normandy.enabled", false);
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.cache.disk.enable", false);
+pref("browser.cache.memory.enable", true);
+pref("browser.cache.memory.capacity", 16384);
+pref("image.mem.surfacecache.max_size_kb", 32768);
+pref("javascript.options.mem.high_water_mark", 32);
+pref("browser.newtab.preload", false);
+pref("browser.newtabpage.enabled", false);
+pref("browser.startup.homepage.abouthome_cache.enabled", false);
+pref("javascript.options.mem.max", 98304);
 FFPREF
+    if systemd-detect-virt -q 2>/dev/null || [ ! -e /dev/dri/renderD128 ]; then
+        cat >> /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js << 'FFVM'
+pref("gfx.webrender.software", true);
+pref("layers.acceleration.disabled", true);
+FFVM
+    fi
     chmod 0644 /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js 2>/dev/null || :
+fi
+
+# Constrain Live ISO installer RAM growth (4 GiB live budget) via soft ZRAM-backed
+# cgroup v2 MemoryHigh scopes without slowing initial boot/startup CPU PSI.
+if [ -f /usr/libexec/anaconda/webui-desktop ] || [ -f /usr/bin/liveinst ]; then
+    python3 - << 'PY_LIVE_SCOPES' 2>/dev/null || :
+from pathlib import Path
+
+webui = Path("/usr/libexec/anaconda/webui-desktop")
+if webui.is_file():
+    src = webui.read_text(encoding="utf-8")
+    changed = False
+    if "MOZ_CRASHREPORTER_DISABLE=1" not in src:
+        old_env = 'BROWSER_ENV=(MOZ_APP_TITLE="" MOZ_APP_REMOTINGNAME="liveinst" MOZ_GTK_TITLEBAR_DECORATION=client)'
+        new_env = 'BROWSER_ENV=(MOZ_APP_TITLE="" MOZ_APP_REMOTINGNAME="liveinst" MOZ_CRASHREPORTER_DISABLE=1 MOZ_GTK_TITLEBAR_DECORATION=client)'
+        if old_env in src:
+            src = src.replace(old_env, new_env, 1)
+            changed = True
+    if "blaze-webui-firefox" not in src:
+        old_run = 'pkexec --user "$INSTALLER_USER" env XDG_CURRENT_DESKTOP=GNOME'
+        new_run = '9>&- systemd-run --system --scope --quiet --unit="blaze-webui-firefox-$$" -p MemoryHigh=525M runuser -u "$INSTALLER_USER" -- env XDG_CURRENT_DESKTOP=GNOME'
+        if old_run in src:
+            src = src.replace(old_run, new_run, 1)
+            changed = True
+    if changed:
+        webui.write_text(src, encoding="utf-8")
+
+liveinst = Path("/usr/bin/liveinst")
+if liveinst.is_file():
+    src = liveinst.read_text(encoding="utf-8")
+    if "blaze-anaconda-backend" not in src:
+        old_call = '    $ANACONDA "$@"'
+        new_call = (
+            '    _bunit="blaze-anaconda-backend-$$.scope"\n'
+            '    (\n'
+            '        exec 9>&-\n'
+            '        for _step in $(seq 1 90); do\n'
+            '            sleep 1\n'
+            '            [ -e /run/anaconda/backend_ready ] || continue\n'
+            '            if [ ! -r /proc/pressure/cpu ] || LC_ALL=C awk -F= \'/^some / { split($2, a, " "); exit ((a[1] + 0) < 45.0 ? 0 : 1) }\' /proc/pressure/cpu 2>/dev/null; then\n'
+            '                systemctl set-property --runtime "$_bunit" MemoryHigh=440M >/dev/null 2>&1 || :\n'
+            '                if [ -w "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" ]; then\n'
+            '                    echo 140M > "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" 2>/dev/null || :\n'
+            '                fi\n'
+            '                break\n'
+            '            fi\n'
+            '        done\n'
+            '    ) >/dev/null 2>&1 &\n'
+            '    systemd-run --system --scope --quiet --unit="blaze-anaconda-backend-$$" $ANACONDA "$@"'
+        )
+        if old_call in src:
+            liveinst.write_text(src.replace(old_call, new_call, 1), encoding="utf-8")
+PY_LIVE_SCOPES
+fi
 fi
 
 chown -R liveuser:liveuser ~liveuser/

@@ -5269,19 +5269,16 @@ echo "OK:$TAG_NAME kuruldu. Steam'i yeniden başlattığınızda Uyumluluk sekme
 
 fn activate_gaming_optimizations() {
     println!("Activating Blaze GameZone Low-Latency Performance Mode (sched_ext + NTSYNC)...");
-    if Command::new("sudo")
-        .args(["-n", "/usr/bin/blaze-gamemode", "on"])
-        .status()
-        .is_err()
-    {
-        let _ = Command::new("powerprofilesctl").args(["set", "performance"]).status();
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "sh",
-                "-c",
-                "for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w \"$g\" ] && echo performance > \"$g\"; done; sysctl -w kernel.split_lock_mitigate=0 >/dev/null 2>&1 || true; modprobe ntsync 2>/dev/null || true",
-            ])
+    let _ = Command::new("powerprofilesctl")
+        .args(["set", "performance"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if std::path::Path::new("/usr/bin/blaze-gamemode").is_file() {
+        let _ = Command::new("/usr/bin/blaze-gamemode")
+            .arg("on")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
     }
     let _ = crate::delight::play_acoustic_feedback("easter-egg");
@@ -5289,19 +5286,16 @@ fn activate_gaming_optimizations() {
 
 fn restore_normal_optimizations() {
     println!("Restoring balanced power and scheduler profile...");
-    if Command::new("sudo")
-        .args(["-n", "/usr/bin/blaze-gamemode", "off"])
-        .status()
-        .is_err()
-    {
-        let _ = Command::new("powerprofilesctl").args(["set", "balanced"]).status();
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "sh",
-                "-c",
-                "for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w \"$g\" ] && echo schedutil > \"$g\" 2>/dev/null || echo powersave > \"$g\" 2>/dev/null || true; done",
-            ])
+    let _ = Command::new("powerprofilesctl")
+        .args(["set", "balanced"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if std::path::Path::new("/usr/bin/blaze-gamemode").is_file() {
+        let _ = Command::new("/usr/bin/blaze-gamemode")
+            .arg("off")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
     }
 }

@@ -169,13 +169,36 @@ def _run_zstd_cpio_pipeline(
     return out
 
 
+def _run_zstd_cpio_with_eof_padding_fallback(
+    zstd_payload: bytes,
+    cpio_args: List[str],
+    tmp_dir: Path,
+    cwd: Path | None = None,
+) -> str:
+    """Decompress a zstd initrd frame, retrying without 1-3 trailing NUL 4-byte padding bytes on error."""
+    zst_file = tmp_dir / "initrd.zst"
+    zst_file.write_bytes(zstd_payload)
+    try:
+        return _run_zstd_cpio_pipeline(zst_file, cpio_args, cwd=cwd)
+    except RuntimeError as first_err:
+        # Linux init/initramfs.c skips trailing NUL 4-byte alignment bytes after a compressed
+        # archive, while zstd CLI reports "unknown header" for trailing NULs after the final frame.
+        # Only strip trailing NULs on retry so a valid frame whose final byte is 0x00 is untouched.
+        for pad in (1, 2, 3):
+            if len(zstd_payload) > pad + 4 and zstd_payload.endswith(b"\x00" * pad):
+                zst_file.write_bytes(zstd_payload[:-pad])
+                try:
+                    return _run_zstd_cpio_pipeline(zst_file, cpio_args, cwd=cwd)
+                except RuntimeError:
+                    continue
+        raise first_err
+
+
 def extract_initrd_zstd_cpio_list(initrd_path: Path) -> Set[str]:
     data = initrd_path.read_bytes()
     offset = find_zstd_initrd_offset(data)
     with tempfile.TemporaryDirectory(prefix="blaze_initrd_") as tmp:
-        zst_file = Path(tmp) / "initrd.zst"
-        zst_file.write_bytes(data[offset:])
-        out = _run_zstd_cpio_pipeline(zst_file, ["-it", "--quiet"])
+        out = _run_zstd_cpio_with_eof_padding_fallback(data[offset:], ["-it", "--quiet"], Path(tmp))
         return {line.lstrip("./") for line in out.splitlines() if line.strip()}
 
 
@@ -184,9 +207,9 @@ def extract_initrd_zstd_files(initrd_path: Path, patterns: List[str], dest_dir: 
     offset = find_zstd_initrd_offset(data)
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="blaze_initrd_ext_") as tmp:
-        zst_file = Path(tmp) / "initrd.zst"
-        zst_file.write_bytes(data[offset:])
-        _run_zstd_cpio_pipeline(zst_file, ["-idm", "--quiet", *patterns], cwd=dest_dir)
+        _run_zstd_cpio_with_eof_padding_fallback(
+            data[offset:], ["-idm", "--quiet", *patterns], Path(tmp), cwd=dest_dir
+        )
     return dest_dir
 
 

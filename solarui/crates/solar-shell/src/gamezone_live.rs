@@ -181,7 +181,7 @@ fn download_url_verified(url: &str, dest: &Path, timeout_secs: u32) -> bool {
     let tmp = dest.with_extension("part");
     let ok = Command::new("curl")
         .args([
-            "-fsSL",
+            "-fsL",
             "-A",
             "Mozilla/5.0 (X11; Linux x86_64) BlazeGameZone/1.0",
             "-m",
@@ -190,6 +190,8 @@ fn download_url_verified(url: &str, dest: &Path, timeout_secs: u32) -> bool {
             "-o",
             &tmp.to_string_lossy(),
         ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
