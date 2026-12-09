@@ -72,10 +72,11 @@ pub enum DiagCategory {
     Services,
     Packages,
     Session,
+    Hardware,
 }
 
 impl DiagCategory {
-    pub const ALL: [DiagCategory; 8] = [
+    pub const ALL: [DiagCategory; 9] = [
         Self::Generations,
         Self::Storage,
         Self::Boot,
@@ -84,6 +85,7 @@ impl DiagCategory {
         Self::Services,
         Self::Packages,
         Self::Session,
+        Self::Hardware,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -96,6 +98,7 @@ impl DiagCategory {
             Self::Services => "services",
             Self::Packages => "packages",
             Self::Session => "session",
+            Self::Hardware => "hardware",
         }
     }
 }
@@ -119,8 +122,9 @@ impl FromStr for DiagCategory {
             "services" | "service" | "systemd" => Ok(Self::Services),
             "packages" | "package" | "pkg" | "rpm" => Ok(Self::Packages),
             "session" | "user" => Ok(Self::Session),
+            "hardware" | "hw" | "smart" | "thermal" | "psi" => Ok(Self::Hardware),
             other => Err(DoctorError::Validation(format!(
-                "unknown diagnostic category '{other}' (expected one of: generations, storage, boot, drivers, bootloader, services, packages, session)"
+                "unknown diagnostic category '{other}' (expected one of: generations, storage, boot, drivers, bootloader, services, packages, session, hardware)"
             ))),
         }
     }
@@ -232,7 +236,7 @@ impl DiagnosticSummary {
 }
 
 /// Complete JSON-serializable report emitted by `blaze-doctor check --json` and consumed by UI/AI callers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagnosticReport {
     pub schema_version: u32,
     pub generated_at: String,
@@ -243,6 +247,8 @@ pub struct DiagnosticReport {
     pub categories_checked: Vec<DiagCategory>,
     pub summary: DiagnosticSummary,
     pub findings: Vec<CheckFinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<crate::hardware::HardwareTelemetry>,
 }
 
 /// Offline rule documentation returned by `blaze-doctor explain`.

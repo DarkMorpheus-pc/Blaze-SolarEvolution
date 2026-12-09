@@ -243,8 +243,8 @@ fn all_8_categories_run_read_only_with_zero_ai() {
 
     assert!(!rep.ai_used);
     assert_eq!(rep.engine, "blaze-diag-deterministic-v1");
-    assert_eq!(rep.categories_checked.len(), 8);
-    assert_eq!(rep.findings.len(), 15);
+    assert_eq!(rep.categories_checked.len(), 9);
+    assert_eq!(rep.findings.len(), 19);
     assert_eq!(
         rep.summary.fail, 0,
         "unexpected failures: {:?}",
@@ -590,7 +590,7 @@ fn symlink_guard_secret_redaction_bilingual_explain_and_tamper_detection() {
     assert!(!redacted.contains("top secret phrase"));
 
     // 2. Bilingual TR/EN offline rule catalog check.
-    assert_eq!(list_rules(Lang::Tr).len(), 15);
+    assert_eq!(list_rules(Lang::Tr).len(), 19);
     let tr = explain_rule("gen-001", Lang::Tr).unwrap();
     let en = explain_rule("GEN-001", Lang::En).unwrap();
     assert_eq!(tr.lang, "tr");
@@ -776,7 +776,7 @@ fn non_root_check_and_dry_run_work_and_invalid_args_fail_cleanly() {
         .unwrap();
     assert_eq!(list_json.status.code(), Some(EXIT_OK));
     let rules: Vec<serde_json::Value> = serde_json::from_slice(&list_json.stdout).unwrap();
-    assert_eq!(rules.len(), 15);
+    assert_eq!(rules.len(), 19);
 
     let root = TestRoot::new_clean();
     let dry = Command::new(bin)
@@ -828,4 +828,189 @@ fn non_root_check_and_dry_run_work_and_invalid_args_fail_cleanly() {
         .unwrap()
         .flatten()
         .any(|e| e.file_name().to_string_lossy().contains(".corrupt-")));
+}
+
+#[test]
+fn hardware_rules_cover_btrfs_smart_thermal_and_zram_psi() {
+    let root = TestRoot::new_clean();
+    let sys_root = root.tmp.path().join("sys");
+
+    // 1. Hardware healthy setup: nvme0n1, hwmon coretemp 48C, ZRAM mm_stat + calm PSI
+    fs::create_dir_all(sys_root.join("block/nvme0n1/device")).unwrap();
+    fs::write(sys_root.join("block/nvme0n1/device/model"), "Blaze NVMe Pro\n").unwrap();
+    fs::create_dir_all(sys_root.join("block/zram0")).unwrap();
+    fs::write(sys_root.join("block/zram0/disksize"), "8589934592\n").unwrap();
+    fs::write(
+        sys_root.join("block/zram0/mm_stat"),
+        "104857600 34952533 36700160 0 36700160 120 0 0 0\n",
+    )
+    .unwrap();
+
+    // Real Linux /sys/class/hwmon/hwmon0 is a symlink into ../../devices/... inside sys_root.
+    let real_hwmon0 = sys_root.join("devices/platform/coretemp.0/hwmon/hwmon0");
+    fs::create_dir_all(&real_hwmon0).unwrap();
+    fs::write(real_hwmon0.join("name"), "coretemp\n").unwrap();
+    fs::write(real_hwmon0.join("temp1_label"), "Package id 0\n").unwrap();
+    fs::write(real_hwmon0.join("temp1_input"), "48000\n").unwrap();
+    fs::write(real_hwmon0.join("temp1_crit"), "100000\n").unwrap();
+    fs::create_dir_all(sys_root.join("class/hwmon")).unwrap();
+    symlink(
+        "../../devices/platform/coretemp.0/hwmon/hwmon0",
+        sys_root.join("class/hwmon/hwmon0"),
+    )
+    .unwrap();
+
+    fs::create_dir_all(sys_root.join("devices/system/cpu/cpu0/thermal_throttle")).unwrap();
+    fs::write(
+        sys_root.join("devices/system/cpu/cpu0/thermal_throttle/package_throttle_count"),
+        "0\n",
+    )
+    .unwrap();
+    fs::write(
+        sys_root.join("devices/system/cpu/cpu0/thermal_throttle/core_throttle_count"),
+        "0\n",
+    )
+    .unwrap();
+
+    fs::write(
+        root.proc_root.join("meminfo"),
+        "MemTotal:       33554432 kB\nMemAvailable:   24117248 kB\nSwapTotal:       8388608 kB\nSwapFree:        8000000 kB\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.proc_root.join("pressure")).unwrap();
+    fs::write(
+        root.proc_root.join("pressure/cpu"),
+        "some avg10=1.20 avg60=0.80 avg300=0.50 total=100\n",
+    )
+    .unwrap();
+    fs::write(
+        root.proc_root.join("pressure/memory"),
+        "some avg10=0.40 avg60=0.20 avg300=0.10 total=10\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    )
+    .unwrap();
+    fs::write(
+        root.proc_root.join("pressure/io"),
+        "some avg10=0.90 avg60=0.40 avg300=0.20 total=20\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    )
+    .unwrap();
+
+    let nvme_smart_ok = serde_json::json!({
+        "model_name": "Blaze NVMe Pro",
+        "smart_status": { "passed": true },
+        "temperature": { "current": 41 },
+        "nvme_smart_health_information_log": {
+            "available_spare": 100,
+            "available_spare_threshold": 10,
+            "percentage_used": 3,
+            "media_errors": 0,
+            "temperature": 41
+        }
+    });
+
+    let mut ctx = root.context();
+    ctx.sys_root = Some(sys_root.clone());
+    ctx.allow_offline_hardware_probes = true;
+    ctx.runner = MockRunner::new(vec![
+        (
+            "btrfs device stats",
+            0,
+            "[/dev/vda2].write_io_errs    0\n[/dev/vda2].read_io_errs     0\n[/dev/vda2].flush_io_errs    0\n[/dev/vda2].corruption_errs  0\n[/dev/vda2].generation_errs  0\n",
+            "",
+        ),
+        ("smartctl", 0, &nvme_smart_ok.to_string(), ""),
+    ]);
+
+    let rep = run_diagnostics(&ctx, Some(&[DiagCategory::Hardware]));
+    assert!(!rep.ai_used);
+    assert_eq!(rep.summary.fail, 0);
+    assert_eq!(rep.summary.warn, 0);
+    assert_eq!(rep.findings.len(), 4);
+    for id in ["HW-001", "HW-002", "HW-003", "HW-004"] {
+        assert_eq!(
+            rep.findings.iter().find(|f| f.check_id == id).unwrap().severity,
+            Severity::Ok,
+            "expected {id} to be OK"
+        );
+    }
+    let hw = rep.hardware.as_ref().expect("hardware telemetry populated");
+    assert_eq!(hw.btrfs_devices[0].corruption_errs, 0);
+    assert_eq!(hw.storage_devices[0].smart_passed, Some(true));
+    assert_eq!(hw.thermal.max_temp_c, Some(48.0));
+    assert!(hw.memory_swap.zram_devices[0].compression_ratio.unwrap() > 2.5);
+
+    // 2. Degraded/Critical path: generation_errs Warn, media_errors Fail, thermal >= 95C Fail, PSI full Fail
+    fs::write(sys_root.join("class/hwmon/hwmon0/temp1_input"), "96500\n").unwrap();
+    fs::write(
+        root.proc_root.join("pressure/memory"),
+        "some avg10=38.00 avg60=20.00 avg300=10.00 total=100\nfull avg10=28.00 avg60=12.00 avg300=5.00 total=50\n",
+    )
+    .unwrap();
+    let nvme_smart_fail = serde_json::json!({
+        "model_name": "Blaze NVMe Pro",
+        "smart_status": { "passed": false },
+        "temperature": { "current": 84 },
+        "nvme_smart_health_information_log": {
+            "available_spare": 8,
+            "available_spare_threshold": 10,
+            "percentage_used": 95,
+            "media_errors": 4,
+            "temperature": 84
+        }
+    });
+    ctx.runner = MockRunner::new(vec![
+        (
+            "btrfs device stats",
+            0,
+            "[/dev/vda2].write_io_errs    0\n[/dev/vda2].read_io_errs     0\n[/dev/vda2].flush_io_errs    0\n[/dev/vda2].corruption_errs  0\n[/dev/vda2].generation_errs  2\n",
+            "",
+        ),
+        ("smartctl", 4, &nvme_smart_fail.to_string(), ""),
+    ]);
+
+    let bad = run_diagnostics(&ctx, Some(&[DiagCategory::Hardware]));
+    assert_eq!(bad.findings.iter().find(|f| f.check_id == "HW-001").unwrap().severity, Severity::Warn);
+    assert_eq!(bad.findings.iter().find(|f| f.check_id == "HW-002").unwrap().severity, Severity::Fail);
+    assert_eq!(bad.findings.iter().find(|f| f.check_id == "HW-003").unwrap().severity, Severity::Fail);
+    assert_eq!(bad.findings.iter().find(|f| f.check_id == "HW-004").unwrap().severity, Severity::Fail);
+
+    // 3. Offline `--target-root` without `--proc-root`/`--sys-root` must skip HW-001..HW-004 cleanly
+    //    without probing live host `/proc` or `/`.
+    let offline_only = run_diagnostics(
+        &DiagContext::new(root.target_root.clone(), Lang::En),
+        Some(&[DiagCategory::Hardware]),
+    );
+    assert_eq!(offline_only.findings.len(), 4);
+    for f in &offline_only.findings {
+        assert_eq!(f.severity, Severity::Skip, "expected offline {} to Skip", f.check_id);
+    }
+
+    // 4. CLI `--category hardware --sys-root ... --json` & `explain HW-001..HW-004`
+    let bin = env!("CARGO_BIN_EXE_blaze-doctor");
+    let cli_hw = Command::new(bin)
+        .args([
+            "--target-root",
+            root.target_root.to_str().unwrap(),
+            "--boot-root",
+            root.boot_root.to_str().unwrap(),
+            "--gen-root",
+            root.gen_root.to_str().unwrap(),
+            "--proc-root",
+            root.proc_root.to_str().unwrap(),
+            "--sys-root",
+            sys_root.to_str().unwrap(),
+            "--lang",
+            "tr",
+            "--json",
+            "check",
+            "--category",
+            "hardware",
+        ])
+        .output()
+        .unwrap();
+    // exit code 2 (EXIT_FINDINGS_FAIL) because critical thermal & PSI fail were injected
+    assert_eq!(cli_hw.status.code(), Some(EXIT_FINDINGS_FAIL));
+    let cli_json: serde_json::Value = serde_json::from_slice(&cli_hw.stdout).unwrap();
+    assert_eq!(cli_json["ai_used"], false);
+    assert!(cli_json["hardware"].is_object());
+    assert!(explain_rule("HW-004", Lang::Tr).unwrap().title.contains("ZRAM"));
 }

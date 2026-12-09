@@ -4,13 +4,14 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        39%{?dist}
+Release:        40%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
 ExclusiveArch:  x86_64
 Requires:       gtk4
+Recommends:     qt6-qtmultimedia
 
 %description
 Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), omnibar and settings GUI.
@@ -46,6 +47,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-40
+- Replace continuous ffmpeg MJPEG wallpaper decoding with adaptive GPU/Qt6Multimedia or one-shot cached frame-ring playback and event-driven Niri/lock/DPMS/powersave 0-CPU auto-pause in solar_wallpaper.rs and solarwallpaper-bg/shell.qml
+
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-39
 - Remove non-reversible end4-pC Background.qml %%posttrans overwrite in favor of non-mutating runtime overlay fallback in End4PcProvider
 - Add 3-tier layered configuration defaults and minimal user delta persistence across solar-common, solar-shell, solar-session, and solar-core (shipping /usr/share/solarui/defaults/{config.toml,niri.kdl})

@@ -7,6 +7,7 @@ pub mod checks;
 pub mod context;
 pub mod error;
 pub mod fix;
+pub mod hardware;
 pub mod model;
 pub mod redact;
 
@@ -19,6 +20,11 @@ pub use error::{
     EXIT_PERMISSION_DENIED, EXIT_USAGE_OR_VALIDATION,
 };
 pub use fix::{apply_fixes, requires_system_privilege, undo_operation, AppliedFixItem, FixReport, UndoReport};
+pub use hardware::{
+    evaluate_hardware_category, BtrfsDeviceStats, HardwareTelemetry, MemorySwapTelemetry,
+    PsiDomainMetrics, PsiMetrics, StorageHealthDevice, ThermalSensorReading, ThermalTelemetry,
+    ZramDeviceTelemetry,
+};
 pub use model::{
     CheckFinding, DiagCategory, DiagnosticReport, DiagnosticSummary, Lang, RuleExplanation,
     Severity,

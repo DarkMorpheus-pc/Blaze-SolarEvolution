@@ -103,12 +103,12 @@ EXPECTED_CORE_RPMS = (
     "blaze-house-2.1.0-4.blaze.x86_64.rpm",
     "blaze-icon-theme-1.0.0-1.blaze.noarch.rpm",
     "blaze-oobe-5.05.1-4.blaze.noarch.rpm",
-    "blaze-recovery-5.05.1-9.blaze.x86_64.rpm",
+    "blaze-recovery-5.05.1-10.blaze.x86_64.rpm",
     "blaze-release-5.05.1-7.blaze.noarch.rpm",
     "blaze-scap-compat-5.05.1-1.blaze.noarch.rpm",
     "blaze-sentinel-0.3.1-4.blaze.x86_64.rpm",
     "blaze-tools-5.05.1-15.blaze.noarch.rpm",
-    "solarui-5.05.1-39.blaze.x86_64.rpm",
+    "solarui-5.05.1-40.blaze.x86_64.rpm",
     "solarui-config-5.05.1-29.blaze.noarch.rpm",
 )
 EXPECTED_8_RPMS = EXPECTED_CORE_RPMS

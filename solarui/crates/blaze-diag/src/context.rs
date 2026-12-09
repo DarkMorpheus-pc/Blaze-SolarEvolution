@@ -107,6 +107,8 @@ pub struct DiagContext {
     pub user_config_root: Option<PathBuf>,
     pub user_state_dir: Option<PathBuf>,
     pub proc_root: PathBuf,
+    pub sys_root: Option<PathBuf>,
+    pub allow_offline_hardware_probes: bool,
     pub mountinfo_path: Option<PathBuf>,
     pub pci_devices_dir: PathBuf,
     pub efivars_dir: PathBuf,
@@ -134,6 +136,8 @@ impl DiagContext {
             user_config_root: None,
             user_state_dir: None,
             proc_root: PathBuf::from("/proc"),
+            sys_root: None,
+            allow_offline_hardware_probes: false,
             mountinfo_path: None,
             pci_devices_dir: PathBuf::from("/sys/bus/pci/devices"),
             efivars_dir: PathBuf::from("/sys/firmware/efi/efivars"),
@@ -205,6 +209,17 @@ impl DiagContext {
             proc_mountinfo
         } else {
             self.proc_root.join("mountinfo")
+        }
+    }
+
+    pub fn resolve_sys_root(&self) -> PathBuf {
+        if let Some(ref p) = self.sys_root {
+            return p.clone();
+        }
+        if is_live_root(&self.target_root) {
+            PathBuf::from("/sys")
+        } else {
+            self.target_root.join("sys")
         }
     }
 

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
 Version:        5.05.1
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -75,6 +75,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-10
+- Add read-only Hardware Health Monitor rules (HW-001..HW-004: Btrfs device stats, NVMe/SATA SMART, thermal/throttling, ZRAM/Linux PSI) and --sys-root telemetry JSON schema to blaze-diag and blaze-doctor
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-9
 - Add background QoS CPUWeight/IOWeight/MemoryHigh limits to blazeos-bere-vault-refresh.service
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-8

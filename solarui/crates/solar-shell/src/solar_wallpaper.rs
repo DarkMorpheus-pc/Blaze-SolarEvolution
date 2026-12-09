@@ -16,15 +16,19 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, ContentFit, Picture};
+use niri_ipc::{Event, Output, Reply, Request, Response, Window, Workspace};
 use serde::{Deserialize, Serialize};
 use solar_common::config::{SolarConfig, SolarWallpaperConfig, SolarWallpaperMode};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub const BUILTIN_SOLARWALLPAPERS_DIR: &str = "/usr/share/backgrounds/blazeos/solarwallpapers";
@@ -33,7 +37,26 @@ pub const SOLARWALLPAPER_BG_QML: &str = "/usr/share/solarui/solarwallpaper-bg";
 const PLAYER_W: i32 = 1920;
 const PLAYER_H: i32 = 1080;
 const PLAYER_FPS: u32 = 24;
-const LOOP_FPS: u32 = 24;
+const HW_LOOP_W: i32 = 1920;
+const HW_LOOP_H: i32 = 1080;
+const HW_LOOP_FPS: u32 = 16;
+const SW_LOOP_W: i32 = 1280;
+const SW_LOOP_H: i32 = 720;
+const SW_LOOP_FPS: u32 = 8;
+
+static LOOP_TERM_REQUESTED: AtomicBool = AtomicBool::new(false);
+static LOOP_WAKE_PIPE_WR: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn handle_loop_termination_signal(_sig: libc::c_int) {
+    LOOP_TERM_REQUESTED.store(true, Ordering::SeqCst);
+    let fd = LOOP_WAKE_PIPE_WR.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let byte: u8 = 1;
+        unsafe {
+            libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
+        }
+    }
+}
 
 /// Resolves Fedora 45's native Quickshell binary (avoiding legacy F44 /usr/bin/quickshell.bin).
 pub fn find_quickshell_binary() -> PathBuf {
@@ -157,6 +180,18 @@ pub fn loop_bg_pid_path() -> PathBuf {
 
 pub fn loop_current_pointer_path() -> PathBuf {
     solar_common::get_solar_runtime_dir().join("swp_current.txt")
+}
+
+pub fn loop_state_path() -> PathBuf {
+    solar_common::get_solar_runtime_dir().join("swp_state.json")
+}
+
+pub fn loop_frame_pointer_path() -> PathBuf {
+    solar_common::get_solar_runtime_dir().join("swp_frame.txt")
+}
+
+pub fn loop_backend_fallback_path() -> PathBuf {
+    solar_common::get_solar_runtime_dir().join("swp_backend_fallback")
 }
 
 fn run_ffmpeg(args: &[&str]) -> Result<()> {
@@ -351,6 +386,18 @@ pub fn load_active_pack() -> Option<SolarWallpaperPack> {
     None
 }
 
+fn proc_is_zombie(pid: i32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    let Some(end_comm) = stat.rfind(')') else {
+        return false;
+    };
+    stat[end_comm + 1..]
+        .trim_start()
+        .starts_with('Z')
+}
+
 fn kill_pid_file(pid_path: &Path) {
     if let Ok(raw) = fs::read_to_string(pid_path) {
         if let Ok(pid) = raw.trim().parse::<i32>() {
@@ -358,20 +405,67 @@ fn kill_pid_file(pid_path: &Path) {
                 unsafe {
                     libc::kill(pid, libc::SIGTERM);
                 }
+                for _ in 0..40 {
+                    let alive = unsafe { libc::kill(pid, 0) == 0 };
+                    if !alive || proc_is_zombie(pid) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                if unsafe { libc::kill(pid, 0) == 0 } && !proc_is_zombie(pid) {
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
             }
         }
     }
     let _ = fs::remove_file(pid_path);
 }
 
+fn remove_loop_runtime_files(rt: &Path) {
+    let _ = fs::remove_file(rt.join("swp_0.jpg"));
+    let _ = fs::remove_file(rt.join("swp_1.jpg"));
+    let _ = fs::remove_file(rt.join("swp_2.jpg"));
+    let _ = fs::remove_file(rt.join("swp_current.txt.tmp"));
+    let _ = fs::remove_file(rt.join("swp_current.txt"));
+    let _ = fs::remove_file(rt.join("swp_state.json.tmp"));
+    let _ = fs::remove_file(rt.join("swp_state.json"));
+    let _ = fs::remove_file(rt.join("swp_frame.txt.tmp"));
+    let _ = fs::remove_file(rt.join("swp_frame.txt"));
+    let _ = fs::remove_file(rt.join("swp_backend_fallback"));
+}
+
+/// Cleans daemon runtime files only if `solarwallpaper-loop.pid` still belongs to `my_pid`,
+/// preventing a shutting-down daemon from tearing down a freshly spawned replacement.
+pub fn cleanup_loop_daemon_if_owner(rt: &Path, my_pid: u32, my_qs_pid: Option<u32>) -> bool {
+    let pid_path = rt.join("solarwallpaper-loop.pid");
+    let owner_matches = match fs::read_to_string(&pid_path) {
+        Ok(raw) => raw.trim().parse::<u32>().ok() == Some(my_pid),
+        Err(_) => true,
+    };
+    if let Some(qpid) = my_qs_pid {
+        let qs_path = rt.join("solarwallpaper-qs.pid");
+        if let Ok(raw) = fs::read_to_string(&qs_path) {
+            if raw.trim().parse::<u32>().ok() == Some(qpid) {
+                let _ = fs::remove_file(&qs_path);
+            }
+        }
+    }
+    if !owner_matches {
+        return false;
+    }
+    let _ = fs::remove_file(&pid_path);
+    remove_loop_runtime_files(rt);
+    true
+}
+
 pub fn stop_loop_daemon() {
     kill_pid_file(&loop_daemon_pid_path());
     kill_pid_file(&loop_bg_pid_path());
     let rt = solar_common::get_solar_runtime_dir();
-    let _ = fs::remove_file(rt.join("swp_0.jpg"));
-    let _ = fs::remove_file(rt.join("swp_1.jpg"));
-    let _ = fs::remove_file(rt.join("swp_2.jpg"));
-    let _ = fs::remove_file(loop_current_pointer_path());
+    remove_loop_runtime_files(&rt);
 }
 
 /// Syncs Frame 0 of the active SolarWallpaper pack to Pixie SDDM via Polkit helper.
@@ -730,19 +824,724 @@ fn spawn_quickshell_bg_surface() -> Option<std::process::Child> {
     cmd.spawn().ok()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuDecodeTier {
+    HardwareGpu {
+        driver: String,
+        render_node: Option<PathBuf>,
+    },
+    SoftwareAdaptive,
+}
+
+impl GpuDecodeTier {
+    pub fn spec(&self) -> (i32, i32, u32, u8, usize, u64, usize, bool) {
+        match self {
+            Self::HardwareGpu { .. } => (HW_LOOP_W, HW_LOOP_H, HW_LOOP_FPS, 3, 2, 15, 240, true),
+            Self::SoftwareAdaptive => (SW_LOOP_W, SW_LOOP_H, SW_LOOP_FPS, 5, 1, 16, 128, false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperPauseReason {
+    FullscreenOrGame,
+    WorkspaceOccluded,
+    GameZoneActive,
+    ScreenLocked,
+    DpmsOff,
+    PowerSave,
+}
+
+impl WallpaperPauseReason {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::FullscreenOrGame => "fullscreen_or_game",
+            Self::WorkspaceOccluded => "workspace_occluded",
+            Self::GameZoneActive => "gamezone_active",
+            Self::ScreenLocked => "screen_locked",
+            Self::DpmsOff => "dpms_off",
+            Self::PowerSave => "power_save",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WallpaperRuntimeState {
+    pub backend: String,
+    pub paused: bool,
+    pub pause_reason: Option<String>,
+    pub video_path: String,
+    pub poster_path: String,
+    pub fps: u32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedFrameRing {
+    width: i32,
+    height: i32,
+    fps: u32,
+    frames: Vec<String>,
+}
+
+/// Checks whether Qt6 Multimedia QML module is installed on the system without
+/// hard-depending on `qt6-qtmultimedia` at QML parse time.
+pub fn has_qt6_multimedia_qml(qml_root_override: Option<&Path>) -> bool {
+    if std::env::var("SOLAR_WP_FORCE_FALLBACK")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        return false;
+    }
+    let root = qml_root_override.unwrap_or_else(|| Path::new("/usr/lib64/qt6/qml"));
+    root.join("QtMultimedia/qmldir").is_file()
+}
+
+/// Classifies GPU decode capabilities under `<sys_root>/class/drm` and `<dri_root>/renderD*`.
+/// Virtual/software adapters (`virtio_gpu`, `bochs-drm`, `qxl`, `simpledrm`, etc.) stay on
+/// `SoftwareAdaptive` (720p @ 8 FPS) so VMs/non-VA-API hosts do not spike CPU decoding.
+pub fn detect_gpu_decode_tier(sys_root: &Path, dri_root: &Path) -> GpuDecodeTier {
+    let render_node = fs::read_dir(dri_root).ok().and_then(|rd| {
+        let mut nodes: Vec<PathBuf> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("renderD").then(|| e.path())
+            })
+            .collect();
+        nodes.sort();
+        nodes.into_iter().next()
+    });
+
+    let software_drivers = [
+        "virtio_gpu",
+        "virtio-pci",
+        "bochs-drm",
+        "qxl",
+        "vkms",
+        "vgem",
+        "simpledrm",
+        "efidrm",
+        "vesadrm",
+        "cirrus",
+        "vmwgfx",
+    ];
+
+    let drm_dir = sys_root.join("class/drm");
+    let mut detected_hw_driver: Option<String> = None;
+    if let Ok(entries) = fs::read_dir(&drm_dir) {
+        let mut cards: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name.starts_with("card") && !name.contains('-')).then(|| e.path())
+            })
+            .collect();
+        cards.sort();
+        for card in cards {
+            let Ok(uevent) = fs::read_to_string(card.join("device/uevent")) else {
+                continue;
+            };
+            for line in uevent.lines() {
+                if let Some(driver) = line.strip_prefix("DRIVER=") {
+                    let trimmed = driver.trim().to_ascii_lowercase();
+                    if trimmed.is_empty() || software_drivers.contains(&trimmed.as_str()) {
+                        continue;
+                    }
+                    if render_node.is_some()
+                        || matches!(trimmed.as_str(), "amdgpu" | "i915" | "xe" | "nvidia" | "nouveau")
+                    {
+                        detected_hw_driver = Some(trimmed);
+                        break;
+                    }
+                }
+            }
+            if detected_hw_driver.is_some() {
+                break;
+            }
+        }
+    }
+
+    match detected_hw_driver {
+        Some(driver) => GpuDecodeTier::HardwareGpu {
+            driver,
+            render_node,
+        },
+        None => GpuDecodeTier::SoftwareAdaptive,
+    }
+}
+
+fn ensure_cached_frame_ring(
+    pack: &SolarWallpaperPack,
+    tier: &GpuDecodeTier,
+) -> Result<CachedFrameRing> {
+    let pack_dir = Path::new(&pack.forward_video)
+        .parent()
+        .context("Wallpaper pack missing parent directory")?;
+    let (w, h, fps, quality, threads, max_secs, max_frames, try_hwaccel) = tier.spec();
+    let ring_dir = pack_dir.join(format!("frames_{}x{}_{}fps", w, h, fps));
+    let ready_path = ring_dir.join("ready.json");
+
+    if let Ok(raw) = fs::read_to_string(&ready_path) {
+        if let Ok(ring) = serde_json::from_str::<CachedFrameRing>(&raw) {
+            if !ring.frames.is_empty() && ring.frames.iter().all(|f| Path::new(f).is_file()) {
+                return Ok(ring);
+            }
+        }
+    }
+
+    fs::create_dir_all(&ring_dir)?;
+    let vf = format!(
+        "fps={},scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
+        fps, w, h, w, h
+    );
+    let out_pattern = ring_dir.join("frame_%04d.jpg").to_string_lossy().into_owned();
+    let threads_s = threads.to_string();
+    let max_secs_s = max_secs.to_string();
+    let max_frames_s = max_frames.to_string();
+    let quality_s = quality.to_string();
+
+    let run_extract = |use_hwaccel: bool| -> std::io::Result<std::process::Output> {
+        let mut cmd = Command::new("/usr/bin/ffmpeg");
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        if use_hwaccel {
+            cmd.args(["-hwaccel", "auto"]);
+        }
+        cmd.args([
+            "-threads",
+            &threads_s,
+            "-t",
+            &max_secs_s,
+            "-i",
+            &pack.forward_video,
+            "-an",
+            "-vf",
+            &vf,
+            "-frames:v",
+            &max_frames_s,
+            "-q:v",
+            &quality_s,
+            &out_pattern,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::nice(19);
+                Ok(())
+            });
+        }
+        cmd.output()
+    };
+
+    let ok = if try_hwaccel {
+        matches!(run_extract(true), Ok(ref o) if o.status.success())
+            || matches!(run_extract(false), Ok(ref o) if o.status.success())
+    } else {
+        matches!(run_extract(false), Ok(ref o) if o.status.success())
+    };
+
+    let mut frames: Vec<String> = fs::read_dir(&ring_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name.starts_with("frame_") && name.ends_with(".jpg") && p.is_file())
+                .then(|| p.to_string_lossy().into_owned())
+        })
+        .collect();
+    frames.sort();
+
+    if !ok && frames.is_empty() {
+        let fallback = ring_dir.join("frame_0001.jpg");
+        fs::copy(&pack.first_frame, &fallback)?;
+        frames.push(fallback.to_string_lossy().into_owned());
+    } else if frames.is_empty() {
+        let fallback = ring_dir.join("frame_0001.jpg");
+        fs::copy(&pack.first_frame, &fallback)?;
+        frames.push(fallback.to_string_lossy().into_owned());
+    }
+
+    let ring = CachedFrameRing {
+        width: w,
+        height: h,
+        fps,
+        frames,
+    };
+    let ready_tmp = ring_dir.join("ready.json.tmp");
+    fs::write(&ready_tmp, serde_json::to_vec(&ring)?)?;
+    fs::rename(&ready_tmp, &ready_path)?;
+    Ok(ring)
+}
+
+fn window_covers_output(win: &Window, out_w: f64, out_h: f64) -> bool {
+    if out_w <= 0.0 || out_h <= 0.0 {
+        return false;
+    }
+    let cov_w = win.layout.tile_size.0.max(win.layout.window_size.0 as f64);
+    let cov_h = win.layout.tile_size.1.max(win.layout.window_size.1 as f64);
+    cov_w >= out_w * 0.94 && cov_h >= out_h * 0.90
+}
+
+/// Evaluates Niri IPC state to determine whether every visible monitor's backdrop is occluded,
+/// GameZone is running on an active workspace, or all outputs are powered off.
+pub fn evaluate_niri_occlusion(
+    outputs: &HashMap<String, Output>,
+    workspaces: &[Workspace],
+    windows: &[Window],
+    overview_open: bool,
+) -> Option<WallpaperPauseReason> {
+    if overview_open {
+        return None;
+    }
+
+    let active_ws_ids: Vec<u64> = workspaces
+        .iter()
+        .filter(|ws| ws.is_active && ws.name.as_deref() != Some("background"))
+        .map(|ws| ws.id)
+        .collect();
+
+    if windows.iter().any(|w| {
+        w.app_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case("solar-gamezone"))
+            && w.workspace_id.is_some_and(|id| active_ws_ids.contains(&id))
+    }) {
+        return Some(WallpaperPauseReason::GameZoneActive);
+    }
+
+    if !outputs.is_empty()
+        && outputs
+            .values()
+            .all(|o| o.current_mode.is_none() || o.logical.is_none())
+    {
+        return Some(WallpaperPauseReason::DpmsOff);
+    }
+
+    let active_outputs: Vec<&Output> = outputs.values().filter(|o| o.logical.is_some()).collect();
+    if active_outputs.is_empty() {
+        return None;
+    }
+
+    let all_outputs_occluded = active_outputs.iter().all(|out| {
+        let Some(logical) = out.logical else {
+            return false;
+        };
+        let out_w = logical.width as f64;
+        let out_h = logical.height as f64;
+        let active_ws_for_out: Vec<u64> = workspaces
+            .iter()
+            .filter(|ws| {
+                ws.is_active
+                    && ws.name.as_deref() != Some("background")
+                    && ws.output.as_deref() == Some(out.name.as_str())
+            })
+            .map(|ws| ws.id)
+            .collect();
+        windows.iter().any(|w| {
+            w.workspace_id
+                .is_some_and(|wid| active_ws_for_out.contains(&wid))
+                && window_covers_output(w, out_w, out_h)
+        })
+    });
+
+    if all_outputs_occluded {
+        Some(WallpaperPauseReason::WorkspaceOccluded)
+    } else {
+        None
+    }
+}
+
+fn read_trimmed_lower(path: &Path) -> Option<String> {
+    if path.is_symlink() || !path.is_file() {
+        return None;
+    }
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+}
+
+/// Evaluates slow system pause signals under mockable `/sys`, `/run`, and `/proc` roots:
+/// session lock (`LOCKED_HINT=1` or locker process), DRM connector DPMS != On, and
+/// power-save profiles / critically low discharging battery.
+pub fn evaluate_system_pause_signals(
+    sys_root: &Path,
+    run_root: &Path,
+    proc_root: &Path,
+    uid: u32,
+) -> Option<WallpaperPauseReason> {
+    let sessions_dir = run_root.join("systemd/sessions");
+    if let Ok(rd) = fs::read_dir(&sessions_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_symlink() || !p.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let mut match_uid = false;
+            let mut active = false;
+            let mut locked = false;
+            for line in raw.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    let val = v.trim();
+                    match k.trim() {
+                        "UID" => match_uid = val.parse::<u32>().ok() == Some(uid),
+                        "ACTIVE" => active = matches!(val, "1" | "yes" | "true"),
+                        "LOCKED_HINT" => locked = matches!(val, "1" | "yes" | "true"),
+                        _ => {}
+                    }
+                }
+            }
+            if match_uid && active && locked {
+                return Some(WallpaperPauseReason::ScreenLocked);
+            }
+        }
+    }
+
+    if let Ok(rd) = fs::read_dir(proc_root) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(entry.path()) else {
+                continue;
+            };
+            if meta.uid() != uid {
+                continue;
+            }
+            if let Some(comm) = read_trimmed_lower(&entry.path().join("comm")) {
+                if matches!(comm.as_str(), "swaylock" | "gtklock" | "hyprlock" | "waylock") {
+                    return Some(WallpaperPauseReason::ScreenLocked);
+                }
+            }
+        }
+    }
+
+    let drm_dir = sys_root.join("class/drm");
+    if let Ok(rd) = fs::read_dir(&drm_dir) {
+        let mut connected_dpms = Vec::new();
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("card") || !name.contains('-') {
+                continue;
+            }
+            let conn = entry.path();
+            let status = read_trimmed_lower(&conn.join("status"));
+            let enabled = read_trimmed_lower(&conn.join("enabled"));
+            if status.as_deref() == Some("connected") || enabled.as_deref() == Some("enabled") {
+                if let Some(dpms) = read_trimmed_lower(&conn.join("dpms")) {
+                    connected_dpms.push(dpms);
+                }
+            }
+        }
+        if !connected_dpms.is_empty() && connected_dpms.iter().all(|s| s != "on") {
+            return Some(WallpaperPauseReason::DpmsOff);
+        }
+    }
+
+    if read_trimmed_lower(&sys_root.join("firmware/acpi/platform_profile")).as_deref()
+        == Some("low-power")
+    {
+        return Some(WallpaperPauseReason::PowerSave);
+    }
+    if read_trimmed_lower(&sys_root.join("devices/system/cpu/cpu0/cpufreq/energy_performance_preference"))
+        .as_deref()
+        == Some("power")
+    {
+        return Some(WallpaperPauseReason::PowerSave);
+    }
+    let power_dir = sys_root.join("class/power_supply");
+    if let Ok(rd) = fs::read_dir(&power_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("BAT") {
+                continue;
+            }
+            let bat = entry.path();
+            if read_trimmed_lower(&bat.join("status")).as_deref() == Some("discharging") {
+                if let Some(cap_s) = read_trimmed_lower(&bat.join("capacity")) {
+                    if cap_s.parse::<u32>().ok().is_some_and(|c| c <= 20) {
+                        return Some(WallpaperPauseReason::PowerSave);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+#[derive(Default)]
+struct LoopControlState {
+    niri_pause: Option<WallpaperPauseReason>,
+    sys_pause: Option<WallpaperPauseReason>,
+    should_stop: bool,
+}
+
+impl LoopControlState {
+    fn effective_pause(&self) -> Option<WallpaperPauseReason> {
+        self.sys_pause.or(self.niri_pause)
+    }
+}
+
+pub fn apply_workspace_activated(
+    workspaces: &mut [Workspace],
+    activated_id: u64,
+    focused: bool,
+) {
+    let target_output = workspaces
+        .iter()
+        .find(|w| w.id == activated_id)
+        .and_then(|w| w.output.clone());
+    for w in workspaces.iter_mut() {
+        if w.id == activated_id {
+            w.is_active = true;
+            w.is_focused = focused;
+        } else {
+            if target_output.is_some() && w.output == target_output {
+                w.is_active = false;
+            }
+            if focused {
+                w.is_focused = false;
+            }
+        }
+    }
+}
+
+fn query_niri_outputs_sync(sock_path: &Path) -> HashMap<String, Output> {
+    let Ok(mut stream) = UnixStream::connect(sock_path) else {
+        return HashMap::new();
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let Ok(mut req) = serde_json::to_vec(&Request::Outputs) else {
+        return HashMap::new();
+    };
+    req.push(b'\n');
+    if stream.write_all(&req).is_err() || stream.flush().is_err() {
+        return HashMap::new();
+    }
+    let mut line = String::new();
+    let mut reader = BufReader::new(stream);
+    if reader.read_line(&mut line).is_err() {
+        return HashMap::new();
+    }
+    match serde_json::from_str::<Reply>(line.trim()) {
+        Ok(Ok(Response::Outputs(outputs))) => outputs,
+        _ => HashMap::new(),
+    }
+}
+
+fn evaluate_niri_pause_reason(
+    pause_on_fullscreen: bool,
+    outputs: &HashMap<String, Output>,
+    workspaces: &[Workspace],
+    windows: &[Window],
+    overview_open: bool,
+) -> Option<WallpaperPauseReason> {
+    if !pause_on_fullscreen {
+        return None;
+    }
+    if let Some(niri_reason) = evaluate_niri_occlusion(outputs, workspaces, windows, overview_open) {
+        return Some(niri_reason);
+    }
+    if is_fullscreen_or_gamezone() {
+        return Some(WallpaperPauseReason::FullscreenOrGame);
+    }
+    None
+}
+
+fn spawn_niri_occlusion_watcher(shared: Arc<(Mutex<LoopControlState>, Condvar)>) {
+    std::thread::spawn(move || {
+        let mut windows_map: BTreeMap<u64, Window> = BTreeMap::new();
+        let mut workspaces: Vec<Workspace> = Vec::new();
+        let mut overview_open = false;
+
+        loop {
+            if LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
+                let (lock, cvar) = &*shared;
+                if let Ok(mut st) = lock.lock() {
+                    st.should_stop = true;
+                    cvar.notify_all();
+                }
+                break;
+            }
+            let Ok(sock_path) = solar_niri::client::find_niri_socket() else {
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            };
+            let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            };
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let Ok(mut req) = serde_json::to_vec(&Request::EventStream) else {
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            };
+            req.push(b'\n');
+            if stream.write_all(&req).is_err() || stream.flush().is_err() {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+
+            let mut outputs = query_niri_outputs_sync(&sock_path);
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                let trimmed = line.trim();
+                let parsed_event = if let Ok(ev) = serde_json::from_str::<Event>(trimmed) {
+                    Some(ev)
+                } else {
+                    match serde_json::from_str::<Reply>(trimmed) {
+                        Ok(Ok(Response::Handled)) => None,
+                        _ => None,
+                    }
+                };
+                line.clear();
+
+                let Some(ev) = parsed_event else {
+                    continue;
+                };
+                if LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let mut need_eval = false;
+                let mut refresh_outputs = false;
+                match ev {
+                    Event::WindowsChanged { windows } => {
+                        windows_map = windows.into_iter().map(|w| (w.id, w)).collect();
+                        need_eval = true;
+                    }
+                    Event::WindowOpenedOrChanged { window } => {
+                        if window.is_focused {
+                            for w in windows_map.values_mut() {
+                                w.is_focused = false;
+                            }
+                        }
+                        windows_map.insert(window.id, window);
+                        need_eval = true;
+                    }
+                    Event::WindowClosed { id } => {
+                        windows_map.remove(&id);
+                        need_eval = true;
+                    }
+                    Event::WindowFocusChanged { id } => {
+                        for w in windows_map.values_mut() {
+                            w.is_focused = Some(w.id) == id;
+                        }
+                        need_eval = true;
+                    }
+                    Event::WindowLayoutsChanged { changes } => {
+                        for (id, layout) in changes {
+                            if let Some(w) = windows_map.get_mut(&id) {
+                                w.layout = layout;
+                            }
+                        }
+                        need_eval = true;
+                    }
+                    Event::WorkspacesChanged { workspaces: ws } => {
+                        workspaces = ws;
+                        need_eval = true;
+                        refresh_outputs = true;
+                    }
+                    Event::WorkspaceActivated { id, focused } => {
+                        apply_workspace_activated(&mut workspaces, id, focused);
+                        need_eval = true;
+                    }
+                    Event::OverviewOpenedOrClosed { is_open } => {
+                        overview_open = is_open;
+                        need_eval = true;
+                    }
+                    _ => {}
+                }
+
+                if need_eval {
+                    if refresh_outputs {
+                        outputs = query_niri_outputs_sync(&sock_path);
+                    }
+                    let cfg = SolarConfig::load().solar_wallpaper;
+                    let win_vec: Vec<Window> = windows_map.values().cloned().collect();
+                    let niri_reason = evaluate_niri_pause_reason(
+                        cfg.pause_on_fullscreen,
+                        &outputs,
+                        &workspaces,
+                        &win_vec,
+                        overview_open,
+                    );
+                    let sys_reason = evaluate_system_pause_signals(
+                        Path::new("/sys"),
+                        Path::new("/run"),
+                        Path::new("/proc"),
+                        solar_common::current_uid(),
+                    );
+                    let stop_now = cfg.mode != SolarWallpaperMode::Loop;
+                    let (lock, cvar) = &*shared;
+                    if let Ok(mut st) = lock.lock() {
+                        let prev_effective = st.effective_pause();
+                        st.niri_pause = niri_reason;
+                        st.sys_pause = sys_reason;
+                        if stop_now {
+                            st.should_stop = true;
+                        }
+                        let new_effective = st.effective_pause();
+                        if prev_effective != new_effective || (stop_now && st.should_stop) {
+                            cvar.notify_all();
+                        }
+                    }
+                }
+            }
+            if LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+fn write_atomic_file(target: &Path, tmp: &Path, contents: &[u8]) {
+    if fs::write(tmp, contents).is_ok() {
+        let _ = fs::rename(tmp, target);
+    }
+}
+
 /// Runs the continuous live video wallpaper daemon behind all desktop windows
-/// via Quickshell `WlrLayer.Background` (`mask: Region {}`) with auto-pause on fullscreen.
+/// via Quickshell `WlrLayer.Background` (`mask: Region {}`) using direct QtMultimedia
+/// GPU playback when available or a one-shot cached frame ring with event-driven
+/// 0%-CPU auto-pause on occlusion, lock, DPMS off, and power-save profiles.
 pub fn run_loop_daemon() -> Result<()> {
     stop_loop_daemon();
+    LOOP_TERM_REQUESTED.store(false, Ordering::SeqCst);
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            handle_loop_termination_signal as *const () as usize,
+        );
+        libc::signal(
+            libc::SIGINT,
+            handle_loop_termination_signal as *const () as usize,
+        );
+    }
 
     let rt = solar_common::get_solar_runtime_dir();
     fs::create_dir_all(&rt)?;
-    fs::write(loop_daemon_pid_path(), format!("{}\n", std::process::id()))?;
+    let my_pid = std::process::id();
+    fs::write(loop_daemon_pid_path(), format!("{my_pid}\n"))?;
 
     if let Ok(raw_delay) = std::env::var("SOLAR_WP_START_DELAY_MS") {
         if let Ok(delay_ms) = raw_delay.trim().parse::<u64>() {
             let mut rem = delay_ms.min(5000);
-            while rem > 0 {
+            while rem > 0 && !LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
                 let step = rem.min(100);
                 std::thread::sleep(Duration::from_millis(step));
                 rem -= step;
@@ -754,7 +1553,9 @@ pub fn run_loop_daemon() -> Result<()> {
         }
     }
 
-    if SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop {
+    if LOOP_TERM_REQUESTED.load(Ordering::Relaxed)
+        || SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop
+    {
         let _ = fs::remove_file(loop_daemon_pid_path());
         return Ok(());
     }
@@ -763,17 +1564,93 @@ pub fn run_loop_daemon() -> Result<()> {
         bail!("No prepared SolarWallpaper video pack found");
     };
 
-    // 3-slot tmpfs ring buffer prevents any overlap between ffmpeg writes and Qt6 async Image reads
-    let slots = [
-        rt.join("swp_0.jpg"),
-        rt.join("swp_1.jpg"),
-        rt.join("swp_2.jpg"),
-    ];
+    let tier = detect_gpu_decode_tier(Path::new("/sys"), Path::new("/dev/dri"));
+    let (tier_w, tier_h, tier_fps, _, _, _, _, _) = tier.spec();
+    let mut use_qtmultimedia = has_qt6_multimedia_qml(None);
+    let mut cached_ring: Option<CachedFrameRing> = if use_qtmultimedia {
+        None
+    } else {
+        Some(ensure_cached_frame_ring(&pack, &tier)?)
+    };
+
     let ptr_path = loop_current_pointer_path();
     let ptr_tmp = rt.join("swp_current.txt.tmp");
-    let _ = fs::copy(&pack.first_frame, &slots[0]);
-    let _ = fs::write(&ptr_tmp, format!("1|{}\n", slots[0].display()));
-    let _ = fs::rename(&ptr_tmp, &ptr_path);
+    write_atomic_file(
+        &ptr_path,
+        &ptr_tmp,
+        format!("active|{}\n", pack.first_frame).as_bytes(),
+    );
+
+    let frame_ptr_path = loop_frame_pointer_path();
+    let frame_ptr_tmp = rt.join("swp_frame.txt.tmp");
+    let state_path = loop_state_path();
+    let state_tmp = rt.join("swp_state.json.tmp");
+    let fallback_marker = loop_backend_fallback_path();
+
+    let mut frame_seq: u64 = 1;
+    let mut frame_idx: usize = 0;
+    let initial_frame = cached_ring
+        .as_ref()
+        .and_then(|r| r.frames.first())
+        .map(|s| s.as_str())
+        .unwrap_or(&pack.first_frame);
+    write_atomic_file(
+        &frame_ptr_path,
+        &frame_ptr_tmp,
+        format!("{}|{}\n", frame_seq, initial_frame).as_bytes(),
+    );
+
+    let initial_cfg = SolarConfig::load().solar_wallpaper;
+    let initial_niri = evaluate_niri_pause_reason(
+        initial_cfg.pause_on_fullscreen,
+        &HashMap::new(),
+        &[],
+        &[],
+        false,
+    );
+    let initial_sys = evaluate_system_pause_signals(
+        Path::new("/sys"),
+        Path::new("/run"),
+        Path::new("/proc"),
+        solar_common::current_uid(),
+    );
+    let initial_pause = initial_sys.or(initial_niri);
+    let shared = Arc::new((
+        Mutex::new(LoopControlState {
+            niri_pause: initial_niri,
+            sys_pause: initial_sys,
+            should_stop: false,
+        }),
+        Condvar::new(),
+    ));
+
+    let write_state_snapshot = |backend: &str, paused: bool, reason: Option<WallpaperPauseReason>, fps: u32, w: i32, h: i32| {
+        let st = WallpaperRuntimeState {
+            backend: backend.to_string(),
+            paused,
+            pause_reason: reason.map(|r| r.as_str().to_string()),
+            video_path: pack.forward_video.clone(),
+            poster_path: pack.first_frame.clone(),
+            fps,
+            width: w,
+            height: h,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&st) {
+            write_atomic_file(&state_path, &state_tmp, &bytes);
+        }
+    };
+
+    let active_w = cached_ring.as_ref().map(|r| r.width).unwrap_or(tier_w);
+    let active_h = cached_ring.as_ref().map(|r| r.height).unwrap_or(tier_h);
+    let active_fps = cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps);
+    write_state_snapshot(
+        if use_qtmultimedia { "qtmultimedia" } else { "frame_ring" },
+        initial_pause.is_some(),
+        initial_pause,
+        active_fps,
+        active_w,
+        active_h,
+    );
 
     // Spawn native Fedora 45 Quickshell WlrLayer.Background surface
     let mut qs_child = spawn_quickshell_bg_surface();
@@ -781,35 +1658,60 @@ pub fn run_loop_daemon() -> Result<()> {
         let _ = fs::write(loop_bg_pid_path(), format!("{}\n", c.id()));
     }
 
-    let paused = Arc::new(AtomicBool::new(false));
-    let should_stop = Arc::new(AtomicBool::new(false));
-    let paused_bg = paused.clone();
-    let stop_bg = should_stop.clone();
-    std::thread::spawn(move || loop {
-        let cfg = SolarConfig::load().solar_wallpaper;
-        if cfg.mode != SolarWallpaperMode::Loop {
-            stop_bg.store(true, Ordering::Relaxed);
-            break;
+    let mut pipe_fds = [-1i32; 2];
+    if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } == 0 {
+        unsafe {
+            let flags = libc::fcntl(pipe_fds[1], libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(pipe_fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
         }
-        let should_pause = cfg.pause_on_fullscreen && is_fullscreen_or_gamezone();
-        paused_bg.store(should_pause, Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(1200));
-    });
+        LOOP_WAKE_PIPE_WR.store(pipe_fds[1], Ordering::SeqCst);
+        let shared_wake = shared.clone();
+        let read_fd = pipe_fds[0];
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16];
+            loop {
+                let n = unsafe {
+                    libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                };
+                if n <= 0 {
+                    break;
+                }
+                let (lock, cvar) = &*shared_wake;
+                if let Ok(mut st) = lock.lock() {
+                    st.should_stop = true;
+                    cvar.notify_all();
+                }
+            }
+            unsafe {
+                libc::close(read_fd);
+            }
+        });
+    }
 
-    // Stream crisp Full HD 1920x1080 frames into rotating tmpfs ring buffer at 24 FPS (-q:v 2)
-    let frame_dur = Duration::from_micros(1_000_000 / (LOOP_FPS as u64));
-    let mut slot_idx: usize = 1;
-    let mut frame_seq: u64 = 1;
-    let vf_loop = format!(
-        "fps={},scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
-        LOOP_FPS, PLAYER_W, PLAYER_H, PLAYER_W, PLAYER_H
+    spawn_niri_occlusion_watcher(shared.clone());
+
+    let mut last_written_state: (bool, bool, Option<WallpaperPauseReason>) = (
+        use_qtmultimedia,
+        initial_pause.is_some(),
+        initial_pause,
     );
+    let mut last_slow_poll = Instant::now();
 
     loop {
-        if should_stop.load(Ordering::Relaxed) {
+        if LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
             break;
         }
-        // Reap and auto-recover Quickshell surface if it ever exited (zero <defunct> zombies)
+
+        if use_qtmultimedia && fallback_marker.exists() {
+            use_qtmultimedia = false;
+            if cached_ring.is_none() {
+                cached_ring = Some(ensure_cached_frame_ring(&pack, &tier)?);
+            }
+        }
+
+        // Reap and auto-recover Quickshell surface if it exited unexpectedly (zero <defunct> zombies)
         let need_respawn = match qs_child.as_mut() {
             Some(c) => matches!(c.try_wait(), Ok(Some(_))),
             None => true,
@@ -820,100 +1722,99 @@ pub fn run_loop_daemon() -> Result<()> {
                 let _ = fs::write(loop_bg_pid_path(), format!("{}\n", c.id()));
             }
         }
-        if paused.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(400));
-            continue;
-        }
-        let mut ff = Command::new("/usr/bin/ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-stream_loop",
-                "-1",
-                "-i",
-                &pack.forward_video,
-                "-vf",
-                &vf_loop,
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "mjpeg",
-                "-q:v",
-                "2",
-                "-",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
 
-        if let Some(mut stdout) = ff.stdout.take() {
-            let mut chunk = [0u8; 65536];
-            let mut acc: Vec<u8> = Vec::with_capacity(327680);
-            let mut last_emit = Instant::now();
-
-            while let Ok(n) = stdout.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                if paused.load(Ordering::Relaxed) || should_stop.load(Ordering::Relaxed) {
-                    let _ = ff.kill();
-                    break;
-                }
-                acc.extend_from_slice(&chunk[..n]);
-
-                // Extract complete JPEG frames bounded by SOI (0xFF 0xD8) .. EOI (0xFF 0xD9)
-                while let Some(eoi_pos) = acc.windows(2).position(|w| w == [0xFF, 0xD9]) {
-                    let frame_end = eoi_pos + 2;
-                    let frame_data = acc[..frame_end].to_vec();
-                    acc.drain(..frame_end);
-
-                    if let Some(soi_pos) = frame_data.windows(2).position(|w| w == [0xFF, 0xD8]) {
-                        let jpeg = &frame_data[soi_pos..];
-                        let target = &slots[slot_idx];
-                        slot_idx = (slot_idx + 1) % slots.len();
-                        if fs::write(target, jpeg).is_ok() {
-                            frame_seq = frame_seq.wrapping_add(1);
-                            if fs::write(&ptr_tmp, format!("{}|{}\n", frame_seq, target.display()))
-                                .is_ok()
-                            {
-                                let _ = fs::rename(&ptr_tmp, &ptr_path);
-                            }
-                        }
-                        let elapsed = last_emit.elapsed();
-                        if elapsed < frame_dur {
-                            std::thread::sleep(frame_dur - elapsed);
-                        }
-                        last_emit = Instant::now();
-                    }
-                }
-                if acc.len() > 8 * 1024 * 1024 {
-                    acc.clear();
-                }
+        // Periodically re-check slow system signals (battery/profile/lock) without polling fast
+        if last_slow_poll.elapsed() >= Duration::from_secs(10) {
+            last_slow_poll = Instant::now();
+            let cfg = SolarConfig::load().solar_wallpaper;
+            if cfg.mode != SolarWallpaperMode::Loop {
+                break;
+            }
+            let sys_reason = evaluate_system_pause_signals(
+                Path::new("/sys"),
+                Path::new("/run"),
+                Path::new("/proc"),
+                solar_common::current_uid(),
+            );
+            let (lock, _) = &*shared;
+            if let Ok(mut st) = lock.lock() {
+                st.sys_pause = sys_reason;
             }
         }
-        let _ = ff.kill();
-        let _ = ff.wait();
-        if should_stop.load(Ordering::Relaxed)
-            || SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop
-        {
+
+        let (paused, pause_reason, should_stop) = {
+            let (lock, _) = &*shared;
+            let guard = lock.lock().expect("loop control mutex poisoned");
+            let reason = guard.effective_pause();
+            (reason.is_some(), reason, guard.should_stop)
+        };
+        if should_stop || LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(250));
+
+        let current_tuple = (use_qtmultimedia, paused, pause_reason);
+        if current_tuple != last_written_state {
+            let w = cached_ring.as_ref().map(|r| r.width).unwrap_or(tier_w);
+            let h = cached_ring.as_ref().map(|r| r.height).unwrap_or(tier_h);
+            let fps = cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps);
+            write_state_snapshot(
+                if use_qtmultimedia { "qtmultimedia" } else { "frame_ring" },
+                paused,
+                pause_reason,
+                fps,
+                w,
+                h,
+            );
+            last_written_state = current_tuple;
+        }
+
+        let wait_dur = if paused {
+            Duration::from_secs(10)
+        } else if use_qtmultimedia {
+            Duration::from_secs(5)
+        } else if let Some(ref ring) = cached_ring {
+            if !ring.frames.is_empty() {
+                frame_idx = (frame_idx + 1) % ring.frames.len();
+                frame_seq = frame_seq.wrapping_add(1);
+                write_atomic_file(
+                    &frame_ptr_path,
+                    &frame_ptr_tmp,
+                    format!("{}|{}\n", frame_seq, ring.frames[frame_idx]).as_bytes(),
+                );
+                Duration::from_micros(1_000_000 / (ring.fps.max(1) as u64))
+            } else {
+                Duration::from_secs(1)
+            }
+        } else {
+            Duration::from_secs(1)
+        };
+
+        let (lock, cvar) = &*shared;
+        let guard = lock.lock().expect("loop control mutex poisoned");
+        if !guard.should_stop && !LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
+            let _ = cvar.wait_timeout(guard, wait_dur);
+        }
     }
 
+    let qs_pid = qs_child.as_ref().map(|c| c.id());
     if let Some(ref mut c) = qs_child {
         let _ = c.kill();
         let _ = c.wait();
     }
-    stop_loop_daemon();
+    let wr_fd = LOOP_WAKE_PIPE_WR.swap(-1, Ordering::SeqCst);
+    if wr_fd >= 0 {
+        unsafe {
+            libc::close(wr_fd);
+        }
+    }
+    cleanup_loop_daemon_if_owner(&rt, my_pid, qs_pid);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use niri_ipc::{LogicalOutput, Transform, WindowLayout};
 
     #[test]
     fn solar_wallpaper_config_defaults_to_static_and_roundtrips() {
@@ -959,5 +1860,251 @@ pause_on_fullscreen = true
 
         assert_eq!(pack_cache_key(&a), pack_cache_key(&a));
         assert_ne!(pack_cache_key(&a), pack_cache_key(&b));
+    }
+
+    #[test]
+    fn gpu_decode_tier_classifies_virtual_and_hardware_adapters() {
+        let td = tempfile::tempdir().unwrap();
+        let vm_sys = td.path().join("vm/sys");
+        let vm_dri = td.path().join("vm/dri");
+        fs::create_dir_all(vm_sys.join("class/drm/card0/device")).unwrap();
+        fs::create_dir_all(&vm_dri).unwrap();
+        fs::write(vm_sys.join("class/drm/card0/device/uevent"), "DRIVER=virtio_gpu\n").unwrap();
+        assert_eq!(
+            detect_gpu_decode_tier(&vm_sys, &vm_dri),
+            GpuDecodeTier::SoftwareAdaptive
+        );
+        assert_eq!(
+            detect_gpu_decode_tier(&vm_sys, &vm_dri).spec(),
+            (1280, 720, 8, 5, 1, 16, 128, false)
+        );
+
+        let hw_sys = td.path().join("hw/sys");
+        let hw_dri = td.path().join("hw/dri");
+        fs::create_dir_all(hw_sys.join("class/drm/card0/device")).unwrap();
+        fs::create_dir_all(&hw_dri).unwrap();
+        fs::write(hw_sys.join("class/drm/card0/device/uevent"), "DRIVER=amdgpu\n").unwrap();
+        fs::write(hw_dri.join("renderD128"), b"").unwrap();
+        assert!(matches!(
+            detect_gpu_decode_tier(&hw_sys, &hw_dri),
+            GpuDecodeTier::HardwareGpu { ref driver, render_node: Some(_) } if driver == "amdgpu"
+        ));
+    }
+
+    fn make_output(name: &str, active: bool) -> (String, Output) {
+        (
+            name.to_string(),
+            Output {
+                name: name.to_string(),
+                make: "Test".into(),
+                model: "Monitor".into(),
+                serial: None,
+                physical_size: None,
+                modes: vec![],
+                current_mode: active.then_some(0),
+                is_custom_mode: false,
+                vrr_supported: false,
+                vrr_enabled: false,
+                logical: active.then_some(LogicalOutput {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    scale: 1.0,
+                    transform: Transform::Normal,
+                }),
+            },
+        )
+    }
+
+    fn make_window(id: u64, ws_id: u64, app_id: &str, tile_w: f64, tile_h: f64) -> Window {
+        Window {
+            id,
+            title: Some(app_id.into()),
+            app_id: Some(app_id.into()),
+            pid: Some(1000 + id as i32),
+            workspace_id: Some(ws_id),
+            is_focused: true,
+            is_floating: false,
+            is_urgent: false,
+            layout: WindowLayout {
+                pos_in_scrolling_layout: None,
+                tile_size: (tile_w, tile_h),
+                window_size: (tile_w as i32, tile_h as i32),
+                tile_pos_in_workspace_view: Some((0.0, 0.0)),
+                window_offset_in_tile: (0.0, 0.0),
+            },
+            focus_timestamp: None,
+        }
+    }
+
+    #[test]
+    fn niri_occlusion_pauses_only_when_all_active_outputs_covered() {
+        let outputs: HashMap<String, Output> = [make_output("DP-1", true)].into_iter().collect();
+        let workspaces = vec![Workspace {
+            id: 1,
+            idx: 1,
+            name: Some("1".into()),
+            output: Some("DP-1".into()),
+            is_urgent: false,
+            is_active: true,
+            is_focused: true,
+            active_window_id: Some(10),
+        }];
+
+        // Empty workspace keeps animation running.
+        assert_eq!(evaluate_niri_occlusion(&outputs, &workspaces, &[], false), None);
+
+        // Half-screen tiled window leaves wallpaper visible.
+        let half = vec![make_window(10, 1, "kitty", 960.0, 1036.0)];
+        assert_eq!(evaluate_niri_occlusion(&outputs, &workspaces, &half, false), None);
+
+        // Maximized window covering >= 94% W and >= 90% H pauses backdrop.
+        let full = vec![make_window(10, 1, "firefox", 1920.0, 1036.0)];
+        assert_eq!(
+            evaluate_niri_occlusion(&outputs, &workspaces, &full, false),
+            Some(WallpaperPauseReason::WorkspaceOccluded)
+        );
+
+        // Overview keeps backdrop visible.
+        assert_eq!(evaluate_niri_occlusion(&outputs, &workspaces, &full, true), None);
+
+        // GameZone pauses immediately even if smaller.
+        let gz = vec![make_window(11, 1, "solar-gamezone", 1200.0, 720.0)];
+        assert_eq!(
+            evaluate_niri_occlusion(&outputs, &workspaces, &gz, false),
+            Some(WallpaperPauseReason::GameZoneActive)
+        );
+
+        // DPMS off on all outputs pauses.
+        let dpms_off: HashMap<String, Output> = [make_output("DP-1", false)].into_iter().collect();
+        assert_eq!(
+            evaluate_niri_occlusion(&dpms_off, &workspaces, &[], false),
+            Some(WallpaperPauseReason::DpmsOff)
+        );
+    }
+
+    #[test]
+    fn system_pause_signals_detect_powersave_lock_and_dpms() {
+        let td = tempfile::tempdir().unwrap();
+        let sys = td.path().join("sys");
+        let run = td.path().join("run");
+        let proc_root = td.path().join("proc");
+        fs::create_dir_all(sys.join("firmware/acpi")).unwrap();
+        fs::create_dir_all(run.join("systemd/sessions")).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+
+        assert_eq!(evaluate_system_pause_signals(&sys, &run, &proc_root, 1000), None);
+
+        fs::write(sys.join("firmware/acpi/platform_profile"), "low-power\n").unwrap();
+        assert_eq!(
+            evaluate_system_pause_signals(&sys, &run, &proc_root, 1000),
+            Some(WallpaperPauseReason::PowerSave)
+        );
+
+        fs::write(sys.join("firmware/acpi/platform_profile"), "balanced\n").unwrap();
+        fs::write(
+            run.join("systemd/sessions/1"),
+            "UID=1000\nACTIVE=1\nLOCKED_HINT=1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate_system_pause_signals(&sys, &run, &proc_root, 1000),
+            Some(WallpaperPauseReason::ScreenLocked)
+        );
+    }
+
+    #[test]
+    fn workspace_activation_deactivates_sibling_workspaces_and_unpauses_on_empty_workspace() {
+        let outputs: HashMap<String, Output> = [
+            make_output("DP-1", true),
+            make_output("DP-2", true),
+        ]
+        .into_iter()
+        .collect();
+        let mut workspaces = vec![
+            Workspace {
+                id: 1,
+                idx: 1,
+                name: Some("1".into()),
+                output: Some("DP-1".into()),
+                is_urgent: false,
+                is_active: true,
+                is_focused: true,
+                active_window_id: Some(10),
+            },
+            Workspace {
+                id: 2,
+                idx: 2,
+                name: Some("2".into()),
+                output: Some("DP-1".into()),
+                is_urgent: false,
+                is_active: false,
+                is_focused: false,
+                active_window_id: None,
+            },
+            Workspace {
+                id: 3,
+                idx: 1,
+                name: Some("1".into()),
+                output: Some("DP-2".into()),
+                is_urgent: false,
+                is_active: true,
+                is_focused: false,
+                active_window_id: Some(20),
+            },
+        ];
+        let windows = vec![
+            make_window(10, 1, "firefox", 1920.0, 1036.0),
+            make_window(20, 3, "kitty", 1920.0, 1036.0),
+        ];
+
+        assert_eq!(
+            evaluate_niri_occlusion(&outputs, &workspaces, &windows, false),
+            Some(WallpaperPauseReason::WorkspaceOccluded)
+        );
+
+        // Switching DP-1 to empty workspace 2 deactivates workspace 1 while keeping DP-2 workspace 3 active.
+        apply_workspace_activated(&mut workspaces, 2, true);
+        assert!(!workspaces[0].is_active);
+        assert!(workspaces[1].is_active);
+        assert!(workspaces[2].is_active);
+        assert_eq!(
+            evaluate_niri_occlusion(&outputs, &workspaces, &windows, false),
+            None
+        );
+
+        // Decoupled LoopControlState preserves niri occlusion after sys unlock clears sys_pause.
+        let mut st = LoopControlState {
+            niri_pause: Some(WallpaperPauseReason::WorkspaceOccluded),
+            sys_pause: Some(WallpaperPauseReason::ScreenLocked),
+            should_stop: false,
+        };
+        assert_eq!(st.effective_pause(), Some(WallpaperPauseReason::ScreenLocked));
+        st.sys_pause = None;
+        assert_eq!(st.effective_pause(), Some(WallpaperPauseReason::WorkspaceOccluded));
+    }
+
+    #[test]
+    fn cleanup_loop_daemon_preserves_newer_owner_pid_and_state() {
+        let td = tempfile::tempdir().unwrap();
+        let rt = td.path();
+        fs::write(rt.join("solarwallpaper-loop.pid"), "22222\n").unwrap();
+        fs::write(rt.join("solarwallpaper-qs.pid"), "22223\n").unwrap();
+        fs::write(rt.join("swp_current.txt"), "active|/tmp/frame.jpg\n").unwrap();
+        fs::write(rt.join("swp_state.json"), "{}\n").unwrap();
+
+        // Dying old PID 11111 must not delete files owned by replacement PID 22222.
+        assert!(!cleanup_loop_daemon_if_owner(rt, 11111, Some(11112)));
+        assert!(rt.join("solarwallpaper-loop.pid").is_file());
+        assert!(rt.join("solarwallpaper-qs.pid").is_file());
+        assert!(rt.join("swp_current.txt").is_file());
+
+        // Matching owner PID 22222 cleans up cleanly.
+        assert!(cleanup_loop_daemon_if_owner(rt, 22222, Some(22223)));
+        assert!(!rt.join("solarwallpaper-loop.pid").exists());
+        assert!(!rt.join("solarwallpaper-qs.pid").exists());
+        assert!(!rt.join("swp_current.txt").exists());
+        assert!(!rt.join("swp_state.json").exists());
     }
 }

@@ -1,4 +1,4 @@
-//! Deterministic, strictly read-only, zero-AI rule evaluators across all 8 `v1` categories.
+//! Deterministic, strictly read-only, zero-AI rule evaluators across all 9 `v1` categories.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -154,6 +154,7 @@ pub fn run_diagnostics(ctx: &DiagContext, categories: Option<&[DiagCategory]>) -
     };
 
     let mut findings = Vec::new();
+    let mut hardware_telemetry = None;
     for &cat in &selected {
         match cat {
             DiagCategory::Generations => {
@@ -187,6 +188,11 @@ pub fn run_diagnostics(ctx: &DiagContext, categories: Option<&[DiagCategory]>) -
                 findings.push(check_ses_001(ctx).sanitized());
                 findings.push(check_ses_002(ctx).sanitized());
             }
+            DiagCategory::Hardware => {
+                let (hw_findings, hw_telemetry) = crate::hardware::evaluate_hardware_category(ctx);
+                findings.extend(hw_findings);
+                hardware_telemetry = Some(hw_telemetry);
+            }
         }
     }
 
@@ -201,6 +207,7 @@ pub fn run_diagnostics(ctx: &DiagContext, categories: Option<&[DiagCategory]>) -
         categories_checked: selected,
         summary,
         findings,
+        hardware: hardware_telemetry,
     }
 }
 

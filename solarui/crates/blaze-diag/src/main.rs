@@ -59,6 +59,7 @@ struct CliArgs {
     user_config_root: Option<PathBuf>,
     user_state_dir: Option<PathBuf>,
     proc_root: PathBuf,
+    sys_root: Option<PathBuf>,
     cmd: Subcmd,
 }
 
@@ -73,7 +74,7 @@ USAGE:
 COMMANDS:
   check [--category <cat[,cat...]>] [--strict]
       Run read-only deterministic checks across v1 rule categories:
-      generations, storage, boot, drivers, bootloader, services, packages, session
+      generations, storage, boot, drivers, bootloader, services, packages, session, hardware
   explain [<check-id> | --list]
       Show offline rule threshold, impact, and remediation details (no network, no AI)
   fix (<check-id> | --all-safe) [--dry-run] [--polkit] [--yes]
@@ -96,6 +97,7 @@ GLOBAL OPTIONS:
   --user-config-root <PATH>    Alternate XDG config root
   --user-state-dir <PATH>      Alternate per-user BlazeOS state directory
   --proc-root <PATH>           Alternate /proc root (for offline testing)
+  --sys-root <PATH>            Alternate /sys root (for offline hardware testing)
   -h, --help                   Show this help message
   -V, --version                Show version"
     );
@@ -122,6 +124,7 @@ fn parse_args() -> Result<Option<CliArgs>, DoctorError> {
     let mut user_config_root = None;
     let mut user_state_dir = None;
     let mut proc_root = PathBuf::from("/proc");
+    let mut sys_root = None;
 
     let mut positionals: Vec<String> = Vec::new();
     let mut categories: Vec<DiagCategory> = Vec::new();
@@ -165,6 +168,7 @@ fn parse_args() -> Result<Option<CliArgs>, DoctorError> {
                 user_state_dir = Some(PathBuf::from(next_val(&mut i, "--user-state-dir")?));
             }
             "--proc-root" => proc_root = PathBuf::from(next_val(&mut i, "--proc-root")?),
+            "--sys-root" => sys_root = Some(PathBuf::from(next_val(&mut i, "--sys-root")?)),
             "--category" => {
                 let val = next_val(&mut i, "--category")?;
                 for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -266,6 +270,7 @@ fn parse_args() -> Result<Option<CliArgs>, DoctorError> {
         user_config_root,
         user_state_dir,
         proc_root,
+        sys_root,
         cmd,
     }))
 }
@@ -295,6 +300,10 @@ fn run(args: CliArgs) -> Result<i32, DoctorError> {
     ctx.user_config_root = args.user_config_root;
     ctx.user_state_dir = args.user_state_dir;
     ctx.proc_root = args.proc_root;
+    if let Some(sr) = args.sys_root {
+        ctx.sys_root = Some(sr);
+        ctx.allow_offline_hardware_probes = true;
+    }
 
     match args.cmd {
         Subcmd::Check { categories, strict } => {

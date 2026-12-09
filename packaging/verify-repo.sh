@@ -44,6 +44,8 @@ REPO
   blaze-doctor --help >/dev/null 2>&1
   blaze-doctor explain --list --json | grep -q "GEN-001"
   blaze-doctor explain GEN-001 --lang tr --json | grep -q "\"lang\": \"tr\""
+  blaze-doctor explain HW-001 --lang tr --json | grep -q "HW-001"
+  { blaze-doctor check --category hardware --json > /tmp/hw-smoke.json || test $? -eq 2; } && grep -q "\"hardware\"" /tmp/hw-smoke.json && rm -f /tmp/hw-smoke.json
   blaze-doctor check --json >/dev/null || true
   rm -rf /tmp/bdoc-smoke
   mkdir -p /tmp/bdoc-smoke/etc /tmp/bdoc-smoke/boot/loader/entries /tmp/bdoc-smoke/var/lib/blaze
