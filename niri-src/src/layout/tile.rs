@@ -34,7 +34,7 @@ use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::utils::transaction::Transaction;
 use crate::utils::{
-    baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
+    baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1, ResizeEdge,
 };
 
 /// Toplevel window with decorations.
@@ -971,6 +971,71 @@ impl<W: LayoutElement> Tile<W> {
         let point = point - offset;
 
         let tb_h = self.effective_titlebar_height();
+        let wants_ssd_resize = tb_h > 0. || self.window.has_ssd();
+        if wants_ssd_resize {
+            let bw = self.effective_border_width().unwrap_or(0.);
+            let tsz = self.tile_size();
+            let in_tile = self.sizing_mode.is_normal()
+                && point.x >= 0.
+                && point.x < tsz.w
+                && point.y >= 0.
+                && point.y < tsz.h;
+            if in_tile {
+                // Server-side decorated windows (VirtualBox, Qt, XWayland, Kitty, etc.) rely on
+                // the compositor for edge & corner resize handles — both with server-titlebar and
+                // under prefer-no-csd. Protect top-right caption buttons when a titlebar is active.
+                let btn_w = round_logical_in_physical_max1(self.scale, CAPTION_BUTTON_WIDTH);
+                let caption_btns = if self.options.layout.server_titlebar.allow_minimize {
+                    3.0
+                } else {
+                    2.0
+                };
+                let rx = (tsz.w - bw) - point.x;
+                let in_caption_buttons = tb_h > 0.
+                    && point.y >= (bw + 5.0)
+                    && point.y < (bw + tb_h)
+                    && rx >= 0.
+                    && rx < btn_w * caption_btns;
+
+                if !in_caption_buttons {
+                    let edge_px = f64::max(6.0, bw + 4.0);
+                    let top_edge_px = f64::max(5.0, bw + 3.0);
+                    let corner_px = 14.0;
+
+                    let mut edges = ResizeEdge::empty();
+                    if point.x < edge_px {
+                        edges |= ResizeEdge::LEFT;
+                    } else if point.x >= tsz.w - edge_px {
+                        edges |= ResizeEdge::RIGHT;
+                    }
+                    if point.y < top_edge_px {
+                        edges |= ResizeEdge::TOP;
+                    } else if point.y >= tsz.h - edge_px {
+                        edges |= ResizeEdge::BOTTOM;
+                    }
+
+                    // Extend corner reach so diagonal corner drags feel effortless.
+                    if edges.intersects(ResizeEdge::TOP_BOTTOM) {
+                        if point.x < corner_px {
+                            edges |= ResizeEdge::LEFT;
+                        } else if point.x >= tsz.w - corner_px {
+                            edges |= ResizeEdge::RIGHT;
+                        }
+                    } else if edges.intersects(ResizeEdge::LEFT_RIGHT) {
+                        if point.y < corner_px {
+                            edges |= ResizeEdge::TOP;
+                        } else if point.y >= tsz.h - corner_px {
+                            edges |= ResizeEdge::BOTTOM;
+                        }
+                    }
+
+                    if !edges.is_empty() {
+                        return Some(HitType::ResizeBorder { edges });
+                    }
+                }
+            }
+        }
+
         if tb_h > 0. {
             let bw = self.effective_border_width().unwrap_or(0.);
             let tsz = self.tile_size();

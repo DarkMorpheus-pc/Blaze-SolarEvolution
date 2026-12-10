@@ -1151,6 +1151,42 @@ pub fn capture_output_to_ram_jpeg(
     capture_output_to_ram_jpeg_max_width(output_name, exclude_rects, 1280)
 }
 
+/// Masks normalized `(x, y, rw, rh)` UI overlay rectangles directly in a packed RGB buffer
+/// before JPEG encoding so Vision LLMs never read back their own floating Live chat bubble
+/// and fall into a self-echo repetition loop.
+pub fn mask_exclude_rects_in_rgb(
+    rgb: &mut [u8],
+    w: u32,
+    h: u32,
+    exclude_rects: &[(f64, f64, f64, f64)],
+) {
+    if w == 0 || h == 0 || exclude_rects.is_empty() {
+        return;
+    }
+    let expected = (w as usize).saturating_mul(h as usize).saturating_mul(3);
+    if rgb.len() < expected {
+        return;
+    }
+    for &(rx, ry, rw, rh) in exclude_rects {
+        if rw <= 0.0 || rh <= 0.0 {
+            continue;
+        }
+        let x0 = ((rx.clamp(0.0, 1.0) * (w as f64)).floor() as u32).min(w);
+        let y0 = ((ry.clamp(0.0, 1.0) * (h as f64)).floor() as u32).min(h);
+        let x1 = (((rx + rw).clamp(0.0, 1.0) * (w as f64)).ceil() as u32).min(w);
+        let y1 = (((ry + rh).clamp(0.0, 1.0) * (h as f64)).ceil() as u32).min(h);
+        for y in y0..y1 {
+            let row_off = (y as usize) * (w as usize) * 3;
+            for x in x0..x1 {
+                let off = row_off + (x as usize) * 3;
+                rgb[off] = 18;
+                rgb[off + 1] = 22;
+                rgb[off + 2] = 30;
+            }
+        }
+    }
+}
+
 pub fn capture_output_to_ram_jpeg_max_width(
     output_name: Option<&str>,
     exclude_rects: &[(f64, f64, f64, f64)],
@@ -1237,10 +1273,28 @@ pub fn capture_output_to_ram_jpeg_max_width(
     }
 
     let dhash = compute_masked_dhash(&rgb, w, h, exclude_rects);
+    let final_jpeg = if !exclude_rects.is_empty() {
+        let mut masked_rgb = rgb;
+        mask_exclude_rects_in_rgb(&mut masked_rgb, w, h, exclude_rects);
+        let masked_pb = gdk_pixbuf::Pixbuf::from_bytes(
+            &gtk4::glib::Bytes::from_owned(masked_rgb),
+            gdk_pixbuf::Colorspace::Rgb,
+            false,
+            8,
+            w as i32,
+            h as i32,
+            (w as i32) * 3,
+        );
+        masked_pb
+            .save_to_bufferv("jpeg", &[("quality", "78")])
+            .unwrap_or(jpeg_bytes)
+    } else {
+        jpeg_bytes
+    };
     Ok(CapturedFrame {
         vision: VisionAttachment {
             mime_type: "image/jpeg".to_string(),
-            base64_data: base64_encode(&jpeg_bytes),
+            base64_data: base64_encode(&final_jpeg),
             width: w as i32,
             height: h as i32,
         },
@@ -1582,6 +1636,7 @@ impl LiveDaemonState {
                 omni.live_vision_mode.label_en()
             },
             "onboarding_seen": omni.live_onboarding_seen,
+            "bubble_open": self.bubble_open,
             "is_cloud": omni.is_current_provider_cloud(),
             "provider_label": provider_display_name(omni.ai_provider),
             "model": omni.ai_model,
@@ -2471,6 +2526,11 @@ async fn run_live_daemon() -> Result<()> {
                     "bubble_state" => {
                         if let Some(open) = cmd_val.get("open").and_then(|v| v.as_bool()) {
                             state.lock().unwrap().bubble_open = open;
+                            if open {
+                                let _ = qml_out_tx.send(
+                                    serde_json::json!({ "type": "open_bubble" }).to_string(),
+                                );
+                            }
                         }
                     }
                     "onboarding_complete" => {
@@ -2781,6 +2841,18 @@ async fn run_live_daemon() -> Result<()> {
                                 proactive_gate.clone(),
                                 speaker.clone(),
                                 qml_out_tx.clone(),
+                            );
+                        }
+                    }
+                    "start_mic" => {
+                        let already_rec = state.lock().unwrap().active_recording.is_some();
+                        if !already_rec {
+                            handle_toggle_mic(
+                                state.clone(),
+                                proactive_gate.clone(),
+                                speaker.clone(),
+                                qml_out_tx.clone(),
+                                cmd_tx.clone(),
                             );
                         }
                     }
@@ -5430,5 +5502,18 @@ mod tests {
             crate::prompt_enhancer::classify_prompt_archetype(raw_user, false),
             crate::prompt_enhancer::PromptTaskArchetype::CodeGenerationOrFix
         );
+    }
+
+    #[test]
+    fn mask_exclude_rects_in_rgb_blanks_overlay_bubble_only() {
+        let w = 10u32;
+        let h = 10u32;
+        let mut rgb = vec![240u8; (w * h * 3) as usize];
+        mask_exclude_rects_in_rgb(&mut rgb, w, h, &[(0.5, 0.5, 0.5, 0.5)]);
+        // Top-left (0, 0) remains untouched
+        assert_eq!(&rgb[0..3], &[240, 240, 240]);
+        // Bottom-right (7, 7) inside exclude rect is masked to dark neutral slate
+        let off = ((7 * w + 7) * 3) as usize;
+        assert_eq!(&rgb[off..off + 3], &[18, 22, 30]);
     }
 }

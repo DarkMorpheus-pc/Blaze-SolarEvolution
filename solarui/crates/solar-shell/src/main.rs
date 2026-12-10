@@ -42,13 +42,17 @@ pub mod switcher;
 pub mod system_settings_tabs;
 pub mod voice_pipeline;
 pub mod voice_stage;
+pub mod wake_word;
 pub mod welcome_gui;
 pub mod delight;
 pub mod omnibar;
+pub mod gameforge;
 pub mod gamezone_gui;
 pub mod gamezone_live;
+pub mod intent_workspaces;
 pub mod installer_gui;
 pub mod living_flow;
+pub mod time_scrubber;
 pub mod wallpaper;
 pub mod we10x_profile;
 
@@ -336,6 +340,14 @@ async fn main() -> Result<()> {
                         .args(["session-recovery", "--gui"])
                         .status();
                 });
+            }
+
+            if !live_installer_present
+                && cfg.omnibar.wake_word_enabled
+                && cfg.omnibar.allows_local_ai()
+                && wake_word::load_voice_profile().is_some()
+            {
+                wake_word::ensure_wake_daemon_state(true);
             }
 
             if cfg.taskbar.enabled {
@@ -935,7 +947,7 @@ async fn main() -> Result<()> {
                         || std::fs::read_to_string("/proc/cmdline")
                             .map(|c| c.contains("rd.live.image"))
                             .unwrap_or(false);
-                    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/liveuser".into());
+                    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
                     let trash_files = std::path::Path::new(&home).join(".local/share/Trash/files");
                     let trash_has_items = std::fs::read_dir(&trash_files)
                         .map(|mut it| it.next().is_some())
@@ -1082,6 +1094,23 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "live" => live_companion::run_live_cli(&args).await,
+        "wake-listen" => {
+            if args.iter().any(|a| a == "--stop") {
+                wake_word::stop_wake_daemon_sync();
+                Ok(())
+            } else {
+                wake_word::run_wake_daemon().map_err(|e| anyhow::anyhow!(e))
+            }
+        }
+        "wake-status" => {
+            wake_word::print_wake_status();
+            Ok(())
+        }
+        "gameforge" => gameforge::run_gameforge_cli(&args).map_err(|e| anyhow::anyhow!(e)),
+        "time-scrubber" => {
+            time_scrubber::run_time_scrubber_cli(&args).map_err(|e| anyhow::anyhow!(e))
+        }
+        "intent" => intent_workspaces::run_intent_cli(&args).map_err(|e| anyhow::anyhow!(e)),
         other => {
             anyhow::bail!("Unknown command: '{}'. Valid: omnibar, live, magic-pointer, magic-pointer-daemon, solar-wallpaper, gamezone, route, switch, sync-noctalia, sync-appearance, play-startup-chime, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
         }

@@ -134,6 +134,7 @@ ShellRoot {
             if (ev.vision_mode !== undefined) visionMode = String(ev.vision_mode)
             if (ev.vision_mode_label !== undefined) visionModeLabel = String(ev.vision_mode_label)
             if (ev.onboarding_seen !== undefined) onboardingSeen = !!ev.onboarding_seen
+            if (ev.bubble_open !== undefined) bubbleOpen = !!ev.bubble_open
             if (ev.is_cloud !== undefined) isCloud = !!ev.is_cloud
             if (ev.provider_label !== undefined) providerLabel = String(ev.provider_label)
             if (ev.tts_enabled !== undefined) ttsEnabled = !!ev.tts_enabled
@@ -185,6 +186,10 @@ ShellRoot {
                     stRadiusControl = Math.max(6, Math.min(14, Math.round(ev.studio_theme.radius_control)))
                 }
             }
+            break
+
+        case "open_bubble":
+            bubbleOpen = true
             break
 
         case "edge_aurora":

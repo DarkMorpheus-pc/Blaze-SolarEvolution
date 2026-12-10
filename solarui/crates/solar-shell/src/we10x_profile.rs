@@ -37,7 +37,7 @@ pub struct PreWe10xSnapshot {
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/home/liveuser"))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
 pub fn snapshot_path() -> PathBuf {
@@ -232,7 +232,7 @@ pub fn build_we10x_niri_kdl_with_options(
     let we10x_reserved = [
         "Mod+D", "Mod+Left", "Mod+Right", "Mod+Up", "Mod+Down", "Alt+Tab", "Mod+Tab", "Alt+F4",
         "Mod+Q", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete", "Mod+A", "Mod+S", "Mod+E", "Mod+I",
-        "Mod+R", "Mod+Space", "Mod+Alt+Space", "Mod+L", "Mod+G", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
+        "Mod+R", "Mod+Space", "Mod+Alt+Space", "Mod+L", "Mod+G", "Mod+Shift+Z", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
         "Ctrl+Alt+T", "Mod+B", "Mod+1", "Mod+2", "Mod+3", "Mod+4", "Mod+Ctrl+Left",
         "Mod+Ctrl+Right", "Print", "Mod+Shift+S", "Alt+Print", "Mod+Shift+E",
     ];
@@ -371,6 +371,16 @@ window-rule {{
 }}
 
 window-rule {{
+    match app-id=r#"^(VirtualBox.*|org\.virtualbox\..*)$"#
+    open-floating true
+    server-titlebar true
+    default-column-width {{ proportion 0.80; }}
+    default-window-height {{ proportion 0.82; }}
+    geometry-corner-radius 0
+    clip-to-geometry true
+}}
+
+window-rule {{
     match app-id=r#"^(anaconda|org\.fedoraproject\.Anaconda.*|Anaconda|liveinst)$"#
     open-floating true
     open-focused true
@@ -500,6 +510,7 @@ binds {{
     Mod+Alt+Space allow-inhibiting=false {{ spawn "solar-shell" "live" "--stop"; }}
 {mp_bind_line}    Mod+L             {{ spawn "solar-lock"; }}
     Mod+G             {{ spawn "solar-shell" "gamezone"; }}
+    Mod+Shift+Z       {{ spawn "solar-shell" "time-scrubber"; }}
     Mod+H             {{ spawn "firehub"; }}
     Mod+F1            {{ spawn "solar-shell" "welcome"; }}
     Mod+Alt+R         {{ spawn "solar-shell" "supervisor"; }}

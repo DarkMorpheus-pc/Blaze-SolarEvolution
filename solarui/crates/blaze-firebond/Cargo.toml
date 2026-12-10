@@ -1,0 +1,30 @@
+[package]
+name = "blaze-firebond"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "blaze_firebond"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blaze-firebond"
+path = "src/main.rs"
+
+[dependencies]
+solar-common = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+libc = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

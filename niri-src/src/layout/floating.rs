@@ -353,7 +353,12 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
     pub fn new_window_toplevel_bounds(&self, rules: &ResolvedWindowRules) -> Size<i32, Logical> {
         let border_config = self.options.layout.border.merged_with(&rules.border);
-        compute_toplevel_bounds(border_config, self.working_area.size)
+        let mut area = self.working_area.size;
+        let tb_cfg = &self.options.layout.server_titlebar;
+        if tb_cfg.on && rules.server_titlebar != Some(false) {
+            area.h = f64::max(1., area.h - tb_cfg.height);
+        }
+        compute_toplevel_bounds(border_config, area)
     }
 
     /// Returns the geometry of the active window relative to and clamped to the working area.
@@ -1182,6 +1187,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn refresh(&mut self, is_active: bool, is_focused: bool) {
         let active = self.active_window_id.clone();
         for tile in &mut self.tiles {
+            let tb_h = tile.nonfullscreen_titlebar_height();
             let win = tile.window_mut();
 
             win.set_active_in_column(true);
@@ -1201,7 +1207,11 @@ impl<W: LayoutElement> FloatingSpace<W> {
             win.set_interactive_resize(resize_data);
 
             let border_config = self.options.layout.border.merged_with(&win.rules().border);
-            let bounds = compute_toplevel_bounds(border_config, self.working_area.size);
+            let mut avail = self.working_area.size;
+            if tb_h > 0. {
+                avail.h = (avail.h - tb_h).max(1.);
+            }
+            let bounds = compute_toplevel_bounds(border_config, avail);
             win.set_bounds(bounds);
 
             // If transactions are disabled, also disable combined throttling, for more
@@ -1265,14 +1275,21 @@ impl<W: LayoutElement> FloatingSpace<W> {
         rules: &ResolvedWindowRules,
     ) -> Size<i32, Logical> {
         let border = self.options.layout.border.merged_with(&rules.border);
+        let tb_cfg = &self.options.layout.server_titlebar;
+        let tb_h = if tb_cfg.on && rules.server_titlebar.unwrap_or(true) {
+            tb_cfg.height
+        } else {
+            0.
+        };
 
-        let resolve = |size: Option<PresetSize>, working_area_size: f64| {
+        let resolve = |size: Option<PresetSize>, working_area_size: f64, extra_h: f64| {
             if let Some(size) = size {
                 let size = match resolve_preset_size(size, working_area_size) {
                     ResolvedSize::Tile(mut size) => {
                         if !border.off {
                             size -= border.width * 2.;
                         }
+                        size -= extra_h;
                         size
                     }
                     ResolvedSize::Window(size) => size,
@@ -1284,8 +1301,8 @@ impl<W: LayoutElement> FloatingSpace<W> {
             }
         };
 
-        let width = resolve(width, self.working_area.size.w);
-        let height = resolve(height, self.working_area.size.h);
+        let width = resolve(width, self.working_area.size.w, 0.);
+        let height = resolve(height, self.working_area.size.h, tb_h);
 
         Size::from((width, height))
     }

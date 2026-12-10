@@ -226,6 +226,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-firebond"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "solar-common",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "blaze-generations"
 version = "0.1.0"
 dependencies = [

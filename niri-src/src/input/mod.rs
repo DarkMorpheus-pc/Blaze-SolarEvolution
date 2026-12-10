@@ -3068,7 +3068,7 @@ impl State {
                 let window = mapped.window.clone();
                 let last_tb_click = mapped.last_titlebar_click().get();
 
-                // Check if this click is on our Windows 10 server-side titlebar.
+                // Check if this click is on a server-side resize border/corner or titlebar.
                 if button == Some(MouseButton::Left) && !pointer.is_grabbed() && !is_overview_open && !mod_down {
                     let location = pointer.current_location();
                     let under_hit = self
@@ -3076,6 +3076,40 @@ impl State {
                         .contents_under(location)
                         .window
                         .and_then(|(w, h)| (w == window).then_some(h));
+                    if let Some(HitType::ResizeBorder { edges }) = under_hit {
+                        self.niri.layout.activate_window(&window);
+                        self.niri.layer_shell_on_demand_focus = None;
+                        if self
+                            .niri
+                            .layout
+                            .interactive_resize_begin(window.clone(), edges)
+                        {
+                            let start_data = PointerGrabStartData {
+                                focus: None,
+                                button: button_code,
+                                location,
+                            };
+                            let start_data = AnyStartData::Pointer(start_data);
+                            let grab = ResizeGrab::new(start_data, window.clone());
+                            self.niri.hovered_resize_edges = None;
+                            pointer.set_grab(self, grab, serial, Focus::Clear);
+                            self.niri
+                                .cursor_manager
+                                .set_cursor_image(CursorImageStatus::Named(edges.cursor_icon()));
+                        }
+                        self.niri.queue_redraw_all();
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button: button_code,
+                                state: button_state,
+                                serial,
+                                time: event.time_msec(),
+                            },
+                        );
+                        pointer.frame(self);
+                        return;
+                    }
                     if let Some(HitType::Titlebar { button: tb_btn }) = under_hit {
                         self.niri.layout.activate_window(&window);
                         self.niri.layer_shell_on_demand_focus = None;
@@ -3250,6 +3284,7 @@ impl State {
                             };
                             let start_data = AnyStartData::Pointer(start_data);
                             let grab = ResizeGrab::new(start_data, window.clone());
+                            self.niri.hovered_resize_edges = None;
                             pointer.set_grab(self, grab, serial, Focus::Clear);
                             self.niri
                                 .cursor_manager

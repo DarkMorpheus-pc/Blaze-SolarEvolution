@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.05.1
-Release:        41%{?dist}
+Release:        42%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -39,14 +39,24 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-gamezone-browser
 /usr/bin/blaze-style-center
 /usr/bin/blaze-system-monitor
+/usr/bin/blaze-firebond
 /usr/share/solarui
 /usr/share/quickshell/blaze-live
+/usr/share/quickshell/blaze-firebond
 /usr/share/quickshell/we10x
 /usr/share/icons/We10X
 /usr/share/backgrounds/blazeos/we10x
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-42
+- Fix mouse edge and corner window resizing on Server-Side Decorated (SSD / server-titlebar / prefer-no-csd) windows such as VirtualBox, Qt, and XWayland apps in custom BlazeOS Niri compositor (/usr/bin/niri) and subtract server-titlebar height from floating toplevel bounds
+- Fix Blaze AI Motion Hybrid/DeepSeek 120s empty-response timeouts (live streaming subagent stages with 90s idle-stall timeout, VRAM-safe model selection, single-pass local Hybrid synthesis) and stop Stolas local-model verbatim repetition (Parrot Guard retry, repeat_penalty/repeat_last_n, local history compaction, cross-chat scoping, and Live screenshot overlay bubble masking)
+- Add opt-in 100% local PipeWire voice wake-word and personal 24-dim speaker voiceprint calibration wizard (Hey/Selam Persephone, Stolas, Koz; strictly off by default; zero raw PCM persisted)
+- Add Blaze GameForge AI-assisted per-game Wine/Proton PE32/PE32+ analyzer, .blz-game.toml/dxvk.conf recipe engine, crash log diagnoser, and Btrfs reflink 1-click rollback in GameZone and solar-shell
+- Add Blaze FireBond (/usr/bin/blaze-firebond + /usr/share/quickshell/blaze-firebond) zero-leak encrypted continuity, AirDrop resumable transfer, and FireSync bridge (X25519 + HKDF-SHA256 + ChaCha20-Poly1305, 6-digit SAS pairing, 15-min rolling HMAC beacons, adaptive LZ chunks, click-through Solar Flare Magnetic Bridge overlay)
+- Add Blaze Time-Scrubber (Mod+Shift+Z Btrfs reflink folder/config timeline with OS/secret vault protection) and Intent Workspaces (study, stream, gaming, code)
+
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-41
 - Eliminate bogus sudo -n /usr/bin/blaze-gamemode auth errors in GameZone (apply powerprofilesctl directly without passwordless sudo spam) and silence fallback CDN 404 stderr noise
 - Fix blaze-style-center silently exiting without a window on SolarUI sessions by presenting an Adw.ApplicationWindow StatusPage with an Open SolarUI Settings action

@@ -249,6 +249,18 @@ window-rule {
     clip-to-geometry true
 }
 
+// VirtualBox Manager & VM windows: keep centered inside working area with SSD resize handles
+window-rule {
+    match app-id=r#"^(VirtualBox.*|org\.virtualbox\..*)$"#
+    open-floating true
+    open-focused true
+    server-titlebar true
+    default-column-width { proportion 0.80; }
+    default-window-height { proportion 0.82; }
+    geometry-corner-radius 14
+    clip-to-geometry true
+}
+
 // SolarUI KDE Taskbar Window Rule
 window-rule {
     match app-id="solar-shell"
@@ -430,6 +442,7 @@ binds {
     Mod+M             { maximize-column; }
     Mod+Shift+F       { fullscreen-window; }
     Mod+Z             { spawn-sh "solar-shell snap"; }
+    Mod+Shift+Z       { spawn "solar-shell" "time-scrubber"; }
     Mod+Shift+V       { switch-focus-between-floating-and-tiling; }
     Mod+Tab           { toggle-overview; }
     Mod+D             { spawn "solar-shell" "route" "dashboard"; }

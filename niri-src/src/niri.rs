@@ -380,6 +380,7 @@ pub struct Niri {
     /// taking grabs into account is expected, because we pass the information to pointer.motion()
     /// which passes it down through grabs, which decide what to do with it as they see fit.
     pub pointer_contents: PointContents,
+    pub hovered_resize_edges: Option<crate::utils::ResizeEdge>,
     pub pointer_visibility: PointerVisibility,
     pub pointer_inactivity_timer: Option<RegistrationToken>,
     /// Whether the pointer inactivity timer got reset this event loop iteration.
@@ -2753,6 +2754,7 @@ impl Niri {
             cursor_shape_manager_state,
             dnd_icon: None,
             pointer_contents: PointContents::default(),
+            hovered_resize_edges: None,
             pointer_visibility: PointerVisibility::Visible,
             pointer_inactivity_timer: None,
             pointer_inactivity_timer_got_reset: false,
@@ -2961,6 +2963,27 @@ impl Niri {
         });
         for out in dirty_outputs {
             self.queue_redraw(&out);
+        }
+
+        // Update directional resize cursor when hovering over a server-side resize edge/corner.
+        let is_grabbed = self.seat.get_pointer().is_some_and(|p| p.is_grabbed());
+        if !self.screenshot_ui.is_open() && !is_grabbed {
+            let new_edges = match &self.pointer_contents.window {
+                Some((_, HitType::ResizeBorder { edges })) => Some(*edges),
+                _ => None,
+            };
+            if new_edges != self.hovered_resize_edges {
+                self.hovered_resize_edges = new_edges;
+                if let Some(edges) = new_edges {
+                    self.cursor_manager
+                        .set_cursor_image(CursorImageStatus::Named(edges.cursor_icon()));
+                    self.queue_redraw_all();
+                } else {
+                    self.cursor_manager
+                        .set_cursor_image(CursorImageStatus::default_named());
+                    self.queue_redraw_all();
+                }
+            }
         }
     }
 

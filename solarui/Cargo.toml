@@ -19,6 +19,7 @@ members = [
     "crates/blaze-akrep-privd",
     "crates/blaze-akrep-daemon",
     "crates/blaze-akrep-ui",
+    "crates/blaze-firebond",
 ]
 
 [workspace.package]

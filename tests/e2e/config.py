@@ -108,8 +108,8 @@ EXPECTED_CORE_RPMS = (
     "blaze-scap-compat-5.05.1-1.blaze.noarch.rpm",
     "blaze-sentinel-0.3.1-4.blaze.x86_64.rpm",
     "blaze-tools-5.05.1-16.blaze.noarch.rpm",
-    "solarui-5.05.1-41.blaze.x86_64.rpm",
-    "solarui-config-5.05.1-30.blaze.noarch.rpm",
+    "solarui-5.05.1-42.blaze.x86_64.rpm",
+    "solarui-config-5.05.1-31.blaze.noarch.rpm",
 )
 EXPECTED_8_RPMS = EXPECTED_CORE_RPMS
 
@@ -181,6 +181,7 @@ CRITICAL_SQUASHFS_ELFS = (
     "usr/bin/solar-shell",
     "usr/bin/solar-session",
     "usr/bin/solar-core",
+    "usr/bin/blaze-firebond",
     "usr/bin/blaze-sentinel",
     "usr/bin/akrepd",
     "usr/bin/akrep-privd",

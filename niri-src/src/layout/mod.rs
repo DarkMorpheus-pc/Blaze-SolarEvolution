@@ -567,6 +567,10 @@ pub enum HitType {
     Titlebar {
         button: Option<TitlebarButton>,
     },
+    /// The hit is on the server-side resize border or corner of a decorated tile.
+    ResizeBorder {
+        edges: ResizeEdge,
+    },
     /// The hit can activate a window, but it is not in the input region so cannot send events.
     ///
     /// For example, this could be clicking on a tile border outside the window.
@@ -663,7 +667,9 @@ impl HitType {
     pub fn offset_win_pos(mut self, offset: Point<f64, Logical>) -> Self {
         match &mut self {
             HitType::Input { win_pos } => *win_pos += offset,
-            HitType::Titlebar { .. } | HitType::Activate { .. } => (),
+            HitType::Titlebar { .. }
+            | HitType::ResizeBorder { .. }
+            | HitType::Activate { .. } => (),
         }
         self
     }
@@ -680,7 +686,9 @@ impl HitType {
 
     pub fn to_activate(self) -> Self {
         match self {
-            HitType::Input { .. } | HitType::Titlebar { .. } => HitType::Activate {
+            HitType::Input { .. }
+            | HitType::Titlebar { .. }
+            | HitType::ResizeBorder { .. } => HitType::Activate {
                 is_tab_indicator: false,
             },
             HitType::Activate { .. } => self,

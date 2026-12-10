@@ -665,16 +665,18 @@ pub fn execute_curl_stream_post(
     timeout_secs: &str,
     mut on_chunk: impl FnMut(&StreamChunk),
 ) -> Result<(u16, String, String, String), String> {
+    let mut curl_args: Vec<&str> = vec!["-sSN", "--connect-timeout", "10"];
+    if provider == BlazeAiProvider::Ollama {
+        // Local models stream tokens while thinking/generating; abort only if the stream stalls
+        // completely for 90s (speed-time) or exceeds the generous total ceiling.
+        curl_args.extend(["--speed-time", "90", "--speed-limit", "1", "--max-time", timeout_secs]);
+    } else {
+        curl_args.extend(["--max-time", timeout_secs]);
+    }
+    curl_args.extend(["-K", "-"]);
+
     let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "-sSN",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            timeout_secs,
-            "-K",
-            "-",
-        ])
+        .args(&curl_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

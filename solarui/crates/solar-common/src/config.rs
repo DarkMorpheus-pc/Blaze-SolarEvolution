@@ -1901,6 +1901,22 @@ pub struct OmnibarConfig {
     /// Strictly disabled in games, anti-cheat titles, and sensitive windows.
     #[serde(default = "default_true")]
     pub live_desktop_control_enabled: bool,
+    /// Opt-in local PipeWire voice wake-word listener ("Hey/Selam Persephone | Stolas | Köz").
+    /// Strictly disabled by default until the user completes voice calibration in Settings.
+    #[serde(default)]
+    pub wake_word_enabled: bool,
+    /// Configured wake phrases (Turkish/English greeting + companion name).
+    #[serde(default = "default_wake_word_phrases")]
+    pub wake_word_phrases: Vec<String>,
+    /// Cosine similarity threshold (`0.55..=0.95`) required to match the enrolled owner's voiceprint.
+    #[serde(default = "default_wake_word_speaker_threshold")]
+    pub wake_word_speaker_threshold: f32,
+    /// Require personal speaker verification before triggering Live Mode (prevents TV/stranger triggers).
+    #[serde(default = "default_true")]
+    pub wake_word_require_speaker_match: bool,
+    /// True once the user has completed the 4-phrase personal voice calibration wizard.
+    #[serde(default)]
+    pub wake_word_enrolled: bool,
 }
 
 /// Vision capture cadence and proactivity mode for Blaze Live Companion.
@@ -1986,6 +2002,21 @@ fn default_live_proactive_cooldown_sec() -> u64 {
     12
 }
 
+pub fn default_wake_word_phrases() -> Vec<String> {
+    vec![
+        "hey persephone".to_string(),
+        "selam persephone".to_string(),
+        "hey stolas".to_string(),
+        "selam stolas".to_string(),
+        "hey köz".to_string(),
+        "selam köz".to_string(),
+    ]
+}
+
+fn default_wake_word_speaker_threshold() -> f32 {
+    0.78
+}
+
 fn default_search_engine() -> String {
     "DuckDuckGo".to_string()
 }
@@ -2059,11 +2090,20 @@ impl Default for OmnibarConfig {
             live_sensitive_app_blocklist: Vec::new(),
             live_game_driver_enabled: true,
             live_desktop_control_enabled: true,
+            wake_word_enabled: false,
+            wake_word_phrases: default_wake_word_phrases(),
+            wake_word_speaker_threshold: default_wake_word_speaker_threshold(),
+            wake_word_require_speaker_match: true,
+            wake_word_enrolled: false,
         }
     }
 }
 
 impl OmnibarConfig {
+    pub fn effective_wake_word_threshold(&self) -> f32 {
+        self.wake_word_speaker_threshold.clamp(0.55, 0.95)
+    }
+
     pub fn effective_live_proactive_cooldown_sec(&self) -> u64 {
         self.live_proactive_cooldown_sec.clamp(5, 120)
     }

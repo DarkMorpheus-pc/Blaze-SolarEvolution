@@ -4107,6 +4107,447 @@ pub fn open_studio_settings_modal(
     );
     voice_box.append(&v_sw_card);
 
+    // --- WAKE-WORD & PERSONAL VOICE ENROLLMENT WIZARD (Default OFF) ---
+    let wake_card = GtkBox::new(Orientation::Vertical, 10);
+    wake_card.add_css_class("studio-card");
+    let wake_hdr = Label::new(Some(t(
+        "Sesli Uyandırma & Kişisel Ses Öğretimi (Varsayılan Kapalı)",
+        "Voice Wake-Word & Personal Voice Training (Default Off)",
+    )));
+    wake_hdr.add_css_class("studio-card-title");
+    wake_hdr.set_halign(gtk4::Align::Start);
+    wake_card.append(&wake_hdr);
+
+    let wake_sub = Label::new(Some(t(
+        "\"Hey/Selam Persephone\", \"Hey/Selam Stolas\" veya \"Hey/Selam Köz\" dediğinde Live Modunu yalnızca kendi sesinle uyandır. Ham ses kaydı diske yazılmaz; yalnızca 24 boyutlu yerel ses imzası (0600) saklanır.",
+        "Wake Live Mode on \"Hey/Selam Persephone\", \"Hey/Selam Stolas\", or \"Hey/Selam Koz\" verified strictly against your voiceprint. Raw audio is never saved to disk; only a 24-dim local voiceprint (0600) is kept.",
+    )));
+    wake_sub.add_css_class("studio-card-sub");
+    wake_sub.set_halign(gtk4::Align::Start);
+    wake_sub.set_wrap(true);
+    wake_sub.set_xalign(0.0);
+    wake_card.append(&wake_sub);
+
+    let wake_enrolled_now = crate::wake_word::load_voice_profile().is_some();
+    let wake_status_lbl = Label::new(Some(&if wake_enrolled_now {
+        t(
+            "Durum: Kişisel ses profili kayıtlı — Sesli uyandırma etkinleştirilebilir veya test edilebilir.",
+            "Status: Personal voiceprint enrolled — Wake-word can be enabled or tested.",
+        )
+        .to_string()
+    } else {
+        t(
+            "Durum: Henüz ses profili öğretilmedi. Önce aşağıdaki 4 doğal cümleyle sesini sisteme tanıt.",
+            "Status: Not enrolled yet. Complete the 4 natural calibration prompts below first.",
+        )
+        .to_string()
+    }));
+    wake_status_lbl.add_css_class("studio-card-sub");
+    wake_status_lbl.set_halign(gtk4::Align::Start);
+    wake_status_lbl.set_wrap(true);
+    wake_status_lbl.set_xalign(0.0);
+    wake_card.append(&wake_status_lbl);
+
+    // Explicit Switch widget so rejected un-enrolled toggles and voiceprint resets stay visually synced
+    let wake_sw_row = GtkBox::new(Orientation::Horizontal, 12);
+    let wake_sw_txt = GtkBox::new(Orientation::Vertical, 2);
+    wake_sw_txt.set_hexpand(true);
+    let wake_sw_title = Label::new(Some(t(
+        "Arka planda yerel sesli uyandırmayı etkinleştir",
+        "Enable local background wake-word listening",
+    )));
+    wake_sw_title.add_css_class("studio-row-title");
+    wake_sw_title.set_halign(gtk4::Align::Start);
+    let wake_sw_desc = Label::new(Some(t(
+        "Tamamen yerel PipeWire + çevrimdışı Whisper ile çalışır; kişisel ses profilin eşleşmeden Live Modunu açmaz.",
+        "Runs 100% locally with PipeWire + offline Whisper; requires your voiceprint match before waking Live Mode.",
+    )));
+    wake_sw_desc.add_css_class("studio-card-sub");
+    wake_sw_desc.set_halign(gtk4::Align::Start);
+    wake_sw_desc.set_wrap(true);
+    wake_sw_desc.set_xalign(0.0);
+    wake_sw_txt.append(&wake_sw_title);
+    wake_sw_txt.append(&wake_sw_desc);
+
+    let wake_switch = Switch::new();
+    wake_switch.set_valign(gtk4::Align::Center);
+    wake_switch.set_active(
+        cfg0.omnibar.wake_word_enabled && wake_enrolled_now && cfg0.omnibar.allows_local_ai(),
+    );
+    let suppress_wake_sw = Rc::new(std::cell::Cell::new(false));
+    {
+        let oc = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        let st_lbl = wake_status_lbl.clone();
+        let sup = suppress_wake_sw.clone();
+        wake_switch.connect_state_set(move |sw, v| {
+            if sup.get() {
+                return glib::Propagation::Proceed;
+            }
+            if v {
+                let live_cfg = SolarConfig::load();
+                if !live_cfg.omnibar.allows_local_ai() {
+                    let _ = SolarConfig::update(|c| c.omnibar.wake_word_enabled = false);
+                    sup.set(true);
+                    sw.set_active(false);
+                    sup.set(false);
+                    st_lbl.set_text(t(
+                        "Sesli uyandırma için önce Gizlilik & KVKK bölümünden Yerel Yapay Zeka izni vermelisin.",
+                        "Grant Local AI consent under Privacy & KVKK before enabling wake-word.",
+                    ));
+                    cl.pulse(
+                        t(
+                            "Önce Gizlilik & KVKK bölümünden Yerel AI izni ver",
+                            "Grant Local AI consent under Privacy & KVKK first",
+                        ),
+                        FluidCloudTone::Warning,
+                        false,
+                    );
+                    return glib::Propagation::Stop;
+                }
+                if crate::wake_word::load_voice_profile().is_none() {
+                    let _ = SolarConfig::update(|c| c.omnibar.wake_word_enabled = false);
+                    sup.set(true);
+                    sw.set_active(false);
+                    sup.set(false);
+                    st_lbl.set_text(t(
+                        "Önce aşağıdaki 4 adımlı kalibrasyonla sesini öğretmelisin.",
+                        "Complete the 4-step calibration below before enabling wake-word.",
+                    ));
+                    cl.pulse(
+                        t(
+                            "Sesli uyandırma için önce 4 adımlı ses öğretimini tamamla",
+                            "Complete the 4-step voice enrollment first",
+                        ),
+                        FluidCloudTone::Warning,
+                        false,
+                    );
+                    return glib::Propagation::Stop;
+                }
+            }
+            let _ = SolarConfig::update(|c| c.omnibar.wake_word_enabled = v);
+            crate::wake_word::ensure_wake_daemon_state(v);
+            oc();
+            cl.pulse(
+                if v {
+                    t("Sesli uyandırma etkinleştirildi", "Voice wake-word enabled")
+                } else {
+                    t("Sesli uyandırma kapatıldı", "Voice wake-word disabled")
+                },
+                FluidCloudTone::Success,
+                false,
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    wake_sw_row.append(&wake_sw_txt);
+    wake_sw_row.append(&wake_switch);
+    wake_card.append(&wake_sw_row);
+
+    wake_card.append(&Separator::new(Orientation::Horizontal));
+
+    let wake_step_idx: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+    let wake_samples: Rc<RefCell<Vec<crate::wake_word::SpeakerEmbedding>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    let prompt_lbl = Label::new(Some(&format!(
+        "{} (1/{}): \"{}\"",
+        t("Kalibrasyon Adımı", "Calibration Step"),
+        crate::wake_word::ENROLLMENT_PROMPTS.len(),
+        crate::wake_word::ENROLLMENT_PROMPTS[0].text()
+    )));
+    prompt_lbl.add_css_class("studio-card-title");
+    prompt_lbl.set_halign(gtk4::Align::Start);
+    prompt_lbl.set_wrap(true);
+    prompt_lbl.set_xalign(0.0);
+    wake_card.append(&prompt_lbl);
+
+    let prompt_hint = Label::new(Some(crate::wake_word::ENROLLMENT_PROMPTS[0].hint()));
+    prompt_hint.add_css_class("studio-card-sub");
+    prompt_hint.set_halign(gtk4::Align::Start);
+    prompt_hint.set_wrap(true);
+    prompt_hint.set_xalign(0.0);
+    wake_card.append(&prompt_hint);
+
+    let wake_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    let enroll_rec_btn = Button::with_label(t(
+        "Adımı Kaydet (3.5 sn)",
+        "Record Step (3.5s)",
+    ));
+    enroll_rec_btn.add_css_class("studio-primary-btn");
+
+    let test_wake_btn = Button::with_label(t(
+        "Sesini Test Et",
+        "Test Your Voice",
+    ));
+    test_wake_btn.add_css_class("studio-secondary-btn");
+
+    let reset_wake_btn = Button::with_label(t(
+        "Ses Profilini Sıfırla",
+        "Reset Voiceprint",
+    ));
+    reset_wake_btn.add_css_class("studio-secondary-btn");
+
+    {
+        let step_ref = wake_step_idx.clone();
+        let samples_ref = wake_samples.clone();
+        let p_lbl = prompt_lbl.clone();
+        let p_hint = prompt_hint.clone();
+        let st_lbl = wake_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        let oc = on_state_changed.clone();
+        let btn_c = enroll_rec_btn.clone();
+        enroll_rec_btn.connect_clicked(move |_| {
+            let cur_step = *step_ref.borrow();
+            let total = crate::wake_word::ENROLLMENT_PROMPTS.len();
+            btn_c.set_sensitive(false);
+            st_lbl.set_text(t(
+                "Dinleniyor... Lütfen yukarıdaki cümleyi doğal sesinle oku (3.5 sn).",
+                "Listening... Read the calibration phrase above naturally (3.5s).",
+            ));
+            let (tx, rx) = async_channel::unbounded::<Result<crate::wake_word::SpeakerEmbedding, String>>();
+            std::thread::spawn(move || {
+                let res = crate::wake_word::record_pipewire_clip_pcm16(3_500).and_then(|pcm| {
+                    crate::wake_word::extract_speaker_embedding(
+                        &pcm,
+                        crate::wake_word::WAKE_SAMPLE_RATE,
+                    )
+                    .ok_or_else(|| {
+                        t(
+                            "Ses yeterince net duyulamadı; mikrofona biraz daha yakın konuşup tekrar dene.",
+                            "Speech was too quiet or unclear; please try again closer to the mic.",
+                        )
+                        .to_string()
+                    })
+                });
+                let _ = tx.send_blocking(res);
+            });
+
+            let step_ref2 = step_ref.clone();
+            let samples_ref2 = samples_ref.clone();
+            let p_lbl2 = p_lbl.clone();
+            let p_hint2 = p_hint.clone();
+            let st_lbl2 = st_lbl.clone();
+            let cl2 = cl.clone();
+            let oc2 = oc.clone();
+            let btn_c2 = btn_c.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    btn_c2.set_sensitive(true);
+                    match res {
+                        Ok(emb) => {
+                            let mut list = samples_ref2.borrow_mut();
+                            if cur_step < list.len() {
+                                list[cur_step] = emb;
+                            } else {
+                                list.push(emb);
+                            }
+                            let next_step = cur_step + 1;
+                            if next_step >= total {
+                                match crate::wake_word::build_voice_profile(&list) {
+                                    Ok(prof) => {
+                                        let save_path = crate::wake_word::voice_profile_path();
+                                        match crate::wake_word::save_voice_profile_at(&save_path, &prof) {
+                                            Ok(()) => {
+                                                let _ = SolarConfig::update(|c| {
+                                                    c.omnibar.wake_word_enrolled = true;
+                                                    c.omnibar.wake_word_speaker_threshold =
+                                                        prof.recommended_threshold;
+                                                });
+                                                list.clear();
+                                                *step_ref2.borrow_mut() = 0;
+                                                let first_p = crate::wake_word::ENROLLMENT_PROMPTS[0];
+                                                p_lbl2.set_text(&format!(
+                                                    "{} (1/{}): \"{}\"",
+                                                    t("Kalibrasyon Adımı", "Calibration Step"),
+                                                    total,
+                                                    first_p.text()
+                                                ));
+                                                p_hint2.set_text(first_p.hint());
+                                                st_lbl2.set_text(&format!(
+                                                    "{} ({:.0}%)",
+                                                    t(
+                                                        "Kişisel ses profili kaydedildi! Tutarlılık:",
+                                                        "Personal voiceprint saved! Consistency:",
+                                                    ),
+                                                    prof.mean_intra_similarity * 100.0
+                                                ));
+                                                cl2.pulse(
+                                                    t(
+                                                        "Kişisel ses profilin hazır — artık sesini test edebilirsin",
+                                                        "Personal voiceprint ready — test your voice now",
+                                                    ),
+                                                    FluidCloudTone::Success,
+                                                    false,
+                                                );
+                                                oc2();
+                                            }
+                                            Err(e) => st_lbl2.set_text(&e),
+                                        }
+                                    }
+                                    Err(e) => {
+                                        list.clear();
+                                        *step_ref2.borrow_mut() = 0;
+                                        let first_p = crate::wake_word::ENROLLMENT_PROMPTS[0];
+                                        p_lbl2.set_text(&format!(
+                                            "{} (1/{}): \"{}\"",
+                                            t("Kalibrasyon Adımı", "Calibration Step"),
+                                            total,
+                                            first_p.text()
+                                        ));
+                                        p_hint2.set_text(first_p.hint());
+                                        st_lbl2.set_text(&e);
+                                    }
+                                }
+                            } else {
+                                *step_ref2.borrow_mut() = next_step;
+                                let next_p = crate::wake_word::ENROLLMENT_PROMPTS[next_step];
+                                p_lbl2.set_text(&format!(
+                                    "{} ({}/{}): \"{}\"",
+                                    t("Kalibrasyon Adımı", "Calibration Step"),
+                                    next_step + 1,
+                                    total,
+                                    next_p.text()
+                                ));
+                                p_hint2.set_text(next_p.hint());
+                                st_lbl2.set_text(&format!(
+                                    "{} {}/{} {}",
+                                    t("Örnek", "Sample"),
+                                    next_step,
+                                    total,
+                                    t("alındı. Sıradaki cümleyi kaydet.", "captured. Record the next prompt.")
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            st_lbl2.set_text(&e);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let st_lbl = wake_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        let btn_t = test_wake_btn.clone();
+        test_wake_btn.connect_clicked(move |_| {
+            btn_t.set_sensitive(false);
+            st_lbl.set_text(t(
+                "Test dinlemesi (3.5 sn): \"Hey Stolas, hava durumu nedir?\" gibi bir uyandırma cümlesi söyle...",
+                "Test listening (3.5s): say a wake phrase like \"Hey Stolas, what is the weather?\"...",
+            ));
+            let (tx, rx) = async_channel::unbounded::<Result<crate::wake_word::WakeTestOutcome, String>>();
+            std::thread::spawn(move || {
+                let cfg = SolarConfig::load();
+                let res = crate::wake_word::run_interactive_wake_test(&cfg);
+                let _ = tx.send_blocking(res);
+            });
+            let st_lbl2 = st_lbl.clone();
+            let cl2 = cl.clone();
+            let btn_t2 = btn_t.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    btn_t2.set_sensitive(true);
+                    match res {
+                        Ok(out) => {
+                            let spk = match out.speaker_result {
+                                Some(r) => format!(
+                                    "{}: {:.0}% ({})",
+                                    t("Ses Eşleşmesi", "Voice Match"),
+                                    r.similarity * 100.0,
+                                    if r.accepted {
+                                        t("ONAY", "PASS")
+                                    } else {
+                                        t("DÜŞÜK", "LOW")
+                                    }
+                                ),
+                                None => t("Ses profili yok", "No voiceprint").to_string(),
+                            };
+                            let wake = match out.wake_match {
+                                Some(m) => format!(
+                                    "{} -> {}{}",
+                                    t("Uyandırma", "Wake"),
+                                    m.persona.display_name(),
+                                    m.tail_command
+                                        .as_deref()
+                                        .map(|c| format!(" | \"{}\"", c))
+                                        .unwrap_or_default()
+                                ),
+                                None => format!(
+                                    "{}: \"{}\"",
+                                    t("Algılanan", "Heard"),
+                                    if out.transcript.is_empty() {
+                                        "-"
+                                    } else {
+                                        &out.transcript
+                                    }
+                                ),
+                            };
+                            st_lbl2.set_text(&format!("{spk}  •  {wake}"));
+                            cl2.pulse(
+                                t("Sesli uyandırma testi tamamlandı", "Wake-word test complete"),
+                                FluidCloudTone::Info,
+                                false,
+                            );
+                        }
+                        Err(e) => st_lbl2.set_text(&e),
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let step_ref = wake_step_idx.clone();
+        let samples_ref = wake_samples.clone();
+        let p_lbl = prompt_lbl.clone();
+        let p_hint = prompt_hint.clone();
+        let st_lbl = wake_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        let oc = on_state_changed.clone();
+        let sw_reset = wake_switch.clone();
+        let sup_reset = suppress_wake_sw.clone();
+        reset_wake_btn.connect_clicked(move |_| {
+            let _ = crate::wake_word::delete_voice_profile();
+            crate::wake_word::stop_wake_daemon_sync();
+            let _ = SolarConfig::update(|c| {
+                c.omnibar.wake_word_enabled = false;
+                c.omnibar.wake_word_enrolled = false;
+            });
+            sup_reset.set(true);
+            sw_reset.set_active(false);
+            sup_reset.set(false);
+            samples_ref.borrow_mut().clear();
+            *step_ref.borrow_mut() = 0;
+            let first = crate::wake_word::ENROLLMENT_PROMPTS[0];
+            p_lbl.set_text(&format!(
+                "{} (1/{}): \"{}\"",
+                t("Kalibrasyon Adımı", "Calibration Step"),
+                crate::wake_word::ENROLLMENT_PROMPTS.len(),
+                first.text()
+            ));
+            p_hint.set_text(first.hint());
+            st_lbl.set_text(t(
+                "Ses profili silindi ve sesli uyandırma kapatıldı.",
+                "Voiceprint deleted and wake-word disabled.",
+            ));
+            oc();
+            cl.pulse(
+                t("Kişisel ses profili sıfırlandı", "Voiceprint reset"),
+                FluidCloudTone::Info,
+                false,
+            );
+        });
+    }
+
+    wake_btn_row.append(&enroll_rec_btn);
+    wake_btn_row.append(&test_wake_btn);
+    wake_btn_row.append(&reset_wake_btn);
+    wake_card.append(&wake_btn_row);
+    voice_box.append(&wake_card);
+
     let vg_lbl = Label::new(Some(t(
         "Ses Profili Seç veya Önizle (6 Türkçe Profil)",
         "Select or Preview Voice Profile (6 Profiles)",

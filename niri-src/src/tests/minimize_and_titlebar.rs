@@ -551,3 +551,169 @@ fn allow_minimize_false_disables_minimize_button_and_xdg_minimize() {
         "foreign_toplevel state must not become Minimized when allow-minimize is false"
     );
 }
+
+#[test]
+fn server_titlebar_hit_detects_resize_edges_and_corners_without_stealing_caption_buttons() {
+    use crate::utils::ResizeEdge;
+
+    let kdl = r##"
+        layout {
+            border {
+                on
+                width 1
+                active-color "#0078d7"
+            }
+            server-titlebar {
+                on
+                height 30
+                active-color "#181818"
+                inactive-color "#2b2b2b"
+                active-text-color "#ffffff"
+                inactive-text-color "#a0a0a0"
+                allow-minimize true
+            }
+        }
+        window-rule {
+            open-floating true
+            default-column-width { fixed 600; }
+            default-window-height { fixed 400; }
+            server-titlebar true
+        }
+    "##;
+
+    let config = Config::parse_mem(kdl).unwrap();
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let (_, configure) = window.configures_received.last().unwrap().clone();
+    window.attach_new_buffer();
+    window.set_size(configure.size.0 as u16, configure.size.1 as u16);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let hits = {
+        let (_, _, ws) = f
+            .niri()
+            .layout
+            .workspaces()
+            .find(|(_, _, ws)| ws.windows().count() > 0)
+            .unwrap();
+        let tile = ws.tiles().next().unwrap();
+        let tsz = tile.tile_size();
+        (
+            tile.hit(Point::from((2.0, tsz.h / 2.0))),
+            tile.hit(Point::from((tsz.w - 2.0, tsz.h / 2.0))),
+            tile.hit(Point::from((tsz.w / 2.0, 2.0))),
+            tile.hit(Point::from((tsz.w / 2.0, tsz.h - 2.0))),
+            tile.hit(Point::from((2.0, tsz.h - 2.0))),
+            tile.hit(Point::from((tsz.w - 2.0, tsz.h - 2.0))),
+            tile.hit(Point::from((tsz.w - 10.0, 15.0))),
+            tile.hit(Point::from((80.0, 15.0))),
+        )
+    };
+
+    assert_eq!(hits.0, Some(HitType::ResizeBorder { edges: ResizeEdge::LEFT }));
+    assert_eq!(hits.1, Some(HitType::ResizeBorder { edges: ResizeEdge::RIGHT }));
+    assert_eq!(hits.2, Some(HitType::ResizeBorder { edges: ResizeEdge::TOP }));
+    assert_eq!(hits.3, Some(HitType::ResizeBorder { edges: ResizeEdge::BOTTOM }));
+    assert_eq!(
+        hits.4,
+        Some(HitType::ResizeBorder {
+            edges: ResizeEdge::BOTTOM | ResizeEdge::LEFT
+        })
+    );
+    assert_eq!(
+        hits.5,
+        Some(HitType::ResizeBorder {
+            edges: ResizeEdge::BOTTOM | ResizeEdge::RIGHT
+        })
+    );
+    assert_eq!(
+        hits.6,
+        Some(HitType::Titlebar {
+            button: Some(TitlebarButton::Close)
+        })
+    );
+    assert_eq!(hits.7, Some(HitType::Titlebar { button: None }));
+}
+
+#[test]
+fn cursor_image_callback_does_not_deadlock_while_pointer_lock_is_held() {
+    use smithay::input::pointer::{CursorImageStatus, MotionEvent};
+    use smithay::input::SeatHandler;
+    use smithay::utils::SERIAL_COUNTER;
+
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let (_, configure) = window.configures_received.last().unwrap().clone();
+    window.attach_new_buffer();
+    window.set_size(configure.size.0 as u16, configure.size.1 as u16);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let server_surface = f
+        .niri()
+        .layout
+        .workspaces()
+        .find_map(|(_, _, ws)| ws.windows().next().map(|w| w.toplevel().wl_surface().clone()))
+        .expect("mapped client window must have a server wl_surface");
+
+    let seat = f.niri().seat.clone();
+    let pointer = seat.get_pointer().expect("seat must have a pointer");
+
+    // 1. Trigger Smithay's real lock-held SeatHandler::cursor_image callback via pointer
+    // focus enter -> leave (PointerInternal::motion holds PointerHandle's mutex when
+    // resetting cursor_image on focus leave). If cursor_image calls pointer.is_grabbed(),
+    // this immediately self-deadlocks on this thread.
+    f.niri().hovered_resize_edges = Some(crate::utils::ResizeEdge::RIGHT);
+    pointer.motion(
+        f.niri_state(),
+        Some((server_surface, Point::from((0.0, 0.0)))),
+        &MotionEvent {
+            location: Point::from((100.0, 100.0)),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 1,
+        },
+    );
+    pointer.frame(f.niri_state());
+
+    pointer.motion(
+        f.niri_state(),
+        None,
+        &MotionEvent {
+            location: Point::from((0.0, 0.0)),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 2,
+        },
+    );
+    pointer.frame(f.niri_state());
+    assert_eq!(
+        *f.niri().cursor_manager.cursor_image(),
+        CursorImageStatus::Named(crate::utils::ResizeEdge::RIGHT.cursor_icon())
+    );
+
+    // 2. Also verify clearing hovered_resize_edges restores the default cursor cleanly
+    // when focus leaves again under the held PointerHandle mutex.
+    f.niri().hovered_resize_edges = None;
+    f.niri_state()
+        .cursor_image(&seat, CursorImageStatus::default_named());
+    assert_eq!(
+        *f.niri().cursor_manager.cursor_image(),
+        CursorImageStatus::default_named()
+    );
+}

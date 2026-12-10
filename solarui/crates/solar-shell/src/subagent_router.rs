@@ -9,8 +9,9 @@
 //   per-request Multi-LoRA hot-swap payloads for llama-server OpenAI endpoints.
 // ==============================================================================
 
+use crate::agent_stream::LiveTurnEvent;
 use crate::blazeai::{
-    build_system_prompt_with_brain, execute_single_model_call, probe_ollama_models,
+    build_system_prompt_with_brain, execute_single_model_call_streaming, probe_ollama_models,
     BlazeAiSecrets, ChatMessage, ChatRole, MemoryFact,
 };
 use crate::brain_store::normalize_turkish;
@@ -353,13 +354,42 @@ pub fn decide_subagent_route(
     }
 }
 
-fn pick_best_installed_ollama_model(installed: &[String], patterns: &[&str]) -> Option<String> {
+pub(crate) fn min_vram_mb_for_local_tag(tag: &str) -> u64 {
+    let lower = tag.trim().to_ascii_lowercase();
+    for tok in lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')) {
+        match tok {
+            "32b" | "30b" | "27b" | "24b" => return 18_432,
+            "16b" | "14b" | "13b" | "12b" => return 10_240,
+            "9b" | "8b" | "7b" => return 6_144,
+            "4b" | "3b" | "e4b" => return 3_072,
+            "2b" | "1.5b" | "1b" | "e2b" | "0.5b" => return 1_536,
+            _ => {}
+        }
+    }
+    4_096
+}
+
+fn pick_vram_safe_ollama_model(
+    installed: &[String],
+    patterns: &[&str],
+    detected_vram_mb: u64,
+    active_model: &str,
+) -> Option<String> {
+    let active_req = min_vram_mb_for_local_tag(active_model);
+    let max_allowed_vram = if detected_vram_mb >= 1_024 {
+        detected_vram_mb.saturating_add(768).max(active_req)
+    } else {
+        // On CPU-only / iGPU machines without dedicated VRAM, never silently upgrade past the
+        // user's already-chosen model tier (prevents stalling on cold 7B/8B/14B models).
+        active_req.max(3_072)
+    };
+
     for pat in patterns {
         let p_low = pat.to_ascii_lowercase();
-        if let Some(found) = installed
-            .iter()
-            .find(|m| m.to_ascii_lowercase().contains(&p_low))
-        {
+        if let Some(found) = installed.iter().find(|m| {
+            m.to_ascii_lowercase().contains(&p_low)
+                && min_vram_mb_for_local_tag(m) <= max_allowed_vram
+        }) {
             return Some(found.clone());
         }
     }
@@ -392,15 +422,36 @@ fn lora_from_binding(binding: &SubagentRoleBinding, fallback_scale_pct: u8) -> O
 }
 
 /// Resolves the concrete provider, model tag, optional llama-server LoRAs, and VRAM-safe
-/// `keep_alive` override for a given subagent role.
+/// `keep_alive` override for a given subagent role using host hardware VRAM probing.
 pub fn resolve_target_for_role(
     cfg: &OmnibarConfig,
     role: SubagentRole,
     installed_ollama: &[String],
     switching_between_local_models: bool,
 ) -> ResolvedRoleTarget {
+    let hw = crate::local_ai::HardwareProfile::probe();
+    resolve_target_for_role_with_hw(
+        cfg,
+        role,
+        installed_ollama,
+        switching_between_local_models,
+        hw.ram_mb,
+        hw.vram_mb,
+    )
+}
+
+/// Pure, hardware-parameterized role target resolver (deterministic in unit tests).
+pub(crate) fn resolve_target_for_role_with_hw(
+    cfg: &OmnibarConfig,
+    role: SubagentRole,
+    installed_ollama: &[String],
+    switching_between_local_models: bool,
+    ram_mb: u64,
+    vram_mb: u64,
+) -> ResolvedRoleTarget {
     let binding = binding_for_role(cfg, role);
     let provider = binding.provider.unwrap_or(cfg.ai_provider);
+    let active_model = cfg.effective_ai_model();
 
     let (brain_label, ollama_priority): (&'static str, &[&str]) = match role {
         SubagentRole::Orchestrator | SubagentRole::Synthesizer => (
@@ -414,6 +465,7 @@ pub fn resolve_target_for_role(
                 "mimo-vl",
                 "mimo",
                 "deepseek-coder",
+                "qwen3.5:4b",
                 "qwen3.5",
                 "qwen3",
             ],
@@ -424,14 +476,24 @@ pub fn resolve_target_for_role(
                 "deepseek-r1:7b",
                 "deepseek-r1:8b",
                 "deepseek-r1:14b",
+                "deepseek-r1:1.5b",
                 "deepseek-r1",
                 "mimo",
+                "qwen3.5:4b",
                 "qwen3",
             ],
         ),
         SubagentRole::Math => (
             "DeepSeek Math",
-            &["deepseek-math", "deepseek-r1", "mimo", "qwen3"],
+            &[
+                "deepseek-math",
+                "deepseek-r1:7b",
+                "deepseek-r1:1.5b",
+                "deepseek-r1",
+                "mimo",
+                "qwen3.5:4b",
+                "qwen3",
+            ],
         ),
     };
 
@@ -439,10 +501,10 @@ pub fn resolve_target_for_role(
     let model = if !explicit_model.is_empty() {
         explicit_model.to_string()
     } else if provider == BlazeAiProvider::Ollama {
-        pick_best_installed_ollama_model(installed_ollama, ollama_priority)
-            .unwrap_or_else(|| cfg.effective_ai_model())
+        pick_vram_safe_ollama_model(installed_ollama, ollama_priority, vram_mb, &active_model)
+            .unwrap_or_else(|| active_model.clone())
     } else {
-        cfg.effective_ai_model()
+        active_model
     };
 
     let mut loras = Vec::new();
@@ -456,10 +518,8 @@ pub fn resolve_target_for_role(
         && cfg.subagent_router.sequential_vram_guard
         && switching_between_local_models
     {
-        let hw = crate::local_ai::HardwareProfile::probe();
         Some(
-            crate::local_ai::recommend_cache_aware_keep_alive(hw.ram_mb, hw.vram_mb, true)
-                .to_string(),
+            crate::local_ai::recommend_cache_aware_keep_alive(ram_mb, vram_mb, true).to_string(),
         )
     } else {
         None
@@ -582,6 +642,7 @@ pub(crate) fn critic_requested_revision(critic_reply: &str) -> bool {
 
 /// Executes the chosen subagent / multi-brain route off the GTK main thread.
 /// Returns `Ok(None)` when `route == Direct` so `blazeai.rs` runs its standard single-turn tool loop.
+#[allow(clippy::too_many_arguments)]
 pub fn execute_subagent_route(
     cfg: &OmnibarConfig,
     secrets: &BlazeAiSecrets,
@@ -591,10 +652,17 @@ pub fn execute_subagent_route(
     latest_prompt: &str,
     visions: &[VisionAttachment],
     route: &SubagentRoutePlan,
+    live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
 ) -> Result<Option<SubagentPipelineResult>, String> {
     if matches!(route, SubagentRoutePlan::Direct) {
         return Ok(None);
     }
+
+    let emit_phase = |label: String| {
+        if let Some(tx) = live_tx {
+            let _ = tx.try_send(LiveTurnEvent::PhaseChanged(label));
+        }
+    };
 
     let installed_ollama = if cfg.ai_provider == BlazeAiProvider::Ollama
         || cfg.subagent_router.coder_mimo.provider == Some(BlazeAiProvider::Ollama)
@@ -612,6 +680,11 @@ pub fn execute_subagent_route(
         SubagentRoutePlan::SingleBrain { brain, role } => {
             let target = resolve_target_for_role(cfg, *role, &installed_ollama, false);
             let step_cfg = clone_cfg_for_target(cfg, &target);
+            emit_phase(format!(
+                "{} · {}...",
+                brain.short_label(),
+                target.model
+            ));
             let ctx = if extra_context.trim().is_empty() {
                 role_brain_directive(*role).to_string()
             } else {
@@ -619,13 +692,15 @@ pub fn execute_subagent_route(
             };
             let sys = build_system_prompt_with_brain(&step_cfg, memory_facts, &ctx);
             let t0 = Instant::now();
-            let (reply, thinking) = execute_single_model_call(
+            let (reply, thinking) = execute_single_model_call_streaming(
                 &step_cfg,
                 secrets,
                 &sys,
                 history,
                 visions,
                 &target.loras,
+                live_tx,
+                true,
             )?;
             let elapsed = t0.elapsed().as_millis() as u64;
             let step = SubagentStepLog {
@@ -649,6 +724,13 @@ pub fn execute_subagent_route(
             // Fast path: llama-server Multi-LoRA single-pass blending (50% MiMo + 50% DeepSeek)
             let hybrid_loras = resolve_hybrid_multi_lora(cfg);
             if !hybrid_loras.is_empty() {
+                emit_phase(
+                    t(
+                        "Hibrit Multi-LoRA (MiMo + DeepSeek) yanıt üretiyor...",
+                        "Hybrid Multi-LoRA (MiMo + DeepSeek) generating...",
+                    )
+                    .to_string(),
+                );
                 let directive = t(
                     "HİBRİT BEYİN (Multi-LoRA: %50 MiMo + %50 DeepSeek): Hem temiz/hızlı kod üret hem de kenar durumlarını ve mantık tutarlılığını tek geçişte doğrula.",
                     "HYBRID BRAIN (Multi-LoRA: 50% MiMo + 50% DeepSeek): Generate clean code while verifying edge cases and logical soundness in a single pass.",
@@ -660,13 +742,15 @@ pub fn execute_subagent_route(
                 };
                 let sys = build_system_prompt_with_brain(cfg, memory_facts, &ctx);
                 let t0 = Instant::now();
-                let (reply, thinking) = execute_single_model_call(
+                let (reply, thinking) = execute_single_model_call_streaming(
                     cfg,
                     secrets,
                     &sys,
                     history,
                     visions,
                     &hybrid_loras,
+                    live_tx,
+                    true,
                 )?;
                 let elapsed = t0.elapsed().as_millis() as u64;
                 let step = SubagentStepLog {
@@ -689,7 +773,8 @@ pub fn execute_subagent_route(
                 }));
             }
 
-            // Standard 2-stage Hybrid: MiMo Coder draft -> DeepSeek Critic & Final Synthesis
+            // Standard Hybrid: single-pass when both roles share one local Ollama model,
+            // otherwise 2-stage streaming MiMo Coder draft -> DeepSeek Critic & Final Synthesis.
             run_coder_critic_stages(
                 cfg,
                 secrets,
@@ -701,6 +786,7 @@ pub fn execute_subagent_route(
                 &installed_ollama,
                 false,
                 true,
+                live_tx,
             )
             .map(Some)
         }
@@ -716,6 +802,7 @@ pub fn execute_subagent_route(
             &installed_ollama,
             *include_math,
             false,
+            live_tx,
         )
         .map(Some),
     }
@@ -733,9 +820,15 @@ fn run_coder_critic_stages(
     installed_ollama: &[String],
     include_math: bool,
     is_hybrid_mode: bool,
+    live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
 ) -> Result<SubagentPipelineResult, String> {
     let mut steps: Vec<SubagentStepLog> = Vec::new();
     let mut combined_thinking = String::new();
+    let emit_phase = |label: String| {
+        if let Some(tx) = live_tx {
+            let _ = tx.try_send(LiveTurnEvent::PhaseChanged(label));
+        }
+    };
 
     // Determine whether local Ollama will swap between distinct models (enables VRAM guard)
     let coder_probe = resolve_target_for_role(cfg, SubagentRole::Coder, installed_ollama, false);
@@ -754,8 +847,65 @@ fn run_coder_critic_stages(
     let critic_target =
         resolve_target_for_role(cfg, critic_role, installed_ollama, swaps_local);
 
+    // Single-model local Hybrid optimization: when both MiMo and DeepSeek resolve to the exact
+    // same local Ollama weights (e.g., 4 GB VRAM / single-model setup), execute one streaming
+    // Hybrid Synthesis pass instead of blocking for two back-to-back local passes.
+    if is_hybrid_mode
+        && coder_target.provider == BlazeAiProvider::Ollama
+        && critic_target.provider == BlazeAiProvider::Ollama
+        && coder_target.model == critic_target.model
+    {
+        let hybrid_cfg = clone_cfg_for_target(cfg, &coder_target);
+        emit_phase(format!(
+            "{} · {}...",
+            t("Hibrit Sentez", "Hybrid Synthesis"),
+            coder_target.model
+        ));
+        let directive = t(
+            "HİBRİT BEYİN (Tek Geçişli Sentez + Öz-Denetim): Önce çözümü tasarla, ardından kendi çözümündeki olası kenar durumlarını, mantık/güvenlik hatalarını içsel olarak denetle ve kullanıcıya doğrudan temiz, doğrulanmış nihai yanıtı ver.",
+            "HYBRID BRAIN (Single-Pass Synthesis + Self-Audit): Design the solution, rigorously self-audit for edge cases and logic/security flaws internally, and output one clean, verified final answer directly.",
+        );
+        let ctx = if extra_context.trim().is_empty() {
+            directive.to_string()
+        } else {
+            format!("{}\n\n{}", extra_context, directive)
+        };
+        let sys = build_system_prompt_with_brain(&hybrid_cfg, memory_facts, &ctx);
+        let t0 = Instant::now();
+        let (reply, thinking) = execute_single_model_call_streaming(
+            &hybrid_cfg,
+            secrets,
+            &sys,
+            history,
+            visions,
+            &coder_target.loras,
+            live_tx,
+            true,
+        )?;
+        let step = SubagentStepLog {
+            role: t("Hibrit Öz-Denetim", "Hybrid Self-Audit").to_string(),
+            brain_label: "MiMo + DeepSeek".to_string(),
+            model_used: coder_target.model.clone(),
+            duration_ms: t0.elapsed().as_millis() as u64,
+            verdict: t("Tek Geçiş Doğrulandı", "Single-Pass Verified").to_string(),
+            summary: compact_step_summary(&reply, 140),
+            output: reply.chars().take(1600).collect(),
+        };
+        return Ok(SubagentPipelineResult {
+            final_text: reply,
+            thinking_text: thinking,
+            steps: vec![step],
+            brain_badge: format!("{} · {}", AiBrainMode::Hybrid.short_label(), coder_target.model),
+        });
+    }
+
     // Step 1: Coder (Xiaomi MiMo / DeepSeek-Coder) produces concrete solution draft
     let coder_cfg = clone_cfg_for_target(cfg, &coder_target);
+    emit_phase(format!(
+        "[1/2] {} ({})...",
+        SubagentRole::Coder.localized_label(),
+        coder_target.model
+    ));
     let coder_ctx = if extra_context.trim().is_empty() {
         role_brain_directive(SubagentRole::Coder).to_string()
     } else {
@@ -767,13 +917,15 @@ fn run_coder_critic_stages(
     };
     let coder_sys = build_system_prompt_with_brain(&coder_cfg, memory_facts, &coder_ctx);
     let t_coder = Instant::now();
-    let (draft_reply, draft_think) = execute_single_model_call(
+    let (draft_reply, draft_think) = execute_single_model_call_streaming(
         &coder_cfg,
         secrets,
         &coder_sys,
         history,
         visions,
         &coder_target.loras,
+        live_tx,
+        !is_hybrid_mode,
     )?;
     if !draft_think.trim().is_empty() {
         combined_thinking.push_str(&format!(
@@ -795,6 +947,11 @@ fn run_coder_critic_stages(
 
     // Step 2: Critic (DeepSeek-R1 / DeepSeek-Math) audits draft for bugs, security & edge cases
     let critic_cfg = clone_cfg_for_target(cfg, &critic_target);
+    emit_phase(format!(
+        "[2/2] {} ({})...",
+        critic_role.localized_label(),
+        critic_target.model
+    ));
     let critic_directive_owned = if is_hybrid_mode {
         t(
             "HİBRİT ELEŞTİRMEN & SENTEZ (DeepSeek): Aşağıdaki MiMo taslağını denetle; hata veya eksikleri doğrudan düzelterek kullanıcıya sunulacak temiz, doğrulanmış nihai çözümü yaz. Eğer taslak zaten kusursuzsa ilk satıra 'ONAYLANDI' yazıp temizleştirilmiş nihai cevabı ver.",
@@ -844,13 +1001,15 @@ fn run_coder_critic_stages(
         duration_secs: 0,
     }];
     let t_critic = Instant::now();
-    let (critic_reply, critic_think) = execute_single_model_call(
+    let (critic_reply, critic_think) = execute_single_model_call_streaming(
         &critic_cfg,
         secrets,
         &critic_sys,
         &critic_hist,
         &[],
         &critic_target.loras,
+        live_tx,
+        is_hybrid_mode,
     )?;
     if !critic_think.trim().is_empty() {
         combined_thinking.push_str(&format!(
@@ -878,6 +1037,14 @@ fn run_coder_critic_stages(
 
     // Step 3 (only if Critic flagged concrete defects in non-hybrid loop): Coder applies fixes
     let final_text = if needs_revision {
+        if let Some(tx) = live_tx {
+            let _ = tx.try_send(LiveTurnEvent::AnswerReset);
+        }
+        emit_phase(format!(
+            "[3/3] {} ({})...",
+            SubagentRole::Synthesizer.localized_label(),
+            coder_target.model
+        ));
         let rev_prompt = if ui_lang().is_tr() {
             format!(
                 "Orijinal istek:\n{}\n\nÖnceki taslağın:\n{}\n\nEleştirmen ({}) bulguları:\n{}\n\nTüm eleştirmen bulgularını giderip kullanıcıya tek, eksiksiz ve temiz nihai cevabı ver.",
@@ -906,10 +1073,10 @@ fn run_coder_critic_stages(
             subagent_steps: Vec::new(),
             generated_images: Vec::new(),
             attached_image_count: 0,
-        changed_files: Vec::new(),
-        grill_cards: Vec::new(),
-        character_learnings: Vec::new(),
-        duration_secs: 0,
+            changed_files: Vec::new(),
+            grill_cards: Vec::new(),
+            character_learnings: Vec::new(),
+            duration_secs: 0,
         }];
         let synth_ctx = if extra_context.trim().is_empty() {
             role_brain_directive(SubagentRole::Synthesizer).to_string()
@@ -922,13 +1089,15 @@ fn run_coder_critic_stages(
         };
         let synth_sys = build_system_prompt_with_brain(&coder_cfg, memory_facts, &synth_ctx);
         let t_rev = Instant::now();
-        let (fixed_reply, rev_think) = execute_single_model_call(
+        let (fixed_reply, rev_think) = execute_single_model_call_streaming(
             &coder_cfg,
             secrets,
             &synth_sys,
             &rev_hist,
             &[],
             &coder_target.loras,
+            live_tx,
+            true,
         )?;
         if !rev_think.trim().is_empty() {
             combined_thinking.push_str(&format!(
@@ -1090,19 +1259,89 @@ mod tests {
             "hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M".to_string(),
         ];
 
-        let coder = resolve_target_for_role(&cfg, SubagentRole::Coder, &installed, true);
+        let coder = resolve_target_for_role_with_hw(
+            &cfg,
+            SubagentRole::Coder,
+            &installed,
+            true,
+            16_384,
+            8_192,
+        );
         assert_eq!(coder.model, "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M");
         assert!(matches!(coder.keep_alive_override.as_deref(), Some("30s" | "5m")));
 
-        let critic = resolve_target_for_role(&cfg, SubagentRole::Critic, &installed, true);
+        let critic = resolve_target_for_role_with_hw(
+            &cfg,
+            SubagentRole::Critic,
+            &installed,
+            true,
+            16_384,
+            8_192,
+        );
         assert_eq!(critic.model, "deepseek-r1:7b");
 
-        let math = resolve_target_for_role(&cfg, SubagentRole::Math, &installed, false);
+        let math = resolve_target_for_role_with_hw(
+            &cfg,
+            SubagentRole::Math,
+            &installed,
+            false,
+            16_384,
+            8_192,
+        );
         assert_eq!(math.model, "hf.co/QuantFactory/deepseek-math-7b-rl-GGUF:Q4_K_M");
         assert_eq!(math.keep_alive_override, None);
 
+        // Low-VRAM (4 GiB) or CPU-only (0 MiB) MUST skip cold 7B/8B/14B models that stall on CPU
+        // and prefer VRAM-safe 1.5B or the user's warm 4B model, unless explicitly pinned.
+        let installed_mixed = vec![
+            "qwen3.5:4b".to_string(),
+            "deepseek-r1:8b".to_string(),
+            "deepseek-r1:14b".to_string(),
+            "deepseek-r1:1.5b".to_string(),
+            "hf.co/jedisct1/MiMo-7B-RL-GGUF:Q4_K_M".to_string(),
+        ];
+        let low_vram_critic = resolve_target_for_role_with_hw(
+            &cfg,
+            SubagentRole::Critic,
+            &installed_mixed,
+            false,
+            16_384,
+            4_096,
+        );
+        assert_eq!(low_vram_critic.model, "deepseek-r1:1.5b");
+
+        let cpu_only_coder = resolve_target_for_role_with_hw(
+            &cfg,
+            SubagentRole::Coder,
+            &installed_mixed,
+            false,
+            16_384,
+            0,
+        );
+        assert_eq!(cpu_only_coder.model, "qwen3.5:4b");
+
+        // Explicit user binding still overrides VRAM auto-guard
+        let mut pinned_cfg = cfg.clone();
+        pinned_cfg.subagent_router.critic_deepseek.model = "deepseek-r1:8b".to_string();
+        let pinned_critic = resolve_target_for_role_with_hw(
+            &pinned_cfg,
+            SubagentRole::Critic,
+            &installed_mixed,
+            false,
+            16_384,
+            4_096,
+        );
+        assert_eq!(pinned_critic.model, "deepseek-r1:8b");
+
         // Single-model fallback when only one model exists
-        let solo = resolve_target_for_role(&cfg, SubagentRole::Critic, &["llama3.2".to_string()], false);
+        let solo = resolve_target_for_role_with_hw(
+            &cfg,
+            SubagentRole::Critic,
+            &["llama3.2".to_string()],
+            false,
+            16_384,
+            8_192,
+        );
         assert_eq!(solo.model, "qwen3.5:4b");
 
         // Multi-LoRA blending on OpenAI-compatible llama-server

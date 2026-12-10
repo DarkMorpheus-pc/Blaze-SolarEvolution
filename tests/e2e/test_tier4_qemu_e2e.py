@@ -563,9 +563,10 @@ class Tier4QemuE2ETests(unittest.TestCase):
             vm.qmp.send_key("ret")
 
             # 2. Capture Plymouth boot splash screen (must differ from GRUB)
+            # Loading the 264 MiB patched_initrd over QEMU IDE ATAPI can take 22-48s under powersave.
             time.sleep(2.5)
             ply_png = None
-            for _ in range(15):
+            for _ in range(40):
                 time.sleep(1.5)
                 cand = vm.capture_png(f"02_plymouth_{firmware}")
                 if (

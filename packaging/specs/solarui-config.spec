@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.05.1
-Release:        30%{?dist}
+Release:        31%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -287,6 +287,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-31
+- Add centered floating SSD window-rule for VirtualBox (preventing off-screen clipping) and bind Mod+Shift+Z to Blaze Time-Scrubber across default niri.kdl configs in /etc/solarui and /etc/skel/.config/solarui
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-30
 - Ship /etc/systemd/zram-generator.conf.d/10-blazeos.conf with zstd ZRAM compression and tune Anaconda WebUI Live Firefox memory/process budget in firefox-theme/live/user.js
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-29

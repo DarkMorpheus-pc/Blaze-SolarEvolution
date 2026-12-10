@@ -3232,6 +3232,32 @@ fn build_gamezone_ui(main_loop: glib::MainLoop) {
     });
     set_cards_row.append(&card_set_proton);
 
+    // Setting 1.5: Blaze GameForge (AI-Assisted Per-Game Wine/Proton Layer)
+    let card_set_forge = Button::new();
+    card_set_forge.add_css_class("xbox-modal-card");
+    let gf_box = GtkBox::new(Orientation::Vertical, 4);
+    let gf_title = Label::new(Some(match lang {
+        Language::TR => "Blaze GameForge (AI Uyumluluk)",
+        Language::EN => "Blaze GameForge (AI Compatibility)",
+    }));
+    gf_title.add_css_class("xbox-modal-card-title");
+    gf_title.set_halign(gtk4::Align::Start);
+    gf_title.set_wrap(true);
+    let gf_desc = Label::new(Some(match lang {
+        Language::TR => "Oyuna özel PE analizi, DXVK/VKD3D reçetesi, hata tanısı ve 1-tık geri alma",
+        Language::EN => "Per-game PE inspection, DXVK/VKD3D recipes, crash diagnosis and 1-click rollback",
+    }));
+    gf_desc.add_css_class("xbox-modal-card-desc");
+    gf_desc.set_halign(gtk4::Align::Start);
+    gf_desc.set_wrap(true);
+    gf_box.append(&gf_title);
+    gf_box.append(&gf_desc);
+    card_set_forge.set_child(Some(&gf_box));
+    card_set_forge.connect_clicked(move |_| {
+        open_gameforge_modal(lang);
+    });
+    set_cards_row.append(&card_set_forge);
+
     // Setting 2: SolarUI Desktop Settings
     let card_set_solar = Button::new();
     card_set_solar.add_css_class("xbox-modal-card");
@@ -5094,10 +5120,330 @@ fn launch_game_entry(game: &GameEntry) {
     let parts: Vec<&str> = game.exec.split_whitespace().collect();
     if let Some(cmd) = parts.get(0) {
         let args = &parts[1..];
-        let _ = Command::new(cmd)
-            .args(args)
-            .spawn();
+        let mut proc_cmd = Command::new(cmd);
+        proc_cmd.args(args);
+        // Apply per-game Blaze GameForge compatibility recipe if present
+        let gf_root = crate::gameforge::gameforge_root_dir();
+        let slug = crate::gameforge::sanitize_game_slug(&game.title);
+        if let Some(recipe) = crate::gameforge::load_recipe_in(&gf_root, &slug) {
+            for (k, v) in &recipe.env_vars {
+                proc_cmd.env(k, v);
+            }
+        }
+        let _ = proc_cmd.spawn();
     }
+}
+
+fn open_gameforge_modal(lang: Language) {
+    let win = Window::builder()
+        .title(match lang {
+            Language::TR => "Blaze GameForge — Oyuna Özel Wine/Proton Optimize Edici",
+            Language::EN => "Blaze GameForge — Per-Game Wine/Proton Optimizer",
+        })
+        .default_width(680)
+        .default_height(520)
+        .resizable(true)
+        .build();
+    win.add_css_class("xbox-modal-drawer");
+
+    let root = GtkBox::new(Orientation::Vertical, 12);
+    root.set_margin_top(18);
+    root.set_margin_bottom(18);
+    root.set_margin_start(18);
+    root.set_margin_end(18);
+
+    let title_lbl = Label::new(Some(match lang {
+        Language::TR => "Blaze GameForge — AI Destekli Uyumluluk Katmanı",
+        Language::EN => "Blaze GameForge — AI-Assisted Compatibility Layer",
+    }));
+    title_lbl.add_css_class("xbox-modal-card-title");
+    title_lbl.set_halign(gtk4::Align::Start);
+    root.append(&title_lbl);
+
+    let sub_lbl = Label::new(Some(match lang {
+        Language::TR => "Windows oyun .exe dosyasını analiz edip oyuna özel DXVK/VKD3D/NTSYNC/Gamescope reçetesi (.blz-game.toml) üretir. Her değişiklik öncesi Btrfs reflink yedeği alır.",
+        Language::EN => "Inspects a Windows game .exe to synthesize a tailored DXVK/VKD3D/NTSYNC/Gamescope recipe (.blz-game.toml) with automatic Btrfs reflink rollback snapshots.",
+    }));
+    sub_lbl.add_css_class("xbox-modal-card-desc");
+    sub_lbl.set_halign(gtk4::Align::Start);
+    sub_lbl.set_wrap(true);
+    sub_lbl.set_xalign(0.0);
+    root.append(&sub_lbl);
+
+    let exe_entry = Entry::new();
+    exe_entry.set_placeholder_text(Some(match lang {
+        Language::TR => "Oyun .exe yolu (örn: /path/to/Game.exe)",
+        Language::EN => "Path to game .exe (e.g. /path/to/Game.exe)",
+    }));
+    root.append(&exe_entry);
+
+    let title_entry = Entry::new();
+    title_entry.set_placeholder_text(Some(match lang {
+        Language::TR => "Oyun adı (isteğe bağlı — boşsa .exe adından alınır)",
+        Language::EN => "Game title (optional — defaults to .exe stem)",
+    }));
+    root.append(&title_entry);
+
+    let log_entry = Entry::new();
+    log_entry.set_placeholder_text(Some(match lang {
+        Language::TR => "Hata günlüğü yolu veya hata satırı (isteğe bağlı — örn: VK_ERROR_DEVICE_LOST / mfplat.dll)",
+        Language::EN => "Crash log path or error line (optional — e.g. VK_ERROR_DEVICE_LOST / mfplat.dll)",
+    }));
+    root.append(&log_entry);
+
+    let btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    let inspect_btn = Button::with_label(match lang {
+        Language::TR => "Analiz Et & Optimize Et",
+        Language::EN => "Inspect & Optimize",
+    });
+    inspect_btn.add_css_class("gz-toolbar-btn");
+
+    let diag_btn = Button::with_label(match lang {
+        Language::TR => "Günlüğü Teşhis Et & Yama Uygula",
+        Language::EN => "Diagnose Log & Patch",
+    });
+    diag_btn.add_css_class("gz-toolbar-btn");
+
+    let rollback_btn = Button::with_label(match lang {
+        Language::TR => "1-Tık Geri Al (Rollback)",
+        Language::EN => "1-Click Rollback",
+    });
+    rollback_btn.add_css_class("gz-toolbar-btn");
+
+    btn_row.append(&inspect_btn);
+    btn_row.append(&diag_btn);
+    btn_row.append(&rollback_btn);
+    root.append(&btn_row);
+
+    let output_lbl = Label::new(Some(match lang {
+        Language::TR => "Hazır. Bir .exe yolu girip 'Analiz Et & Optimize Et' düğmesine tıkla.",
+        Language::EN => "Ready. Enter a game .exe path and click 'Inspect & Optimize'.",
+    }));
+    output_lbl.set_halign(gtk4::Align::Start);
+    output_lbl.set_valign(gtk4::Align::Start);
+    output_lbl.set_wrap(true);
+    output_lbl.set_selectable(true);
+    output_lbl.set_xalign(0.0);
+
+    let scroll = ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&output_lbl)
+        .build();
+    root.append(&scroll);
+
+    {
+        let ee = exe_entry.clone();
+        let te = title_entry.clone();
+        let out = output_lbl.clone();
+        let btn_c = inspect_btn.clone();
+        inspect_btn.connect_clicked(move |_| {
+            let exe = ee.text().trim().to_string();
+            let title = te.text().trim().to_string();
+            if exe.is_empty() {
+                out.set_text(match lang {
+                    Language::TR => "Lütfen geçerli bir .exe dosya yolu girin.",
+                    Language::EN => "Please enter a valid .exe file path.",
+                });
+                return;
+            }
+            btn_c.set_sensitive(false);
+            out.set_text(match lang {
+                Language::TR => "PE başlıkları analiz ediliyor ve reçete oluşturuluyor...",
+                Language::EN => "Inspecting PE headers and synthesizing recipe...",
+            });
+            let (tx, rx) = async_channel::unbounded::<String>();
+            std::thread::spawn(move || {
+                let gf_root = crate::gameforge::gameforge_root_dir();
+                let msg = match crate::gameforge::inspect_pe_executable(std::path::Path::new(&exe)) {
+                    Ok(fp) => {
+                        let rec = crate::gameforge::synthesize_recipe_for_fingerprint(
+                            &fp,
+                            &title,
+                            &gf_root,
+                            crate::gameforge::host_supports_ntsync(),
+                        );
+                        match crate::gameforge::save_recipe_in(&gf_root, &rec) {
+                            Ok(saved) => match lang {
+                                Language::TR => format!(
+                                    "Kaydedildi: {}\nOyun: {} ({})\nMimari: {:?} | API: {:?} | Motor: {}\nKatman: {:?} | Senkron: {:?} | Görüntü: {:?}\nAnti-Cheat: {}\nDLL Sayısı: {} | Winetricks: {}",
+                                    saved.display(),
+                                    rec.title,
+                                    rec.game_slug,
+                                    rec.arch,
+                                    rec.primary_api,
+                                    rec.engine_hint,
+                                    rec.translation_backend,
+                                    rec.sync_primitive,
+                                    rec.display_driver,
+                                    rec.anti_cheat_advisory,
+                                    fp.imported_dlls.len(),
+                                    if rec.winetricks_verbs.is_empty() {
+                                        "-".to_string()
+                                    } else {
+                                        rec.winetricks_verbs.join(", ")
+                                    }
+                                ),
+                                Language::EN => format!(
+                                    "Saved: {}\nGame: {} ({})\nArch: {:?} | API: {:?} | Engine: {}\nBackend: {:?} | Sync: {:?} | Display: {:?}\nAnti-Cheat: {}\nImported DLLs: {} | Winetricks: {}",
+                                    saved.display(),
+                                    rec.title,
+                                    rec.game_slug,
+                                    rec.arch,
+                                    rec.primary_api,
+                                    rec.engine_hint,
+                                    rec.translation_backend,
+                                    rec.sync_primitive,
+                                    rec.display_driver,
+                                    rec.anti_cheat_advisory,
+                                    fp.imported_dlls.len(),
+                                    if rec.winetricks_verbs.is_empty() {
+                                        "-".to_string()
+                                    } else {
+                                        rec.winetricks_verbs.join(", ")
+                                    }
+                                ),
+                            },
+                            Err(e) => match lang {
+                                Language::TR => format!("Kayıt hatası: {e}"),
+                                Language::EN => format!("Save error: {e}"),
+                            },
+                        }
+                    }
+                    Err(e) => match lang {
+                        Language::TR => format!("PE analiz hatası: {e}"),
+                        Language::EN => format!("PE inspection error: {e}"),
+                    },
+                };
+                let _ = tx.send_blocking(msg);
+            });
+            let out2 = out.clone();
+            let btn_c2 = btn_c.clone();
+            gtk4::glib::spawn_future_local(async move {
+                if let Ok(msg) = rx.recv().await {
+                    out2.set_text(&msg);
+                }
+                btn_c2.set_sensitive(true);
+            });
+        });
+    }
+
+    {
+        let le = log_entry.clone();
+        let te = title_entry.clone();
+        let ee = exe_entry.clone();
+        let out = output_lbl.clone();
+        let btn_d = diag_btn.clone();
+        diag_btn.connect_clicked(move |_| {
+            let input = le.text().trim().to_string();
+            if input.is_empty() {
+                out.set_text(match lang {
+                    Language::TR => "Teşhis için bir günlük dosya yolu veya hata satırı girin.",
+                    Language::EN => "Enter a crash log path or error line to diagnose.",
+                });
+                return;
+            }
+            let slug_src = if !te.text().trim().is_empty() {
+                te.text().to_string()
+            } else {
+                std::path::Path::new(ee.text().trim())
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            };
+            btn_d.set_sensitive(false);
+            out.set_text(match lang {
+                Language::TR => "Günlük analiz ediliyor...",
+                Language::EN => "Analyzing log...",
+            });
+            let (tx, rx) = async_channel::unbounded::<String>();
+            std::thread::spawn(move || {
+                let text = std::fs::read_to_string(&input).unwrap_or(input);
+                let report = crate::gameforge::diagnose_wine_log(&text);
+                let gf_root = crate::gameforge::gameforge_root_dir();
+                let mut msg = format!("{}\n", report.summary);
+                for f in &report.findings {
+                    msg.push_str(&format!("\n[{}] {} — {}", f.severity, f.title, f.explanation));
+                }
+                if !slug_src.is_empty() && !report.kernel_anticheat_blocked && !report.findings.is_empty() {
+                    let slug = crate::gameforge::sanitize_game_slug(&slug_src);
+                    if let Some(mut rec) = crate::gameforge::load_recipe_in(&gf_root, &slug) {
+                        crate::gameforge::apply_diagnosis_patches(&mut rec, &report);
+                        if let Ok(saved) = crate::gameforge::save_recipe_in(&gf_root, &rec) {
+                            msg.push_str(&match lang {
+                                Language::TR => format!("\n\nYama uygulandı ve reflink yedeği alındı: {}", saved.display()),
+                                Language::EN => format!("\n\nPatch applied with reflink backup: {}", saved.display()),
+                            });
+                        }
+                    }
+                }
+                let _ = tx.send_blocking(msg);
+            });
+            let out2 = out.clone();
+            let btn_d2 = btn_d.clone();
+            gtk4::glib::spawn_future_local(async move {
+                if let Ok(msg) = rx.recv().await {
+                    out2.set_text(&msg);
+                }
+                btn_d2.set_sensitive(true);
+            });
+        });
+    }
+
+    {
+        let te = title_entry.clone();
+        let ee = exe_entry.clone();
+        let out = output_lbl.clone();
+        let btn_r = rollback_btn.clone();
+        rollback_btn.connect_clicked(move |_| {
+            let slug_src = if !te.text().trim().is_empty() {
+                te.text().to_string()
+            } else {
+                std::path::Path::new(ee.text().trim())
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            };
+            if slug_src.is_empty() {
+                out.set_text(match lang {
+                    Language::TR => "Geri almak için oyun adını veya .exe yolunu girin.",
+                    Language::EN => "Enter the game title or .exe path to roll back.",
+                });
+                return;
+            }
+            btn_r.set_sensitive(false);
+            out.set_text(match lang {
+                Language::TR => "Btrfs reflink anlık görüntüsü geri yükleniyor...",
+                Language::EN => "Restoring Btrfs reflink snapshot...",
+            });
+            let (tx, rx) = async_channel::unbounded::<String>();
+            std::thread::spawn(move || {
+                let gf_root = crate::gameforge::gameforge_root_dir();
+                let msg = match crate::gameforge::rollback_game_in(&gf_root, &slug_src) {
+                    Ok(snap) => match lang {
+                        Language::TR => format!("Geri alma başarılı! Geri yüklenen anlık görüntü: {}", snap.display()),
+                        Language::EN => format!("Rollback succeeded! Restored snapshot: {}", snap.display()),
+                    },
+                    Err(e) => match lang {
+                        Language::TR => format!("Geri alma hatası: {e}"),
+                        Language::EN => format!("Rollback error: {e}"),
+                    },
+                };
+                let _ = tx.send_blocking(msg);
+            });
+            let out2 = out.clone();
+            let btn_r2 = btn_r.clone();
+            gtk4::glib::spawn_future_local(async move {
+                if let Ok(msg) = rx.recv().await {
+                    out2.set_text(&msg);
+                }
+                btn_r2.set_sensitive(true);
+            });
+        });
+    }
+
+    win.set_child(Some(&root));
+    win.present();
 }
 
 fn get_live_system_metrics() -> (String, String, String) {

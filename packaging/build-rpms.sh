@@ -51,7 +51,7 @@ podman run --rm \
   -v "$GNUPGHOME_HOST:/gnupg:Z" \
   -e KEYID="$KEYID" \
   "$FEDORA_IMAGE" bash -euo pipefail -c '
-    dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install rpm-build rpm-sign createrepo_c gnupg2 rpmlint systemd-rpm-macros >/dev/null
+    dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --setopt=install_weak_deps=False --disablerepo=fedora-cisco-openh264 install rpm-build rpm-sign createrepo_c gnupg2 rpmlint systemd-rpm-macros >/dev/null
     export GNUPGHOME=/tmp/gnupg; cp -a /gnupg /tmp/gnupg; chmod 700 /tmp/gnupg
     cat > ~/.rpmmacros <<EOF
 %dist .blaze

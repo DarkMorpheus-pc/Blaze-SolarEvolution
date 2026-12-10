@@ -98,8 +98,13 @@ impl SeatHandler for State {
     fn cursor_image(&mut self, _seat: &Seat<Self>, mut image: CursorImageStatus) {
         // FIXME: this hack should be removable once the screenshot UI is tracked with a
         // PointerFocus properly.
+        // NOTE: Smithay invokes `SeatHandler::cursor_image` while holding `PointerHandle`'s
+        // internal mutex; never call `PointerHandle::is_grabbed()` here or it will self-deadlock.
+        // `hovered_resize_edges` is already updated outside pointer grabs and cleared on ungrab.
         if self.niri.screenshot_ui.is_open() {
             image = CursorImageStatus::Named(CursorIcon::Crosshair);
+        } else if let Some(edges) = self.niri.hovered_resize_edges {
+            image = CursorImageStatus::Named(edges.cursor_icon());
         }
         self.niri.cursor_manager.set_cursor_image(image);
         // FIXME: more granular

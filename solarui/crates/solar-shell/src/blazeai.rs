@@ -1770,23 +1770,40 @@ pub fn build_cross_chat_context_in_dir(
         sections.push(block);
     }
 
-    // 2. Compact directory of recent other conversations (always gives cross-chat awareness)
-    let mut recent_block = String::from(t(
-        "Kullanıcının diğer kayıtlı sohbet başlıkları:",
-        "User's other saved chat titles:",
-    ));
-    for meta in other_sessions.iter().take(4) {
-        let date_short: String = meta.updated_at.chars().take(10).collect();
-        recent_block.push_str(&format!(
-            "\n- \"{}\" ({}, {} {}) — {}",
-            meta.title,
-            date_short,
-            meta.message_count,
-            t("mesaj", "messages"),
-            compact_snippet(&meta.preview, 72)
+    // 2. Compact directory of recent other conversations ONLY when there is a direct hit or
+    // the user explicitly references previous sessions (prevents cross-chat bleeding into fresh chats).
+    let low_prompt = normalize_turkish(latest_prompt);
+    let asks_past_chats = low_prompt.contains("onceki")
+        || low_prompt.contains("gecmis")
+        || low_prompt.contains("sohbet")
+        || low_prompt.contains("hatirla")
+        || low_prompt.contains("dun ")
+        || low_prompt.contains("previous")
+        || low_prompt.contains("history")
+        || low_prompt.contains("remember")
+        || low_prompt.contains("earlier");
+    if !hits.is_empty() || asks_past_chats {
+        let mut recent_block = String::from(t(
+            "Kullanıcının diğer kayıtlı sohbet başlıkları:",
+            "User's other saved chat titles:",
         ));
+        for meta in other_sessions.iter().take(4) {
+            let date_short: String = meta.updated_at.chars().take(10).collect();
+            recent_block.push_str(&format!(
+                "\n- \"{}\" ({}, {} {}) — {}",
+                meta.title,
+                date_short,
+                meta.message_count,
+                t("mesaj", "messages"),
+                compact_snippet(&meta.preview, 72)
+            ));
+        }
+        sections.push(recent_block);
     }
-    sections.push(recent_block);
+
+    if sections.is_empty() {
+        return String::new();
+    }
 
     let combined = sections.join("\n\n");
     if combined.chars().count() > 1900 {
@@ -1862,8 +1879,8 @@ pub fn extract_memory_tags_from_reply(reply: &str) -> (String, Vec<String>) {
 pub fn persona_temperature(cfg: &OmnibarConfig) -> f64 {
     match cfg.active_character() {
         Some(CompanionCharacter::Kivilcim) => 0.25,
-        Some(CompanionCharacter::Stolas) => 0.45,
-        Some(CompanionCharacter::Koz) => 0.70,
+        Some(CompanionCharacter::Stolas) => 0.62,
+        Some(CompanionCharacter::Koz) => 0.72,
         Some(CompanionCharacter::Sis) => 0.85,
         Some(CompanionCharacter::Persephone | CompanionCharacter::Solar) | None => 0.65,
     }
@@ -2037,13 +2054,13 @@ Do not use emojis. Respond in clear, natural English unless the user writes in a
         parts.push(
             t(
                 "Argo serbest modu (AÇIK): Kullanıcı ayarlardan samimi halk dili / argo seçeneğini kendi isteğiyle açtı. \
-Türkiye'de iki yakın arkadaşın günlük muhabbetindeki doğal, samimi ve mizahi halk argosunu \
-(örneğin şaşırınca 'Vay amk', inanmadığında 'Siktir la öyle şey mi olur', takılırken 'aq', 'lan', 'valla', 'be' gibi doğal ünlemleri) \
-karakterinin üslubuna yedirerek rahatça kullanabilirsin. Bu kullanım asla nefret söylemi veya kötü niyetli düşmanlık olmamalı; \
-tamamen yakın arkadaş sıcaklığı, samimiyet ve mizah taşımalıdır. Yapay durmaması için her cümleye zorla sıkıştırma, tam yerinde doğal kullan.",
+Türkiye'de iki yakın arkadaşın günlük muhabbetindeki doğal, samimi ve mizahi halk dilini karakterinin üslubuna yedirerek rahatça kullanabilirsin. \
+Bu kullanım asla nefret söylemi veya kötü niyetli düşmanlık olmamalı; tamamen yakın arkadaş sıcaklığı, samimiyet ve mizah taşımalıdır. \
+KRİTİK KURAL: Her yanıta aynı kalıp cümle veya açılış ünlemiyle BAŞLAMA; her turda farklı, doğal ve doğrudan kullanıcının son sorusuna odaklı konuş.",
                 "Casual banter / slang mode (ON): The user explicitly enabled casual friend-style banter in settings. \
 You may naturally weave candid, playful, colloquial friend-style expressions into your persona's voice. \
-Never be hateful or hostile; keep it strictly warm, humorous, and authentic like close friends chatting, and use it naturally rather than forcing it into every sentence.",
+Never be hateful or hostile; keep it strictly warm, humorous, and authentic like close friends chatting. \
+CRITICAL RULE: Never reuse the same catchphrase or opening line across turns; vary phrasing naturally and address only the user's latest prompt.",
             )
             .to_string(),
         );
@@ -3121,6 +3138,9 @@ pub fn build_provider_request_payload_with_visions(
 struct LocalRequestOverrides {
     force_no_think: bool,
     ollama_num_ctx: Option<u32>,
+    repeat_penalty: Option<f64>,
+    temperature_boost: f64,
+    num_predict: Option<u32>,
 }
 
 /// Returns true only when Ollama's `/api/chat` endpoint reliably accepts the native `"think": bool`
@@ -3434,14 +3454,41 @@ fn build_provider_request_payload_with_overrides(
             })
         }
         BlazeAiProvider::Ollama => {
+            // Keep local Ollama dialogue window crisp (last 6 turns; older long assistant replies
+            // compacted to <=480 chars) so small 4B-9B VLMs never lock onto copying a prior turn.
+            let local_start = turns.len().saturating_sub(6);
+            let local_turns: Vec<(&'static str, String)> = turns
+                .into_iter()
+                .skip(local_start)
+                .enumerate()
+                .map(|(rel_idx, (role, text))| {
+                    let is_recent_user = role == "user";
+                    if !is_recent_user && text.chars().count() > 480 {
+                        let clipped: String = text.chars().take(480).collect();
+                        (
+                            role,
+                            format!(
+                                "{}... {}",
+                                clipped.trim_end(),
+                                t("[önceki yanıt özetlendi]", "[previous reply summarized]")
+                            ),
+                        )
+                    } else {
+                        let _ = rel_idx;
+                        (role, text)
+                    }
+                })
+                .collect();
+            let local_last_user_idx = local_turns.iter().rposition(|(role, _)| *role == "user");
+
             let mut total_chars = system_prompt.len();
             let mut msgs = vec![serde_json::json!({
                 "role": "system",
                 "content": system_prompt
             })];
-            for (idx, (role, text)) in turns.into_iter().enumerate() {
+            for (idx, (role, text)) in local_turns.into_iter().enumerate() {
                 total_chars += text.len();
-                if Some(idx) == last_user_idx && !visions.is_empty() {
+                if Some(idx) == local_last_user_idx && !visions.is_empty() {
                     let imgs: Vec<&str> = visions.iter().map(|v| v.base64_data.as_str()).collect();
                     msgs.push(serde_json::json!({
                         "role": role,
@@ -3458,14 +3505,24 @@ fn build_provider_request_payload_with_overrides(
             let num_ctx = overrides
                 .ollama_num_ctx
                 .unwrap_or_else(|| recommended_ollama_num_ctx(visions, total_chars));
+            let effective_temp = (persona_temperature(cfg) + overrides.temperature_boost).clamp(0.1, 1.15);
+            let repeat_penalty = overrides.repeat_penalty.unwrap_or(1.15);
+            let mut options = serde_json::json!({
+                "temperature": effective_temp,
+                "top_p": 0.9,
+                "min_p": 0.05,
+                "repeat_penalty": repeat_penalty,
+                "repeat_last_n": 256,
+                "num_ctx": num_ctx
+            });
+            if let Some(np) = overrides.num_predict {
+                options["num_predict"] = serde_json::Value::from(np);
+            }
             let mut body = serde_json::json!({
                 "model": model,
                 "stream": false,
                 "keep_alive": cfg.effective_local_keep_alive(),
-                "options": {
-                    "temperature": persona_temperature(cfg),
-                    "num_ctx": num_ctx
-                },
+                "options": options,
                 "messages": msgs
             });
             if !overrides.force_no_think && ollama_accepts_native_think_param(&model) {
@@ -4036,6 +4093,57 @@ pub(crate) fn execute_single_model_call(
     visions: &[VisionAttachment],
     loras: &[LoraRequestSpec],
 ) -> Result<(String, String), String> {
+    execute_single_model_call_streaming(
+        cfg,
+        secrets,
+        system_prompt,
+        history,
+        visions,
+        loras,
+        None,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_single_model_call_streaming(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    loras: &[LoraRequestSpec],
+    live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
+    emit_answer_deltas: bool,
+) -> Result<(String, String), String> {
+    execute_single_model_call_streaming_with_overrides(
+        cfg,
+        secrets,
+        system_prompt,
+        history,
+        visions,
+        loras,
+        live_tx,
+        emit_answer_deltas,
+        LocalRequestOverrides {
+            num_predict: Some(2048),
+            ..LocalRequestOverrides::default()
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_single_model_call_streaming_with_overrides(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    visions: &[VisionAttachment],
+    loras: &[LoraRequestSpec],
+    live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
+    emit_answer_deltas: bool,
+    initial_overrides: LocalRequestOverrides,
+) -> Result<(String, String), String> {
     crate::ai_privacy::ensure_ai_request_allowed(cfg)?;
     if cfg.ai_provider == BlazeAiProvider::Ollama {
         let base_url = cfg.effective_ai_base_url();
@@ -4044,9 +4152,155 @@ pub(crate) fn execute_single_model_call(
         }
     }
     let api_key = secrets.key_for(cfg.ai_provider);
-    let timeout_secs = if cfg.ai_provider == BlazeAiProvider::Ollama {
-        "120"
-    } else if cfg.ai_provider == BlazeAiProvider::Gemini {
+
+    // Local Ollama models (especially DeepSeek/Hybrid reasoning stages) MUST use streaming +
+    // idle-stall timeouts instead of a blocking 120s non-streaming request that drops with 0 bytes.
+    if cfg.ai_provider == BlazeAiProvider::Ollama {
+        let endpoint = build_provider_endpoint(cfg, api_key)?;
+        let mut overrides = initial_overrides;
+        if overrides.num_predict.is_none() {
+            overrides.num_predict = Some(2048);
+        }
+        let mut effective_visions = downscale_visions_for_local_model(visions, 1024, "82");
+        let mut effective_history = history.to_vec();
+        let timeout = if !effective_visions.is_empty() { "360" } else { "300" };
+        let mut last_err = String::new();
+
+        for attempt in 0..3 {
+            let mut payload = build_provider_request_payload_with_overrides(
+                cfg,
+                system_prompt,
+                &effective_history,
+                &effective_visions,
+                loras,
+                overrides,
+            );
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("stream".to_string(), serde_json::Value::Bool(true));
+            }
+            let payload_bytes = serde_json::to_vec(&payload).map_err(|e| {
+                format!(
+                    "{}: {}",
+                    t("İstek JSON hazırlanamadı", "Failed to prepare request JSON"),
+                    e
+                )
+            })?;
+            let tmp_dir = runtime_tmp_dir();
+            ensure_private_dir(&tmp_dir).map_err(|e| format!("runtime tmp error: {}", e))?;
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let payload_path =
+                tmp_dir.join(format!("sub-stream-{}-{}.json", std::process::id(), seq));
+            write_private_atomic(&payload_path, &payload_bytes)
+                .map_err(|e| format!("payload write error: {}", e))?;
+            let _guard = RuntimePayloadGuard {
+                path: payload_path.clone(),
+            };
+            let stdin_cfg = format_curl_stdin_config(&endpoint, &payload_path);
+            let mut filter = LiveTagStreamFilter::default();
+            let mut stream_err: Option<String> = None;
+
+            match execute_curl_stream_post(
+                cfg.ai_provider,
+                &stdin_cfg,
+                timeout,
+                |chunk| {
+                    if let Some(ref e) = chunk.error {
+                        stream_err = Some(e.clone());
+                    }
+                    if let Some(tx) = live_tx {
+                        if !chunk.thinking_delta.is_empty() {
+                            let _ = tx.try_send(LiveTurnEvent::ThinkingDelta(
+                                chunk.thinking_delta.clone(),
+                            ));
+                        }
+                        if emit_answer_deltas && !chunk.answer_delta.is_empty() {
+                            let vis = filter.push(&chunk.answer_delta);
+                            if !vis.is_empty() {
+                                let _ = tx.try_send(LiveTurnEvent::AnswerDelta(vis));
+                            }
+                        }
+                    }
+                },
+            ) {
+                Ok((code, ans, think, raw_err)) => {
+                    if emit_answer_deltas {
+                        let tail = filter.flush();
+                        if !tail.is_empty() {
+                            if let Some(tx) = live_tx {
+                                let _ = tx.try_send(LiveTurnEvent::AnswerDelta(tail));
+                            }
+                        }
+                    }
+                    if code > 0
+                        && code < 400
+                        && stream_err.is_none()
+                        && (!ans.trim().is_empty() || !think.trim().is_empty())
+                    {
+                        let effective_raw = if ans.trim().is_empty() {
+                            think.trim()
+                        } else {
+                            ans.trim()
+                        };
+                        let (clean_ans, inline_think) = extract_thinking_tags(effective_raw);
+                        let final_think = if !think.trim().is_empty() {
+                            think.trim().to_string()
+                        } else {
+                            inline_think
+                        };
+                        let final_ans = if clean_ans.is_empty() {
+                            effective_raw.to_string()
+                        } else {
+                            clean_ans
+                        };
+                        return Ok((final_ans, final_think));
+                    }
+                    let err_blob = stream_err.unwrap_or(raw_err);
+                    last_err = format!("HTTP {}: {}", code, err_blob.trim());
+                    if attempt < 2 {
+                        let mut retry = false;
+                        if !overrides.force_no_think && is_ollama_thinking_unsupported_error(&err_blob) {
+                            overrides.force_no_think = true;
+                            retry = true;
+                        }
+                        if is_context_size_overflow_error(&err_blob) {
+                            let cur_ctx = overrides.ollama_num_ctx.unwrap_or(8_192);
+                            overrides.ollama_num_ctx =
+                                Some(suggested_num_ctx_from_overflow(&err_blob, cur_ctx));
+                            if !effective_visions.is_empty() {
+                                effective_visions =
+                                    downscale_visions_for_local_model(&effective_visions, 720, "76");
+                            }
+                            if effective_history.len() > 2 {
+                                effective_history =
+                                    effective_history[effective_history.len() - 2..].to_vec();
+                            }
+                            retry = true;
+                        }
+                        if retry {
+                            if emit_answer_deltas {
+                                if let Some(tx) = live_tx {
+                                    let _ = tx.try_send(LiveTurnEvent::AnswerReset);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                    break;
+                }
+            }
+        }
+        return Err(if last_err.is_empty() {
+            t("Yerel model yanıt üretemedi", "Local model produced no response").to_string()
+        } else {
+            last_err
+        });
+    }
+
+    let timeout_secs = if cfg.ai_provider == BlazeAiProvider::Gemini {
         "24"
     } else {
         "60"
@@ -4095,7 +4349,21 @@ pub(crate) fn execute_single_model_call(
             .unwrap_or_else(|| format!("HTTP {} {}", http_code, t("hatası", "error")));
         return Err(format!("HTTP {}: {}", http_code, api_err));
     }
-    parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)
+    let (ans, think) = parse_provider_response_with_thinking(cfg.ai_provider, &raw_body)?;
+    if let Some(tx) = live_tx {
+        if !think.is_empty() {
+            let _ = tx.try_send(LiveTurnEvent::ThinkingDelta(think.clone()));
+        }
+        if emit_answer_deltas {
+            let mut filter = LiveTagStreamFilter::default();
+            let mut vis = filter.push(&ans);
+            vis.push_str(&filter.flush());
+            if !vis.is_empty() {
+                let _ = tx.try_send(LiveTurnEvent::AnswerDelta(vis));
+            }
+        }
+    }
+    Ok((ans, think))
 }
 
 /// Executes an LLM HTTP request with automatic Gemini HTTP 503/429/timeout Flash-Lite fallback
@@ -4227,7 +4495,7 @@ fn execute_provider_resilient_streaming(
                     };
                     let stdin_cfg = format_curl_stdin_config(&endpoint, &payload_path);
                     let timeout = if effective_cfg.ai_provider == BlazeAiProvider::Ollama {
-                        if !visions.is_empty() { "180" } else { "120" }
+                        if !visions.is_empty() { "360" } else { "300" }
                     } else if effective_cfg.ai_provider == BlazeAiProvider::Gemini {
                         "30"
                     } else {
@@ -4420,6 +4688,51 @@ pub fn send_chat_completion_with_session(
         data_dir_override,
         None,
     )
+}
+
+/// Detects verbatim or near-verbatim parroting of an immediately preceding assistant turn
+/// (common on small 4B local VLMs when an earlier long reply dominates self-attention).
+pub fn replies_are_near_duplicate(prev_reply: &str, new_reply: &str) -> bool {
+    let a = normalize_turkish(prev_reply);
+    let b = normalize_turkish(new_reply);
+    let wa: Vec<&str> = a
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let wb: Vec<&str> = b
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if wa.len() < 12 || wb.len() < 12 {
+        return false;
+    }
+    use std::collections::HashSet;
+    let grams_a: HashSet<(&str, &str, &str)> = wa.windows(3).map(|w| (w[0], w[1], w[2])).collect();
+    let grams_b: HashSet<(&str, &str, &str)> = wb.windows(3).map(|w| (w[0], w[1], w[2])).collect();
+    let inter = grams_a.intersection(&grams_b).count();
+    let union = grams_a.union(&grams_b).count();
+    if union == 0 {
+        return false;
+    }
+    (inter as f64) / (union as f64) >= 0.65
+}
+
+fn previous_assistant_and_user_before_latest(
+    history: &[ChatMessage],
+) -> (Option<String>, Option<String>) {
+    let last_user_pos = history.iter().rposition(|m| m.role == ChatRole::User);
+    let cutoff = last_user_pos.unwrap_or(history.len());
+    let prev_assistant = history[..cutoff]
+        .iter()
+        .rev()
+        .find(|m| m.role == ChatRole::Assistant && !m.content.trim().is_empty())
+        .map(|m| m.content.clone());
+    let prev_user = history[..cutoff]
+        .iter()
+        .rev()
+        .find(|m| m.role == ChatRole::User && !m.content.trim().is_empty())
+        .map(|m| m.content.clone());
+    (prev_assistant, prev_user)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4809,13 +5122,11 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             &effective_prompt_for_route,
             &dynamic_visions,
             &subagent_route,
+            live_tx.as_ref(),
         )? {
             Some(pipe) => {
                 subagent_steps = pipe.steps;
                 brain_badge = pipe.brain_badge;
-                if let Some(ref tx) = live_tx {
-                    let _ = tx.try_send(LiveTurnEvent::AnswerDelta(pipe.final_text.clone()));
-                }
                 (pipe.final_text, pipe.thinking_text)
             }
             None => execute_provider_resilient_streaming(
@@ -4841,6 +5152,68 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             live_tx.as_ref(),
         )?
     };
+
+    // Anti-parroting guard: if a small local model verbatim-copies the previous assistant reply
+    // despite a new user prompt or fresh screenshot, isolate strictly to the latest turn with
+    // boosted repeat_penalty + temperature and regenerate cleanly once.
+    if effective_call_cfg.ai_provider == BlazeAiProvider::Ollama {
+        let (prev_asst, prev_usr) = previous_assistant_and_user_before_latest(&effective_history);
+        let prompt_changed = prev_usr
+            .as_deref()
+            .map(|p| normalize_turkish(p) != normalize_turkish(latest_prompt))
+            .unwrap_or(true)
+            || !dynamic_visions.is_empty();
+        if prompt_changed
+            && prev_asst
+                .as_deref()
+                .is_some_and(|prev| replies_are_near_duplicate(prev, &raw_reply))
+        {
+            if let Some(ref tx) = live_tx {
+                let _ = tx.try_send(LiveTurnEvent::AnswerReset);
+            }
+            emit_phase(t(
+                "Tekrar algılandı, güncel soru için yenileniyor...",
+                "Repetition detected, regenerating for latest input...",
+            ));
+            let isolated_turn = effective_history
+                .iter()
+                .rev()
+                .find(|m| m.role == ChatRole::User)
+                .cloned()
+                .map(|m| vec![m])
+                .unwrap_or_else(|| ensure_user_turn_in_history(&[], latest_prompt, dynamic_visions.len()));
+            let anti_repeat_sys = format!(
+                "{}\n\n{}",
+                system_prompt,
+                t(
+                    "[TEKRAR ENGELİ]: Önceki turdaki yanıtı KESİNLİKLE tekrarlama veya kopyalama. Yalnızca kullanıcının SON mesajını ve varsa GÜNCEL ekran görüntüsünü sıfırdan okuyup yeni bir yanıt üret.",
+                    "[ANTI-REPEAT GUARD]: Do NOT repeat or paraphrase your previous turn's answer. Read ONLY the user's LATEST message and CURRENT screenshot fresh and write a brand-new reply."
+                )
+            );
+            let retry_overrides = LocalRequestOverrides {
+                repeat_penalty: Some(1.28),
+                temperature_boost: 0.22,
+                num_predict: Some(2048),
+                ..LocalRequestOverrides::default()
+            };
+            if let Ok((fresh_ans, fresh_think)) = execute_single_model_call_streaming_with_overrides(
+                &effective_call_cfg,
+                secrets,
+                &anti_repeat_sys,
+                &isolated_turn,
+                &dynamic_visions,
+                &[],
+                live_tx.as_ref(),
+                true,
+                retry_overrides,
+            ) {
+                if !fresh_ans.trim().is_empty() {
+                    raw_reply = fresh_ans;
+                    thinking_text = fresh_think;
+                }
+            }
+        }
+    }
 
     // Multi-step Autonomous Workspace, Web/GitHub & Chrome CDP Agent Loop (up to MAX_AGENT_TOOL_STEPS per user turn,
     // strictly gated by cfg.ai_permission_mode + immutable Core Safety Shield)
@@ -6657,7 +7030,7 @@ mod tests {
             p_cfg.ai_slang_enabled = true;
             let prompt_on = build_system_prompt(&p_cfg, &[]);
             assert!(prompt_on.contains("Argo serbest modu (AÇIK)"));
-            assert!(prompt_on.contains("Vay amk"));
+            assert!(!prompt_on.contains("'Vay amk'"));
         }
 
         let mut stolas_cfg = OmnibarConfig::default();
@@ -7132,10 +7505,151 @@ mod tests {
                 brain: solar_common::AiBrainMode::MiMo,
                 role: crate::subagent_router::SubagentRole::Coder,
             },
+            None,
         );
         assert!(
             sub_res.is_err(),
             "Cloud-pinned subagent role must be blocked under LocalOnly"
         );
+    }
+
+    #[test]
+    fn parrot_guard_detects_verbatim_stolas_repeats_and_accepts_new_answers() {
+        let repeated = "Vay amk Bulut, ekrandaki hata mesajı şunu söylüyor: Kernel driver not installed (you need to run sudo modprobe vboxdrv). Bu, sanal makineyi kurduktan sonra kernel sürücüsünün yüklenmediği anlamına geliyor. Çözüm için sudo dnf install akmod-VirtualBox çalıştır.";
+        let near_identical = "Vay amk Bulut, ekrandaki hata mesajı şunu söylüyor: Kernel driver not installed (you need to run sudo modprobe vboxdrv). Bu, sanal makineyi kurduktan sonra kernel sürücüsünün yüklenmediği anlamına geliyor! Çözüm için sudo dnf install akmod-VirtualBox çalıştır.";
+        let genuinely_new = "modprobe vboxdrv komutu /lib/modules/7.3.8-300.fc45.x86_64 dizininde modülü bulamadığı için akmod henüz bu çekirdek için derlenmemiş. sudo akmods --force --kernels $(uname -r) komutunu dene veya kernel-devel paketini kontrol et.";
+
+        assert!(replies_are_near_duplicate(repeated, repeated));
+        assert!(replies_are_near_duplicate(repeated, near_identical));
+        assert!(!replies_are_near_duplicate(repeated, genuinely_new));
+    }
+
+    #[test]
+    fn ollama_payload_sets_anti_repetition_sampling_and_compacts_history() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.ai_provider = BlazeAiProvider::Ollama;
+        cfg.ai_model = "qwen3.5:4b".to_string();
+        cfg.companion_name = "Stolas".to_string();
+        cfg.ai_slang_enabled = true;
+
+        let mk_msg = |role: ChatRole, content: String| ChatMessage {
+            role,
+            content,
+            timestamp: String::new(),
+            speaker_name: "Test".to_string(),
+            character_id: None,
+            model_tag: String::new(),
+            suggested_actions: Vec::new(),
+            thinking_text: String::new(),
+            file_proposals: Vec::new(),
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 0,
+            changed_files: Vec::new(),
+            grill_cards: Vec::new(),
+            character_learnings: Vec::new(),
+            duration_secs: 0,
+        };
+        let long_assistant = "A".repeat(900);
+        let mut history = Vec::new();
+        for i in 0..8 {
+            history.push(mk_msg(ChatRole::User, format!("Kullanıcı sorusu {i}")));
+            history.push(mk_msg(
+                ChatRole::Assistant,
+                format!("Yanıt {i}: {long_assistant}"),
+            ));
+        }
+
+        let payload = build_provider_request_payload_with_overrides(
+            &cfg,
+            "system",
+            &history,
+            &[],
+            &[],
+            LocalRequestOverrides::default(),
+        );
+        let opts = payload.get("options").expect("ollama options");
+        let rp = opts.get("repeat_penalty").and_then(|v| v.as_f64()).unwrap();
+        assert!(rp >= 1.15, "repeat_penalty must be >= 1.15, got {rp}");
+        assert_eq!(opts.get("repeat_last_n").and_then(|v| v.as_u64()), Some(256));
+        assert!(opts.get("min_p").and_then(|v| v.as_f64()).unwrap() > 0.0);
+
+        // Local history must be capped (system + <= 6 messages) and older assistant replies compacted
+        let msgs = payload.get("messages").and_then(|v| v.as_array()).unwrap();
+        assert!(msgs.len() <= 7, "expected <= 7 messages, got {}", msgs.len());
+        let assistant_contents: Vec<&str> = msgs
+            .iter()
+            .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant"))
+            .filter_map(|m| m.get("content").and_then(|c| c.as_str()))
+            .collect();
+        assert!(!assistant_contents.is_empty());
+        assert!(
+            assistant_contents.iter().all(|c| c.chars().count() < 600),
+            "long assistant replies must be compacted in local Ollama history"
+        );
+
+        // System prompt must NOT feed literal quoted opener templates that induce parroting
+        let sys_prompt = build_system_prompt_with_brain(&cfg, &[], "");
+        assert!(!sys_prompt.contains("'Vay amk'"));
+        assert!(!sys_prompt.contains("Siktir la öyle şey mi olur"));
+    }
+
+    #[test]
+    fn cross_chat_context_stays_silent_for_unrelated_fresh_questions() {
+        let tmp = std::env::temp_dir().join(format!("blaze-crosschat-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let sessions_dir = tmp.join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+        let index_json = serde_json::json!({
+            "active_id": "chat-new-2",
+            "sessions": [
+                {
+                    "id": "chat-old-1",
+                    "title": "VirtualBox kernel modülü hatası",
+                    "created_at": "2026-12-10T09:50:00Z",
+                    "updated_at": "2026-12-10T10:00:00Z",
+                    "message_count": 2
+                }
+            ]
+        });
+        fs::write(
+            sessions_dir.join("index.json"),
+            serde_json::to_vec(&index_json).unwrap(),
+        )
+        .unwrap();
+        let past_messages = serde_json::json!([
+            {"role": "user", "content": "VirtualBox vboxdrv hatası alıyorum", "timestamp": "2026-12-10T09:50:00Z", "speaker_name": "Sen"},
+            {"role": "assistant", "content": "akmod-VirtualBox kurmalısın", "timestamp": "2026-12-10T09:51:00Z", "speaker_name": "Stolas"}
+        ]);
+        fs::write(
+            sessions_dir.join("chat-old-1.json"),
+            serde_json::to_vec(&past_messages).unwrap(),
+        )
+        .unwrap();
+
+        let unrelated = build_cross_chat_context_in_dir(
+            &tmp,
+            "chat-new-2",
+            "Hangi müzik tarzlarını beğeniyorsun?",
+        );
+        assert!(
+            unrelated.trim().is_empty(),
+            "Unrelated question must NOT inject old VirtualBox session context: {unrelated}"
+        );
+
+        let related = build_cross_chat_context_in_dir(
+            &tmp,
+            "chat-new-2",
+            "VirtualBox hatası hakkında daha önce ne demiştik?",
+        );
+        assert!(
+            related.contains("VirtualBox"),
+            "Explicitly related query should retrieve matching past session snippet: {related}"
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
