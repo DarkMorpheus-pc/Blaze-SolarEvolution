@@ -49,8 +49,8 @@ use solar_common::{
     normalize_hex_color, save_ui_language_pref, t, ui_lang, AgentPermissionMode, AiBrainMode,
     BlazeAiProvider, BlazeAppearanceConfig, BlazeThemeCategory, BlazeThemePreset, ChatParticipant,
     CompanionCharacter, CompanionExpression, ImageBackendPref, LiveVisionMode, OmnibarConfig,
-    PerformanceProfile, SolarConfig, StudioDensityMode, StudioRadiusScale, UiLanguagePref,
-    BLAZE_ACCENT_SWATCHES,
+    PerformanceProfile, SolarConfig, StudioDensityMode, StudioRadiusScale, SubtitleEngineMode,
+    SubtitleOverlayMode, UiLanguagePref, BLAZE_ACCENT_SWATCHES,
 };
 use std::cell::{Cell, RefCell};
 use std::process::Command;
@@ -5070,6 +5070,13 @@ pub fn open_studio_settings_modal(
             ),
         ),
         (
+            "Mod+Shift+T",
+            t(
+                "Oyunlarda otomatik altyazı çevirmenini anında aç / kapat",
+                "Instantly toggle real-time game subtitle auto-translator",
+            ),
+        ),
+        (
             "@Stolas · @Persephone",
             t(
                 "Çoklu grup sohbetinde yalnızca belirli bir katılımcıyı hedefle",
@@ -5705,8 +5712,660 @@ pub fn open_studio_settings_modal(
     priv_scroll.set_child(Some(&priv_box));
     stack.add_named(&priv_scroll, Some("privacy"));
 
+    // --- TAB 8: OYUNLARDA OTOMATİK ALTYAZI ÇEVİRİ / GAME SUBTITLE AUTO-TRANSLATE ---
+    let gsub_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .vexpand(true)
+        .build();
+    let gsub_box = GtkBox::new(Orientation::Vertical, 14);
+    gsub_box.set_margin_start(22);
+    gsub_box.set_margin_end(22);
+    gsub_box.set_margin_bottom(22);
+
+    let gsub_intro = Label::new(Some(t(
+        "Oyunlardaki altyazıları %100 CPU üzerinde çalışan açık kaynaklı INT8 modellerle (0 MB VRAM, sıfır DLL enjeksiyonu, anti-cheat güvenli Wayland katmanı) anlık olarak seçtiğiniz dile çevirir. Oyun içi hızlı kısayol: Mod+Shift+T.",
+        "Translates in-game subtitles live into your chosen language using 100% CPU-only open-source INT8 models (0 MB VRAM, zero DLL injection, anti-cheat-safe Wayland click-through overlay). In-game hotkey: Mod+Shift+T.",
+    )));
+    gsub_intro.add_css_class("studio-view-sub");
+    gsub_intro.set_wrap(true);
+    gsub_intro.set_xalign(0.0);
+    gsub_box.append(&gsub_intro);
+
+    let sub_cfg0 = cfg0.game_subtitle.sanitized();
+
+    // Card 1: Master Switch
+    let gsub_master_card = GtkBox::new(Orientation::Vertical, 10);
+    gsub_master_card.add_css_class("studio-card");
+    let gsub_master_row = GtkBox::new(Orientation::Horizontal, 12);
+    let gsub_master_col = GtkBox::new(Orientation::Vertical, 2);
+    gsub_master_col.set_hexpand(true);
+    let gsub_master_t = Label::new(Some(t(
+        "Oyunlarda Otomatik Altyazı Çeviriyi Etkinleştir",
+        "Enable Real-Time Game Subtitle Auto-Translation",
+    )));
+    gsub_master_t.add_css_class("blazeai-msg-speaker");
+    gsub_master_t.set_halign(gtk4::Align::Start);
+    let gsub_master_d = Label::new(Some(t(
+        "Varsayılan olarak kapalıdır. Yalnızca ekranın altyazı şeridini okur; değişiklik yoksa %0 CPU kullanır.",
+        "Off by default. Captures only the subtitle strip and uses 0% CPU when text is static.",
+    )));
+    gsub_master_d.add_css_class("studio-view-sub");
+    gsub_master_d.set_wrap(true);
+    gsub_master_d.set_xalign(0.0);
+    gsub_master_col.append(&gsub_master_t);
+    gsub_master_col.append(&gsub_master_d);
+    let gsub_master_sw = Switch::new();
+    gsub_master_sw.set_valign(gtk4::Align::Center);
+    gsub_master_sw.set_active(sub_cfg0.enabled && cfg0.omnibar.allows_local_ai());
+    {
+        let on_ch = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        gsub_master_sw.connect_state_set(move |sw, active| {
+            if active && !SolarConfig::load().omnibar.allows_local_ai() {
+                sw.set_active(false);
+                cl.pulse(
+                    t(
+                        "Önce Gizlilik & KVKK sekmesinden yerel yapay zeka onayını verin",
+                        "Enable local AI consent in Privacy & KVKK first",
+                    ),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+                return glib::Propagation::Stop;
+            }
+            let _ = SolarConfig::update(|c| c.game_subtitle.enabled = active);
+            std::thread::spawn(move || {
+                crate::subtitle_translator::ensure_subtitle_daemon_state(active);
+            });
+            on_ch();
+            cl.pulse(
+                if active {
+                    t(
+                        "Oyun altyazı çevirmeni etkinleştirildi (Mod+Shift+T)",
+                        "Game subtitle translator enabled (Mod+Shift+T)",
+                    )
+                } else {
+                    t(
+                        "Oyun altyazı çevirmeni durduruldu",
+                        "Game subtitle translator stopped",
+                    )
+                },
+                FluidCloudTone::Info,
+                false,
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    gsub_master_row.append(&gsub_master_col);
+    gsub_master_row.append(&gsub_master_sw);
+    gsub_master_card.append(&gsub_master_row);
+    gsub_box.append(&gsub_master_card);
+
+    // Card 2: Dual Open-Source Engine Selector (MarianMT Fast Mode vs NLLB-200 Multilingual)
+    let gsub_eng_card = GtkBox::new(Orientation::Vertical, 10);
+    gsub_eng_card.add_css_class("studio-card");
+    let gsub_eng_hdr = Label::new(Some(t(
+        "Açık Kaynak Çeviri Motoru Seçimi (%100 CPU · 0 MB VRAM)",
+        "Open-Source Translation Engine (100% CPU · 0 MB VRAM)",
+    )));
+    gsub_eng_hdr.add_css_class("blazeai-msg-speaker");
+    gsub_eng_hdr.set_halign(gtk4::Align::Start);
+    gsub_eng_card.append(&gsub_eng_hdr);
+
+    let marian_status_lbl = Label::new(Some(t(
+        "Durum: Kontrol ediliyor...",
+        "Status: Checking...",
+    )));
+    marian_status_lbl.add_css_class("studio-view-sub");
+    marian_status_lbl.set_halign(gtk4::Align::Start);
+
+    let nllb_status_lbl = Label::new(Some(t(
+        "Durum: Kontrol ediliyor...",
+        "Status: Checking...",
+    )));
+    nllb_status_lbl.add_css_class("studio-view-sub");
+    nllb_status_lbl.set_halign(gtk4::Align::Start);
+
+    {
+        let (st_tx, st_rx) =
+            std::sync::mpsc::channel::<Result<crate::subtitle_translator::WorkerStatusReport, String>>();
+        std::thread::spawn(move || {
+            let _ = st_tx.send(crate::subtitle_translator::query_worker_status());
+        });
+        let m_lbl = marian_status_lbl.clone();
+        let n_lbl = nllb_status_lbl.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+            match st_rx.try_recv() {
+                Ok(Ok(report)) => {
+                    let m_ok = report
+                        .engines
+                        .get("marian_fast")
+                        .map(|e| e.installed)
+                        .unwrap_or(false);
+                    let n_ok = report
+                        .engines
+                        .get("nllb_multilingual")
+                        .map(|e| e.installed)
+                        .unwrap_or(false);
+                    m_lbl.set_text(if m_ok {
+                        t("Durum: Kurulu ve hazır", "Status: Installed and ready")
+                    } else {
+                        t("Durum: İndirilebilir (~50 MB)", "Status: Downloadable (~50 MB)")
+                    });
+                    n_lbl.set_text(if n_ok {
+                        t("Durum: Kurulu ve hazır", "Status: Installed and ready")
+                    } else {
+                        t("Durum: İndirilebilir (~350 MB)", "Status: Downloadable (~350 MB)")
+                    });
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    m_lbl.set_text(t("Durum: İndirilebilir (~50 MB)", "Status: Downloadable (~50 MB)"));
+                    n_lbl.set_text(t("Durum: İndirilebilir (~350 MB)", "Status: Downloadable (~350 MB)"));
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            }
+        });
+    }
+
+    let marian_select_btn = Button::with_label(if sub_cfg0.engine == SubtitleEngineMode::MarianFast {
+        t("Seçili: Hızlı Mod", "Selected: Fast Mode")
+    } else {
+        t("Hızlı Modu Seç", "Select Fast Mode")
+    });
+    marian_select_btn.add_css_class(if sub_cfg0.engine == SubtitleEngineMode::MarianFast {
+        "studio-accent-btn"
+    } else {
+        "studio-secondary-btn"
+    });
+    let nllb_select_btn = Button::with_label(if sub_cfg0.engine == SubtitleEngineMode::NllbMultilingual {
+        t("Seçili: Çok Dilli Mod", "Selected: Multilingual Mode")
+    } else {
+        t("Çok Dilli Modu Seç", "Select Multilingual Mode")
+    });
+    nllb_select_btn.add_css_class(if sub_cfg0.engine == SubtitleEngineMode::NllbMultilingual {
+        "studio-accent-btn"
+    } else {
+        "studio-secondary-btn"
+    });
+
+    let sync_engine_buttons = {
+        let mb = marian_select_btn.clone();
+        let nb = nllb_select_btn.clone();
+        Rc::new(move |eng: SubtitleEngineMode| {
+            let is_fast = eng == SubtitleEngineMode::MarianFast;
+            mb.set_label(if is_fast {
+                t("Seçili: Hızlı Mod", "Selected: Fast Mode")
+            } else {
+                t("Hızlı Modu Seç", "Select Fast Mode")
+            });
+            nb.set_label(if !is_fast {
+                t("Seçili: Çok Dilli Mod", "Selected: Multilingual Mode")
+            } else {
+                t("Çok Dilli Modu Seç", "Select Multilingual Mode")
+            });
+            mb.remove_css_class("studio-accent-btn");
+            mb.remove_css_class("studio-secondary-btn");
+            mb.add_css_class(if is_fast { "studio-accent-btn" } else { "studio-secondary-btn" });
+            nb.remove_css_class("studio-accent-btn");
+            nb.remove_css_class("studio-secondary-btn");
+            nb.add_css_class(if !is_fast { "studio-accent-btn" } else { "studio-secondary-btn" });
+        })
+    };
+
+    {
+        let sync = sync_engine_buttons.clone();
+        let on_ch = on_state_changed.clone();
+        marian_select_btn.connect_clicked(move |_| {
+            let _ = SolarConfig::update(|c| c.game_subtitle.engine = SubtitleEngineMode::MarianFast);
+            sync(SubtitleEngineMode::MarianFast);
+            on_ch();
+        });
+    }
+    {
+        let sync = sync_engine_buttons.clone();
+        let on_ch = on_state_changed.clone();
+        nllb_select_btn.connect_clicked(move |_| {
+            let _ = SolarConfig::update(|c| {
+                c.game_subtitle.engine = SubtitleEngineMode::NllbMultilingual
+            });
+            sync(SubtitleEngineMode::NllbMultilingual);
+            on_ch();
+        });
+    }
+
+    let gsub_install_bar = ProgressBar::new();
+    gsub_install_bar.set_visible(false);
+    gsub_install_bar.set_show_text(true);
+
+    let marian_install_btn = Button::with_label(t("Hızlı Modu İndir", "Download Fast Mode"));
+    marian_install_btn.add_css_class("studio-secondary-btn");
+    let nllb_install_btn = Button::with_label(t("NLLB-200 İndir", "Download NLLB-200"));
+    nllb_install_btn.add_css_class("studio-secondary-btn");
+
+    let wire_install_btn = |btn: &Button,
+                            engine: SubtitleEngineMode,
+                            status_lbl: &Label,
+                            other_btn: &Button| {
+        let bar = gsub_install_bar.clone();
+        let sl = status_lbl.clone();
+        let b_self = btn.clone();
+        let b_other = other_btn.clone();
+        let cl = fluid_cloud.clone();
+        btn.connect_clicked(move |_| {
+            if !SolarConfig::load().omnibar.allows_local_ai() {
+                cl.pulse(
+                    t(
+                        "Önce Gizlilik & KVKK sekmesinden yerel yapay zeka onayını verin",
+                        "Enable local AI consent in Privacy & KVKK first",
+                    ),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+                return;
+            }
+            b_self.set_sensitive(false);
+            b_other.set_sensitive(false);
+            bar.set_visible(true);
+            bar.set_fraction(0.05);
+            bar.set_text(Some(t("Hazırlanıyor...", "Preparing...")));
+            let cur_sub = SolarConfig::load().game_subtitle.sanitized();
+            let src = if cur_sub.source_lang == "auto" {
+                "en".to_string()
+            } else {
+                cur_sub.source_lang.clone()
+            };
+            let tgt = cur_sub.target_lang.clone();
+            let (tx, rx) = std::sync::mpsc::channel::<Result<(u8, String), Result<String, String>>>();
+            std::thread::spawn(move || {
+                let tx_p = tx.clone();
+                let res = crate::subtitle_translator::install_translation_engine(
+                    engine,
+                    &src,
+                    &tgt,
+                    move |pct, detail| {
+                        let _ = tx_p.send(Ok((pct, detail.to_string())));
+                    },
+                );
+                let _ = tx.send(Err(res));
+            });
+            let bar_c = bar.clone();
+            let sl_c = sl.clone();
+            let bs_c = b_self.clone();
+            let bo_c = b_other.clone();
+            let cl_c = cl.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
+                loop {
+                    match rx.try_recv() {
+                        Ok(Ok((pct, detail))) => {
+                            bar_c.set_fraction((pct as f64) / 100.0);
+                            bar_c.set_text(Some(&format!("{pct}% · {detail}")));
+                        }
+                        Ok(Err(Ok(done_msg))) => {
+                            bar_c.set_fraction(1.0);
+                            bar_c.set_text(Some(&done_msg));
+                            sl_c.set_text(t("Durum: Kurulu ve hazır", "Status: Installed and ready"));
+                            bs_c.set_sensitive(true);
+                            bo_c.set_sensitive(true);
+                            cl_c.pulse(&done_msg, FluidCloudTone::Info, false);
+                            return glib::ControlFlow::Break;
+                        }
+                        Ok(Err(Err(err_msg))) => {
+                            bar_c.set_visible(false);
+                            bs_c.set_sensitive(true);
+                            bo_c.set_sensitive(true);
+                            cl_c.pulse(&err_msg, FluidCloudTone::Danger, false);
+                            return glib::ControlFlow::Break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            return glib::ControlFlow::Continue;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            bar_c.set_visible(false);
+                            bs_c.set_sensitive(true);
+                            bo_c.set_sensitive(true);
+                            return glib::ControlFlow::Break;
+                        }
+                    }
+                }
+            });
+        });
+    };
+    wire_install_btn(
+        &marian_install_btn,
+        SubtitleEngineMode::MarianFast,
+        &marian_status_lbl,
+        &nllb_install_btn,
+    );
+    wire_install_btn(
+        &nllb_install_btn,
+        SubtitleEngineMode::NllbMultilingual,
+        &nllb_status_lbl,
+        &marian_install_btn,
+    );
+
+    // Row 1: Fast Mode (MarianMT / Opus-MT ~50 MB)
+    let marian_row = GtkBox::new(Orientation::Horizontal, 10);
+    let marian_col = GtkBox::new(Orientation::Vertical, 2);
+    marian_col.set_hexpand(true);
+    let marian_t = Label::new(Some(t(
+        "Hızlı Mod — MarianMT / Opus-MT INT8 (~50 MB · 15–40 ms)",
+        "Fast Mode — MarianMT / Opus-MT INT8 (~50 MB · 15–40 ms)",
+    )));
+    marian_t.add_css_class("studio-card-title");
+    marian_t.set_halign(gtk4::Align::Start);
+    let marian_d = Label::new(Some(t(
+        "İngilizce -> Türkçe odaklı ultra hafif CTranslate2 INT8 motoru. En düşük gecikme ve en küçük disk alanı.",
+        "Ultra-light CTranslate2 INT8 engine focused on EN -> TR. Lowest latency and smallest disk footprint.",
+    )));
+    marian_d.add_css_class("studio-view-sub");
+    marian_d.set_wrap(true);
+    marian_d.set_xalign(0.0);
+    marian_col.append(&marian_t);
+    marian_col.append(&marian_d);
+    marian_col.append(&marian_status_lbl);
+    let marian_btns = GtkBox::new(Orientation::Horizontal, 6);
+    marian_btns.set_valign(gtk4::Align::Center);
+    marian_btns.append(&marian_select_btn);
+    marian_btns.append(&marian_install_btn);
+    marian_row.append(&marian_col);
+    marian_row.append(&marian_btns);
+    gsub_eng_card.append(&marian_row);
+
+    gsub_eng_card.append(&Separator::new(Orientation::Horizontal));
+
+    // Row 2: Multilingual Mode (NLLB-200 ~350 MB)
+    let nllb_row = GtkBox::new(Orientation::Horizontal, 10);
+    let nllb_col = GtkBox::new(Orientation::Vertical, 2);
+    nllb_col.set_hexpand(true);
+    let nllb_t = Label::new(Some(t(
+        "Çok Dilli Mod — NLLB-200-distilled-600M INT8 (~350 MB · 45–95 ms)",
+        "Multilingual Mode — NLLB-200-distilled-600M INT8 (~350 MB · 45–95 ms)",
+    )));
+    nllb_t.add_css_class("studio-card-title");
+    nllb_t.set_halign(gtk4::Align::Start);
+    let nllb_d = Label::new(Some(t(
+        "Japonca, Korece, Çince, Rusça, Almanca, Fransızca ve İngilizce dahil 200 dilden doğrudan Türkçeye çeviri.",
+        "Direct translation across 200 languages including Japanese, Korean, Chinese, Russian, German, French, and English into Turkish.",
+    )));
+    nllb_d.add_css_class("studio-view-sub");
+    nllb_d.set_wrap(true);
+    nllb_d.set_xalign(0.0);
+    nllb_col.append(&nllb_t);
+    nllb_col.append(&nllb_d);
+    nllb_col.append(&nllb_status_lbl);
+    let nllb_btns = GtkBox::new(Orientation::Horizontal, 6);
+    nllb_btns.set_valign(gtk4::Align::Center);
+    nllb_btns.append(&nllb_select_btn);
+    nllb_btns.append(&nllb_install_btn);
+    nllb_row.append(&nllb_col);
+    nllb_row.append(&nllb_btns);
+    gsub_eng_card.append(&nllb_row);
+    gsub_eng_card.append(&gsub_install_bar);
+    gsub_box.append(&gsub_eng_card);
+
+    // Card 3: Language, Placement & Performance Tuning
+    let gsub_lang_card = GtkBox::new(Orientation::Vertical, 10);
+    gsub_lang_card.add_css_class("studio-card");
+    let gsub_lang_hdr = Label::new(Some(t(
+        "Dil, Katman Konumu ve Performans",
+        "Language, Overlay Placement & Performance",
+    )));
+    gsub_lang_hdr.add_css_class("blazeai-msg-speaker");
+    gsub_lang_hdr.set_halign(gtk4::Align::Start);
+    gsub_lang_card.append(&gsub_lang_hdr);
+
+    const SRC_LANGS: [(&str, &str); 9] = [
+        ("auto", "Otomatik Algıla / Auto"),
+        ("en", "İngilizce (EN)"),
+        ("ja", "Japonca (JA)"),
+        ("ko", "Korece (KO)"),
+        ("zh", "Çince (ZH)"),
+        ("de", "Almanca (DE)"),
+        ("fr", "Fransızca (FR)"),
+        ("es", "İspanyolca (ES)"),
+        ("ru", "Rusça (RU)"),
+    ];
+    const TGT_LANGS: [(&str, &str); 9] = [
+        ("tr", "Türkçe (TR)"),
+        ("en", "English (EN)"),
+        ("de", "Deutsch (DE)"),
+        ("fr", "Français (FR)"),
+        ("es", "Español (ES)"),
+        ("it", "Italiano (IT)"),
+        ("ru", "Русский (RU)"),
+        ("ja", "日本語 (JA)"),
+        ("ko", "한국어 (KO)"),
+    ];
+
+    let lang_grid = Grid::new();
+    lang_grid.set_row_spacing(10);
+    lang_grid.set_column_spacing(14);
+
+    let src_lbl = Label::new(Some(t("Oyun Altyazı Dili (Kaynak)", "Game Subtitle Language (Source)")));
+    src_lbl.add_css_class("studio-view-sub");
+    src_lbl.set_halign(gtk4::Align::Start);
+    src_lbl.set_hexpand(true);
+    let src_labels: Vec<&str> = SRC_LANGS.iter().map(|(_, l)| *l).collect();
+    let src_dd = DropDown::new(Some(StringList::new(&src_labels)), gtk4::Expression::NONE);
+    let src_idx = SRC_LANGS
+        .iter()
+        .position(|(c, _)| *c == sub_cfg0.source_lang)
+        .unwrap_or(0) as u32;
+    src_dd.set_selected(src_idx);
+    src_dd.connect_selected_notify(move |dd| {
+        if let Some((code, _)) = SRC_LANGS.get(dd.selected() as usize) {
+            let _ = SolarConfig::update(|c| c.game_subtitle.source_lang = (*code).to_string());
+        }
+    });
+    lang_grid.attach(&src_lbl, 0, 0, 1, 1);
+    lang_grid.attach(&src_dd, 1, 0, 1, 1);
+
+    let tgt_lbl = Label::new(Some(t("Çevrilecek Dil (Hedef)", "Target Translation Language")));
+    tgt_lbl.add_css_class("studio-view-sub");
+    tgt_lbl.set_halign(gtk4::Align::Start);
+    tgt_lbl.set_hexpand(true);
+    let tgt_labels: Vec<&str> = TGT_LANGS.iter().map(|(_, l)| *l).collect();
+    let tgt_dd = DropDown::new(Some(StringList::new(&tgt_labels)), gtk4::Expression::NONE);
+    let tgt_idx = TGT_LANGS
+        .iter()
+        .position(|(c, _)| *c == sub_cfg0.target_lang)
+        .unwrap_or(0) as u32;
+    tgt_dd.set_selected(tgt_idx);
+    tgt_dd.connect_selected_notify(move |dd| {
+        if let Some((code, _)) = TGT_LANGS.get(dd.selected() as usize) {
+            let _ = SolarConfig::update(|c| c.game_subtitle.target_lang = (*code).to_string());
+        }
+    });
+    lang_grid.attach(&tgt_lbl, 0, 1, 1, 1);
+    lang_grid.attach(&tgt_dd, 1, 1, 1, 1);
+
+    let mode_lbl = Label::new(Some(t("Katman Yerleşimi", "Overlay Placement")));
+    mode_lbl.add_css_class("studio-view-sub");
+    mode_lbl.set_halign(gtk4::Align::Start);
+    let mode_dd = DropDown::new(
+        Some(StringList::new(&[
+            t("Orijinal Altyazının Üstünü Ört", "Cover Original Subtitle"),
+            t("Orijinal Altyazının Üstünde Göster", "Show Above Original Subtitle"),
+        ])),
+        gtk4::Expression::NONE,
+    );
+    mode_dd.set_selected(if sub_cfg0.overlay_mode == SubtitleOverlayMode::Above {
+        1
+    } else {
+        0
+    });
+    mode_dd.connect_selected_notify(move |dd| {
+        let mode = if dd.selected() == 1 {
+            SubtitleOverlayMode::Above
+        } else {
+            SubtitleOverlayMode::Cover
+        };
+        let _ = SolarConfig::update(|c| c.game_subtitle.overlay_mode = mode);
+    });
+    lang_grid.attach(&mode_lbl, 0, 2, 1, 1);
+    lang_grid.attach(&mode_dd, 1, 2, 1, 1);
+
+    let reg_lbl = Label::new(Some(t("Altyazı Yakalama Bölgesi", "Subtitle Capture Zone")));
+    reg_lbl.add_css_class("studio-view-sub");
+    reg_lbl.set_halign(gtk4::Align::Start);
+    let reg_dd = DropDown::new(
+        Some(StringList::new(&[
+            t("Alt Şerit (Varsayılan · %78-%96)", "Bottom Strip (Default · 78%-96%)"),
+            t("Geniş Alt Bant (%72-%96)", "Wide Bottom Band (72%-96%)"),
+            t("Üst Şerit (%4-%22)", "Top Strip (4%-22%)"),
+        ])),
+        gtk4::Expression::NONE,
+    );
+    let reg_idx = if sub_cfg0.capture_region[1] < 0.30 {
+        2
+    } else if sub_cfg0.capture_region[3] > 0.21 {
+        1
+    } else {
+        0
+    };
+    reg_dd.set_selected(reg_idx);
+    reg_dd.connect_selected_notify(move |dd| {
+        let rect = match dd.selected() {
+            1 => [0.08, 0.72, 0.84, 0.24],
+            2 => [0.12, 0.04, 0.76, 0.18],
+            _ => [0.12, 0.78, 0.76, 0.18],
+        };
+        let _ = SolarConfig::update(|c| c.game_subtitle.capture_region = rect);
+    });
+    lang_grid.attach(&reg_lbl, 0, 3, 1, 1);
+    lang_grid.attach(&reg_dd, 1, 3, 1, 1);
+
+    let font_lbl = Label::new(Some(t("Altyazı Yazı Boyutu (px)", "Subtitle Font Size (px)")));
+    font_lbl.add_css_class("studio-view-sub");
+    font_lbl.set_halign(gtk4::Align::Start);
+    let font_scale = Scale::with_range(Orientation::Horizontal, 16.0, 42.0, 2.0);
+    font_scale.set_value(sub_cfg0.font_size_px as f64);
+    font_scale.set_draw_value(true);
+    font_scale.set_hexpand(true);
+    font_scale.connect_value_changed(move |sc| {
+        let px = sc.value().round().clamp(14.0, 48.0) as u32;
+        let _ = SolarConfig::update(|c| c.game_subtitle.font_size_px = px);
+    });
+    lang_grid.attach(&font_lbl, 0, 4, 1, 1);
+    lang_grid.attach(&font_scale, 1, 4, 1, 1);
+
+    let pause_lbl = Label::new(Some(t(
+        "Masaüstünde Otomatik Duraklat (%0 CPU)",
+        "Auto-Pause Outside Games (0% Desktop CPU)",
+    )));
+    pause_lbl.add_css_class("studio-view-sub");
+    pause_lbl.set_halign(gtk4::Align::Start);
+    let pause_sw = Switch::new();
+    pause_sw.set_halign(gtk4::Align::End);
+    pause_sw.set_active(sub_cfg0.auto_pause_when_not_gaming);
+    pause_sw.connect_state_set(move |_, active| {
+        let _ = SolarConfig::update(|c| c.game_subtitle.auto_pause_when_not_gaming = active);
+        glib::Propagation::Proceed
+    });
+    lang_grid.attach(&pause_lbl, 0, 5, 1, 1);
+    lang_grid.attach(&pause_sw, 1, 5, 1, 1);
+
+    gsub_lang_card.append(&lang_grid);
+    gsub_box.append(&gsub_lang_card);
+
+    // Card 4: Live Translation & Overlay Test
+    let gsub_test_card = GtkBox::new(Orientation::Vertical, 10);
+    gsub_test_card.add_css_class("studio-card");
+    let gsub_test_hdr = Label::new(Some(t(
+        "Canlı Çeviri ve Katman Önizleme Testi",
+        "Live Translation & Overlay Preview Test",
+    )));
+    gsub_test_hdr.add_css_class("blazeai-msg-speaker");
+    gsub_test_hdr.set_halign(gtk4::Align::Start);
+    gsub_test_card.append(&gsub_test_hdr);
+
+    let gsub_test_row = GtkBox::new(Orientation::Horizontal, 8);
+    let gsub_test_entry = Entry::new();
+    gsub_test_entry.set_hexpand(true);
+    gsub_test_entry.set_text("Stay behind me, the ancient gate is opening!");
+    let gsub_test_btn = Button::with_label(t("Çevir ve Test Et", "Translate & Test"));
+    gsub_test_btn.add_css_class("studio-accent-btn");
+    gsub_test_row.append(&gsub_test_entry);
+    gsub_test_row.append(&gsub_test_btn);
+    gsub_test_card.append(&gsub_test_row);
+
+    let gsub_test_out = Label::new(Some(t(
+        "Seçili açık kaynak motorla anlık CPU çeviri süresini ölçün.",
+        "Measure live CPU translation latency with your selected open-source engine.",
+    )));
+    gsub_test_out.add_css_class("studio-view-sub");
+    gsub_test_out.set_wrap(true);
+    gsub_test_out.set_xalign(0.0);
+    gsub_test_card.append(&gsub_test_out);
+    gsub_box.append(&gsub_test_card);
+
+    {
+        let entry = gsub_test_entry.clone();
+        let out_lbl = gsub_test_out.clone();
+        let btn = gsub_test_btn.clone();
+        gsub_test_btn.connect_clicked(move |_| {
+            let sample = entry.text().to_string();
+            let sub_cfg = SolarConfig::load().game_subtitle.sanitized();
+            btn.set_sensitive(false);
+            out_lbl.set_text(t("Çevriliyor...", "Translating..."));
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let res = crate::subtitle_translator::translate_once_cli_test(&sample, &sub_cfg);
+                let _ = tx.send((sample, sub_cfg, res));
+            });
+            let out_c = out_lbl.clone();
+            let btn_c = btn.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                match rx.try_recv() {
+                    Ok((sample_s, cfg_s, res)) => {
+                        btn_c.set_sensitive(true);
+                        match res {
+                            Ok(tr) => {
+                                let badge = format!(
+                                    "{} · {}->{} · {} ms",
+                                    if cfg_s.engine == SubtitleEngineMode::NllbMultilingual {
+                                        "NLLB-200"
+                                    } else {
+                                        "Hızlı"
+                                    },
+                                    tr.detected_source.to_ascii_uppercase(),
+                                    cfg_s.target_lang.to_ascii_uppercase(),
+                                    tr.latency_ms
+                                );
+                                out_c.set_text(&format!("{}  [{}]", tr.translated, badge));
+                                crate::subtitle_translator::publish_preview_overlay(
+                                    &cfg_s,
+                                    &sample_s,
+                                    &tr.translated,
+                                    &badge,
+                                );
+                            }
+                            Err(e) => {
+                                out_c.set_text(&format!("{}: {}", t("Hata", "Error"), e));
+                            }
+                        }
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        btn_c.set_sensitive(true);
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                }
+            });
+        });
+    }
+
+    gsub_scroll.set_child(Some(&gsub_box));
+    stack.add_named(&gsub_scroll, Some("game_subtitles"));
+
     // Wire left rail buttons
-    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 7] = [
+    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 8] = [
         ("general", t("Genel", "General"), &["emblem-system-symbolic"]),
         (
             "privacy",
@@ -5719,6 +6378,11 @@ pub fn open_studio_settings_modal(
             &["network-workgroup-symbolic", "system-run-symbolic"],
         ),
         ("voice", t("Ses & Beyin", "Voice & Brain"), &["audio-speakers-symbolic"]),
+        (
+            "game_subtitles",
+            t("Oyunlarda Altyazı Çeviri", "Game Subtitles"),
+            &["applications-games-symbolic", "preferences-desktop-locale-symbolic"],
+        ),
         ("memory", t("Hafıza & Kurallar", "Memory & Rules"), &["document-edit-symbolic"]),
         ("browser", t("Tarayıcı", "Browser"), &["web-browser-symbolic"]),
         ("shortcuts", t("Kısayollar", "Shortcuts"), &["input-keyboard-symbolic"]),
@@ -5912,6 +6576,13 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
         (
             "browser",
             t("Google Chrome CDP Tarayıcı", "Google Chrome CDP Browser"),
+        ),
+        (
+            "game_subtitles",
+            t(
+                "Oyunlarda Otomatik Altyazı Çeviri (MarianMT / NLLB-200)",
+                "Automatic Game Subtitle Translation (MarianMT / NLLB-200)",
+            ),
         ),
         ("shortcuts", t("Klavye Kısayolları", "Keyboard Shortcuts")),
     ] {

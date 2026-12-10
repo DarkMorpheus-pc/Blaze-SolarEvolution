@@ -7,7 +7,7 @@ BlazeOS CPE + OVAL applicability checks:
 - ID=blazeos
 - BLAZE_BASE_ID=fedora
 - BLAZE_BASE_VERSION_ID=45
-- /etc/system-release-cpe matching cpe:/o:blazeos:solarevolution:5.05*
+- /etc/system-release-cpe matching cpe:/o:blazeos:solarevolution:5.*
 - fedora-release* and blaze-release RPMs installed
 """
 from __future__ import annotations
@@ -27,6 +27,8 @@ OVAL_LIN_NS = "http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
 XCCDF_12_NS = "http://checklists.nist.gov/xccdf/1.2"
 XCCDF_11_NS = "http://checklists.nist.gov/xccdf/1.1"
 BLAZE_CPE_NAMES = (
+    ("cpe:/o:blazeos:solarevolution:5.06.1", "Blaze SolarEvolution 5.06.1 (Fedora 45 Base)"),
+    ("cpe:/o:blazeos:solarevolution:5.06", "Blaze SolarEvolution 5.06 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.05.1", "Blaze SolarEvolution 5.05.1 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.05", "Blaze SolarEvolution 5.05 (Fedora 45 Base)"),
 )
@@ -99,7 +101,7 @@ def adapt_fedora_datastream(src: Path, dst: Path) -> None:
                 aff = ET.SubElement(meta, f"{{{OVAL_DEF_NS}}}affected", {"family": "unix"})
                 ET.SubElement(aff, f"{{{OVAL_DEF_NS}}}platform").text = "Fedora"
                 ET.SubElement(meta, f"{{{OVAL_DEF_NS}}}reference", {
-                    "ref_id": "cpe:/o:blazeos:solarevolution:5.05.1",
+                    "ref_id": "cpe:/o:blazeos:solarevolution:5.06.1",
                     "source": "CPE",
                 })
                 ET.SubElement(meta, f"{{{OVAL_DEF_NS}}}description").text = (
@@ -132,7 +134,7 @@ def adapt_fedora_datastream(src: Path, dst: Path) -> None:
                     "test_ref": "oval:blazeos-test_osrel_base_ver:tst:1",
                 })
                 ET.SubElement(crit, f"{{{OVAL_DEF_NS}}}criterion", {
-                    "comment": "/etc/system-release-cpe identifies cpe:/o:blazeos:solarevolution:5.05*",
+                    "comment": "/etc/system-release-cpe identifies cpe:/o:blazeos:solarevolution:5.*",
                     "test_ref": "oval:blazeos-test_cpe_solarevolution:tst:1",
                 })
 
@@ -192,9 +194,9 @@ def adapt_fedora_datastream(src: Path, dst: Path) -> None:
             add_txt_check(
                 "oval:blazeos-test_cpe_solarevolution:tst:1",
                 "oval:blazeos-object_cpe_solarevolution:obj:1",
-                "CPE identifies Blaze SolarEvolution 5.05*",
+                "CPE identifies Blaze SolarEvolution 5.*",
                 "/etc/system-release-cpe",
-                r"^cpe:/o:blazeos:solarevolution:5\.05(\.[0-9]+)?$",
+                r"^cpe:/o:blazeos:solarevolution:5\.[0-9]+(\.[0-9]+)?$",
             )
 
     dst.parent.mkdir(parents=True, exist_ok=True)

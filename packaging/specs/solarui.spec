@@ -3,8 +3,8 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.05.1
-Release:        42%{?dist}
+Version:        5.06.1
+Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -14,7 +14,7 @@ Requires:       gtk4
 Recommends:     qt6-qtmultimedia
 
 %description
-Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), omnibar and settings GUI.
+Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), Blaze AI Motion standalone studio, real-time CPU game subtitle translator, omnibar, and settings GUI.
 
 %prep
 %setup -q -c
@@ -35,20 +35,30 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/solar-settings
 /usr/bin/solar-lock
 /usr/bin/solar-omnibar
+/usr/bin/blaze-ai-motion
 /usr/bin/blaze-gamezone
 /usr/bin/blaze-gamezone-browser
 /usr/bin/blaze-style-center
 /usr/bin/blaze-system-monitor
 /usr/bin/blaze-firebond
+/usr/libexec/blaze-subtitle-worker
+/usr/share/applications/blaze-ai-motion.desktop
+/usr/share/icons/hicolor/scalable/apps/blaze-ai-motion.svg
 /usr/share/solarui
 /usr/share/quickshell/blaze-live
 /usr/share/quickshell/blaze-firebond
+/usr/share/quickshell/blaze-subtitle
 /usr/share/quickshell/we10x
 /usr/share/icons/We10X
 /usr/share/backgrounds/blazeos/we10x
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.06.1-1
+- Ship Blaze SolarEvolution 5.06.1 (+0.01 feature release)
+- Add standalone Blaze AI Motion desktop app (/usr/bin/blaze-ai-motion, blaze-ai-motion.desktop, SVG icon) launchable from both app launcher and Omnibar
+- Add open-source CPU-only zero-VRAM real-time Game Subtitle Auto-Translator (solar-shell subtitle, /usr/libexec/blaze-subtitle-worker, click-through Quickshell Wayland overlay, Mod+Shift+T hotkey) with user-selectable Fast Mode (MarianMT/Opus-MT INT8 ~50 MB, 15-40 ms) and Multilingual Mode (NLLB-200-distilled-600M INT8 ~350 MB, 200 languages) in Blaze AI Motion Settings
+
 * Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-42
 - Fix mouse edge and corner window resizing on Server-Side Decorated (SSD / server-titlebar / prefer-no-csd) windows such as VirtualBox, Qt, and XWayland apps in custom BlazeOS Niri compositor (/usr/bin/niri) and subtract server-titlebar height from floating toplevel bounds
 - Fix Blaze AI Motion Hybrid/DeepSeek 120s empty-response timeouts (live streaming subagent stages with 90s idle-stall timeout, VRAM-safe model selection, single-pass local Hybrid synthesis) and stop Stolas local-model verbatim repetition (Parrot Guard retry, repeat_penalty/repeat_last_n, local history compaction, cross-chat scoping, and Live screenshot overlay bubble masking)

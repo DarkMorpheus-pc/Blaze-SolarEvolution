@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Blaze AI Motion
+GenericName=AI Workspace & Live Companion
+GenericName[tr]=Yapay Zeka Çalışma Alanı ve Canlı Asistan
+Comment=Local & Cloud AI Studio, Voice Companion, and Real-Time Game Subtitle Translator
+Comment[tr]=Yerel ve Bulut Yapay Zeka Stüdyosu, Sesli Asistan ve Gerçek Zamanlı Oyun Altyazı Çevirmeni
+Exec=/usr/bin/blaze-ai-motion
+Icon=blaze-ai-motion
+Terminal=false
+Type=Application
+Categories=Utility;GTK;
+Keywords=ai;blaze;motion;stolas;persephone;koz;assistant;subtitle;translator;ceviri;altyazi;yapay zeka;
+StartupNotify=true
+StartupWMClass=solar-omnibar

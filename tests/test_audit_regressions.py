@@ -798,7 +798,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
         self.assertEqual((OVERLAY / 'etc/os-release').read_text(), (id_dir / 'os-release').read_text())
         self.assertEqual((OVERLAY / 'usr/lib/os-release').read_text(), (id_dir / 'os-release').read_text())
-        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.05.1 (SolarEvolution)')
+        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.1 (SolarEvolution)')
         self.assertIn('GRUB_DISTRIBUTOR="Blaze SolarEvolution"', (OVERLAY / 'etc/default/grub').read_text())
         self.assertEqual((OVERLAY / 'etc/dnf/vars/releasever').read_text().strip(), '45')
         self.assertIn('excludepkgs=fedora-release*', (OVERLAY / 'etc/dnf/libdnf5.conf.d/10-blaze-identity.conf').read_text())
@@ -850,8 +850,8 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
             res = subprocess.run([str(sync_bin), f'--sysroot={root}'], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.05.1"', (root / 'usr/lib/os-release').read_text())
-            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.05.1 (SolarEvolution)')
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.1"', (root / 'usr/lib/os-release').read_text())
+            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.1 (SolarEvolution)')
             self.assertIn('BLAZE_BASE_ID=fedora', (root / 'usr/lib/os-release').read_text())
             self.assertIn('BLAZE_BASE_VERSION_ID=45', (root / 'usr/lib/os-release').read_text())
             self.assertNotIn('PLATFORM_ID=', (root / 'usr/lib/os-release').read_text())
@@ -859,10 +859,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertEqual((root / 'etc/dnf/vars/releasever').read_text().strip(), '45')
 
             bls1 = (root / 'boot/loader/entries/abc-7.3.4-300.fc45.x86_64.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.05.1', bls1)
+            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.06.1', bls1)
             self.assertIn('grub_class blazeos', bls1)
             bls2 = (root / 'boot/loader/entries/abc-7.2.11-300.fc45.x86_64~debug.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.05.1 with debugging', bls2)
+            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.06.1 with debugging', bls2)
             snap_bls = (root / 'boot/loader/entries/abc-snapshot.conf').read_text()
             self.assertIn('title Blaze snapshot 20261123 (kernel 7.2.11-300.fc45.x86_64)', snap_bls)
 
@@ -1367,7 +1367,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn('ID_LIKE=fedora', osr)
             self.assertIn('BLAZE_BASE_ID=fedora', osr)
             self.assertIn('BLAZE_BASE_VERSION_ID=45', osr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.05.1"', osr)
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.1"', osr)
             self.assertNotIn('PLATFORM_ID=', osr)
 
         # 3. Verify CI .grype.yaml exists cleanly scoped

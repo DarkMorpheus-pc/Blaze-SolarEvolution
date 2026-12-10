@@ -1,6 +1,6 @@
 Name:           blaze-release
-Version:        5.05.1
-Release:        7%{?dist}
+Version:        5.06.1
+Release:        1%{?dist}
 Summary:        Blaze repository definition, GPG key and OS identity guard
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -18,7 +18,7 @@ Recommends:     blaze-scap-compat
 %description
 Installs the Blaze package repository definition, the public GPG signing key,
 DNF5 releasever=45 pinning and excludepkgs protections, kernel-install hooks,
-and the Blaze SolarEvolution 5.05.1 identity guard so system updates preserve
+and the Blaze SolarEvolution 5.06.1 identity guard so system updates preserve
 BlazeOS branding across release files, GRUB entries, Anaconda, and logos.
 
 %prep
@@ -115,6 +115,9 @@ fi
 %config(noreplace) /etc/blazeos/update-channel.conf
 
 %changelog
+* Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.06.1-1
+- Bump Blaze SolarEvolution OS series to 5.06.1 (+0.01 feature release per semantic versioning policy) across release identity files, update-channel defaults, and BLS title guard
+
 * Tue Dec 08 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
 - Ship multi-user.target.wants/blazeos-identity-guard.service symlink and /usr/share/blazeos/defaults/{easter-eggs.conf,update-channel.conf} declaratively, mark update-channel.conf %%config(noreplace), and replace non-reversible scriptlet rm/sed/ln mutations with blaze-config-migrate
 * Wed Dec 02 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6

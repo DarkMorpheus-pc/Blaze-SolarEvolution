@@ -941,7 +941,7 @@ pub fn close_running_omnibar() -> bool {
                 let proc_comm = std::path::PathBuf::from(format!("/proc/{}/comm", pid));
                 if let Ok(comm) = std::fs::read_to_string(&proc_comm) {
                     let c = comm.trim();
-                    if c.contains("solar") || c.contains("omnibar") {
+                    if c.contains("solar") || c.contains("omnibar") || c.contains("blaze-ai") {
                         unsafe {
                             libc::kill(pid as i32, libc::SIGTERM);
                         }

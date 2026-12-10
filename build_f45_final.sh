@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.05.1-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.06.1-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -25,6 +25,8 @@ if [ "${SKIP_CARGO_BUILD:-0}" != "1" ]; then
     strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,solar-session,solar-core,blaze-firebond,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-shell"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-settings"
+    ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-ai-motion"
+    ln -sfn solar-shell "$OVERLAY/usr/bin/solar-omnibar"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-session" "$OVERLAY/usr/bin/solar-session"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-core" "$OVERLAY/usr/bin/solar-core"
     install -m 0755 "$SOLARUI_SRC/target/release/blaze-firebond" "$OVERLAY/usr/bin/blaze-firebond"
@@ -49,17 +51,18 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.05.1"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.05.1' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.06.1"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.06.1' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.05.1"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.06.1"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.05.1 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.06.1 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
 grep -q 'excludepkgs=fedora-release\*' "$OVERLAY/etc/dnf/libdnf5.conf.d/10-blaze-identity.conf"
+PYTHONDONTWRITEBYTECODE=1 python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), filename=sys.argv[1])' "$OVERLAY/usr/libexec/blaze-subtitle-worker"
 python3 "${BLAZEOS_ROOT:-$(pwd)}/packaging/check_ownership.py"
 if [ "${SKIP_RPM_BUILD:-0}" != "1" ]; then
     "${BLAZEOS_ROOT:-$(pwd)}/packaging/build-rpms.sh"
@@ -720,7 +723,7 @@ setfattr -n security.selinux -v "system_u:object_r:systemd_unit_file_t:s0" "$ROO
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/solar-shell" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/blaze-gamezone" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/blaze-gamezone-browser" 2>/dev/null || true
-setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/solar-omnibar" 2>/dev/null || true
+setfattr -h -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/solar-omnibar" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/protonup-qt" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/solar-session" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/solar-session-wrapper" 2>/dev/null || true
@@ -747,7 +750,9 @@ for bin_path in \
     "$ROOTFS/usr/bin/blaze-continuum" \
     "$ROOTFS/usr/bin/blaze-ghost-overlay" \
     "$ROOTFS/usr/bin/blaze-system-monitor" \
+    "$ROOTFS/usr/bin/solar-shell" \
     "$ROOTFS/usr/bin/solar-settings" \
+    "$ROOTFS/usr/bin/blaze-firebond" \
     "$ROOTFS/usr/bin/blaze-house" \
     "$ROOTFS/usr/bin/blaze-setup" \
     "$ROOTFS/usr/bin/blaze-snapshot" \
@@ -766,6 +771,7 @@ for bin_path in \
     "$ROOTFS/usr/libexec/blazeos-update-notifier" \
     "$ROOTFS/usr/libexec/blazeos-wallpaper-portal" \
     "$ROOTFS/usr/libexec/blaze-oobe-session" \
+    "$ROOTFS/usr/libexec/blaze-subtitle-worker" \
     "$ROOTFS/usr/lib/dracut/modules.d/99blaze-bere/module-setup.sh" \
     "$ROOTFS/usr/lib/dracut/modules.d/99blaze-bere/blaze-emergency-hook.sh" \
     "$ROOTFS/usr/lib/dracut/modules.d/99blaze-bere/blaze-bere-overlay-mount.sh"; do
@@ -807,6 +813,12 @@ find "$ROOTFS/usr/lib64/quickshell" -exec setfattr -n security.selinux -v "syste
 find "$ROOTFS/usr/share/caelestia" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/quickshell/end4-pC" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/quickshell/we10x" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/quickshell/blaze-live" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/quickshell/blaze-firebond" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/quickshell/blaze-subtitle" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+setfattr -h -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/blaze-ai-motion" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/applications/blaze-ai-motion.desktop" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/icons/hicolor/scalable/apps/blaze-ai-motion.svg" 2>/dev/null || true
 find "$ROOTFS/usr/share/icons/We10X" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/backgrounds/blazeos/we10x" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:lib_t:s0" "$ROOTFS/usr/lib64/plymouth/script.so" 2>/dev/null || true
@@ -843,10 +855,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.05.1"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.06.1"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.05.1 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.06.1 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"

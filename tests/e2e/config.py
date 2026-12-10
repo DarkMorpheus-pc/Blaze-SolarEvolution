@@ -100,16 +100,16 @@ EXPECTED_CORE_RPMS = (
     "blaze-akrep-ui-1.0.0-6.blaze.x86_64.rpm",
     "blaze-continuum-0.1.0-2.blaze.x86_64.rpm",
     "blaze-firehub-5.05.1-4.blaze.x86_64.rpm",
-    "blaze-house-2.1.0-4.blaze.x86_64.rpm",
+    "blaze-house-2.1.1-1.blaze.x86_64.rpm",
     "blaze-icon-theme-1.0.0-1.blaze.noarch.rpm",
     "blaze-oobe-5.05.1-4.blaze.noarch.rpm",
     "blaze-recovery-5.05.1-10.blaze.x86_64.rpm",
-    "blaze-release-5.05.1-7.blaze.noarch.rpm",
-    "blaze-scap-compat-5.05.1-1.blaze.noarch.rpm",
+    "blaze-release-5.06.1-1.blaze.noarch.rpm",
+    "blaze-scap-compat-5.06.1-1.blaze.noarch.rpm",
     "blaze-sentinel-0.3.1-4.blaze.x86_64.rpm",
     "blaze-tools-5.05.1-16.blaze.noarch.rpm",
-    "solarui-5.05.1-42.blaze.x86_64.rpm",
-    "solarui-config-5.05.1-31.blaze.noarch.rpm",
+    "solarui-5.06.1-1.blaze.x86_64.rpm",
+    "solarui-config-5.06.1-1.blaze.noarch.rpm",
 )
 EXPECTED_8_RPMS = EXPECTED_CORE_RPMS
 

@@ -1127,8 +1127,8 @@ fn populate_settings_window(
     about_titles.append(&a_name);
 
     let a_sig = Label::new(Some(t(
-        "Blaze SolarEvolution 5.05.1 masaüstü ortamı",
-        "Blaze SolarEvolution 5.05.1 desktop environment",
+        "Blaze SolarEvolution 5.06.1 masaüstü ortamı",
+        "Blaze SolarEvolution 5.06.1 desktop environment",
     )));
     a_sig.add_css_class("setting-subtext");
     a_sig.set_halign(gtk4::Align::Start);
@@ -1143,7 +1143,7 @@ fn populate_settings_window(
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "7.2.x".to_string());
 
-    a_sec.append(&build_kv_row(t("Sürüm", "Version"), "5.05.1"));
+    a_sec.append(&build_kv_row(t("Sürüm", "Version"), "5.06.1"));
     a_sec.append(&build_kv_row(t("Çekirdek", "Kernel"), &format!("Linux {}", kern_ver)));
     a_sec.append(&build_kv_row(t("Altyapı", "Stack"), "Rust, GTK4, Niri Wayland"));
     a_sec.append(&build_kv_row(t("Paket sistemi", "Package system"), "DNF5 / EdDSA RPM, Flathub"));

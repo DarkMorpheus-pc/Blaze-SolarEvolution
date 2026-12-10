@@ -793,11 +793,11 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         self.assertIn("blaze-release", installed_set, "blaze-release RPM not installed in squashfs")
 
         for rel, expected in (
-            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.05.1"'),
-            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.05.1"'),
-            ("etc/redhat-release", "Blaze SolarEvolution release 5.05.1 (SolarEvolution)"),
-            ("etc/system-release", "Blaze SolarEvolution release 5.05.1 (SolarEvolution)"),
-            ("etc/fedora-release", "Blaze SolarEvolution release 5.05.1 (SolarEvolution)"),
+            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.06.1"'),
+            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.06.1"'),
+            ("etc/redhat-release", "Blaze SolarEvolution release 5.06.1 (SolarEvolution)"),
+            ("etc/system-release", "Blaze SolarEvolution release 5.06.1 (SolarEvolution)"),
+            ("etc/fedora-release", "Blaze SolarEvolution release 5.06.1 (SolarEvolution)"),
             (".buildstamp", "Product=Blaze SolarEvolution"),
             ("etc/default/grub", 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"'),
             ("etc/dnf/vars/releasever", "45"),

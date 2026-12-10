@@ -37,6 +37,7 @@ pub mod studio_agent_ui;
 pub mod studio_theme;
 pub mod studio_views;
 pub mod subagent_router;
+pub mod subtitle_translator;
 pub mod supervisor;
 pub mod switcher;
 pub mod system_settings_tabs;
@@ -160,6 +161,8 @@ async fn main() -> Result<()> {
         "settings"
     } else if bin_name.ends_with("blaze-gamezone") || bin_name.ends_with("gamezone") {
         "gamezone"
+    } else if bin_name.ends_with("blaze-ai-motion") || bin_name.ends_with("ai-motion") {
+        "ai-motion"
     } else if bin_name.ends_with("solar-omnibar") || bin_name.ends_with("omnibar") {
         "omnibar"
     } else if bin_name.ends_with("solar-installer-gui") || bin_name.ends_with("blaze-installer") {
@@ -348,6 +351,13 @@ async fn main() -> Result<()> {
                 && wake_word::load_voice_profile().is_some()
             {
                 wake_word::ensure_wake_daemon_state(true);
+            }
+
+            if !live_installer_present
+                && cfg.game_subtitle.enabled
+                && cfg.omnibar.allows_local_ai()
+            {
+                subtitle_translator::ensure_subtitle_daemon_state(true);
             }
 
             if cfg.taskbar.enabled {
@@ -1106,6 +1116,20 @@ async fn main() -> Result<()> {
             wake_word::print_wake_status();
             Ok(())
         }
+        "ai-motion" | "blaze-ai-motion" | "studio" => {
+            info!("Launching Blaze AI Motion standalone studio window...");
+            let _ = omnibar::close_running_omnibar();
+            let open_privacy = args.iter().any(|a| a == "--open-privacy" || a == "--privacy");
+            let initial_session = args
+                .windows(2)
+                .find(|w| w[0] == "--session")
+                .map(|w| w[1].clone());
+            tokio::task::block_in_place(|| {
+                omnibar::launch_omnibar_window_with_options(true, initial_session, open_privacy);
+            });
+            Ok(())
+        }
+        "subtitle" => subtitle_translator::run_subtitle_cli(&args).map_err(|e| anyhow::anyhow!(e)),
         "gameforge" => gameforge::run_gameforge_cli(&args).map_err(|e| anyhow::anyhow!(e)),
         "time-scrubber" => {
             time_scrubber::run_time_scrubber_cli(&args).map_err(|e| anyhow::anyhow!(e))

@@ -30,6 +30,8 @@ pub struct SolarConfig {
     pub solar_wallpaper: SolarWallpaperConfig,
     #[serde(default)]
     pub ui_language: crate::i18n::UiLanguagePref,
+    #[serde(default)]
+    pub game_subtitle: GameSubtitleConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1917,6 +1919,208 @@ pub struct OmnibarConfig {
     /// True once the user has completed the 4-phrase personal voice calibration wizard.
     #[serde(default)]
     pub wake_word_enrolled: bool,
+}
+
+/// Open-source CPU-only translation engine mode for real-time game subtitle translation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleEngineMode {
+    /// Fast Mode: MarianMT / Helsinki-NLP Opus-MT INT8 (~50 MB, 15-40 ms CPU, 0 MB VRAM, EN->TR focused).
+    #[default]
+    MarianFast,
+    /// Multilingual Mode: NLLB-200-distilled-600M INT8 (~350 MB, 45-95 ms CPU, 0 MB VRAM, 200 languages including JA/KO/ZH/EN -> TR).
+    NllbMultilingual,
+}
+
+impl SubtitleEngineMode {
+    pub const ALL: [Self; 2] = [Self::MarianFast, Self::NllbMultilingual];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::MarianFast => "marian_fast",
+            Self::NllbMultilingual => "nllb_multilingual",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "nllb" | "nllb200" | "nllb_200" | "nllb_multilingual" | "multilingual" | "cok_dilli" => {
+                Self::NllbMultilingual
+            }
+            _ => Self::MarianFast,
+        }
+    }
+}
+
+/// Visual placement mode for the click-through Wayland subtitle overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleOverlayMode {
+    /// Non-overlapping band positioned cleanly above the captured subtitle strip (default, zero self-occlusion).
+    #[default]
+    Above,
+    /// Semi-opaque dark pill aligned directly over the original subtitle band (briefly clears during probe).
+    Cover,
+}
+
+impl SubtitleOverlayMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cover => "cover",
+            Self::Above => "above",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cover" | "ustune" | "kapat" => Self::Cover,
+            _ => Self::Above,
+        }
+    }
+}
+
+fn default_subtitle_source_lang() -> String {
+    "auto".to_string()
+}
+
+fn default_subtitle_target_lang() -> String {
+    "tr".to_string()
+}
+
+fn default_subtitle_region() -> [f32; 4] {
+    [0.12, 0.78, 0.76, 0.18]
+}
+
+fn default_subtitle_poll_ms() -> u32 {
+    400
+}
+
+fn default_subtitle_font_px() -> u32 {
+    24
+}
+
+fn default_subtitle_bg_opacity() -> f32 {
+    0.82
+}
+
+/// Real-time open-source, zero-VRAM, anti-cheat-safe game subtitle auto-translator configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GameSubtitleConfig {
+    /// Strictly disabled by default; toggled via Blaze AI Motion Settings or Mod+Shift+T.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Selected open-source CPU INT8 engine (`marian_fast` ~50 MB or `nllb_multilingual` ~350 MB).
+    #[serde(default)]
+    pub engine: SubtitleEngineMode,
+    /// Source language ISO code (`"auto"`, `"en"`, `"ja"`, `"ko"`, `"zh"`, `"de"`, `"fr"`, `"es"`, `"ru"`).
+    #[serde(default = "default_subtitle_source_lang")]
+    pub source_lang: String,
+    /// Target subtitle language ISO code (`"tr"`, `"en"`, `"de"`, `"fr"`, `"es"`, `"it"`, `"ru"`, `"ja"`, `"ko"`, `"zh"`, `"ar"`).
+    #[serde(default = "default_subtitle_target_lang")]
+    pub target_lang: String,
+    /// Overlay placement relative to the captured subtitle strip (`cover` or `above`).
+    #[serde(default)]
+    pub overlay_mode: SubtitleOverlayMode,
+    /// Normalized subtitle capture region `[x, y, w, h]` in `0.0..=1.0`.
+    #[serde(default = "default_subtitle_region")]
+    pub capture_region: [f32; 4],
+    /// Screen poll cadence in milliseconds (`200..=1500`; default `400` ms = 2.5 Hz).
+    #[serde(default = "default_subtitle_poll_ms")]
+    pub poll_interval_ms: u32,
+    /// Overlay font size in logical pixels (`14..=48`; default `24`).
+    #[serde(default = "default_subtitle_font_px")]
+    pub font_size_px: u32,
+    /// Background pill opacity (`0.25..=0.98`; default `0.82`).
+    #[serde(default = "default_subtitle_bg_opacity")]
+    pub bg_opacity: f32,
+    /// Automatically pause OCR/capture when no fullscreen/game window is focused (0% desktop CPU).
+    #[serde(default = "default_true")]
+    pub auto_pause_when_not_gaming: bool,
+    /// Show subtle compact engine & latency badge (`Hızlı · 28 ms`) on the overlay corner.
+    #[serde(default = "default_true")]
+    pub show_latency_badge: bool,
+}
+
+impl Default for GameSubtitleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            engine: SubtitleEngineMode::MarianFast,
+            source_lang: default_subtitle_source_lang(),
+            target_lang: default_subtitle_target_lang(),
+            overlay_mode: SubtitleOverlayMode::Above,
+            capture_region: default_subtitle_region(),
+            poll_interval_ms: default_subtitle_poll_ms(),
+            font_size_px: default_subtitle_font_px(),
+            bg_opacity: default_subtitle_bg_opacity(),
+            auto_pause_when_not_gaming: true,
+            show_latency_badge: true,
+        }
+    }
+}
+
+impl GameSubtitleConfig {
+    /// Clamps numeric fields and normalizes language codes into safe ranges.
+    pub fn sanitized(&self) -> Self {
+        let mut out = self.clone();
+        out.poll_interval_ms = out.poll_interval_ms.clamp(200, 1500);
+        out.font_size_px = out.font_size_px.clamp(14, 48);
+        out.bg_opacity = if out.bg_opacity.is_finite() {
+            out.bg_opacity.clamp(0.25, 0.98)
+        } else {
+            default_subtitle_bg_opacity()
+        };
+        let rx = if out.capture_region[0].is_finite() {
+            out.capture_region[0].clamp(0.0, 0.85)
+        } else {
+            0.12
+        };
+        let ry = if out.capture_region[1].is_finite() {
+            out.capture_region[1].clamp(0.0, 0.90)
+        } else {
+            0.78
+        };
+        let rw = if out.capture_region[2].is_finite() {
+            out.capture_region[2].clamp(0.15, 1.0 - rx)
+        } else {
+            0.76
+        };
+        let rh = if out.capture_region[3].is_finite() {
+            out.capture_region[3].clamp(0.08, 1.0 - ry)
+        } else {
+            0.18
+        };
+        out.capture_region = [rx, ry, rw, rh];
+        out.source_lang = normalize_subtitle_lang(&out.source_lang, true);
+        out.target_lang = normalize_subtitle_lang(&out.target_lang, false);
+        out
+    }
+}
+
+pub fn normalize_subtitle_lang(raw: &str, allow_auto: bool) -> String {
+    let cleaned = raw.trim().to_ascii_lowercase();
+    match cleaned.as_str() {
+        "auto" if allow_auto => "auto".to_string(),
+        "tr" | "tur" | "turkish" | "turkce" => "tr".to_string(),
+        "en" | "eng" | "english" | "ingilizce" => "en".to_string(),
+        "ja" | "jpn" | "japanese" | "japonca" => "ja".to_string(),
+        "ko" | "kor" | "korean" | "korece" => "ko".to_string(),
+        "zh" | "zho" | "chinese" | "cince" => "zh".to_string(),
+        "de" | "deu" | "german" | "almanca" => "de".to_string(),
+        "fr" | "fra" | "french" | "fransizca" => "fr".to_string(),
+        "es" | "spa" | "spanish" | "ispanyolca" => "es".to_string(),
+        "it" | "ita" | "italian" | "italyanca" => "it".to_string(),
+        "ru" | "rus" | "russian" | "rusca" => "ru".to_string(),
+        "pt" | "por" | "portuguese" | "portekizce" => "pt".to_string(),
+        "ar" | "ara" | "arabic" | "arapca" => "ar".to_string(),
+        _ => {
+            if allow_auto {
+                "auto".to_string()
+            } else {
+                "tr".to_string()
+            }
+        }
+    }
 }
 
 /// Vision capture cadence and proactivity mode for Blaze Live Companion.

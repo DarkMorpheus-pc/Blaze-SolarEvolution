@@ -34,7 +34,7 @@ for p in json.load(open(os.path.join(here, 'packages.json'))):
                 if n == 'blaze-house.png':
                     paths.append(os.path.relpath(os.path.join(root, n), overlay))
     for rel in paths:
-        if not os.path.exists(os.path.join(overlay, rel)):
+        if not os.path.lexists(os.path.join(overlay, rel)):
             sys.exit(f"{p['name']}: missing in overlay: {rel}")
     tar = os.path.join(dest, f"{p['name']}-{p['ver']}.tar")
     subprocess.check_call(['tar', '-C', overlay, '--owner=0', '--group=0', '--numeric-owner',

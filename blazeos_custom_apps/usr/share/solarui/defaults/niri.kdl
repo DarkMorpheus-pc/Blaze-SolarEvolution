@@ -443,6 +443,7 @@ binds {
     Mod+Shift+F       { fullscreen-window; }
     Mod+Z             { spawn-sh "solar-shell snap"; }
     Mod+Shift+Z       { spawn "solar-shell" "time-scrubber"; }
+    Mod+Shift+T       { spawn "solar-shell" "subtitle" "toggle"; }
     Mod+Shift+V       { switch-focus-between-floating-and-tiling; }
     Mod+Tab           { toggle-overview; }
     Mod+D             { spawn "solar-shell" "route" "dashboard"; }

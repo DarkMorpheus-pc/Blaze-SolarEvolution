@@ -4,8 +4,8 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.05.1
-Release:        31%{?dist}
+Version:        5.06.1
+Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -287,6 +287,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.06.1-1
+- Bump solarui-config to 5.06.1-1 and bind Mod+Shift+T to toggle the real-time Game Subtitle Auto-Translator across default niri.kdl configs
+
 * Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-31
 - Add centered floating SSD window-rule for VirtualBox (preventing off-screen clipping) and bind Mod+Shift+Z to Blaze Time-Scrubber across default niri.kdl configs in /etc/solarui and /etc/skel/.config/solarui
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-30

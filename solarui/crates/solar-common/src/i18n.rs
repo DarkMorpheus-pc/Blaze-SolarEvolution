@@ -136,10 +136,24 @@ fn to_code(lang: UiLang) -> u8 {
 /// Returns the active resolved UI language (cached atomically; initialized from `SolarConfig` + env).
 #[inline]
 pub fn ui_lang() -> UiLang {
-    match ACTIVE_LANG.load(Ordering::Relaxed) {
+    match ACTIVE_LANG.load(Ordering::Acquire) {
         LANG_TR => UiLang::Tr,
         LANG_EN => UiLang::En,
-        _ => refresh_ui_lang(),
+        _ => {
+            let pref = crate::SolarConfig::load().ui_language;
+            let resolved = UiLang::resolve(pref);
+            match ACTIVE_LANG.compare_exchange(
+                LANG_UNSET,
+                to_code(resolved),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => resolved,
+                Err(LANG_EN) => UiLang::En,
+                Err(LANG_TR) => UiLang::Tr,
+                Err(_) => resolved,
+            }
+        }
     }
 }
 
@@ -147,13 +161,13 @@ pub fn ui_lang() -> UiLang {
 pub fn refresh_ui_lang() -> UiLang {
     let pref = crate::SolarConfig::load().ui_language;
     let resolved = UiLang::resolve(pref);
-    ACTIVE_LANG.store(to_code(resolved), Ordering::Relaxed);
+    ACTIVE_LANG.store(to_code(resolved), Ordering::Release);
     resolved
 }
 
 /// Updates the active in-process UI language immediately (without touching disk).
 pub fn set_active_ui_lang(lang: UiLang) {
-    ACTIVE_LANG.store(to_code(lang), Ordering::Relaxed);
+    ACTIVE_LANG.store(to_code(lang), Ordering::Release);
 }
 
 /// Persists the chosen `UiLanguagePref` into `SolarConfig` and immediately updates the active language.
@@ -162,7 +176,7 @@ pub fn save_ui_language_pref(pref: UiLanguagePref) -> std::io::Result<UiLang> {
         cfg.ui_language = pref;
     })?;
     let resolved = UiLang::resolve(pref);
-    ACTIVE_LANG.store(to_code(resolved), Ordering::Relaxed);
+    ACTIVE_LANG.store(to_code(resolved), Ordering::Release);
     Ok(resolved)
 }
 

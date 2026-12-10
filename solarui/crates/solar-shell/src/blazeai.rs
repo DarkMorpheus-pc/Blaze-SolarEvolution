@@ -2033,13 +2033,13 @@ pub fn build_system_prompt_with_brain(
     // Layer 1: Immutable technical & safety core
     parts.push(
         t(
-            "Sen BlazeOS SolarEvolution 5.05.1 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
+            "Sen BlazeOS SolarEvolution 5.06.1 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
 masaüstünde çalışan yerel bir asistansın. Teknik olarak doğru ve dürüst yanıt ver. \
 Komut önerirken kesinlikle Debian/Ubuntu (apt/apt-get) komutları yerine bu sistemle uyumlu Fedora 45 / BlazeOS komutlarını \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <paket>, resmi Linux arşivi vb.) kullan. \
 Bilmediğin bir bayrağı, linki veya komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
 Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla.",
-            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.05.1 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
+            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.06.1 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
 Give technically accurate and honest answers. \
 When suggesting commands, never use Debian/Ubuntu (apt/apt-get) commands; always use Fedora 45 / BlazeOS compatible commands \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <package>, official Linux archives, etc.). \

@@ -1,0 +1,970 @@
+#!/usr/bin/env python3
+"""BlazeOS Open-Source CPU-Only Game Subtitle Translation & OCR Worker.
+
+Zero-VRAM, zero-CUDA, anti-cheat-safe translation engine for Blaze AI Motion:
+  - marian_fast:       Argos/MarianMT CTranslate2 INT8 (~50 MB per pair, 15-40 ms CPU, 0 MB VRAM)
+  - nllb_multilingual: facebook/nllb-200-distilled-600M CTranslate2 INT8 (~350 MB, 45-95 ms CPU, 200 langs)
+
+Runs strictly on CPU via pure `ctranslate2` + `sentencepiece` (NO PyTorch, NO CUDA/nvidia-* wheels)
+so 100% of GPU/VRAM stays free for games and disk footprint stays tiny.
+Never modifies game files, never injects libraries, never persists user text to disk.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Optional
+import urllib.request
+import zipfile
+
+MAX_INPUT_CHARS = 1024
+MAX_STDIN_LINE_BYTES = 20 * 1024 * 1024
+MAX_OCR_B64_BYTES = 16 * 1024 * 1024
+MAX_OCR_RAW_BYTES = 12 * 1024 * 1024
+DEFAULT_INTRA_THREADS = 2
+
+ARGOS_INDEX_URL = "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json"
+
+NLLB_LANG_MAP = {
+    "en": "eng_Latn",
+    "tr": "tur_Latn",
+    "ja": "jpn_Jpan",
+    "ko": "kor_Hang",
+    "zh": "zho_Hans",
+    "de": "deu_Latn",
+    "fr": "fra_Latn",
+    "es": "spa_Latn",
+    "it": "ita_Latn",
+    "ru": "rus_Cyrl",
+    "pt": "por_Latn",
+    "ar": "ara_Arab",
+}
+
+NLLB_DEFAULT_REPO = "JustFrederik/nllb-200-distilled-600M-ct2-int8"
+NLLB_FALLBACK_REPO = "OpenNMT/nllb-200-distilled-600M-ct2-int8"
+NLLB_TOKENIZER_REPO = "facebook/nllb-200-distilled-600M"
+
+COMMON_EN_WORDS = frozenset({
+    "the", "and", "you", "that", "have", "for", "not", "with", "this", "but",
+    "his", "from", "they", "say", "her", "she", "will", "what", "there", "who",
+    "get", "would", "can", "all", "are", "was", "were", "your", "here", "must",
+    "find", "need", "come", "back", "let", "stop", "wait", "help", "dont", "cant",
+})
+COMMON_TR_WORDS = frozenset({
+    "ve", "bir", "bu", "icin", "ile", "ama", "cok", "ben", "sen", "biz", "degil",
+    "var", "yok", "burada", "simdi", "neden", "nasil", "evet", "hayir", "dur", "gel",
+})
+COMMON_DE_WORDS = frozenset({
+    "der", "die", "das", "und", "nicht", "ich", "sie", "wir", "mit", "auf", "ein", "ist", "hier",
+})
+COMMON_FR_WORDS = frozenset({
+    "le", "la", "les", "des", "une", "est", "que", "pas", "vous", "nous", "dans", "pour", "avec",
+})
+COMMON_ES_WORDS = frozenset({
+    "el", "la", "los", "las", "que", "por", "para", "con", "una", "esta", "como", "pero", "aqui",
+})
+
+
+def state_root() -> Path:
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    if xdg_data and os.path.isabs(xdg_data):
+        base = Path(xdg_data)
+    else:
+        base = Path.home() / ".local" / "share"
+    return base / "blazeos" / "subtitle-translator"
+
+
+def venv_dir() -> Path:
+    return state_root() / "venv"
+
+
+def venv_python() -> Path:
+    return venv_dir() / "bin" / "python3"
+
+
+def models_dir() -> Path:
+    return state_root() / "models"
+
+
+def nllb_model_dir() -> Path:
+    return models_dir() / "nllb_multilingual"
+
+
+def marian_models_dir() -> Path:
+    return models_dir() / "marian_fast"
+
+
+def private_tmp_dir() -> Path:
+    d = state_root() / "tmp"
+    ensure_private_dir(d)
+    return d
+
+
+def normalize_lang(raw: str, allow_auto: bool = False) -> str:
+    c = (raw or "").strip().lower()
+    if allow_auto and c in ("", "auto"):
+        return "auto"
+    aliases = {
+        "tr": "tr", "tur": "tr", "turkish": "tr",
+        "en": "en", "eng": "en", "english": "en",
+        "ja": "ja", "jpn": "ja", "japanese": "ja",
+        "ko": "ko", "kor": "ko", "korean": "ko",
+        "zh": "zh", "zho": "zh", "chinese": "zh",
+        "de": "de", "deu": "de", "german": "de",
+        "fr": "fr", "fra": "fr", "french": "fr",
+        "es": "es", "spa": "es", "spanish": "es",
+        "it": "it", "ita": "it", "italian": "it",
+        "ru": "ru", "rus": "ru", "russian": "ru",
+        "pt": "pt", "por": "pt", "portuguese": "pt",
+        "ar": "ar", "ara": "ar", "arabic": "ar",
+    }
+    return aliases.get(c, "auto" if allow_auto else "tr")
+
+
+def resolve_install_pair(source: str, target: str) -> tuple[str, str]:
+    tgt = normalize_lang(target, allow_auto=False)
+    src = normalize_lang(source, allow_auto=True)
+    if src == "auto":
+        src = "en" if tgt != "en" else "tr"
+    if src == tgt:
+        src = "en" if tgt != "en" else "tr"
+    return src, tgt
+
+
+def detect_language(text: str, fallback: str = "en") -> str:
+    """Fast pure-Python Unicode script + Latin word-frequency detector (<0.2 ms)."""
+    if not text:
+        return fallback
+    hiragana_katakana = 0
+    hangul = 0
+    cjk = 0
+    cyrillic = 0
+    arabic = 0
+    turkish_unique = 0
+    german_unique = 0
+    for ch in text:
+        cp = ord(ch)
+        if 0x3040 <= cp <= 0x30FF or 0x31F0 <= cp <= 0x31FF:
+            hiragana_katakana += 1
+        elif 0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF:
+            hangul += 1
+        elif 0x4E00 <= cp <= 0x9FFF:
+            cjk += 1
+        elif 0x0400 <= cp <= 0x04FF:
+            cyrillic += 1
+        elif 0x0600 <= cp <= 0x06FF:
+            arabic += 1
+        elif ch in "ğışĞİŞ":
+            turkish_unique += 1
+        elif ch in "ßäÄ":
+            german_unique += 1
+
+    if hiragana_katakana >= 1:
+        return "ja"
+    if hangul >= 1:
+        return "ko"
+    if cjk >= 2:
+        return "zh"
+    if cyrillic >= 2:
+        return "ru"
+    if arabic >= 2:
+        return "ar"
+    if turkish_unique >= 1:
+        return "tr"
+    if german_unique >= 1:
+        return "de"
+
+    words = re.findall(r"[a-zA-Z']+", text.lower())
+    if not words:
+        return fallback
+    cleaned = [w.replace("'", "") for w in words]
+    scores = {
+        "en": sum(1 for w in cleaned if w in COMMON_EN_WORDS),
+        "tr": sum(1 for w in cleaned if w in COMMON_TR_WORDS) + turkish_unique,
+        "de": sum(1 for w in cleaned if w in COMMON_DE_WORDS) + german_unique,
+        "fr": sum(1 for w in cleaned if w in COMMON_FR_WORDS),
+        "es": sum(1 for w in cleaned if w in COMMON_ES_WORDS),
+    }
+    best_lang, best_score = max(scores.items(), key=lambda kv: kv[1])
+    return best_lang if best_score > 0 else fallback
+
+
+def dir_size_mb(path: Path) -> float:
+    if not path.exists():
+        return 0.0
+    total = 0
+    for dp, _, fns in os.walk(path):
+        for fn in fns:
+            try:
+                total += (Path(dp) / fn).stat().st_size
+            except OSError:
+                pass
+    return round(total / (1024.0 * 1024.0), 1)
+
+
+def ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def atomic_swap_dir(staging_dir: Path, dest_dir: Path) -> None:
+    """Atomically swaps a validated staging directory into `dest_dir` with rollback on failure."""
+    ensure_private_dir(dest_dir.parent)
+    backup_dir = dest_dir.parent / f".{dest_dir.name}.old.{os.getpid()}.{time.time_ns()}"
+    moved_old = False
+    try:
+        if dest_dir.exists():
+            os.replace(dest_dir, backup_dir)
+            moved_old = True
+        os.replace(staging_dir, dest_dir)
+        if moved_old and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+    except Exception:
+        if moved_old and backup_dir.exists() and not dest_dir.exists():
+            try:
+                os.replace(backup_dir, dest_dir)
+            except OSError:
+                pass
+        raise
+
+
+def safe_extract_zip(archive_path: Path, dest_dir: Path) -> None:
+    """Extracts a ZIP archive into `dest_dir` while strictly blocking path traversal and symlinks."""
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            # Reject Unix symlinks inside archives
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise RuntimeError(f"Refusing symlink member in archive: {info.filename}")
+            rel = Path(info.filename)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise RuntimeError(f"Refusing unsafe archive path: {info.filename}")
+            target = (dest_dir / rel).resolve()
+            try:
+                target.relative_to(dest_resolved)
+            except ValueError as exc:
+                raise RuntimeError(f"Archive path escapes target dir: {info.filename}") from exc
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src_f, open(target, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+
+
+def locate_marian_artifacts(root: Path) -> tuple[Optional[Path], Optional[Path]]:
+    """Finds the CTranslate2 `model.bin` directory and SentencePiece model inside an extracted pair."""
+    model_dir: Optional[Path] = None
+    spm_file: Optional[Path] = None
+    for dp, _, fns in os.walk(root):
+        dp_path = Path(dp)
+        if "model.bin" in fns and (dp_path / "model.bin").stat().st_size > 0:
+            model_dir = dp_path
+        for cand in ("sentencepiece.model", "sentencepiece.bpe.model", "spm.model"):
+            if cand in fns and (dp_path / cand).stat().st_size > 0:
+                spm_file = dp_path / cand
+    return model_dir, spm_file
+
+
+def reexec_into_venv_if_available() -> None:
+    """Re-exec under user subtitle venv when dependencies live inside it."""
+    if os.environ.get("BLAZE_SUBTITLE_IN_VENV") == "1":
+        return
+    vpy = venv_python()
+    if vpy.is_file() and os.access(vpy, os.X_OK):
+        env = os.environ.copy()
+        env["BLAZE_SUBTITLE_IN_VENV"] = "1"
+        env["XDG_DATA_HOME"] = env.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        os.execve(str(vpy), [str(vpy), *sys.argv], env)
+
+
+def find_installed_marian_pair(src: str, tgt: str) -> Optional[tuple[Path, Path]]:
+    pdir = marian_models_dir()
+    if not pdir.is_dir():
+        return None
+    for entry in sorted(pdir.iterdir()):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        meta = entry / "metadata.json"
+        if not meta.is_file():
+            continue
+        try:
+            d = json.loads(meta.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if d.get("from_code") == src and d.get("to_code") == tgt:
+            mdir, spm = locate_marian_artifacts(entry)
+            if mdir is not None and spm is not None:
+                return mdir, spm
+    return None
+
+
+def list_marian_pairs() -> list[str]:
+    pairs: list[str] = []
+    pdir = marian_models_dir()
+    if pdir.is_dir():
+        for entry in sorted(pdir.iterdir()):
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            meta = entry / "metadata.json"
+            if not meta.is_file():
+                continue
+            try:
+                d = json.loads(meta.read_text(encoding="utf-8"))
+                fc = d.get("from_code")
+                tc = d.get("to_code")
+                if fc and tc:
+                    mdir, spm = locate_marian_artifacts(entry)
+                    if mdir is not None and spm is not None:
+                        pairs.append(f"{fc}->{tc}")
+            except Exception:
+                pass
+    return pairs
+
+
+def has_ct2_vocab(directory: Path) -> bool:
+    """Checks for a valid CTranslate2 vocabulary file (modern JSON or legacy TXT)."""
+    for single in ("shared_vocabulary.json", "shared_vocabulary.txt", "vocabulary.json", "vocabulary.txt"):
+        p = directory / single
+        if p.is_file() and p.stat().st_size > 16:
+            return True
+    for ext in ("json", "txt"):
+        s = directory / f"source_vocabulary.{ext}"
+        t = directory / f"target_vocabulary.{ext}"
+        if s.is_file() and t.is_file() and s.stat().st_size > 16 and t.stat().st_size > 16:
+            return True
+    return False
+
+
+def is_nllb_installed() -> bool:
+    nd = nllb_model_dir()
+    mb = nd / "model.bin"
+    cfg = nd / "config.json"
+    sp = nd / "sentencepiece.bpe.model"
+    return (
+        mb.is_file()
+        and cfg.is_file()
+        and sp.is_file()
+        and mb.stat().st_size > 1024
+        and cfg.stat().st_size > 10
+        and sp.stat().st_size > 1024
+        and has_ct2_vocab(nd)
+    )
+
+
+def check_module_available(mod_name: str) -> bool:
+    try:
+        __import__(mod_name)
+        return True
+    except Exception:
+        return False
+
+
+def cmd_status() -> dict[str, Any]:
+    marian_pairs = list_marian_pairs()
+    nllb_ready = is_nllb_installed()
+    ct2_ok = check_module_available("ctranslate2")
+    sp_ok = check_module_available("sentencepiece")
+    tesseract_bin = shutil.which("tesseract")
+    grim_bin = shutil.which("grim")
+    return {
+        "ok": True,
+        "venv_ready": venv_python().is_file(),
+        "ctranslate2_available": ct2_ok,
+        "sentencepiece_available": sp_ok,
+        # Pure CTranslate2 + SentencePiece handles Argos/MarianMT directly without torch/stanza
+        "argostranslate_available": ct2_ok and sp_ok,
+        "rapidocr_available": check_module_available("rapidocr_onnxruntime"),
+        "tesseract_available": bool(tesseract_bin),
+        "grim_available": bool(grim_bin),
+        "engines": {
+            "marian_fast": {
+                "installed": len(marian_pairs) > 0 and ct2_ok and sp_ok,
+                "pairs": marian_pairs,
+                "size_mb": dir_size_mb(marian_models_dir()),
+                "est_size_mb": 55,
+                "est_latency_ms": "15-40",
+            },
+            "nllb_multilingual": {
+                "installed": nllb_ready and ct2_ok and sp_ok,
+                "languages": sorted(NLLB_LANG_MAP.keys()),
+                "size_mb": dir_size_mb(nllb_model_dir()),
+                "est_size_mb": 350,
+                "est_latency_ms": "45-95",
+            },
+        },
+    }
+
+
+def emit_progress(pct: int, stage: str, detail: str = "") -> None:
+    print(
+        json.dumps(
+            {"type": "progress", "percent": pct, "stage": stage, "detail": detail},
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+
+
+def ensure_venv_and_base_wheels(extra_pkgs: list[str]) -> Path:
+    ensure_private_dir(state_root())
+    ensure_private_dir(models_dir())
+    vdir = venv_dir()
+    vpy = venv_python()
+    if not vpy.is_file():
+        emit_progress(10, "venv", "Creating isolated CPU-only Python runtime...")
+        subprocess.run([sys.executable, "-m", "venv", str(vdir)], check=True)
+    pip = vdir / "bin" / "pip"
+    emit_progress(25, "deps", f"Installing pure CPU wheels ({', '.join(extra_pkgs)})...")
+    subprocess.run(
+        [str(pip), "install", "--quiet", "--upgrade", "--no-cache-dir", *extra_pkgs],
+        check=True,
+    )
+    return vpy
+
+
+def download_url_to_file(url: str, dest_file: Path, timeout_sec: int = 120) -> None:
+    if not url.startswith("https://"):
+        raise RuntimeError(f"Refusing non-HTTPS model URL: {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "BlazeOS-SubtitleTranslator/5.06.1"})
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp, open(dest_file, "wb") as out:
+        shutil.copyfileobj(resp, out)
+
+
+def parse_version_tuple(raw: Any) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", str(raw or "0"))
+    return tuple(int(n) for n in nums) if nums else (0,)
+
+
+def install_marian_pair_atomic(from_code: str, to_code: str, index_entries: list[dict[str, Any]]) -> str:
+    """Downloads an official Argos OpenTech CTranslate2 INT8 .argosmodel ZIP and installs atomically."""
+    matches = [
+        e for e in index_entries
+        if e.get("from_code") == from_code and e.get("to_code") == to_code and e.get("links")
+    ]
+    if not matches:
+        raise RuntimeError(f"MarianMT package not found in Argos index for {from_code}->{to_code}")
+    # Prefer newest numeric package version (e.g. 1.10 > 1.9)
+    matches.sort(key=lambda e: parse_version_tuple(e.get("package_version", "0")), reverse=True)
+    chosen = matches[0]
+    links = [str(u) for u in chosen.get("links", []) if isinstance(u, str) and u.startswith("https://")]
+    if not links:
+        raise RuntimeError(f"No HTTPS download link found for {from_code}->{to_code}")
+
+    pdir = marian_models_dir()
+    ensure_private_dir(pdir)
+    staging = pdir / f".staging_{from_code}_{to_code}_{os.getpid()}_{time.time_ns()}"
+    archive_path = private_tmp_dir() / f"marian_{from_code}_{to_code}_{os.getpid()}.argosmodel"
+    try:
+        last_err: Optional[Exception] = None
+        downloaded = False
+        for url in links:
+            try:
+                download_url_to_file(url, archive_path, timeout_sec=180)
+                if archive_path.stat().st_size > 1024:
+                    downloaded = True
+                    break
+            except Exception as exc:
+                last_err = exc
+        if not downloaded:
+            raise RuntimeError(f"Failed to download MarianMT {from_code}->{to_code}: {last_err}")
+
+        ensure_private_dir(staging)
+        safe_extract_zip(archive_path, staging)
+        mdir, spm = locate_marian_artifacts(staging)
+        if mdir is None or spm is None:
+            raise RuntimeError(
+                f"Downloaded archive for {from_code}->{to_code} lacks CTranslate2 model.bin or sentencepiece.model"
+            )
+        meta_out = {
+            "from_code": from_code,
+            "to_code": to_code,
+            "package_version": str(chosen.get("package_version", "")),
+            "model_rel": str(mdir.relative_to(staging)),
+            "spm_rel": str(spm.relative_to(staging)),
+        }
+        (staging / "metadata.json").write_text(
+            json.dumps(meta_out, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        dest = pdir / f"{from_code}_{to_code}"
+        atomic_swap_dir(staging, dest)
+        return f"{from_code}->{to_code}"
+    finally:
+        try:
+            if archive_path.exists():
+                archive_path.unlink()
+        except OSError:
+            pass
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def cmd_install(engine: str, source: str, target: str) -> int:
+    src, tgt = resolve_install_pair(source, target)
+
+    try:
+        if engine == "marian_fast":
+            ensure_private_dir(marian_models_dir())
+            # Strictly pure CPU CTranslate2 + SentencePiece (ZERO PyTorch / ZERO CUDA / ZERO stanza)
+            ensure_venv_and_base_wheels(["ctranslate2", "sentencepiece", "rapidocr-onnxruntime"])
+            emit_progress(45, "index", "Fetching open-source MarianMT/Argos package index...")
+            req = urllib.request.Request(
+                ARGOS_INDEX_URL,
+                headers={"User-Agent": "BlazeOS-SubtitleTranslator/5.06.1"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                index_entries = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(index_entries, list):
+                raise RuntimeError("Invalid Argos package index format")
+
+            wanted = [(src, tgt)]
+            if src != "en" and tgt != "en":
+                wanted = [(src, "en"), ("en", tgt)]
+            installed: list[str] = []
+            for idx_i, (fc, tc) in enumerate(wanted):
+                pct = 55 + int(40 * (idx_i / max(1, len(wanted))))
+                emit_progress(pct, "download", f"Downloading MarianMT INT8 ({fc}->{tc}, ~50 MB)...")
+                installed.append(install_marian_pair_atomic(fc, tc, index_entries))
+
+            summary = ", ".join(installed)
+            emit_progress(100, "done", f"Hızlı Mod hazır ({summary})")
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "engine": "marian_fast",
+                        "detail": f"Hızlı Mod hazır: {summary}",
+                        "size_mb": dir_size_mb(marian_models_dir()),
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            return 0
+
+        if engine == "nllb_multilingual":
+            nd = nllb_model_dir()
+            ensure_private_dir(models_dir())
+            vpy = ensure_venv_and_base_wheels(
+                ["ctranslate2", "sentencepiece", "huggingface-hub", "rapidocr-onnxruntime"]
+            )
+            emit_progress(50, "download", "Downloading NLLB-200-distilled-600M INT8 (~350 MB)...")
+            staging = models_dir() / f".nllb_staging_{os.getpid()}_{time.time_ns()}"
+            ensure_private_dir(staging)
+            script = """
+import os, shutil, sys
+from pathlib import Path
+from huggingface_hub import hf_hub_download
+
+staging = Path(sys.argv[1])
+repos = [sys.argv[2], sys.argv[3]]
+tok_repo = sys.argv[4]
+
+last_err = None
+downloaded_model = False
+vocab_candidates = (
+    "shared_vocabulary.json",
+    "shared_vocabulary.txt",
+    "vocabulary.json",
+    "vocabulary.txt",
+    "source_vocabulary.json",
+    "target_vocabulary.json",
+    "source_vocabulary.txt",
+    "target_vocabulary.txt",
+)
+
+def _has_vocab(d: Path) -> bool:
+    for single in ("shared_vocabulary.json", "shared_vocabulary.txt", "vocabulary.json", "vocabulary.txt"):
+        p = d / single
+        if p.is_file() and p.stat().st_size > 16:
+            return True
+    for ext in ("json", "txt"):
+        s = d / f"source_vocabulary.{ext}"
+        t = d / f"target_vocabulary.{ext}"
+        if s.is_file() and t.is_file() and s.stat().st_size > 16 and t.stat().st_size > 16:
+            return True
+    return False
+
+for repo in repos:
+    for old_item in list(staging.iterdir()):
+        if old_item.is_dir():
+            shutil.rmtree(old_item, ignore_errors=True)
+        else:
+            old_item.unlink(missing_ok=True)
+    try:
+        for req_fname in ("model.bin", "config.json"):
+            p = hf_hub_download(repo_id=repo, filename=req_fname)
+            shutil.copy2(p, staging / req_fname)
+        for vname in vocab_candidates:
+            try:
+                p = hf_hub_download(repo_id=repo, filename=vname)
+                shutil.copy2(p, staging / vname)
+            except Exception:
+                pass
+        if (
+            (staging / "model.bin").stat().st_size > 1024
+            and (staging / "config.json").stat().st_size > 10
+            and _has_vocab(staging)
+        ):
+            downloaded_model = True
+            break
+        raise RuntimeError(f"Repository {repo} missing required CT2 vocabulary file")
+    except Exception as e:
+        last_err = e
+
+if not downloaded_model:
+    raise RuntimeError(f"Could not download complete NLLB-200 CT2 INT8 artifacts: {last_err}")
+
+sp_ok = False
+for repo in (*repos, tok_repo):
+    for candidate in ("sentencepiece.bpe.model", "spm.model"):
+        try:
+            p = hf_hub_download(repo_id=repo, filename=candidate)
+            shutil.copy2(p, staging / "sentencepiece.bpe.model")
+            if (staging / "sentencepiece.bpe.model").stat().st_size > 1024:
+                sp_ok = True
+                break
+        except Exception:
+            pass
+    if sp_ok:
+        break
+
+if not sp_ok:
+    raise RuntimeError("Could not download NLLB-200 sentencepiece tokenizer")
+print("NLLB_STAGED_OK")
+"""
+            try:
+                proc = subprocess.run(
+                    [str(vpy), "-c", script, str(staging), NLLB_DEFAULT_REPO, NLLB_FALLBACK_REPO, NLLB_TOKENIZER_REPO],
+                    capture_output=True,
+                    text=True,
+                )
+                if proc.returncode != 0:
+                    err_lines = [l.strip() for l in (proc.stderr or proc.stdout or "").splitlines() if l.strip()]
+                    short_err = err_lines[-1] if err_lines else f"NLLB-200 installer exited with code {proc.returncode}"
+                    raise RuntimeError(short_err)
+                if not (
+                    (staging / "model.bin").is_file()
+                    and (staging / "config.json").is_file()
+                    and (staging / "sentencepiece.bpe.model").is_file()
+                    and has_ct2_vocab(staging)
+                ):
+                    raise RuntimeError("NLLB-200 staged directory failed completeness validation")
+                atomic_swap_dir(staging, nd)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+
+            emit_progress(100, "done", "Çok Dilli NLLB-200 INT8 hazır")
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "engine": "nllb_multilingual",
+                        "detail": "Çok Dilli NLLB-200 INT8 hazır",
+                        "size_mb": dir_size_mb(nd),
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            return 0
+
+        print(json.dumps({"ok": False, "error": f"Unknown engine: {engine}"}), flush=True)
+        return 2
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), flush=True)
+        return 1
+
+
+class SubtitleTranslationEngine:
+    def __init__(self, engine: str, intra_threads: int = DEFAULT_INTRA_THREADS) -> None:
+        self.engine = engine
+        self.intra_threads = max(1, min(intra_threads, 4))
+        self._nllb_translator: Any = None
+        self._nllb_sp: Any = None
+        self._marian_cache: dict[tuple[str, str], tuple[Any, Any]] = {}
+        self._rapidocr: Any = None
+        # Enforce CPU-only CTranslate2 execution so game GPU/VRAM is untouched.
+        os.environ["CT2_USE_EXPERIMENTAL_PACKED_GEMM"] = "1"
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+    def _get_marian_pair(self, src: str, tgt: str) -> Optional[tuple[Any, Any]]:
+        key = (src, tgt)
+        if key in self._marian_cache:
+            return self._marian_cache[key]
+        found = find_installed_marian_pair(src, tgt)
+        if found is None:
+            return None
+        mdir, spm_path = found
+        import ctranslate2
+        import sentencepiece as spm
+
+        translator = ctranslate2.Translator(
+            str(mdir),
+            device="cpu",
+            compute_type="int8",
+            intra_threads=self.intra_threads,
+            inter_threads=1,
+        )
+        sp = spm.SentencePieceProcessor()
+        sp.load(str(spm_path))
+        self._marian_cache[key] = (translator, sp)
+        return translator, sp
+
+    def _run_marian_direct(self, text: str, translator: Any, sp: Any) -> str:
+        pieces = sp.encode(text, out_type=str)
+        results = translator.translate_batch(
+            [pieces],
+            beam_size=1,
+            max_decoding_length=160,
+            no_repeat_ngram_size=3,
+        )
+        hyp = results[0].hypotheses[0]
+        return sp.decode(hyp).strip()
+
+    def _ensure_nllb(self) -> None:
+        if self._nllb_translator is not None and self._nllb_sp is not None:
+            return
+        nd = nllb_model_dir()
+        if not is_nllb_installed():
+            raise RuntimeError("NLLB-200 INT8 modeli kurulu değil. Ayarlardan tek tıkla indirin.")
+        import ctranslate2
+        import sentencepiece as spm
+
+        self._nllb_translator = ctranslate2.Translator(
+            str(nd),
+            device="cpu",
+            compute_type="int8",
+            intra_threads=self.intra_threads,
+            inter_threads=1,
+        )
+        sp = spm.SentencePieceProcessor()
+        sp.load(str(nd / "sentencepiece.bpe.model"))
+        self._nllb_sp = sp
+
+    def translate(self, text: str, source: str, target: str) -> tuple[str, str]:
+        cleaned = " ".join((text or "").strip().split())[:MAX_INPUT_CHARS]
+        if not cleaned:
+            return "", source
+        tgt = normalize_lang(target, allow_auto=False)
+        src = normalize_lang(source, allow_auto=True)
+        if src == "auto":
+            src = detect_language(cleaned, fallback="en" if tgt != "en" else "tr")
+        if src == tgt:
+            return cleaned, src
+
+        if self.engine == "nllb_multilingual":
+            return self._translate_nllb(cleaned, src, tgt), src
+        return self._translate_marian(cleaned, src, tgt), src
+
+    def _translate_marian(self, text: str, src: str, tgt: str) -> str:
+        pair = self._get_marian_pair(src, tgt)
+        if pair is not None:
+            return self._run_marian_direct(text, pair[0], pair[1])
+        # Pivot through English if both src->en and en->tgt are installed
+        if src != "en" and tgt != "en":
+            p1 = self._get_marian_pair(src, "en")
+            p2 = self._get_marian_pair("en", tgt)
+            if p1 is not None and p2 is not None:
+                mid = self._run_marian_direct(text, p1[0], p1[1])
+                return self._run_marian_direct(mid, p2[0], p2[1])
+        # Automatic fallback to NLLB-200 if user also installed Multilingual Mode
+        if is_nllb_installed():
+            return self._translate_nllb(text, src, tgt)
+        raise RuntimeError(
+            f"Hızlı Mod ({src}->{tgt}) modeli henüz indirilmedi. Blaze AI Motion Ayarları -> Oyunlarda Otomatik Altyazı Çeviri sekmesinden indirin."
+        )
+
+    def _translate_nllb(self, text: str, src: str, tgt: str) -> str:
+        self._ensure_nllb()
+        src_code = NLLB_LANG_MAP.get(src, "eng_Latn")
+        tgt_code = NLLB_LANG_MAP.get(tgt, "tur_Latn")
+        pieces = self._nllb_sp.encode(text, out_type=str)
+        source_tokens = [src_code, *pieces, "</s>"]
+        results = self._nllb_translator.translate_batch(
+            [source_tokens],
+            target_prefix=[[tgt_code]],
+            beam_size=1,
+            max_decoding_length=160,
+            no_repeat_ngram_size=3,
+        )
+        hyp = results[0].hypotheses[0]
+        if hyp and hyp[0] == tgt_code:
+            hyp = hyp[1:]
+        return self._nllb_sp.decode(hyp).strip()
+
+    def ocr_image_bytes(self, raw_bytes: bytes) -> str:
+        if len(raw_bytes) > MAX_OCR_RAW_BYTES or len(raw_bytes) == 0:
+            raise ValueError("OCR payload size out of bounds")
+        if self._rapidocr is None:
+            from rapidocr_onnxruntime import RapidOCR
+
+            self._rapidocr = RapidOCR()
+        # Prefer direct in-memory bytes (zero disk writes); fall back to private 0700 dir only if needed
+        try:
+            res, _ = self._rapidocr(raw_bytes)
+        except Exception:
+            suffix = ".pgm" if raw_bytes.startswith(b"P5") else (".ppm" if raw_bytes.startswith(b"P6") else ".png")
+            tmp_dir = private_tmp_dir()
+            fd, tmp_path = tempfile.mkstemp(prefix="blaze_ocr_", suffix=suffix, dir=str(tmp_dir))
+            try:
+                os.chmod(tmp_path, 0o600)
+                with os.fdopen(fd, "wb") as tf:
+                    tf.write(raw_bytes)
+                res, _ = self._rapidocr(tmp_path)
+            finally:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+        if not res:
+            return ""
+        lines = [str(item[1]).strip() for item in res if len(item) >= 2 and str(item[1]).strip()]
+        return " ".join(lines)
+
+
+def handle_serve_request(
+    eng: SubtitleTranslationEngine,
+    line: str,
+    engine: str,
+    default_source: str,
+    default_target: str,
+) -> tuple[Optional[dict[str, Any]], bool]:
+    """Processes one JSONL request; returns `(response_dict_or_none, should_stop)`."""
+    if len(line) > MAX_STDIN_LINE_BYTES:
+        return {"ok": False, "error": "Request line exceeds size limit"}, False
+    t0 = time.monotonic()
+    try:
+        req = json.loads(line)
+        if not isinstance(req, dict):
+            return {"ok": False, "error": "Request must be a JSON object"}, False
+        op = req.get("op", "translate")
+        if op == "ping":
+            return {"ok": True, "engine": engine}, False
+        if op == "quit":
+            return None, True
+        if op == "ocr":
+            b64 = req.get("image_b64", "")
+            if not isinstance(b64, str) or len(b64) > MAX_OCR_B64_BYTES:
+                return {"ok": False, "error": "OCR image payload exceeds size limit"}, False
+            raw = base64.b64decode(b64.encode("ascii"), validate=True)
+            if len(raw) > MAX_OCR_RAW_BYTES:
+                return {"ok": False, "error": "Decoded OCR image exceeds size limit"}, False
+            txt = eng.ocr_image_bytes(raw)
+            dt = int((time.monotonic() - t0) * 1000)
+            return {"ok": True, "text": txt, "latency_ms": dt}, False
+        if op == "translate":
+            txt = str(req.get("text", ""))
+            src = str(req.get("source", default_source))
+            tgt = str(req.get("target", default_target))
+            translated, detected = eng.translate(txt, src, tgt)
+            dt = int((time.monotonic() - t0) * 1000)
+            return {
+                "ok": True,
+                "translated": translated,
+                "detected_source": detected,
+                "engine": engine,
+                "latency_ms": dt,
+            }, False
+        return {"ok": False, "error": f"Unknown op: {op}"}, False
+    except Exception as exc:
+        dt = int((time.monotonic() - t0) * 1000)
+        return {"ok": False, "error": str(exc), "latency_ms": dt}, False
+
+
+def cmd_serve(engine: str, default_source: str, default_target: str) -> int:
+    eng = SubtitleTranslationEngine(engine)
+    running = True
+
+    def _stop(_sig: int, _frame: Any) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    print(json.dumps({"ready": True, "engine": engine}), flush=True)
+    while running:
+        raw_line = sys.stdin.readline(MAX_STDIN_LINE_BYTES + 2)
+        if not raw_line:
+            break
+        if len(raw_line) > MAX_STDIN_LINE_BYTES and not raw_line.endswith("\n"):
+            # Drain remainder of oversized line safely before replying
+            while True:
+                chunk = sys.stdin.readline(65536)
+                if not chunk or chunk.endswith("\n"):
+                    break
+            print(json.dumps({"ok": False, "error": "Request line exceeds size limit"}), flush=True)
+            continue
+        line = raw_line.strip()
+        if not line:
+            continue
+        resp, should_stop = handle_serve_request(eng, line, engine, default_source, default_target)
+        if resp is not None:
+            print(json.dumps(resp, ensure_ascii=False), flush=True)
+        if should_stop:
+            break
+    return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    reexec_into_venv_if_available()
+    parser = argparse.ArgumentParser(description="BlazeOS CPU-only open-source game subtitle translator worker")
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--install", choices=["marian_fast", "nllb_multilingual"])
+    parser.add_argument("--serve", action="store_true")
+    parser.add_argument("--test", type=str, default=None)
+    parser.add_argument("--engine", choices=["marian_fast", "nllb_multilingual"], default="marian_fast")
+    parser.add_argument("--source", default="auto")
+    parser.add_argument("--target", default="tr")
+    args = parser.parse_args(argv)
+
+    if args.status:
+        print(json.dumps(cmd_status(), ensure_ascii=False))
+        return 0
+    if args.install:
+        return cmd_install(args.install, args.source, args.target)
+    if args.test is not None:
+        t0 = time.monotonic()
+        try:
+            eng = SubtitleTranslationEngine(args.engine)
+            translated, detected = eng.translate(args.test, args.source, args.target)
+            dt = int((time.monotonic() - t0) * 1000)
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "translated": translated,
+                        "detected_source": detected,
+                        "engine": args.engine,
+                        "latency_ms": dt,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
+    if args.serve:
+        return cmd_serve(args.engine, args.source, args.target)
+
+    print(json.dumps(cmd_status(), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -232,7 +232,7 @@ pub fn build_we10x_niri_kdl_with_options(
     let we10x_reserved = [
         "Mod+D", "Mod+Left", "Mod+Right", "Mod+Up", "Mod+Down", "Alt+Tab", "Mod+Tab", "Alt+F4",
         "Mod+Q", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete", "Mod+A", "Mod+S", "Mod+E", "Mod+I",
-        "Mod+R", "Mod+Space", "Mod+Alt+Space", "Mod+L", "Mod+G", "Mod+Shift+Z", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
+        "Mod+R", "Mod+Space", "Mod+Alt+Space", "Mod+L", "Mod+G", "Mod+Shift+Z", "Mod+Shift+T", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
         "Ctrl+Alt+T", "Mod+B", "Mod+1", "Mod+2", "Mod+3", "Mod+4", "Mod+Ctrl+Left",
         "Mod+Ctrl+Right", "Print", "Mod+Shift+S", "Alt+Print", "Mod+Shift+E",
     ];
@@ -511,6 +511,7 @@ binds {{
 {mp_bind_line}    Mod+L             {{ spawn "solar-lock"; }}
     Mod+G             {{ spawn "solar-shell" "gamezone"; }}
     Mod+Shift+Z       {{ spawn "solar-shell" "time-scrubber"; }}
+    Mod+Shift+T       {{ spawn "solar-shell" "subtitle" "toggle"; }}
     Mod+H             {{ spawn "firehub"; }}
     Mod+F1            {{ spawn "solar-shell" "welcome"; }}
     Mod+Alt+R         {{ spawn "solar-shell" "supervisor"; }}
