@@ -12,7 +12,7 @@ use blaze_boot_state::machine::{
     bless_boot, create_manual_generation, gc_all, inspect_boot_status, manual_rollback, mark_good,
     reconcile_boot, run_system_health, sync_boot_entries, sync_grub_config, sync_limine_config,
     txn_abort, txn_begin, txn_commit, BlessBootParams, BlessOutcome, BootStateOptions,
-    BtrfsRootBackend, ReconcileParams, TxnBeginParams, TxnCommitParams,
+    BtrfsRootBackend, ReconcileOutcome, ReconcileParams, TxnBeginParams, TxnCommitParams,
 };
 use blaze_generations::gc::GcPolicy;
 use blaze_generations::manifest::GenerationReason;
@@ -34,7 +34,7 @@ Commands:
   txn-begin [--id <ID>] [--reason <REASON>] [--tries <N>] [--no-auto-migrate] [--strict-btrfs] [--estimated-kernel-bytes <N>]
   txn-commit [--gen <ID>] [--kernel <VER>] [--no-driver-gate] [--force-driver-gate] [--critical <KMOD>]
   txn-abort [--gen <ID>] [--restore-root] [--reason <TEXT>]
-  reconcile-boot [--no-consume-try] [--no-root-swap] [--fail <REASON>] [--once-per-boot] [--reboot-if-snapshot-boot]
+  reconcile-boot [--no-consume-try] [--no-root-swap] [--fail <REASON>] [--once-per-boot] [--reboot-if-snapshot-boot] [--explicit-rollback]
   mark-good [--gen <ID>] [--prune-leftovers] [--gc]
   rollback --to <ID|SNAP> [--reason <TEXT>]
   promote --to <ID|SNAP> [--reason <TEXT>]
@@ -155,6 +155,64 @@ fn print_output<T: Serialize>(json_mode: bool, value: &T, human: &str) {
         }
     } else if !human.is_empty() {
         println!("{human}");
+    }
+}
+
+fn cmdline_requests_rollback(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|tok| tok == "blaze.rollback=1")
+}
+
+fn proc_cmdline_requests_rollback() -> bool {
+    std::fs::read_to_string("/proc/cmdline")
+        .map(|s| cmdline_requests_rollback(&s))
+        .unwrap_or(false)
+}
+
+fn notify_plymouth(msg: &str) {
+    if std::path::Path::new("/usr/bin/plymouth").is_file() {
+        let _ = process::Command::new("/usr/bin/plymouth")
+            .args(["display-message", &format!("--text={msg}")])
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
+            .status();
+    }
+}
+
+fn trigger_clean_reboot() {
+    unsafe {
+        libc::sync();
+    }
+    // Early boot (`Before=sysinit.target`) runs before `dbus.socket`, where plain
+    // `systemctl --no-block reboot` probes logind over D-Bus and prints a bus error.
+    if std::path::Path::new("/run/dbus/system_bus_socket").exists() {
+        let sys_ok = process::Command::new("/usr/bin/systemctl")
+            .args(["--no-block", "--ignore-inhibitors", "reboot"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if sys_ok {
+            return;
+        }
+    }
+    let unit_ok = process::Command::new("/usr/bin/systemctl")
+        .args([
+            "--no-block",
+            "start",
+            "--job-mode=replace-irreversibly",
+            "reboot.target",
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    if unit_ok {
+        return;
+    }
+    let reb_ok = process::Command::new("/usr/sbin/reboot")
+        .status()
+        .is_ok_and(|s| s.success());
+    if !reb_ok {
+        let _ = process::Command::new("/usr/bin/systemctl")
+            .args(["--no-block", "--force", "reboot"])
+            .status();
     }
 }
 
@@ -324,6 +382,10 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
                         reboot_if_snapshot = true;
                         i += 1;
                     }
+                    "--explicit-rollback" => {
+                        params.explicit_rollback_requested = true;
+                        i += 1;
+                    }
                     "--fail" => {
                         params.force_fail_reason =
                             Some(require_val(tail, i + 1, "--fail")?.to_owned());
@@ -331,6 +393,12 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
                     }
                     other => return Err((EXIT_USAGE, format!("unknown argument: {other}"))),
                 }
+            }
+            if !params.explicit_rollback_requested
+                && is_live_system_root(&opts.boot.target_root)
+                && proc_cmdline_requests_rollback()
+            {
+                params.explicit_rollback_requested = true;
             }
             let rep = reconcile_boot(&opts.boot, &backend, &params).map_err(map_err)?;
             let human = format!(
@@ -343,16 +411,31 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
                 rep.reboot_recommended,
             );
             print_output(opts.json, &rep, &human);
-            if reboot_if_snapshot && rep.reboot_recommended {
-                unsafe {
-                    libc::sync();
+            let in_container = std::path::Path::new("/.dockerenv").exists()
+                || std::path::Path::new("/run/.containerenv").exists();
+            let in_live_iso = std::path::Path::new("/run/initramfs/live").exists()
+                || std::path::Path::new("/dev/mapper/live-base").exists();
+            if is_live_system_root(&opts.boot.target_root) && !in_container && !in_live_iso {
+                match rep.outcome {
+                    ReconcileOutcome::RolledBackPowerCut
+                    | ReconcileOutcome::RolledBackTrialExhausted
+                    | ReconcileOutcome::RolledBackHealthFailed
+                    | ReconcileOutcome::RolledBackManualRequest => {
+                        notify_plymouth(
+                            "Güncelleme başarısız oldu veya iptal edildi; önceki çalışan sürüme dönülüyor…",
+                        );
+                    }
+                    ReconcileOutcome::OfflineUpdateCancelled => {
+                        notify_plymouth(
+                            "Bekleyen güncelleme iptal edildi; mevcut sistem açılıyor…",
+                        );
+                    }
+                    _ => {}
                 }
-                let sys_ok = process::Command::new("/usr/bin/systemctl")
-                    .args(["--no-block", "reboot"])
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if !sys_ok {
-                    let _ = process::Command::new("/usr/sbin/reboot").status();
+                if (reboot_if_snapshot || params.explicit_rollback_requested)
+                    && rep.reboot_recommended
+                {
+                    trigger_clean_reboot();
                 }
             }
         }
@@ -635,16 +718,7 @@ fn run(raw: Vec<String>) -> Result<(), (i32, String)> {
                     && !in_container
                     && !in_live_iso
                 {
-                    unsafe {
-                        libc::sync();
-                    }
-                    let sys_ok = process::Command::new("/usr/bin/systemctl")
-                        .args(["--no-block", "reboot"])
-                        .status()
-                        .is_ok_and(|s| s.success());
-                    if !sys_ok {
-                        let _ = process::Command::new("/usr/sbin/reboot").status();
-                    }
+                    trigger_clean_reboot();
                 }
                 return Err((
                     EXIT_HEALTH_CHECK_FAILED,
@@ -700,5 +774,22 @@ fn main() {
     if let Err((code, msg)) = run(args) {
         eprintln!("blaze-bootctl error: {msg}");
         process::exit(code);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cmdline_requests_rollback;
+
+    #[test]
+    fn cmdline_rollback_token_parsing_is_exact() {
+        assert!(cmdline_requests_rollback(
+            "BOOT_IMAGE=/vmlinuz root=UUID=123 ro quiet blaze.rollback=1 systemd.unit=multi-user.target"
+        ));
+        assert!(cmdline_requests_rollback("blaze.rollback=1"));
+        assert!(!cmdline_requests_rollback("blaze.rollback=0"));
+        assert!(!cmdline_requests_rollback("foo=blaze.rollback=1"));
+        assert!(!cmdline_requests_rollback("blaze.rollback=10"));
+        assert!(!cmdline_requests_rollback("ro quiet rhgb"));
     }
 }

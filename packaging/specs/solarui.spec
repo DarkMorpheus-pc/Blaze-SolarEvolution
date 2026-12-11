@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.06.1
+Version:        5.06.2
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -54,6 +54,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Fri Dec 11 2026 Blaze Release <release@blazeos.com.tr> - 5.06.2-1
+- Bump SolarUI core package to Blaze SolarEvolution 5.06.2 (+0.00.1 fix release)
+
 * Thu Dec 10 2026 Blaze Release <release@blazeos.com.tr> - 5.06.1-1
 - Ship Blaze SolarEvolution 5.06.1 (+0.01 feature release)
 - Add standalone Blaze AI Motion desktop app (/usr/bin/blaze-ai-motion, blaze-ai-motion.desktop, SVG icon) launchable from both app launcher and Omnibar

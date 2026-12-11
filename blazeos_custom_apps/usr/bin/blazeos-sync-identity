@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # Blaze SolarEvolution Identity Enforcer (blazeos-sync-identity)
-# Idempotently asserts Blaze SolarEvolution 5.06.1 identity across release files,
+# Idempotently asserts Blaze SolarEvolution 5.06.2 identity across release files,
 # DNF5 configuration ($releasever=45 + excludepkgs), Anaconda buildstamp,
 # GRUB distributor / BLS boot entries, and Fedora logo replacements.
 # ==============================================================================
@@ -163,7 +163,7 @@ NetworkManager
 " 0644
 
     write_literal_atomic "${SYSROOT}/etc/anaconda/profile.d/blazeos-solarevolution.conf" \
-"# Anaconda profile configuration for Blaze SolarEvolution 5.06.1
+"# Anaconda profile configuration for Blaze SolarEvolution 5.06.2
 
 [Profile]
 profile_id = blazeos-solarevolution
@@ -240,7 +240,7 @@ repair_bls_dir() {
             debug_suffix=" with debugging"
         fi
 
-        local expected_title="Blaze SolarEvolution (${clean_ver}) 5.06.1${debug_suffix}"
+        local expected_title="Blaze SolarEvolution (${clean_ver}) 5.06.2${debug_suffix}"
         if [ "$cur_title" = "$expected_title" ] && { [ -z "$cur_class" ] || [ "$cur_class" = "blazeos" ]; }; then
             continue
         fi

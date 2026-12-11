@@ -21,7 +21,7 @@
 - **Wayland Girdi Maskesi ve Kabuk İzolasyonu:** Tam ekran şeffaf Quickshell `PanelWindow` katmanlarında masaüstü tıklamalarını yutmamak için `mask: Region` zorunludur; özel pencere/GTK kuralları uygulayan kabuklardan (`We10X` vb.) diğer kabuklara geçilirken `"background"` çalışma alanındaki küçültülmüş pencereler geri çağrılmalı ve önceki `niri.kdl`/GTK anlık görüntüsü kalıntısız geri yüklenmelidir.
 
 ## 5. Sürümleme Politikası (Blaze SolarEvolution)
-- **Mevcut Taban Sürüm:** `Blaze SolarEvolution 5.06.1` (Fedora 45 tabanlı).
+- **Mevcut Taban Sürüm:** `Blaze SolarEvolution 5.06.2` (Fedora 45 tabanlı).
 - **Hata Düzeltme ve İnce Ayar (`+0.00.1`):** Fix, performans veya kararlılık ince ayarlarında patch basamağı 1 artırılır (ör. `5.05.1` -> `5.05.2`).
 - **Yeni İşlevsel Özellik / Gelişmiş Sistem (`+0.01`):** Yeni yetenek veya modül eklendiğinde minor basamağı 0.01 artırılır (ör. `5.05.1` -> `5.06.1`).
 - **Ana Taban Yükseltmesi (`+1`):** Yeni ana Fedora sürümüne geçildiğinde (ör. Fedora 46) ana sürüm numarası 1 artırılır (`Blaze SolarEvolution 6`).

@@ -39,6 +39,7 @@ mod tests {
         swaps: RefCell<Vec<(String, String, SwapMode)>>,
         cleanup_calls: RefCell<u32>,
         supported: bool,
+        root_subvol: String,
     }
 
     impl MockBackend {
@@ -47,6 +48,7 @@ mod tests {
                 swaps: RefCell::new(Vec::new()),
                 cleanup_calls: RefCell::new(0),
                 supported,
+                root_subvol: "root".into(),
             }
         }
     }
@@ -61,7 +63,7 @@ mod tests {
             }
             Ok(Some(BtrfsRootInfo {
                 device: "/dev/vdc".into(),
-                root_subvol: "root".into(),
+                root_subvol: self.root_subvol.clone(),
             }))
         }
 
@@ -213,6 +215,7 @@ mod tests {
             blaze_active_entry: Some("aaaabbbbccccddddeeeeffff11112222-7.3.6-test".into()),
             blaze_fallback_gen: Some("gen-good".into()),
             blaze_fallback_entry: Some("aaaabbbbccccddddeeeeffff11112222-0-blaze-snap-gen-good".into()),
+            blaze_fallback_kernel: Some("7.3.6-test".into()),
             blaze_boot_mode: Some("trial".into()),
             boot_counter: 0,
             boot_success: 0,
@@ -227,6 +230,10 @@ mod tests {
         let vars = parse_grubenv_block(&raw).unwrap();
         assert_eq!(vars.get("blaze_txn").map(String::as_str), Some("done"));
         assert_eq!(vars.get("boot_tries").map(String::as_str), Some("3"));
+        assert_eq!(
+            vars.get("blaze_fallback_kernel").map(String::as_str),
+            Some("7.3.6-test")
+        );
 
         // Simulate GRUB pre-boot decrementing boot_tries and raising bere alert in grubenv directly
         let grub_only = GrubenvAdapter::new(grub_path.clone());
@@ -1039,6 +1046,423 @@ mod tests {
         .unwrap();
         assert_eq!(steady_fail.outcome, BlessOutcome::FailedRequiredChecks);
         assert!(!steady_fail.reboot_scheduled);
+    }
+
+    #[test]
+    fn scrub_offline_update_triggers_removes_dangling_symlinks_and_preserves_normal_files() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+
+        // Dangling /system-update symlink (exact Fedora/DNF5 layout)
+        std::os::unix::fs::symlink("/usr/lib/sysimage/libdnf5/offline", root.join("system-update"))
+            .unwrap();
+        let toml_p = root.join("usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml");
+        fs::create_dir_all(toml_p.parent().unwrap()).unwrap();
+        fs::write(&toml_p, "status = \"download-complete\"\n").unwrap();
+        let relver_p = root.join("var/lib/blazeos/pending-system-upgrade-releasever");
+        fs::create_dir_all(relver_p.parent().unwrap()).unwrap();
+        fs::write(&relver_p, "46\n").unwrap();
+        let keep_dir = root.join("var/lib/dnf/system-upgrade");
+        fs::create_dir_all(&keep_dir).unwrap();
+        let keep_file = root.join("etc/os-release");
+        fs::create_dir_all(keep_file.parent().unwrap()).unwrap();
+        fs::write(&keep_file, "ID=blazeos\n").unwrap();
+
+        let removed = crate::btrfs_ops::scrub_offline_update_triggers(root);
+        assert!(removed.contains(&"system-update".to_owned()));
+        assert!(removed.contains(
+            &"usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml".to_owned()
+        ));
+        assert!(removed.contains(&"var/lib/blazeos/pending-system-upgrade-releasever".to_owned()));
+        assert!(fs::symlink_metadata(root.join("system-update")).is_err());
+        assert!(!toml_p.exists());
+        assert!(!relver_p.exists());
+        // Directories and normal OS files are never deleted.
+        assert!(keep_dir.is_dir());
+        assert!(keep_file.is_file());
+    }
+
+    #[test]
+    fn explicit_rollback_handles_pending_trial_cancel_and_steady_good_plus_fallback_kernel_validation() {
+        let env = FakeEnv::new();
+        env.seed_kernel("7.3.6-test", b"K736-BASE");
+        let backend = MockBackend::new(true);
+
+        // Validate path traversal guard on blaze_fallback_kernel and blaze_fallback_gen.
+        let mut bad_state = BootAdapterState::default();
+        bad_state.blaze_fallback_kernel = Some("../evil".into());
+        assert!(bad_state.validate().is_err());
+        let mut bad_gen_state = BootAdapterState::default();
+        bad_gen_state.blaze_fallback_gen = Some("gen/../../evil".into());
+        assert!(bad_gen_state.validate().is_err());
+
+        // 1. Interrupted PENDING_TXN with /system-update present -> explicit rollback recovers & scrubs!
+        let b1 = txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-pending-cancel".into()),
+                max_boot_attempts: 1,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        let base_id = b1.parent_good_id.clone().unwrap();
+        assert_eq!(
+            b1.adapter_state.blaze_fallback_kernel.as_deref(),
+            Some("7.3.6-test")
+        );
+        std::os::unix::fs::symlink(
+            "/usr/lib/sysimage/libdnf5/offline",
+            env.opts.target_root.join("system-update"),
+        )
+        .unwrap();
+
+        let r_pending = reconcile_boot(
+            &env.opts,
+            &backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_pending.outcome, ReconcileOutcome::RolledBackManualRequest);
+        assert_eq!(r_pending.active_generation_id.as_deref(), Some(base_id.as_str()));
+        assert_eq!(r_pending.rolled_back_from.as_deref(), Some("gen-pending-cancel"));
+        assert!(r_pending.reboot_recommended);
+        assert_eq!(r_pending.adapter_state.blaze_txn, BootTxnFlag::Idle);
+        assert_eq!(r_pending.adapter_state.boot_success, 1);
+        assert!(r_pending.adapter_state.post_rollback_guard_gen.is_none());
+        assert!(r_pending.adapter_state.blaze_fallback_kernel.is_none());
+        assert!(fs::symlink_metadata(env.opts.target_root.join("system-update")).is_err());
+
+        // 2. Active TRIAL(1) -> explicit rollback immediately returns to base_id.
+        txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-trial-cancel".into()),
+                max_boot_attempts: 1,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        env.seed_kernel("7.3.8-test", b"K738-NEW");
+        let com = txn_commit(
+            &env.opts,
+            &backend,
+            &TxnCommitParams {
+                gen_id: Some("gen-trial-cancel".into()),
+                kernel: Some("7.3.8-test".into()),
+                run_driver_gate: false,
+                ..TxnCommitParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(com.adapter_state.boot_tries, 1);
+        assert_eq!(
+            com.adapter_state.blaze_fallback_kernel.as_deref(),
+            Some("7.3.6-test")
+        );
+
+        let r_trial = reconcile_boot(
+            &env.opts,
+            &backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_trial.outcome, ReconcileOutcome::RolledBackManualRequest);
+        assert_eq!(r_trial.active_generation_id.as_deref(), Some(base_id.as_str()));
+        assert_eq!(r_trial.restored_kernel.as_deref(), Some("7.3.6-test"));
+        assert!(r_trial.reboot_recommended);
+
+        // 3. Complete a second GOOD generation (`gen-good-2`), plant `/system-update`:
+        //    first explicit rollback cancels staged update without reverting `gen-good-2`;
+        //    second explicit rollback (no `/system-update`) rolls back `gen-good-2` -> `base_id`.
+        txn_begin(
+            &env.opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-good-2".into()),
+                max_boot_attempts: 1,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        txn_commit(
+            &env.opts,
+            &backend,
+            &TxnCommitParams {
+                gen_id: Some("gen-good-2".into()),
+                kernel: Some("7.3.8-test".into()),
+                run_driver_gate: false,
+                ..TxnCommitParams::default()
+            },
+        )
+        .unwrap();
+        mark_good(&env.opts, &backend, Some("gen-good-2"), false, false).unwrap();
+
+        std::os::unix::fs::symlink(
+            "/usr/lib/sysimage/libdnf5/offline",
+            env.opts.target_root.join("system-update"),
+        )
+        .unwrap();
+        let r_cancel = reconcile_boot(
+            &env.opts,
+            &backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_cancel.outcome, ReconcileOutcome::OfflineUpdateCancelled);
+        assert_eq!(r_cancel.active_generation_id.as_deref(), Some("gen-good-2"));
+        assert!(!r_cancel.reboot_recommended);
+        assert!(fs::symlink_metadata(env.opts.target_root.join("system-update")).is_err());
+
+        let r_prev = reconcile_boot(
+            &env.opts,
+            &backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_prev.outcome, ReconcileOutcome::RolledBackManualRequest);
+        assert_eq!(r_prev.rolled_back_from.as_deref(), Some("gen-good-2"));
+        assert_eq!(r_prev.active_generation_id.as_deref(), Some(base_id.as_str()));
+        assert!(r_prev.reboot_recommended);
+
+        // 4. Single-GOOD-only (base_id is now the only GOOD generation): explicit rollback
+        //    returns OfflineUpdateCancelled with reboot_recommended=false and clears counters.
+        let r_only = reconcile_boot(
+            &env.opts,
+            &backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_only.outcome, ReconcileOutcome::OfflineUpdateCancelled);
+        assert_eq!(r_only.active_generation_id.as_deref(), Some(base_id.as_str()));
+        assert!(!r_only.reboot_recommended);
+
+        // 5. Booted from read-only snapshot with empty /.blaze-snapshots stub:
+        //    explicit rollback restores GOOD root AND preserves *-0-blaze-snap-*.conf BLS entries
+        //    with systemd.mask=dnf5-offline-transaction.service intact!
+        let snap_bls_path = env
+            .opts
+            .boot_root
+            .join("loader/entries")
+            .join(format!("aaaabbbbccccddddeeeeffff11112222-0-blaze-snap-{base_id}.conf"));
+        assert!(snap_bls_path.is_file(), "pre-condition: snapshot BLS entry exists");
+        let snap_bls_txt = fs::read_to_string(&snap_bls_path).unwrap();
+        assert!(
+            snap_bls_txt.contains("systemd.mask=dnf5-offline-transaction.service"),
+            "snapshot BLS must mask offline update unit:\n{snap_bls_txt}"
+        );
+
+        let snap_stub_target = env.opts.target_root.join("ro-snap-stub");
+        fs::create_dir_all(snap_stub_target.join(".blaze-snapshots")).unwrap();
+        fs::create_dir_all(snap_stub_target.join("etc")).unwrap();
+        fs::write(
+            snap_stub_target.join("etc/machine-id"),
+            "aaaabbbbccccddddeeeeffff11112222\n",
+        )
+        .unwrap();
+        let mut snap_opts = env.opts.clone();
+        snap_opts.gen_root = Some(env.opts.resolve_gen_root());
+        snap_opts.blaze_state_dir = Some(env.opts.resolve_blaze_state_dir());
+        snap_opts.target_root = snap_stub_target;
+        let mut snap_backend = MockBackend::new(true);
+        snap_backend.root_subvol = format!("root/.blaze-snapshots/{base_id}");
+
+        let r_snap = reconcile_boot(
+            &snap_opts,
+            &snap_backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_snap.outcome, ReconcileOutcome::RolledBackManualRequest);
+        assert!(r_snap.booted_from_snapshot);
+        assert!(r_snap.reboot_recommended);
+        assert!(
+            snap_bls_path.is_file(),
+            "snapshot-boot rollback must NOT delete snapshot BLS entries when /.blaze-snapshots is an empty stub"
+        );
+
+        // 6. Post-rollback pre-reboot `root_old_*` mount (empty /.blaze-snapshots) must ALSO
+        //    preserve snapshot BLS entries and normalize subvol back to `root`.
+        let store_ref = GenerationStore::new(env.opts.resolve_gen_root());
+        crate::btrfs_ops::sync_snapshot_bls_entries(
+            &snap_opts.target_root,
+            &env.opts.boot_root,
+            Some("root_old_20261211T050000Z"),
+            &store_ref,
+        )
+        .unwrap();
+        assert!(
+            snap_bls_path.is_file(),
+            "root_old_* pre-reboot sync must NOT delete snapshot BLS entries"
+        );
+        let bls_after_old = fs::read_to_string(&snap_bls_path).unwrap();
+        assert!(
+            !bls_after_old.contains("root_old_"),
+            "root_old_* must normalize to root in BLS entry:\n{bls_after_old}"
+        );
+        assert!(bls_after_old.contains("rootflags=subvol=root/.blaze-snapshots/"));
+    }
+
+    #[test]
+    fn grubenv_apply_patch_reclaims_unsets_before_sets_and_rejects_1024_overflow() {
+        let dir = TempDir::new().unwrap();
+        let grub_path = dir.path().join("grubenv");
+        let adapter = GrubenvAdapter::new(grub_path);
+
+        // Fill near capacity (~900 bytes), then simultaneously unset the large key and set a new key.
+        let big_val = "x".repeat(860);
+        adapter.apply_patch(&[("old_blob", &big_val)], &[]).unwrap();
+
+        let replacement = "y".repeat(300);
+        let after = adapter
+            .apply_patch(&[("new_blob", &replacement)], &["old_blob"])
+            .unwrap();
+        assert!(!after.contains_key("old_blob"));
+        assert_eq!(after.get("new_blob").map(String::as_str), Some(replacement.as_str()));
+
+        // Overlapping key in both unsets and sets must end up with the set value (unset-before-set).
+        let overlap = adapter
+            .apply_patch(&[("overlap_k", "final")], &["overlap_k"])
+            .unwrap();
+        assert_eq!(overlap.get("overlap_k").map(String::as_str), Some("final"));
+
+        // Exceeding 1024 bytes must fail cleanly before mutating grubenv.
+        let huge = "z".repeat(1020);
+        assert!(adapter.apply_patch(&[("too_big", &huge)], &[]).is_err());
+    }
+
+    #[test]
+    fn limine_snapshot_boot_rollback_preserves_esp_slots_and_snapshot_entries() {
+        let env = FakeEnv::new();
+        let esp = env.opts.boot_root.join("efi");
+        fs::create_dir_all(esp.join("EFI/limine")).unwrap();
+        fs::write(esp.join("EFI/limine/BOOTX64.EFI"), b"MOCK-LIMINE").unwrap();
+        fs::create_dir_all(env.opts.target_root.join("etc")).unwrap();
+        fs::write(env.opts.target_root.join("etc/blazeos-bootloader-choice"), "limine\n").unwrap();
+
+        let mut opts = env.opts.clone();
+        opts.esp_root = Some(esp.clone());
+        opts.bootloader_override = Some(BootloaderKind::LimineDegraded);
+        env.seed_kernel("7.3.6-limsnap", b"LIMINE-GOOD-K");
+        let backend = MockBackend::new(true);
+
+        let b1 = txn_begin(
+            &opts,
+            &backend,
+            &TxnBeginParams {
+                gen_id: Some("gen-lim-trial".into()),
+                max_boot_attempts: 1,
+                ..TxnBeginParams::default()
+            },
+        )
+        .unwrap();
+        let base_id = b1.parent_good_id.clone().unwrap();
+
+        // Simulate booting from the read-only fallback snapshot with an empty /.blaze-snapshots stub.
+        let stub_target = env.opts.target_root.join("limine-ro-snap-stub");
+        fs::create_dir_all(stub_target.join(".blaze-snapshots")).unwrap();
+        fs::create_dir_all(stub_target.join("etc")).unwrap();
+        fs::write(stub_target.join("etc/blazeos-bootloader-choice"), "limine\n").unwrap();
+        fs::write(
+            stub_target.join("etc/machine-id"),
+            "aaaabbbbccccddddeeeeffff11112222\n",
+        )
+        .unwrap();
+
+        let mut snap_opts = opts.clone();
+        snap_opts.gen_root = Some(opts.resolve_gen_root());
+        snap_opts.blaze_state_dir = Some(opts.resolve_blaze_state_dir());
+        snap_opts.target_root = stub_target;
+        let mut snap_backend = MockBackend::new(true);
+        snap_backend.root_subvol = format!("root/.blaze-snapshots/{base_id}");
+
+        let rec = reconcile_boot(
+            &snap_opts,
+            &snap_backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rec.outcome, ReconcileOutcome::RolledBackManualRequest);
+        assert!(rec.booted_from_snapshot);
+        assert!(rec.reboot_recommended);
+
+        let lim_conf = fs::read_to_string(esp.join("EFI/limine/limine.conf")).unwrap();
+        assert!(
+            lim_conf.contains(&format!("blaze.snapshot_gen={base_id}")),
+            "Limine snapshot-boot rollback must preserve GOOD snapshot entries:\n{lim_conf}"
+        );
+        assert!(
+            lim_conf.contains("systemd.mask=dnf5-offline-transaction.service"),
+            "Limine snapshot entries must mask offline-update units:\n{lim_conf}"
+        );
+    }
+
+    #[test]
+    fn explicit_rollback_cancels_staged_update_on_non_btrfs_and_pre_registry_roots() {
+        // Non-Btrfs root with staged /system-update
+        let env_ext4 = FakeEnv::new();
+        std::os::unix::fs::symlink(
+            "/usr/lib/sysimage/libdnf5/offline",
+            env_ext4.opts.target_root.join("system-update"),
+        )
+        .unwrap();
+        let ext4_backend = MockBackend::new(false);
+        let r_ext4 = reconcile_boot(
+            &env_ext4.opts,
+            &ext4_backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_ext4.outcome, ReconcileOutcome::OfflineUpdateCancelled);
+        assert!(!r_ext4.reboot_recommended);
+        assert!(fs::symlink_metadata(env_ext4.opts.target_root.join("system-update")).is_err());
+
+        // Pre-registry Btrfs root (no registry.json yet) with staged /system-update
+        let env_pre = FakeEnv::new();
+        std::os::unix::fs::symlink(
+            "/usr/lib/sysimage/libdnf5/offline",
+            env_pre.opts.target_root.join("system-update"),
+        )
+        .unwrap();
+        let btrfs_backend = MockBackend::new(true);
+        let r_pre = reconcile_boot(
+            &env_pre.opts,
+            &btrfs_backend,
+            &ReconcileParams {
+                explicit_rollback_requested: true,
+                ..ReconcileParams::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_pre.outcome, ReconcileOutcome::OfflineUpdateCancelled);
+        assert!(!r_pre.reboot_recommended);
+        assert!(fs::symlink_metadata(env_pre.opts.target_root.join("system-update")).is_err());
     }
 
     use std::path::PathBuf;

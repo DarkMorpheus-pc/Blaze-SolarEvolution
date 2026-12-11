@@ -35,16 +35,17 @@ use crate::adapter::{
 use crate::btrfs_ops::{
     cleanup_approved_leftovers, create_readonly_snapshot, delete_snapshot_if_exists,
     detect_btrfs_root, load_leftover_ledger, record_leftover_subvol,
-    resolve_active_bls_entry_id, restore_pinned_kernel_to_boot, short_snapshot_name,
-    snapshot_bls_entry_id, swap_root_subvolume, sync_snapshot_bls_entries, BtrfsRootInfo,
-    LeftoverSubvolEntry, SwapMode,
+    resolve_active_bls_entry_id, restore_pinned_kernel_to_boot, scrub_offline_update_triggers,
+    short_snapshot_name, snapshot_bls_entry_id, swap_root_subvolume, sync_snapshot_bls_entries,
+    sync_snapshot_bls_entries_with_options, BtrfsRootInfo, LeftoverSubvolEntry, SwapMode,
 };
 use crate::error::BootStateError;
 use crate::health::{
     execute_health_checks, persist_health_report, HealthRunOptions, SystemHealthReport,
 };
 use crate::limine::{
-    inspect_limine_support, sync_limine_esp_and_config, LimineSupportInfo, LimineSyncReport,
+    inspect_limine_support, sync_limine_esp_and_config, sync_limine_esp_and_config_with_options,
+    LimineSupportInfo, LimineSyncReport,
 };
 
 const ACTIVE_TXN_FILE: &str = "active-transaction.json";
@@ -276,6 +277,7 @@ pub struct ReconcileParams {
     pub perform_root_swap: bool,
     pub force_fail_reason: Option<String>,
     pub once_per_boot: bool,
+    pub explicit_rollback_requested: bool,
 }
 
 impl Default for ReconcileParams {
@@ -285,6 +287,7 @@ impl Default for ReconcileParams {
             perform_root_swap: true,
             force_fail_reason: None,
             once_per_boot: false,
+            explicit_rollback_requested: false,
         }
     }
 }
@@ -299,6 +302,8 @@ pub enum ReconcileOutcome {
     RolledBackPowerCut,
     RolledBackTrialExhausted,
     RolledBackHealthFailed,
+    RolledBackManualRequest,
+    OfflineUpdateCancelled,
 }
 
 /// Structured report returned by `reconcile_boot`.
@@ -800,6 +805,17 @@ fn sync_limine_if_active_locked(
     active_root_subvol: Option<&str>,
     state: &BootAdapterState,
 ) -> Result<(), BootStateError> {
+    sync_limine_if_active_locked_with_probe(opts, adapter, store, active_root_subvol, state, false)
+}
+
+fn sync_limine_if_active_locked_with_probe(
+    opts: &BootStateOptions,
+    adapter: &CompositeBootAdapter,
+    store: Option<&GenerationStore>,
+    active_root_subvol: Option<&str>,
+    state: &BootAdapterState,
+    skip_snap_dir_probe: bool,
+) -> Result<(), BootStateError> {
     if adapter.kind() != BootloaderKind::LimineDegraded {
         return Ok(());
     }
@@ -807,13 +823,14 @@ fn sync_limine_if_active_locked(
     if !esp_root.is_dir() {
         return Ok(());
     }
-    sync_limine_esp_and_config(
+    sync_limine_esp_and_config_with_options(
         &opts.target_root,
         &opts.boot_root,
         &esp_root,
         store,
         active_root_subvol,
         state,
+        skip_snap_dir_probe,
     )?;
     Ok(())
 }
@@ -829,6 +846,7 @@ fn arm_bere_and_err(
 ) -> BootStateError {
     state.blaze_txn = BootTxnFlag::Idle;
     state.boot_tries = 0;
+    state.blaze_fallback_kernel = None;
     state.blaze_boot_mode = None;
     state.boot_counter = 3;
     state.boot_success = 0;
@@ -918,16 +936,25 @@ fn execute_rollback_to_target(
     };
 
     store.record_rollback(from_id, to_id, Some(reason))?;
-    let _ = sync_snapshot_bls_entries(
+    let skip_snap_dir_probe = leftover.is_some()
+        || btrfs_info.as_ref().is_some_and(|i| {
+            i.root_subvol.contains(".blaze-snapshots/") || i.root_subvol.contains(".snapshots/")
+        });
+    let _ = sync_snapshot_bls_entries_with_options(
         &opts.target_root,
         &opts.boot_root,
         Some(&effective_subvol),
         store,
+        skip_snap_dir_probe,
     );
 
     let restored_entry = restored_kver
         .as_deref()
         .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
+
+    // Also scrub offline-update trigger files on the active target_root (defends non-swap
+    // or already-writable root paths in addition to swap_root_subvolume's own scrubbing).
+    let _ = scrub_offline_update_triggers(&opts.target_root);
 
     let mut next_state = BootAdapterState {
         schema_version: 1,
@@ -937,6 +964,7 @@ fn execute_rollback_to_target(
         blaze_active_entry: restored_entry.clone(),
         blaze_fallback_gen: None,
         blaze_fallback_entry: None,
+        blaze_fallback_kernel: None,
         blaze_boot_mode: None,
         boot_counter: boot_counter_after,
         boot_success: if arm_guard { 0 } else { 1 },
@@ -949,7 +977,14 @@ fn execute_rollback_to_target(
         adapter.set_saved_entry(e)?;
     }
     next_state = adapter.load_state()?;
-    sync_limine_if_active_locked(opts, adapter, Some(store), Some(&effective_subvol), &next_state)?;
+    sync_limine_if_active_locked_with_probe(
+        opts,
+        adapter,
+        Some(store),
+        Some(&effective_subvol),
+        &next_state,
+        skip_snap_dir_probe,
+    )?;
 
     Ok((leftover, restored_kver, next_state))
 }
@@ -1110,6 +1145,7 @@ pub fn txn_begin(
     boot_state.blaze_active_entry = active_entry;
     boot_state.blaze_fallback_gen = Some(prev_good_id.clone());
     boot_state.blaze_fallback_entry = Some(fallback_entry);
+    boot_state.blaze_fallback_kernel = pre_kernel.clone();
     boot_state.blaze_boot_mode = None;
     boot_state.boot_success = 0;
     boot_state.bere_escalation = false;
@@ -1234,6 +1270,7 @@ pub fn txn_commit(
                     blaze_active_entry: held_entry.clone(),
                     blaze_fallback_gen: None,
                     blaze_fallback_entry: None,
+                    blaze_fallback_kernel: None,
                     blaze_boot_mode: None,
                     boot_counter: 0,
                     boot_success: 1,
@@ -1290,6 +1327,7 @@ pub fn txn_commit(
         blaze_active_entry: active_entry.clone(),
         blaze_fallback_gen: Some(parent_good_id.clone()),
         blaze_fallback_entry: Some(fallback_entry),
+        blaze_fallback_kernel: pre_kernel.clone(),
         blaze_boot_mode: None,
         boot_counter: 0,
         boot_success: 0,
@@ -1426,6 +1464,31 @@ pub fn reconcile_boot(
 
     let adapter = opts.composite_adapter();
     let Some(btrfs_info) = backend.detect_root(opts)? else {
+        let mut st = adapter.load_state()?;
+        if params.explicit_rollback_requested {
+            let _ = scrub_offline_update_triggers(&opts.target_root);
+            st.blaze_txn = BootTxnFlag::Idle;
+            st.boot_tries = 0;
+            st.blaze_fallback_gen = None;
+            st.blaze_fallback_entry = None;
+            st.blaze_fallback_kernel = None;
+            st.blaze_boot_mode = None;
+            st.boot_counter = 0;
+            st.boot_success = 1;
+            st.bere_escalation = false;
+            st.post_rollback_guard_gen = None;
+            let _ = adapter.save_state(&st);
+            return Ok(ReconcileReport {
+                outcome: ReconcileOutcome::OfflineUpdateCancelled,
+                active_generation_id: None,
+                rolled_back_from: None,
+                leftover_subvolume: None,
+                restored_kernel: None,
+                booted_from_snapshot: false,
+                reboot_recommended: false,
+                adapter_state: st,
+            });
+        }
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::SkippedUnsupportedFs,
             active_generation_id: None,
@@ -1434,7 +1497,7 @@ pub fn reconcile_boot(
             restored_kernel: None,
             booted_from_snapshot: false,
             reboot_recommended: false,
-            adapter_state: adapter.load_state()?,
+            adapter_state: st,
         });
     };
 
@@ -1444,7 +1507,34 @@ pub fn reconcile_boot(
 
     let store = GenerationStore::new(opts.resolve_gen_root());
     if !store.root().join("registry.json").is_file() {
-        let st = adapter.load_state()?;
+        let mut st = adapter.load_state()?;
+        if params.explicit_rollback_requested {
+            let _ = scrub_offline_update_triggers(&opts.target_root);
+            st.blaze_txn = BootTxnFlag::Idle;
+            st.boot_tries = 0;
+            st.blaze_fallback_gen = None;
+            st.blaze_fallback_entry = None;
+            st.blaze_fallback_kernel = None;
+            st.blaze_boot_mode = None;
+            st.boot_counter = 0;
+            st.boot_success = 1;
+            st.bere_escalation = false;
+            st.post_rollback_guard_gen = None;
+            let _ = adapter.save_state(&st);
+            if !booted_from_snapshot {
+                write_live_reconcile_stamp(stamp_path.as_deref());
+            }
+            return Ok(ReconcileReport {
+                outcome: ReconcileOutcome::OfflineUpdateCancelled,
+                active_generation_id: None,
+                rolled_back_from: None,
+                leftover_subvolume: None,
+                restored_kernel: None,
+                booted_from_snapshot,
+                reboot_recommended: false,
+                adapter_state: st,
+            });
+        }
         if !booted_from_snapshot {
             write_live_reconcile_stamp(stamp_path.as_deref());
         }
@@ -1477,7 +1567,268 @@ pub fn reconcile_boot(
         })
         .map(|g| g.id.clone());
 
+    // 0. Explicit user rollback / cancel-update request from GRUB (`blaze.rollback=1`).
+    if params.explicit_rollback_requested {
+        let scrubbed = scrub_offline_update_triggers(&opts.target_root);
+
+        let active_unsealed_id = interrupted_id
+            .clone()
+            .or_else(|| {
+                state
+                    .blaze_active_gen
+                    .as_deref()
+                    .and_then(|id| {
+                        index
+                            .generations
+                            .iter()
+                            .find(|g| g.id == id && g.status == GenerationStatus::Trial)
+                            .map(|g| g.id.clone())
+                    })
+                    .or_else(|| {
+                        index
+                            .generations
+                            .iter()
+                            .find(|g| g.status == GenerationStatus::Trial)
+                            .map(|g| g.id.clone())
+                    })
+            })
+            .or_else(|| {
+                (state.blaze_txn == BootTxnFlag::Pending)
+                    .then(|| state.blaze_active_gen.clone())
+                    .flatten()
+            });
+
+        if let Some(from_id) = active_unsealed_id {
+            if let Some(fallback_id) = find_eligible_fallback(
+                &store,
+                state.blaze_fallback_gen.as_deref(),
+                &index,
+            )? {
+                let (leftover, restored_kver, next_state) = execute_rollback_to_target(
+                    opts,
+                    backend,
+                    &adapter,
+                    &store,
+                    &from_id,
+                    &fallback_id,
+                    "manual rollback requested via GRUB (blaze.rollback=1)",
+                    params.perform_root_swap,
+                    SwapMode::Restore,
+                    false,
+                    0,
+                )?;
+                remove_active_txn(&state_dir);
+                let swapped = leftover.is_some();
+                return Ok(ReconcileReport {
+                    outcome: ReconcileOutcome::RolledBackManualRequest,
+                    active_generation_id: Some(fallback_id),
+                    rolled_back_from: Some(from_id),
+                    leftover_subvolume: leftover.map(|l| l.subvol_name),
+                    restored_kernel: restored_kver,
+                    booted_from_snapshot,
+                    reboot_recommended: params.perform_root_swap
+                        && (booted_from_snapshot || swapped),
+                    adapter_state: next_state,
+                });
+            }
+        }
+
+        if booted_from_snapshot {
+            if let Some(target_good_id) = find_eligible_fallback(
+                &store,
+                state
+                    .blaze_fallback_gen
+                    .as_deref()
+                    .or(index.active_good_id.as_deref()),
+                &index,
+            )? {
+                let target_manifest =
+                    validate_rollback_preconditions(&store, None, &target_good_id)?;
+                let mut leftover = None;
+                if params.perform_root_swap {
+                    let entry = backend.swap_root(
+                        &btrfs_info,
+                        &target_manifest.root_snapshot,
+                        &target_good_id,
+                        SwapMode::Restore,
+                    )?;
+                    record_leftover_subvol(&state_dir, entry.clone())?;
+                    leftover = Some(entry);
+                }
+                let pin_opts = opts.pin_options();
+                let restored_kver = if archive_root(&pin_opts.boot_root)
+                    .join(&target_good_id)
+                    .join("artifacts.json")
+                    .is_file()
+                {
+                    Some(restore_pinned_kernel_to_boot(&pin_opts, &target_good_id, "root")?)
+                } else {
+                    target_manifest.active_kernel.clone()
+                };
+                let _ = sync_snapshot_bls_entries_with_options(
+                    &opts.target_root,
+                    &opts.boot_root,
+                    Some("root"),
+                    &store,
+                    true,
+                );
+                let restored_entry = restored_kver.as_deref().and_then(|kv| {
+                    resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv)
+                });
+                let next_state = BootAdapterState {
+                    schema_version: 1,
+                    blaze_txn: BootTxnFlag::Idle,
+                    boot_tries: 0,
+                    blaze_active_gen: Some(target_good_id.clone()),
+                    blaze_active_entry: restored_entry.clone(),
+                    blaze_fallback_gen: None,
+                    blaze_fallback_entry: None,
+                    blaze_fallback_kernel: None,
+                    blaze_boot_mode: None,
+                    boot_counter: 0,
+                    boot_success: 1,
+                    bere_escalation: false,
+                    post_rollback_guard_gen: None,
+                    updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                };
+                adapter.save_state(&next_state)?;
+                if let Some(ref e) = restored_entry {
+                    adapter.set_saved_entry(e)?;
+                }
+                let reloaded = adapter.load_state()?;
+                sync_limine_if_active_locked_with_probe(
+                    opts,
+                    &adapter,
+                    Some(&store),
+                    Some("root"),
+                    &reloaded,
+                    true,
+                )?;
+                remove_active_txn(&state_dir);
+                return Ok(ReconcileReport {
+                    outcome: ReconcileOutcome::RolledBackManualRequest,
+                    active_generation_id: Some(target_good_id),
+                    rolled_back_from: None,
+                    leftover_subvolume: leftover.map(|l| l.subvol_name),
+                    restored_kernel: restored_kver,
+                    booted_from_snapshot,
+                    reboot_recommended: params.perform_root_swap,
+                    adapter_state: reloaded,
+                });
+            }
+        }
+
+        // If staged offline-update triggers were scrubbed on an already-healthy root,
+        // treat this as an explicit update cancellation and keep the current GOOD generation.
+        if !scrubbed.is_empty() {
+            state.blaze_txn = BootTxnFlag::Idle;
+            state.boot_tries = 0;
+            state.blaze_fallback_gen = None;
+            state.blaze_fallback_entry = None;
+            state.blaze_fallback_kernel = None;
+            state.blaze_boot_mode = None;
+            state.boot_counter = 0;
+            state.boot_success = 1;
+            state.bere_escalation = false;
+            state.post_rollback_guard_gen = None;
+            adapter.save_state(&state)?;
+            let reloaded = adapter.load_state()?;
+            sync_limine_if_active_locked(
+                opts,
+                &adapter,
+                Some(&store),
+                Some(&btrfs_info.root_subvol),
+                &reloaded,
+            )?;
+            remove_active_txn(&state_dir);
+            write_live_reconcile_stamp(stamp_path.as_deref());
+            return Ok(ReconcileReport {
+                outcome: ReconcileOutcome::OfflineUpdateCancelled,
+                active_generation_id: index.active_good_id,
+                rolled_back_from: None,
+                leftover_subvolume: None,
+                restored_kernel: None,
+                booted_from_snapshot,
+                reboot_recommended: false,
+                adapter_state: reloaded,
+            });
+        }
+
+        // Otherwise, if an older eligible GOOD generation exists, roll back active GOOD -> previous GOOD.
+        if let Some(cur_good) = index.active_good_id.clone() {
+            let eligible = store.eligible_rollback_targets()?;
+            let parent_pref = store
+                .load_manifest(&cur_good)
+                .ok()
+                .and_then(|m| m.parent_id)
+                .filter(|pid| pid != &cur_good && eligible.iter().any(|g| &g.id == pid));
+            let prev_good = parent_pref
+                .or_else(|| eligible.into_iter().find(|g| g.id != cur_good).map(|g| g.id));
+            if let Some(fallback_id) = prev_good {
+                let (leftover, restored_kver, next_state) = execute_rollback_to_target(
+                    opts,
+                    backend,
+                    &adapter,
+                    &store,
+                    &cur_good,
+                    &fallback_id,
+                    "manual rollback from steady GOOD via GRUB (blaze.rollback=1)",
+                    params.perform_root_swap,
+                    SwapMode::Restore,
+                    false,
+                    0,
+                )?;
+                remove_active_txn(&state_dir);
+                let swapped = leftover.is_some();
+                return Ok(ReconcileReport {
+                    outcome: ReconcileOutcome::RolledBackManualRequest,
+                    active_generation_id: Some(fallback_id),
+                    rolled_back_from: Some(cur_good),
+                    leftover_subvolume: leftover.map(|l| l.subvol_name),
+                    restored_kernel: restored_kver,
+                    booted_from_snapshot,
+                    reboot_recommended: params.perform_root_swap && swapped,
+                    adapter_state: next_state,
+                });
+            }
+        }
+
+        // Only one GOOD generation and nothing pending -> clear counters and continue boot cleanly.
+        state.blaze_txn = BootTxnFlag::Idle;
+        state.boot_tries = 0;
+        state.blaze_fallback_gen = None;
+        state.blaze_fallback_entry = None;
+        state.blaze_fallback_kernel = None;
+        state.blaze_boot_mode = None;
+        state.boot_counter = 0;
+        state.boot_success = 1;
+        state.bere_escalation = false;
+        state.post_rollback_guard_gen = None;
+        adapter.save_state(&state)?;
+        let reloaded = adapter.load_state()?;
+        sync_limine_if_active_locked(
+            opts,
+            &adapter,
+            Some(&store),
+            Some(&btrfs_info.root_subvol),
+            &reloaded,
+        )?;
+        remove_active_txn(&state_dir);
+        write_live_reconcile_stamp(stamp_path.as_deref());
+        return Ok(ReconcileReport {
+            outcome: ReconcileOutcome::OfflineUpdateCancelled,
+            active_generation_id: index.active_good_id,
+            rolled_back_from: None,
+            leftover_subvolume: None,
+            restored_kernel: None,
+            booted_from_snapshot,
+            reboot_recommended: false,
+            adapter_state: reloaded,
+        });
+    }
+
     if params.once_per_boot
+        && !params.explicit_rollback_requested
         && params.force_fail_reason.is_none()
         && state.blaze_txn != BootTxnFlag::Pending
         && interrupted_id.is_none()
@@ -1831,6 +2182,7 @@ fn mark_good_locked(
         blaze_active_entry: active_entry.clone(),
         blaze_fallback_gen: None,
         blaze_fallback_entry: None,
+        blaze_fallback_kernel: None,
         blaze_boot_mode: None,
         boot_counter: 0,
         boot_success: 1,
@@ -2030,6 +2382,7 @@ pub fn bless_boot(
             blaze_active_entry: cur_state.blaze_active_entry.clone(),
             blaze_fallback_gen: None,
             blaze_fallback_entry: None,
+            blaze_fallback_kernel: None,
             blaze_boot_mode: None,
             boot_counter: 0,
             boot_success: 1,
@@ -2137,15 +2490,23 @@ pub fn manual_rollback(
         } else {
             target_manifest.active_kernel
         };
-        let _ = sync_snapshot_bls_entries(&opts.target_root, &opts.boot_root, Some("root"), &store);
+        let _ = sync_snapshot_bls_entries_with_options(
+            &opts.target_root,
+            &opts.boot_root,
+            Some("root"),
+            &store,
+            true,
+        );
         let restored_entry = rk
             .as_deref()
             .and_then(|kv| resolve_active_bls_entry_id(&opts.target_root, &opts.boot_root, kv));
+        let _ = scrub_offline_update_triggers(&opts.target_root);
         let mut st = adapter.load_state()?;
         st.blaze_active_gen = Some(to_id.clone());
         st.blaze_active_entry = restored_entry.clone();
         st.blaze_fallback_gen = None;
         st.blaze_fallback_entry = None;
+        st.blaze_fallback_kernel = None;
         st.blaze_boot_mode = None;
         st.boot_tries = 0;
         st.boot_counter = 0;
@@ -2155,7 +2516,14 @@ pub fn manual_rollback(
             adapter.set_saved_entry(entry)?;
         }
         let reloaded = adapter.load_state()?;
-        sync_limine_if_active_locked(opts, &adapter, Some(&store), Some("root"), &reloaded)?;
+        sync_limine_if_active_locked_with_probe(
+            opts,
+            &adapter,
+            Some(&store),
+            Some("root"),
+            &reloaded,
+            true,
+        )?;
         (Some(entry), rk, reloaded)
     };
 
@@ -2389,12 +2757,20 @@ pub fn sync_grub_config(
                         adapter.set_saved_entry(&entry_id)?;
                     }
                 }
-                if m.status == GenerationStatus::Trial {
+                if m.status == GenerationStatus::Trial || st.blaze_txn == BootTxnFlag::Pending {
                     if let Some(ref fid) = st.blaze_fallback_gen {
                         let fb_entry = snapshot_bls_entry_id(&opts.target_root, fid);
                         if st.blaze_fallback_entry.as_deref() != Some(fb_entry.as_str()) {
                             st.blaze_fallback_entry = Some(fb_entry);
                             changed = true;
+                        }
+                        if let Ok(fm) = store.load_manifest(fid) {
+                            if fm.active_kernel.is_some()
+                                && st.blaze_fallback_kernel != fm.active_kernel
+                            {
+                                st.blaze_fallback_kernel = fm.active_kernel;
+                                changed = true;
+                            }
                         }
                     }
                 }

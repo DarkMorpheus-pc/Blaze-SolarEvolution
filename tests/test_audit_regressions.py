@@ -798,7 +798,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
         self.assertEqual((OVERLAY / 'etc/os-release').read_text(), (id_dir / 'os-release').read_text())
         self.assertEqual((OVERLAY / 'usr/lib/os-release').read_text(), (id_dir / 'os-release').read_text())
-        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.1 (SolarEvolution)')
+        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.2 (SolarEvolution)')
         self.assertIn('GRUB_DISTRIBUTOR="Blaze SolarEvolution"', (OVERLAY / 'etc/default/grub').read_text())
         self.assertEqual((OVERLAY / 'etc/dnf/vars/releasever').read_text().strip(), '45')
         self.assertIn('excludepkgs=fedora-release*', (OVERLAY / 'etc/dnf/libdnf5.conf.d/10-blaze-identity.conf').read_text())
@@ -850,8 +850,8 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
             res = subprocess.run([str(sync_bin), f'--sysroot={root}'], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.1"', (root / 'usr/lib/os-release').read_text())
-            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.1 (SolarEvolution)')
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.2"', (root / 'usr/lib/os-release').read_text())
+            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.2 (SolarEvolution)')
             self.assertIn('BLAZE_BASE_ID=fedora', (root / 'usr/lib/os-release').read_text())
             self.assertIn('BLAZE_BASE_VERSION_ID=45', (root / 'usr/lib/os-release').read_text())
             self.assertNotIn('PLATFORM_ID=', (root / 'usr/lib/os-release').read_text())
@@ -859,10 +859,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertEqual((root / 'etc/dnf/vars/releasever').read_text().strip(), '45')
 
             bls1 = (root / 'boot/loader/entries/abc-7.3.4-300.fc45.x86_64.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.06.1', bls1)
+            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.06.2', bls1)
             self.assertIn('grub_class blazeos', bls1)
             bls2 = (root / 'boot/loader/entries/abc-7.2.11-300.fc45.x86_64~debug.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.06.1 with debugging', bls2)
+            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.06.2 with debugging', bls2)
             snap_bls = (root / 'boot/loader/entries/abc-snapshot.conf').read_text()
             self.assertIn('title Blaze snapshot 20261123 (kernel 7.2.11-300.fc45.x86_64)', snap_bls)
 
@@ -1367,7 +1367,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn('ID_LIKE=fedora', osr)
             self.assertIn('BLAZE_BASE_ID=fedora', osr)
             self.assertIn('BLAZE_BASE_VERSION_ID=45', osr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.1"', osr)
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.2"', osr)
             self.assertNotIn('PLATFORM_ID=', osr)
 
         # 3. Verify CI .grype.yaml exists cleanly scoped
@@ -2541,6 +2541,62 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             any((ROOT / 'packages').glob('adw-gtk3-theme-*.fc45.noarch.rpm')),
             'Missing vendored Fedora 45 adw-gtk3-theme RPM in packages/',
         )
+
+    def test_offline_update_bootloop_fix_and_grub_instant_rollback_entry(self):
+        # 1. blazeos-offline-update must suppress dnf5's premature login1 Reboot/PowerOff,
+        #    preserve poweroff_after intent, scrub /system-update, and log blaze-bootctl output.
+        off_sh = (OVERLAY / 'usr/libexec/blazeos-offline-update').read_text(encoding='utf-8')
+        self.assertIn('DNF_SYSTEM_UPGRADE_NO_REBOOT=1', off_sh)
+        self.assertIn('poweroff_after', off_sh)
+        self.assertIn('BLAZE_OFFLINE_BOOT_TRIES:-1', off_sh)
+        self.assertIn('rm -f /system-update', off_sh)
+        self.assertIn('END { exit(ok ? 0 : 1) }', off_sh)
+        self.assertNotIn('/usr/bin/blaze-bootctl txn-begin --reason dnf-offline-upgrade --tries 2 >/dev/null 2>&1', off_sh)
+        self.assertNotIn('/usr/bin/blaze-bootctl txn-commit >/dev/null 2>&1', off_sh)
+
+        # 2. blaze-boot-state must scrub offline-update triggers on swap_root_subvolume + reconcile,
+        #    persist blaze_fallback_kernel, preserve snapshot BLS on empty-stub snapshot boots,
+        #    and support blaze.rollback=1 explicit rollback.
+        btrfs_rs = (ROOT / 'solarui/crates/blaze-boot-state/src/btrfs_ops.rs').read_text(encoding='utf-8')
+        adapter_rs = (ROOT / 'solarui/crates/blaze-boot-state/src/adapter.rs').read_text(encoding='utf-8')
+        machine_rs = (ROOT / 'solarui/crates/blaze-boot-state/src/machine.rs').read_text(encoding='utf-8')
+        main_rs = (ROOT / 'solarui/crates/blaze-boot-state/src/main.rs').read_text(encoding='utf-8')
+        self.assertIn('pub fn scrub_offline_update_triggers(', btrfs_rs)
+        self.assertIn('scrub_offline_update_triggers(&dest_path)', btrfs_rs)
+        self.assertIn('pub fn sync_snapshot_bls_entries_with_options(', btrfs_rs)
+        self.assertIn('pub blaze_fallback_kernel: Option<String>', adapter_rs)
+        self.assertIn('RolledBackManualRequest', machine_rs)
+        self.assertIn('OfflineUpdateCancelled', machine_rs)
+        self.assertIn('blaze.rollback=1', main_rs)
+
+        # 3. 09_berp keeps visible 3s countdown on pending/trial/fallback and 99_berp emits
+        #    top-level ASCII-safe GRUB rollback entry (--hotkey r) preserving LUKS/LVM args and passing grub2-script-check.
+        grub_09 = (OVERLAY / 'etc/grub.d/09_berp').read_text(encoding='utf-8')
+        grub_99 = (OVERLAY / 'etc/grub.d/99_berp').read_text(encoding='utf-8')
+        self.assertIn('set timeout=3', grub_09)
+        self.assertIn('BlazeOS - Guncellemeyi Geri Al / Iptal Et (Onceki Calisan Surum)', grub_99)
+        self.assertIn('--hotkey r', grub_99)
+        self.assertIn('blaze.rollback=1', grub_99)
+        self.assertIn('blaze_fallback_kernel', grub_99)
+        self.assertIn('GRUB_CMDLINE_LINUX', grub_99)
+        self.assertIn('systemd.mask=dnf5-offline-transaction.service', grub_99)
+
+        render_env = {
+            **os.environ,
+            'GRUB_FS': 'btrfs',
+            'GRUB_DEVICE_UUID': '1111-2222',
+            'GRUB_DEVICE_BOOT_UUID': '3333-4444',
+            'GRUB_CMDLINE_LINUX': 'rd.luks.uuid=luks-aaaa-bbbb rhgb quiet rootflags=subvol=root',
+            'pkgdatadir': '/usr/share/grub',
+        }
+        r09 = subprocess.run(['sh', str(OVERLAY / 'etc/grub.d/09_berp')], capture_output=True, text=True, check=True)
+        c09 = subprocess.run(['grub2-script-check'], input=r09.stdout, capture_output=True, text=True)
+        self.assertEqual(c09.returncode, 0, c09.stderr)
+        r99 = subprocess.run(['sh', str(OVERLAY / 'etc/grub.d/99_berp')], env=render_env, capture_output=True, text=True, check=True)
+        c99 = subprocess.run(['grub2-script-check'], input=r99.stdout, capture_output=True, text=True)
+        self.assertEqual(c99.returncode, 0, c99.stderr)
+        self.assertIn('--hotkey r', r99.stdout)
+        self.assertIn('rd.luks.uuid=luks-aaaa-bbbb', r99.stdout)
 
 
 if __name__ == '__main__':

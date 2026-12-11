@@ -335,6 +335,7 @@ pub fn swap_root_subvolume(
         run_cmd(&btrfs_bin(), &["subvolume", "snapshot", &src_s, &dst_s])?;
         run_cmd(&btrfs_bin(), &["property", "set", "-ts", &dst_s, "ro", "false"])?;
         preserve_nested_snapshots(&old_path, &dest_path)?;
+        let _ = scrub_offline_update_triggers(&dest_path);
         Ok(())
     })() {
         let _ = preserve_nested_snapshots(&dest_path, &old_path);
@@ -354,6 +355,36 @@ pub fn swap_root_subvolume(
         mode,
         created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
     })
+}
+
+/// Removes stale systemd/DNF5 offline-update trigger files on `root_path` so restoring a
+/// pre-update Btrfs snapshot (created while `/system-update` existed) can never re-enter
+/// `system-update.target` in a reboot loop.
+///
+/// Uses `symlink_metadata` so dangling symlinks are detected and unlinked. Never deletes
+/// directories recursively and silently ignores missing files or read-only mounts.
+pub fn scrub_offline_update_triggers(root_path: &Path) -> Vec<String> {
+    const CANDIDATES: &[&str] = &[
+        "system-update",
+        "usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml",
+        "var/lib/libdnf5/offline/offline-transaction-state.toml",
+        "var/lib/blazeos/pending-system-upgrade-releasever",
+        "var/lib/dnf/system-upgrade",
+    ];
+    let mut removed = Vec::new();
+    for rel in CANDIDATES {
+        let p = root_path.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        let ft = meta.file_type();
+        if ft.is_symlink() || ft.is_file() {
+            if fs::remove_file(&p).is_ok() {
+                removed.push((*rel).to_owned());
+            }
+        }
+    }
+    removed
 }
 
 fn ledger_path(blaze_state_dir: &Path) -> PathBuf {
@@ -640,6 +671,15 @@ fn rewrite_snapshot_readonly_options(options_line: &str, subvol: &str) -> String
         parts.push("ro".to_owned());
     }
     parts.push(format!("rootflags=subvol={subvol}"));
+    for mask in [
+        "systemd.mask=dnf5-offline-transaction.service",
+        "systemd.mask=dnf-system-upgrade.service",
+        "systemd.mask=packagekit-offline-update.service",
+    ] {
+        if !parts.iter().any(|p| p == mask) {
+            parts.push(mask.to_owned());
+        }
+    }
     format!("options {}", parts.join(" "))
 }
 
@@ -689,12 +729,39 @@ fn render_top_level_bls_from_pinned(
 
 /// Synchronizes `<boot_root>/loader/entries/<machine-id>-0-blaze-snap-<id>.conf` entries for
 /// retained `Good`/`Trial` generations so GRUB/BLS snapshots always sort below live kernels,
-/// mount read-only (`ro`), and point at pinned kernel archives.
+/// mount read-only (`ro`), mask offline-update units, and point at pinned kernel archives.
 pub fn sync_snapshot_bls_entries(
     target_root: &Path,
     boot_root: &Path,
     cur_subvol: Option<&str>,
     store: &GenerationStore,
+) -> Result<(), BootStateError> {
+    let skip_snap_dir_probe = cur_subvol.is_some_and(|c| {
+        let trimmed = c.trim_start_matches('/');
+        trimmed.contains(".blaze-snapshots/")
+            || trimmed.contains(".snapshots/")
+            || trimmed.starts_with("root_old_")
+            || trimmed.starts_with("root.before-rollback-")
+    });
+    sync_snapshot_bls_entries_with_options(
+        target_root,
+        boot_root,
+        cur_subvol,
+        store,
+        skip_snap_dir_probe,
+    )
+}
+
+/// Synchronizes snapshot BLS entries with explicit `booted_from_snapshot` awareness.
+/// When `booted_from_snapshot` is true, `<target_root>/.blaze-snapshots` is an empty Btrfs
+/// nested-subvolume stub on disk, so disk-directory filtering is skipped to avoid deleting
+/// valid `*-0-blaze-snap-*.conf` BLS entries during snapshot-boot rollback.
+pub fn sync_snapshot_bls_entries_with_options(
+    target_root: &Path,
+    boot_root: &Path,
+    cur_subvol: Option<&str>,
+    store: &GenerationStore,
+    booted_from_snapshot: bool,
 ) -> Result<(), BootStateError> {
     let entries_dir = boot_root.join("loader/entries");
     if !entries_dir.is_dir() {
@@ -713,7 +780,7 @@ pub fn sync_snapshot_bls_entries(
             continue;
         };
         let short = short_snapshot_name(&manifest.root_snapshot);
-        if !target_root.join(".blaze-snapshots").join(short).is_dir() {
+        if !booted_from_snapshot && !target_root.join(".blaze-snapshots").join(short).is_dir() {
             continue;
         }
         let gen_dir = archive_root(boot_root).join(&summary.id);
@@ -734,13 +801,26 @@ pub fn sync_snapshot_bls_entries(
                     .and_then(|s| s.split("/.snapshots/").next())
                     .unwrap_or("")
                     .trim_matches('/');
-                if base.is_empty() {
+                let norm_base = if base.starts_with("root_old_") || base.starts_with("root.before-rollback-") {
+                    "root"
+                } else {
+                    base
+                };
+                if norm_base.is_empty() {
                     format!(".blaze-snapshots/{short}")
                 } else {
-                    format!("{base}/.blaze-snapshots/{short}")
+                    format!("{norm_base}/.blaze-snapshots/{short}")
                 }
             }
-            Some(c) => format!("{}/.blaze-snapshots/{short}", c.trim_start_matches('/')),
+            Some(c) => {
+                let trimmed = c.trim_start_matches('/');
+                let norm = if trimmed.starts_with("root_old_") || trimmed.starts_with("root.before-rollback-") {
+                    "root"
+                } else {
+                    trimmed
+                };
+                format!("{norm}/.blaze-snapshots/{short}")
+            }
         };
 
         let entry_id = snapshot_bls_entry_id(target_root, &summary.id);
@@ -771,7 +851,9 @@ pub fn sync_snapshot_bls_entries(
             lines.push(format!("version 0-blaze-snap-{}", summary.id));
         }
         if !saw_opts {
-            lines.push(format!("options ro rootflags=subvol={subvol_opt}"));
+            lines.push(format!(
+                "options ro rootflags=subvol={subvol_opt} systemd.mask=dnf5-offline-transaction.service systemd.mask=dnf-system-upgrade.service systemd.mask=packagekit-offline-update.service"
+            ));
         }
         if !saw_id {
             lines.push(format!("id {entry_id}"));

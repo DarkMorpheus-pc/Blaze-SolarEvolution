@@ -19,7 +19,7 @@ elif [ "${blaze_txn}" = "pending" ]; then
   else
     set default="BlazeOS Recovery Environment (BERE - Powered by BERP)"
   fi
-  set timeout=2
+  set timeout=3
 # 3. Trial generation boot counting: decrement pre-boot tries, or switch to fallback on 0.
 elif [ "${blaze_txn}" = "done" -a "${boot_success}" != "1" ]; then
   if [ -z "${boot_tries}" -o "${boot_tries}" = "0" ]; then
@@ -35,7 +35,7 @@ elif [ "${blaze_txn}" = "done" -a "${boot_success}" != "1" ]; then
     else
       set default="BlazeOS Recovery Environment (BERE - Powered by BERP)"
     fi
-    set timeout=2
+    set timeout=3
   else
     if [ "${boot_tries}" = "1" ]; then
       set boot_tries=0
@@ -60,6 +60,7 @@ elif [ "${blaze_txn}" = "done" -a "${boot_success}" != "1" ]; then
     if [ -z "${boot_once}" -a -n "${blaze_active_entry}" ]; then
       set default="${blaze_active_entry}"
     fi
+    set timeout=3
   fi
 # 4. Steady GOOD / post-rollback guard & legacy BERP 3-strike watchdog.
 else

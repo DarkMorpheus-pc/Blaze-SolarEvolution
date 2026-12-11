@@ -78,6 +78,8 @@ pub struct BootAdapterState {
     pub blaze_fallback_gen: Option<String>,
     pub blaze_fallback_entry: Option<String>,
     #[serde(default)]
+    pub blaze_fallback_kernel: Option<String>,
+    #[serde(default)]
     pub blaze_boot_mode: Option<String>,
     pub boot_counter: u32,
     pub boot_success: u32,
@@ -96,6 +98,7 @@ impl Default for BootAdapterState {
             blaze_active_entry: None,
             blaze_fallback_gen: None,
             blaze_fallback_entry: None,
+            blaze_fallback_kernel: None,
             blaze_boot_mode: None,
             boot_counter: 0,
             boot_success: 1,
@@ -120,11 +123,28 @@ impl BootAdapterState {
             ("blaze_active_entry", &self.blaze_active_entry),
             ("blaze_fallback_gen", &self.blaze_fallback_gen),
             ("blaze_fallback_entry", &self.blaze_fallback_entry),
+            ("blaze_fallback_kernel", &self.blaze_fallback_kernel),
             ("blaze_boot_mode", &self.blaze_boot_mode),
             ("post_rollback_guard_gen", &self.post_rollback_guard_gen),
         ] {
             if let Some(v) = val {
                 validate_env_value(name, v)?;
+            }
+        }
+        for (field, val) in [
+            ("blaze_fallback_gen", &self.blaze_fallback_gen),
+            ("blaze_fallback_kernel", &self.blaze_fallback_kernel),
+        ] {
+            if let Some(ref v) = val {
+                if v.is_empty()
+                    || v.contains('/')
+                    || v.contains("..")
+                    || v.chars().any(char::is_whitespace)
+                {
+                    return Err(BootStateError::Validation(format!(
+                        "invalid {field} '{v}'"
+                    )));
+                }
             }
         }
         Ok(())
@@ -378,11 +398,6 @@ impl GrubenvAdapter {
             BTreeMap::new()
         };
 
-        for (k, v) in sets {
-            validate_env_key(k)?;
-            validate_env_value(k, v)?;
-            vars.insert((*k).to_owned(), (*v).to_owned());
-        }
         let existing_unsets: Vec<&str> = unsets
             .iter()
             .copied()
@@ -391,25 +406,18 @@ impl GrubenvAdapter {
         for k in unsets {
             vars.remove(*k);
         }
+        for (k, v) in sets {
+            validate_env_key(k)?;
+            validate_env_value(k, v)?;
+            vars.insert((*k).to_owned(), (*v).to_owned());
+        }
+
+        // Validate final 1024-byte grubenv capacity before invoking grub2-editenv.
+        let block = encode_grubenv_block(&vars)?;
 
         if self.editenv_bin.is_file() {
-            if !sets.is_empty() {
-                let mut cmd = Command::new(&self.editenv_bin);
-                cmd.arg(&self.grubenv_path).arg("set");
-                for (k, v) in sets {
-                    cmd.arg(format!("{k}={v}"));
-                }
-                let out = cmd.output().map_err(|e| BootStateError::CommandFailed {
-                    cmd: self.editenv_bin.display().to_string(),
-                    reason: e.to_string(),
-                })?;
-                if !out.status.success() {
-                    return Err(BootStateError::CommandFailed {
-                        cmd: format!("{} set", self.editenv_bin.display()),
-                        reason: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-                    });
-                }
-            }
+            // Unset stale keys BEFORE setting new keys so bytes are reclaimed first and
+            // long kernelopts cannot trigger a transient 1024-byte overflow during transitions.
             if !existing_unsets.is_empty() {
                 let mut cmd = Command::new(&self.editenv_bin);
                 cmd.arg(&self.grubenv_path).arg("unset");
@@ -427,10 +435,26 @@ impl GrubenvAdapter {
                     });
                 }
             }
+            if !sets.is_empty() {
+                let mut cmd = Command::new(&self.editenv_bin);
+                cmd.arg(&self.grubenv_path).arg("set");
+                for (k, v) in sets {
+                    cmd.arg(format!("{k}={v}"));
+                }
+                let out = cmd.output().map_err(|e| BootStateError::CommandFailed {
+                    cmd: self.editenv_bin.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+                if !out.status.success() {
+                    return Err(BootStateError::CommandFailed {
+                        cmd: format!("{} set", self.editenv_bin.display()),
+                        reason: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                    });
+                }
+            }
             return self.read_vars();
         }
 
-        let block = encode_grubenv_block(&vars)?;
         write_grubenv_inplace(&self.grubenv_path, &block)?;
         Ok(vars)
     }
@@ -462,13 +486,29 @@ impl GrubenvAdapter {
             state.blaze_fallback_gen = vars
                 .get("blaze_fallback_gen")
                 .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
+                .filter(|s| {
+                    !s.is_empty()
+                        && !s.contains('/')
+                        && !s.contains("..")
+                        && !s.chars().any(char::is_whitespace)
+                });
         }
         if vars.contains_key("blaze_fallback_entry") {
             state.blaze_fallback_entry = vars
                 .get("blaze_fallback_entry")
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
+        }
+        if vars.contains_key("blaze_fallback_kernel") {
+            state.blaze_fallback_kernel = vars
+                .get("blaze_fallback_kernel")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| {
+                    !s.is_empty()
+                        && !s.contains('/')
+                        && !s.contains("..")
+                        && !s.chars().any(char::is_whitespace)
+                });
         }
         if vars.contains_key("blaze_boot_mode") {
             state.blaze_boot_mode = vars
@@ -563,6 +603,11 @@ impl BootloaderAdapter for GrubenvAdapter {
             sets.push(("blaze_fallback_entry", e.as_str()));
         } else {
             unsets.push("blaze_fallback_entry");
+        }
+        if let Some(ref k) = state.blaze_fallback_kernel {
+            sets.push(("blaze_fallback_kernel", k.as_str()));
+        } else {
+            unsets.push("blaze_fallback_kernel");
         }
         if let Some(ref m) = state.blaze_boot_mode {
             sets.push(("blaze_boot_mode", m.as_str()));

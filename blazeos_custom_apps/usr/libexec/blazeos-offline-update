@@ -55,34 +55,57 @@ if [ -x /usr/libexec/blazeos-offline-easter-ctl ]; then
     EASTER_CTL_PID=$!
 fi
 
+# Read poweroff_after BEFORE dnf5 offline _execute removes offline-transaction-state.toml
+WANT_POWEROFF=0
+for _off_toml in \
+    /usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml \
+    /var/lib/libdnf5/offline/offline-transaction-state.toml; do
+    if [ -f "$_off_toml" ] && grep -Eq '^[[:space:]]*poweroff_after[[:space:]]*=[[:space:]]*true([[:space:]]|$)' "$_off_toml"; then
+        WANT_POWEROFF=1
+        break
+    fi
+done
+
+OFFLINE_BOOT_TRIES="${BLAZE_OFFLINE_BOOT_TRIES:-1}"
+case "$OFFLINE_BOOT_TRIES" in
+    ''|*[!0-9]*|0) OFFLINE_BOOT_TRIES=1 ;;
+esac
+
 # Run preflight checks, pre-transaction kernel pinning, and arm /boot power-cut guard
 export BLAZE_OFFLINE_TXN_MANAGED=1
 if [ -x /usr/bin/blaze-bootctl ]; then
     plymouth_call display-message --text="Sistem bütünlüğü ve alan bütçesi doğrulanıyor…"
     set +e
-    /usr/bin/blaze-bootctl txn-begin --reason dnf-offline-upgrade --tries 2 >/dev/null 2>&1
+    /usr/bin/blaze-bootctl txn-begin --reason dnf-offline-upgrade --tries "$OFFLINE_BOOT_TRIES"
     pre_rc=$?
     set -e
     if [ "$pre_rc" -ne 0 ]; then
+        rm -f /system-update 2>/dev/null || :
         plymouth_call display-message --text="Güncelleme başlatılamadı (yetersiz disk alanı veya düzen uyumsuzluğu). Önceki sistem korunuyor."
         plymouth_call details
         exit "$pre_rc"
     fi
 elif [ -x /usr/bin/blaze-snapshot ]; then
-    /usr/bin/blaze-snapshot pre-transaction >/dev/null 2>&1 || :
+    /usr/bin/blaze-snapshot pre-transaction || :
 fi
 
+# Suppress dnf5's premature login1 Reboot/PowerOff IPC so blaze-bootctl txn-commit,
+# grub-sync/limine-sync, and BERE vault refresh ALWAYS complete before rebooting.
 set +e
-/usr/bin/stdbuf -oL -eL /usr/bin/dnf5 offline _execute 2>&1 | \
+DNF_SYSTEM_UPGRADE_NO_REBOOT=1 /usr/bin/stdbuf -oL -eL /usr/bin/dnf5 offline _execute 2>&1 | \
     /usr/libexec/blazeos-offline-progress-filter
 dnf_status=${PIPESTATUS[0]}
 set -e
 
-NEED_FALLBACK_REBOOT=0
-if [ "$dnf_status" -ne 0 ] && [ ! -L /system-update ] && [ ! -e /usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml ]; then
-    if LC_ALL=C /usr/bin/dnf5 history info last 2>/dev/null | grep -Eq '^[[:space:]]*Status[[:space:]]*:[[:space:]]*Ok[[:space:]]*$'; then
+if [ "$dnf_status" -ne 0 ] && [ ! -L /system-update ] \
+   && [ ! -e /usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml ] \
+   && [ ! -e /var/lib/libdnf5/offline/offline-transaction-state.toml ]; then
+    # Drain stdin to EOF in awk so large transactions never trigger SIGPIPE (141) under pipefail.
+    if LC_ALL=C /usr/bin/dnf5 history info last 2>/dev/null | awk '
+        /^[[:space:]]*Status[[:space:]]*:[[:space:]]*Ok[[:space:]]*$/ { ok = 1 }
+        END { exit(ok ? 0 : 1) }
+    '; then
         dnf_status=0
-        NEED_FALLBACK_REBOOT=1
     fi
 fi
 
@@ -99,10 +122,13 @@ if [ -x /usr/bin/blazeos-sync-identity ]; then
     /usr/bin/blazeos-sync-identity --force --quiet || :
 fi
 
+# Never leave a stale /system-update symlink behind that could re-trigger offline update.
+rm -f /system-update 2>/dev/null || :
+
 if [ "$dnf_status" -eq 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
     plymouth_call display-message --text="Çekirdek ve sürücü bütünlüğü doğrulanıyor…"
     set +e
-    /usr/bin/blaze-bootctl txn-commit >/dev/null 2>&1
+    /usr/bin/blaze-bootctl txn-commit
     commit_rc=$?
     set -e
     if [ "$commit_rc" -eq 5 ]; then
@@ -110,29 +136,34 @@ if [ "$dnf_status" -eq 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
     elif [ "$commit_rc" -ne 0 ]; then
         plymouth_call display-message --text="Nesil kaydı güncellenemedi (kod=${commit_rc}); bir sonraki açılışta otomatik kontrol edilecek."
     else
-        /usr/bin/blaze-bootctl grub-sync >/dev/null 2>&1 || :
+        /usr/bin/blaze-bootctl grub-sync || :
         if [ -f /etc/blazeos-bootloader-choice ] && [ "$(tr -d ' \n\r' < /etc/blazeos-bootloader-choice 2>/dev/null || true)" = "limine" ]; then
-            /usr/bin/blaze-bootctl limine-sync >/dev/null 2>&1 || :
+            /usr/bin/blaze-bootctl limine-sync || :
         fi
     fi
 elif [ "$dnf_status" -ne 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
-    /usr/bin/blaze-bootctl txn-abort --restore-root --reason "dnf5 offline _execute failed (status=${dnf_status})" >/dev/null 2>&1 || :
+    /usr/bin/blaze-bootctl txn-abort --restore-root --reason "dnf5 offline _execute failed (status=${dnf_status})" || :
 fi
 
 if [ "$dnf_status" -eq 0 ] && [ -f /var/lib/blazeos/bere-vault-needs-refresh ] && [ -x /usr/libexec/blazeos-provision-bere-vault ]; then
     plymouth_call display-message --text="BERE zırhlı kurtarma kasası güncelleniyor…"
-    /usr/libexec/blazeos-provision-bere-vault --update-bere >/dev/null 2>&1 || :
+    /usr/libexec/blazeos-provision-bere-vault --update-bere || :
 fi
 
 if [ "$dnf_status" -eq 0 ]; then
     plymouth_call system-update --progress=100
-    plymouth_call display-message --text="Güncelleme tamamlandı. Sistem yeniden başlatılıyor…"
-    if [ "$NEED_FALLBACK_REBOOT" -eq 1 ]; then
-        /usr/bin/systemctl --no-block reboot >/dev/null 2>&1 || :
+    sync
+    if [ "$WANT_POWEROFF" -eq 1 ]; then
+        plymouth_call display-message --text="Güncelleme tamamlandı. Sistem kapatılıyor…"
+        /usr/bin/systemctl --no-block poweroff >/dev/null 2>&1 || /usr/sbin/poweroff || :
+    else
+        plymouth_call display-message --text="Güncelleme tamamlandı. Sistem yeniden başlatılıyor…"
+        /usr/bin/systemctl --no-block reboot >/dev/null 2>&1 || /usr/sbin/reboot || :
     fi
 else
     plymouth_call display-message --text="Güncelleme tamamlanamadı. Önceki sistem korunuyor."
     plymouth_call details
+    sync
 fi
 
 exit "$dnf_status"

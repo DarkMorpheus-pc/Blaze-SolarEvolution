@@ -11,11 +11,9 @@ fi
 
 version_test_gt ()
 {
-  local a=`echo "$1" | sed -e "s/[^-]*-//"`
-  local b=`echo "$2" | sed -e "s/[^-]*-//"`
-  [ "$a" = "$b" ] && return 1
-  local c=`printf '%s\n' "$a" "$b" | sort -V | head -n 1`
-  [ "$c" = "$b" ] && return 0
+  [ "$1" = "$2" ] && return 1
+  local c=`printf '%s\n' "$1" "$2" | sort -V | head -n 1`
+  [ "$c" = "$2" ] && return 0
   return 1
 }
 
@@ -52,14 +50,23 @@ if [ -n "$latest_version" ]; then
     fi
   fi
 
-  # Btrfs subvolume destegi
+  # Btrfs subvolume destegi (normalize transient snapshot or post-rollback _old_ mounts)
   rootsubvol=""
+  subvol=""
   case "x$GRUB_FS" in
     xbtrfs)
       subvol="`make_system_path_relative_to_its_root / 2>/dev/null || echo ""`"
       subvol="${subvol#/}"
-      if [ -n "${subvol}" ]; then
-        rootsubvol="rootflags=subvol=${subvol}"
+      norm_subvol="${subvol%%/.blaze-snapshots/*}"
+      norm_subvol="${norm_subvol%%/.snapshots/*}"
+      norm_subvol="${norm_subvol#/}"
+      case "${norm_subvol}" in
+        .blaze-snapshots/*|.snapshots/*) norm_subvol="root" ;;
+        root_old_*|root.before-rollback-*) norm_subvol="root" ;;
+      esac
+      if [ -n "${norm_subvol}" ]; then
+        subvol="${norm_subvol}"
+        rootsubvol="rootflags=subvol=${norm_subvol}"
       fi
       ;;
   esac
@@ -104,6 +111,79 @@ if [ -n "$latest_version" ]; then
     fi
   fi
 
+  # Compute /boot relative prefix and Btrfs snapshot subvolume prefix for instant GRUB rollback entry
+  rel_boot_prefix="${rel_kernel%/vmlinuz-*}"
+  if [ "${rel_boot_prefix}" = "/" ] || [ "${rel_boot_prefix}" = "${rel_kernel}" ]; then
+    rel_boot_prefix=""
+  fi
+
+  snap_subvol_prefix=""
+  if [ "x$GRUB_FS" = "xbtrfs" ]; then
+    snap_base="${subvol%%/.blaze-snapshots/*}"
+    snap_base="${snap_base%%/.snapshots/*}"
+    snap_base="${snap_base#/}"
+    case "${snap_base}" in
+      .blaze-snapshots/*|.snapshots/*) snap_base="" ;;
+      root_old_*|root.before-rollback-*) snap_base="root" ;;
+    esac
+    if [ -n "${snap_base}" ]; then
+      snap_subvol_prefix="rootflags=subvol=${snap_base}/.blaze-snapshots/"
+    else
+      snap_subvol_prefix="rootflags=subvol=.blaze-snapshots/"
+    fi
+  fi
+
+  # Preserve essential storage/LUKS/LVM/hardware boot parameters from /etc/default/grub
+  # while filtering tokens that conflict with explicit rollback/root/systemd overrides.
+  # Disable pathname expansion (set -f) so tokens with glob chars never expand against cwd.
+  rollback_extra_args=""
+  set -f
+  for _tok in ${GRUB_CMDLINE_LINUX:-}; do
+    case "${_tok}" in
+      root=*|rootflags=*|ro|rw|quiet|rhgb|blaze.rollback=*|systemd.unit=*|systemd.mask=*)
+        continue
+        ;;
+      *)
+        if [ -n "${rollback_extra_args}" ]; then
+          rollback_extra_args="${rollback_extra_args} ${_tok}"
+        else
+          rollback_extra_args="${_tok}"
+        fi
+        ;;
+    esac
+  done
+  set +f
+
+  cat << ROLLBACKENTRY
+menuentry "BlazeOS - Guncellemeyi Geri Al / Iptal Et (Onceki Calisan Surum)" --hotkey r --class recovery --class tool {
+	load_video
+	set gfxpayload=keep
+	insmod gzio
+${boot_device_access}
+	set _blaze_rb_k=""
+	set _blaze_rb_i=""
+	set _blaze_rb_opts="${rootsubvol}"
+	if [ -n "\${blaze_fallback_gen}" -a -n "\${blaze_fallback_kernel}" ]; then
+		if [ -f "${rel_boot_prefix}/blaze-generations/\${blaze_fallback_gen}/vmlinuz-\${blaze_fallback_kernel}" -a -f "${rel_boot_prefix}/blaze-generations/\${blaze_fallback_gen}/initramfs-\${blaze_fallback_kernel}.img" ]; then
+			set _blaze_rb_k="${rel_boot_prefix}/blaze-generations/\${blaze_fallback_gen}/vmlinuz-\${blaze_fallback_kernel}"
+			set _blaze_rb_i="${rel_boot_prefix}/blaze-generations/\${blaze_fallback_gen}/initramfs-\${blaze_fallback_kernel}.img"
+			if [ -n "${snap_subvol_prefix}" ]; then
+				set _blaze_rb_opts="${snap_subvol_prefix}\${blaze_fallback_gen}"
+			fi
+		fi
+	fi
+	if [ -n "\${_blaze_rb_k}" ]; then
+		echo "BlazeOS: Onceki calisan nesil (\${blaze_fallback_gen}) yukleniyor ve geri yukleniyor..."
+		linux "\${_blaze_rb_k}" root=${LINUX_ROOT_DEVICE} \${_blaze_rb_opts} ro quiet rhgb ${rollback_extra_args} blaze.rollback=1 systemd.unit=multi-user.target systemd.mask=dnf5-offline-transaction.service systemd.mask=dnf-system-upgrade.service systemd.mask=packagekit-offline-update.service systemd.mask=system-update-cleanup.service
+		initrd "\${_blaze_rb_i}"
+	else
+		echo "BlazeOS: Guncelleme iptal ediliyor / onceki calisan surume donuluyor..."
+		linux ${rel_kernel} root=${LINUX_ROOT_DEVICE} ${rootsubvol} ro quiet rhgb ${rollback_extra_args} blaze.rollback=1 systemd.unit=graphical.target systemd.mask=dnf5-offline-transaction.service systemd.mask=dnf-system-upgrade.service systemd.mask=packagekit-offline-update.service systemd.mask=system-update-cleanup.service
+		initrd ${rel_initrd}
+	fi
+}
+ROLLBACKENTRY
+
   # Check for dedicated immutable BLAZE_REC physical recovery partition first!
   bere_vault_dev="`blkid -L BLAZE_REC 2>/dev/null || true`"
   bere_vault_uuid=""
@@ -142,7 +222,7 @@ menuentry "BlazeOS Recovery Environment (BERE - Powered by BERP)" --hotkey space
 	set gfxpayload=keep
 	insmod gzio
 ${boot_device_access}
-	linux ${rel_kernel} root=${LINUX_ROOT_DEVICE} ${rootsubvol} ro quiet rhgb systemd.unit=blaze-recovery-gui.target systemd.mask=sddm.service systemd.mask=display-manager.service
+	linux ${rel_kernel} root=${LINUX_ROOT_DEVICE} ${rootsubvol} ro quiet rhgb ${rollback_extra_args} systemd.unit=blaze-recovery-gui.target systemd.mask=sddm.service systemd.mask=display-manager.service
 	initrd ${rel_initrd}
 }
 
@@ -151,7 +231,7 @@ menuentry "Blaze Emergency Recovery Protocol (BERP Console - TUI)" --hotkey b --
 	set gfxpayload=keep
 	insmod gzio
 ${boot_device_access}
-	linux ${rel_kernel} root=${LINUX_ROOT_DEVICE} ${rootsubvol} ro quiet rhgb console=tty1 systemd.unit=blaze-recovery.target
+	linux ${rel_kernel} root=${LINUX_ROOT_DEVICE} ${rootsubvol} ro quiet rhgb ${rollback_extra_args} console=tty1 systemd.unit=blaze-recovery.target
 	initrd ${rel_initrd}
 }
 BERPENTRY

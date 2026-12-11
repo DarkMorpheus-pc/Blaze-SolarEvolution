@@ -1417,7 +1417,7 @@ BLSP
 
     branch5_t5_offline)
         setup_mock_systemd active
-        /usr/libexec/blazeos-offline-update >/tmp/t5_exec.log 2>&1 || { cat /tmp/t5_exec.log; guest_fail "T5 offline-update failed"; }
+        BLAZE_OFFLINE_BOOT_TRIES=2 /usr/libexec/blazeos-offline-update >/tmp/t5_exec.log 2>&1 || { cat /tmp/t5_exec.log; guest_fail "T5 offline-update failed"; }
         [ -f /etc/blazeos/force-akrep-fail ]
         echo "branch5_t5_trial1" > "$PHASE_FILE"
         reboot_clean

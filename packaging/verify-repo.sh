@@ -85,8 +85,8 @@ REPO
   echo "--- blaze.repo shipped by blaze-release:"
   cat /usr/share/dnf5/repos.d/blaze.repo
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.06.1\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.06.1 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.06.2\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.06.2 (SolarEvolution)" /etc/redhat-release
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release
   grep -qx "45" /etc/dnf/vars/releasever

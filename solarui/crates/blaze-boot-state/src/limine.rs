@@ -579,6 +579,15 @@ fn rewrite_cmdline_snapshot(base: &str, snap_subvol: &str, gen_id: &str) -> Stri
     }
     parts.push(format!("rootflags=subvol={snap_subvol}"));
     parts.push(format!("blaze.snapshot_gen={gen_id}"));
+    for mask in [
+        "systemd.mask=dnf5-offline-transaction.service",
+        "systemd.mask=dnf-system-upgrade.service",
+        "systemd.mask=packagekit-offline-update.service",
+    ] {
+        if !parts.iter().any(|p| p == mask) {
+            parts.push(mask.to_owned());
+        }
+    }
     parts.join(" ")
 }
 
@@ -957,6 +966,29 @@ pub fn sync_limine_esp_and_config(
     active_root_subvol: Option<&str>,
     state: &BootAdapterState,
 ) -> Result<LimineSyncReport, BootStateError> {
+    sync_limine_esp_and_config_with_options(
+        target_root,
+        boot_root,
+        esp_root,
+        store,
+        active_root_subvol,
+        state,
+        false,
+    )
+}
+
+/// Synchronizes content-addressed ESP slots and writes `limine.conf` with explicit
+/// `skip_snap_dir_probe` awareness (set when booted from a read-only snapshot or right after
+/// `swap_root_subvolume` moved nested `.blaze-snapshots` out of the currently mounted root).
+pub fn sync_limine_esp_and_config_with_options(
+    target_root: &Path,
+    boot_root: &Path,
+    esp_root: &Path,
+    store: Option<&GenerationStore>,
+    active_root_subvol: Option<&str>,
+    state: &BootAdapterState,
+    force_skip_snap_dir_probe: bool,
+) -> Result<LimineSyncReport, BootStateError> {
     if !esp_root.is_dir() {
         return Err(BootStateError::Validation(format!(
             "EFI System Partition {} does not exist for Limine sync",
@@ -965,8 +997,14 @@ pub fn sync_limine_esp_and_config(
     }
 
     let mut warnings = vec![LIMINE_DEGRADED_NOTICE_EN.to_owned()];
-    let booted_from_snapshot = active_root_subvol
-        .is_some_and(|s| s.contains(".blaze-snapshots/") || s.contains(".snapshots/"));
+    let booted_from_snapshot = force_skip_snap_dir_probe
+        || active_root_subvol.is_some_and(|s| {
+            let trimmed = s.trim_start_matches('/');
+            trimmed.contains(".blaze-snapshots/")
+                || trimmed.contains(".snapshots/")
+                || trimmed.starts_with("root_old_")
+                || trimmed.starts_with("root.before-rollback-")
+        });
     let base_subvol = normalize_base_root_subvol(active_root_subvol, target_root);
 
     let (active_gen_id, active_kver, snapshot_manifests) = if let Some(st) = store.filter(|s| s.root().join("registry.json").is_file()) {
