@@ -1,0 +1,36 @@
+{
+  "product": "Blaze SolarEvolution",
+  "series": "5.06.2",
+  "base_fedora": "45",
+  "published_at": "2026-12-11T06:41:06Z",
+  "repo_url": "https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo/",
+  "github_repo": "DarkMorpheus-pc/Blaze-SolarEvolution",
+  "core_packages": [
+    "blaze-release",
+    "blaze-akrep",
+    "solarui",
+    "solarui-config",
+    "blaze-recovery",
+    "blaze-tools",
+    "blaze-sentinel",
+    "blaze-scap-compat"
+  ],
+  "packages": {
+    "blaze-akrep": "1.0.0-6.blaze",
+    "blaze-akrep-daemon": "1.0.0-6.blaze",
+    "blaze-akrep-ui": "1.0.0-6.blaze",
+    "blaze-continuum": "0.1.0-2.blaze",
+    "blaze-firehub": "5.05.1-4.blaze",
+    "blaze-house": "2.1.1-1.blaze",
+    "blaze-icon-theme": "1.0.0-1.blaze",
+    "blaze-oobe": "5.05.1-4.blaze",
+    "blaze-recovery": "5.06.2-1.blaze",
+    "blaze-release": "5.06.2-1.blaze",
+    "blaze-scap-compat": "5.06.2-1.blaze",
+    "blaze-sentinel": "0.3.1-4.blaze",
+    "blaze-tools": "5.06.2-1.blaze",
+    "solarui": "5.06.2-1.blaze",
+    "solarui-config": "5.06.2-1.blaze"
+  },
+  "upgrade_target": null
+}
