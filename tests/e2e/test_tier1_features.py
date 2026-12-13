@@ -793,11 +793,11 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         self.assertIn("blaze-release", installed_set, "blaze-release RPM not installed in squashfs")
 
         for rel, expected in (
-            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.06.2"'),
-            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.06.2"'),
-            ("etc/redhat-release", "Blaze SolarEvolution release 5.06.2 (SolarEvolution)"),
-            ("etc/system-release", "Blaze SolarEvolution release 5.06.2 (SolarEvolution)"),
-            ("etc/fedora-release", "Blaze SolarEvolution release 5.06.2 (SolarEvolution)"),
+            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.07.1"'),
+            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.07.1"'),
+            ("etc/redhat-release", "Blaze SolarEvolution release 5.07.1 (SolarEvolution)"),
+            ("etc/system-release", "Blaze SolarEvolution release 5.07.1 (SolarEvolution)"),
+            ("etc/fedora-release", "Blaze SolarEvolution release 5.07.1 (SolarEvolution)"),
             (".buildstamp", "Product=Blaze SolarEvolution"),
             ("etc/default/grub", 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"'),
             ("etc/dnf/vars/releasever", "45"),
@@ -837,10 +837,10 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         initrd_rel = (ext_id / "usr/lib/initrd-release").read_text(encoding="utf-8")
         self.assertIn("ID=blazeos", initrd_rel)
         self.assertIn("Fedora", initrd_rel)
-        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.05.1', initrd_rel)
+        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.07.1', initrd_rel)
         self.assertEqual(
             (ext_id / "usr/lib/fedora-release").read_text(encoding="utf-8").strip(),
-            "Blaze SolarEvolution release 5.05.1 (SolarEvolution)",
+            "Blaze SolarEvolution release 5.07.1 (SolarEvolution)",
         )
         self.assertIn("Product=Blaze SolarEvolution", (ext_id / ".buildstamp").read_text(encoding="utf-8"))
 

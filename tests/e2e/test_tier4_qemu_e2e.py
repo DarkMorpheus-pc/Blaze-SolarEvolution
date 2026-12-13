@@ -714,11 +714,11 @@ class Tier4QemuE2ETests(unittest.TestCase):
                 "test -f /usr/share/dnf5/repos.d/blaze.repo; "
                 "test -f /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze; "
                 "rpm -q blaze-release >/dev/null; "
-                "grep -qx 'PRETTY_NAME=\"Blaze SolarEvolution 5.06.2\"' /etc/os-release; "
+                "grep -qx 'PRETTY_NAME=\"Blaze SolarEvolution 5.07.1\"' /etc/os-release; "
                 "grep -qx 'BLAZE_BASE_ID=fedora' /etc/os-release; "
                 "grep -qx 'BLAZE_BASE_VERSION_ID=45' /etc/os-release; "
-                "grep -qx 'Blaze SolarEvolution release 5.06.2 (SolarEvolution)' /etc/redhat-release; "
-                "grep -qx 'Blaze SolarEvolution release 5.06.2 (SolarEvolution)' /etc/system-release; "
+                "grep -qx 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)' /etc/redhat-release; "
+                "grep -qx 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)' /etc/system-release; "
                 "grep -qx 'GRUB_DISTRIBUTOR=\"Blaze SolarEvolution\"' /etc/default/grub; "
                 "test -f /.buildstamp && grep -qx 'Product=Blaze SolarEvolution' /.buildstamp; "
                 "LC_ALL=C dnf5 --dump-variables | grep -qx 'releasever = 45'; "
@@ -840,6 +840,80 @@ class Tier4QemuE2ETests(unittest.TestCase):
             self.assertIn("BLAZEHOUSE_ALIVE", bh_res.stdout)
             for err_tok in ("error while loading shared libraries", "Segmentation fault", "Trace/breakpoint trap"):
                 self.assertNotIn(err_tok, bh_res.stdout, f"[{firmware}] blaze-house log error: {bh_res.stdout}")
+            time.sleep(1.0)
+
+            # 6b2. Verify Blaze Agent Hub 5.07.1 CLIs + live GTK4 Agents & SysDoctor studio window
+            ah_cli = vm.qga.run_shell(
+                "set -e; "
+                "solar-shell sysdebug report --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d,list) and len(d)==10, len(d)'; "
+                "solar-shell mcp catalog | grep -qi 'github'; "
+                "solar-shell coding-bridge detect --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d,list) and len(d)>=5, len(d)'; "
+                "solar-shell swarm status --json >/dev/null; "
+                "echo AGENT_HUB_CLI_OK",
+                timeout=45.0,
+            )
+            self.assertEqual(
+                ah_cli.exitcode,
+                0,
+                f"[{firmware}] Agent Hub CLI check failed:\n{ah_cli.stdout}\n{ah_cli.stderr}",
+            )
+            self.assertIn("AGENT_HUB_CLI_OK", ah_cli.stdout)
+
+            ah_gui = vm.qga.run_shell(
+                "set -e; "
+                "uid=$(id -u liveuser); rt=\"/run/user/$uid\"; "
+                "wdisp=$(ls \"$rt\"/wayland-* 2>/dev/null | grep -v '\\.lock$' | head -n1 | xargs -r basename); "
+                "test -n \"$wdisp\"; "
+                "cfg=/home/liveuser/.config/solarui/config.toml; "
+                "bak=/tmp/e2e_solarui_cfg.bak; "
+                "if [ -f \"$cfg\" ]; then cp -a \"$cfg\" \"$bak\"; else rm -f \"$bak\"; fi; "
+                "mkdir -p /home/liveuser/.config/solarui; "
+                "python3 -c 'import pathlib, re; p=pathlib.Path(\"/home/liveuser/.config/solarui/config.toml\"); "
+                "txt=p.read_text(encoding=\"utf-8\") if p.exists() else \"\"; "
+                "kv=\"ai_privacy_consent_version = 1\\nai_privacy_consent_scope = \\\"local_only\\\"\\n\"; "
+                "txt=re.sub(r\"(?m)^ai_privacy_consent_(version|scope)\\s*=.*\\n?\", \"\", txt); "
+                "txt=(re.sub(r\"(?m)^\\[omnibar\\]\\s*$\", \"[omnibar]\\n\" + kv.rstrip(), txt, count=1) if re.search(r\"(?m)^\\[omnibar\\]\\s*$\", txt) else txt + \"\\n[omnibar]\\n\" + kv); "
+                "p.write_text(txt, encoding=\"utf-8\")'; "
+                "chown -R liveuser:liveuser /home/liveuser/.config/solarui; "
+                "rm -f /tmp/e2e_agenthub.log; "
+                "runuser -u liveuser -- bash -c "
+                "\"export HOME=/home/liveuser XDG_RUNTIME_DIR=$rt WAYLAND_DISPLAY=$wdisp "
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=$rt/bus XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland; "
+                "nohup /usr/bin/blaze-ai-motion --studio-view agents >/tmp/e2e_agenthub.log 2>&1 </dev/null & echo \\$!\"; "
+                "sleep 5; "
+                "pgrep -u liveuser -f '^/usr/bin/[b]laze-ai-motion' >/dev/null && echo AGENT_HUB_GUI_ALIVE; "
+                "cat /tmp/e2e_agenthub.log || true",
+                timeout=45.0,
+            )
+            self.assertEqual(
+                ah_gui.exitcode,
+                0,
+                f"[{firmware}] Agent Hub GUI launch failed:\n{ah_gui.stdout}\n{ah_gui.stderr}",
+            )
+            self.assertIn("AGENT_HUB_GUI_ALIVE", ah_gui.stdout)
+            for err_tok in ("error while loading shared libraries", "Segmentation fault", "Trace/breakpoint trap"):
+                self.assertNotIn(err_tok, ah_gui.stdout, f"[{firmware}] Agent Hub GUI log error: {ah_gui.stdout}")
+            agent_hub_png = vm.capture_png(f"04a_agent_hub_{firmware}")
+            self.assertTrue(
+                is_non_black_content(agent_hub_png),
+                f"[{firmware}] Agent Hub screenshot is black",
+            )
+            self.assertGreater(
+                frame_diff_ratio(desktop_png, agent_hub_png),
+                0.03,
+                f"[{firmware}] Agent Hub GUI did not render over desktop",
+            )
+            vm.qga.guest_exec(
+                "/usr/bin/pkill",
+                ["-u", "liveuser", "-f", "^/usr/bin/[b]laze-ai-motion"],
+                timeout=15.0,
+            )
+            vm.qga.run_shell(
+                "if [ -f /tmp/e2e_solarui_cfg.bak ]; then mv -f /tmp/e2e_solarui_cfg.bak /home/liveuser/.config/solarui/config.toml; "
+                "else rm -f /home/liveuser/.config/solarui/config.toml; fi; "
+                "chown -R liveuser:liveuser /home/liveuser/.config/solarui || true",
+                timeout=15.0,
+            )
             time.sleep(1.0)
 
             # 6c. Live We10X (Tanıdık Klasik Düzen) Shell Switch, Minimize/Restore, Surfaces & Rollback

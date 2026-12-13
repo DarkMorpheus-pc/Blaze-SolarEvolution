@@ -8,6 +8,7 @@
 // - Searchable Ctrl+K Command Palette modal
 // ==============================================================================
 
+use crate::agent_tools::launch_approved_command_in_terminal;
 use crate::blazeai::{
     curated_models_for_provider, probe_ollama_models, probe_provider_models_for_cfg,
     validate_http_url, BlazeAiSecrets, LocalMemoryStore,
@@ -32,17 +33,23 @@ use crate::studio_theme::{
     generate_rust_theme_struct, generate_studio_gtk4_css, studio_density_label,
     studio_radius_label, LiveStudioCssManager,
 };
+use crate::subagent_router::RosterEngineeringRole;
+use crate::sysdebug::{
+    format_sysdoctor_for_prompt, run_full_sysdoctor_snapshot, run_probe, SysDebugProbe,
+    SysDebugProbeResult,
+};
 use crate::voice_pipeline::{
     install_turkish_tts_pack, install_whisper_stt_model, launch_install_whisper_cpp_in_terminal,
     VoicePackStatus, VoiceProfile, VoiceSpeaker, VOICE_PROFILES,
 };
+use crate::workspace_agent::build_command_approval_proposal;
 use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, DropDown, Entry, EventControllerKey, FileDialog, FileFilter, Grid,
-    IconTheme, Image, Label, Orientation, PasswordEntry, Popover, ProgressBar, Scale,
+    Box as GtkBox, Button, DropDown, Entry, EventControllerKey, Expander, FileDialog, FileFilter,
+    Grid, IconTheme, Image, Label, Orientation, PasswordEntry, Popover, ProgressBar, Scale,
     ScrolledWindow, Separator, Stack, StringList, Switch, TextView, Window,
 };
 use solar_common::{
@@ -331,17 +338,35 @@ pub enum StudioViewId {
     Providers,
     Usage,
     Theme,
+    Agents,
+    Plugins,
 }
 
 impl StudioViewId {
-    pub const ALL: [StudioViewId; 6] = [
+    pub const ALL: [StudioViewId; 8] = [
         StudioViewId::Workspace,
         StudioViewId::Voice,
         StudioViewId::Models,
         StudioViewId::Providers,
         StudioViewId::Usage,
         StudioViewId::Theme,
+        StudioViewId::Agents,
+        StudioViewId::Plugins,
     ];
+
+    pub fn from_cli_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "workspace" | "chat" | "calisma" => Some(StudioViewId::Workspace),
+            "voice" | "ses" => Some(StudioViewId::Voice),
+            "models" | "modeller" => Some(StudioViewId::Models),
+            "providers" | "api" => Some(StudioViewId::Providers),
+            "usage" | "kullanim" => Some(StudioViewId::Usage),
+            "theme" | "tema" => Some(StudioViewId::Theme),
+            "agents" | "ajanlar" | "sysdoctor" | "sysdebug" => Some(StudioViewId::Agents),
+            "plugins" | "eklentiler" | "mcp" => Some(StudioViewId::Plugins),
+            _ => None,
+        }
+    }
 
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -351,6 +376,8 @@ impl StudioViewId {
             StudioViewId::Providers => "providers",
             StudioViewId::Usage => "usage",
             StudioViewId::Theme => "theme",
+            StudioViewId::Agents => "agents",
+            StudioViewId::Plugins => "plugins",
         }
     }
 
@@ -362,6 +389,8 @@ impl StudioViewId {
             StudioViewId::Providers => t("API & Sağlayıcılar", "API & Providers"),
             StudioViewId::Usage => t("Kullanım", "Usage"),
             StudioViewId::Theme => t("Tema Stüdyosu", "Theme Studio"),
+            StudioViewId::Agents => t("Ajanlar & SysDoctor", "Agents & SysDoctor"),
+            StudioViewId::Plugins => t("Eklentiler & MCP", "Plugins & MCP"),
         }
     }
 
@@ -381,6 +410,16 @@ impl StudioViewId {
             StudioViewId::Providers => &["dialog-password-symbolic", "network-server-symbolic"],
             StudioViewId::Usage => &["utilities-system-monitor-symbolic", "view-grid-symbolic"],
             StudioViewId::Theme => &["preferences-desktop-theme-symbolic", "applications-graphics-symbolic"],
+            StudioViewId::Agents => &[
+                "applications-engineering-symbolic",
+                "system-run-symbolic",
+                "utilities-terminal-symbolic",
+            ],
+            StudioViewId::Plugins => &[
+                "application-x-addon-symbolic",
+                "network-wired-symbolic",
+                "preferences-system-network-symbolic",
+            ],
         }
     }
 }
@@ -2683,6 +2722,1429 @@ pub fn build_studio_usage_view(
         })
     };
 
+    (scroll, refresh)
+}
+
+// ==============================================================================
+// VIEW 6: CODING & SYSTEM AGENTS VIEW (Ajanlar & SysDoctor — Phase 1 Hub)
+// - Core BlazeOS Engineering Roster (Persephone · Stolas · Köz)
+// - Live Deterministic Blaze SysDoctor OS Diagnostic Engine + Guided Repairs
+// - External Coding Agents Bridge & Multi-Agent Swarm Readiness Strip
+// ==============================================================================
+
+fn render_sysdoctor_results_into(
+    results_box: &GtkBox,
+    results: &[SysDebugProbeResult],
+    status_lbl: &Label,
+) {
+    while let Some(ch) = results_box.first_child() {
+        results_box.remove(&ch);
+    }
+
+    let ok_cnt = results.iter().filter(|r| r.status == "ok").count();
+    let warn_cnt = results.iter().filter(|r| r.status == "warn").count();
+    let err_cnt = results.iter().filter(|r| r.status == "error").count();
+    let repair_list: Vec<_> = results
+        .iter()
+        .flat_map(|r| r.repair_suggestions.iter().cloned())
+        .collect();
+
+    // 4-column summary KPI strip
+    let kpi_grid = Grid::new();
+    kpi_grid.set_column_spacing(10);
+    kpi_grid.set_column_homogeneous(true);
+    for (idx, (val, lbl)) in [
+        (ok_cnt.to_string(), t("Sağlıklı", "Healthy")),
+        (warn_cnt.to_string(), t("Uyarı", "Warnings")),
+        (err_cnt.to_string(), t("Hata", "Errors")),
+        (repair_list.len().to_string(), t("Önerilen Onarım", "Guided Repairs")),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = GtkBox::new(Orientation::Vertical, 4);
+        c.add_css_class("studio-card-selectable");
+        let v = Label::new(Some(val));
+        v.add_css_class("studio-kpi-accent");
+        v.set_halign(gtk4::Align::Start);
+        let l = Label::new(Some(lbl));
+        l.add_css_class("studio-view-sub");
+        l.set_halign(gtk4::Align::Start);
+        c.append(&v);
+        c.append(&l);
+        kpi_grid.attach(&c, idx as i32, 0, 1, 1);
+    }
+    results_box.append(&kpi_grid);
+
+    // 2-column grid of probe result cards
+    let probes_grid = Grid::new();
+    probes_grid.set_column_spacing(10);
+    probes_grid.set_row_spacing(10);
+    probes_grid.set_column_homogeneous(true);
+
+    for (idx, item) in results.iter().enumerate() {
+        let card = GtkBox::new(Orientation::Vertical, 6);
+        card.add_css_class("studio-card-selectable");
+        card.set_hexpand(true);
+
+        let top = GtkBox::new(Orientation::Horizontal, 8);
+        let title_lbl = Label::new(Some(&item.title));
+        title_lbl.add_css_class("blazeai-msg-speaker");
+        title_lbl.set_halign(gtk4::Align::Start);
+        title_lbl.set_hexpand(true);
+        title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        top.append(&title_lbl);
+
+        let badge_txt = match item.status.as_str() {
+            "ok" => t("SAĞLIKLI", "OK"),
+            "warn" => t("UYARI", "WARN"),
+            "error" => t("HATA", "ERROR"),
+            _ => t("YOK", "N/A"),
+        };
+        let badge = Label::new(Some(&format!("{} · {}ms", badge_txt, item.duration_ms)));
+        badge.add_css_class("studio-kbd-hint");
+        top.append(&badge);
+        card.append(&top);
+
+        let sum_lbl = Label::new(Some(&item.summary));
+        sum_lbl.add_css_class("studio-view-sub");
+        sum_lbl.set_halign(gtk4::Align::Start);
+        sum_lbl.set_wrap(true);
+        sum_lbl.set_xalign(0.0);
+        card.append(&sum_lbl);
+
+        if !item.output.trim().is_empty() {
+            let exp = Expander::new(Some(t("Ham çıktıyı göster", "Show redacted output")));
+            let preview_txt: String = item.output.chars().take(1800).collect();
+            let code_lbl = Label::new(Some(&preview_txt));
+            code_lbl.add_css_class("studio-code-box");
+            code_lbl.set_wrap(true);
+            code_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            code_lbl.set_selectable(true);
+            code_lbl.set_xalign(0.0);
+            code_lbl.set_halign(gtk4::Align::Fill);
+            exp.set_child(Some(&code_lbl));
+            card.append(&exp);
+        }
+
+        let col = (idx % 2) as i32;
+        let row = (idx / 2) as i32;
+        probes_grid.attach(&card, col, row, 1, 1);
+    }
+    results_box.append(&probes_grid);
+
+    // Guided approval-only repair suggestions (never auto-executed)
+    if !repair_list.is_empty() {
+        let rep_hdr = Label::new(Some(t(
+            "Onay Bekleyen Sistem Onarım Önerileri (Otomatik Çalıştırılmaz)",
+            "Approval-Gated System Repair Proposals (Never Auto-Executed)",
+        )));
+        rep_hdr.add_css_class("studio-card-title");
+        rep_hdr.set_halign(gtk4::Align::Start);
+        rep_hdr.set_margin_top(6);
+        results_box.append(&rep_hdr);
+
+        for rep in repair_list {
+            let rcard = GtkBox::new(Orientation::Vertical, 6);
+            rcard.add_css_class("blazeai-proposal-card");
+
+            let rtop = GtkBox::new(Orientation::Horizontal, 8);
+            let rtitle = Label::new(Some(&rep.title));
+            rtitle.add_css_class("blazeai-msg-speaker");
+            rtitle.set_halign(gtk4::Align::Start);
+            rtitle.set_hexpand(true);
+            rtop.append(&rtitle);
+
+            if rep.requires_polkit {
+                let pb = Label::new(Some(t("Polkit Onayı", "Polkit Auth")));
+                pb.add_css_class("studio-kbd-hint");
+                rtop.append(&pb);
+            }
+            if rep.recommends_snapshot {
+                let sb = Label::new(Some(t("Önce Snapshot Önerilir", "Snapshot Recommended")));
+                sb.add_css_class("studio-kbd-hint");
+                rtop.append(&sb);
+            }
+            rcard.append(&rtop);
+
+            let rdesc = Label::new(Some(&rep.description));
+            rdesc.add_css_class("studio-view-sub");
+            rdesc.set_halign(gtk4::Align::Start);
+            rdesc.set_wrap(true);
+            rdesc.set_xalign(0.0);
+            rcard.append(&rdesc);
+
+            let cmd_lbl = Label::new(Some(&format!("$ {}", rep.command)));
+            cmd_lbl.add_css_class("studio-code-box");
+            cmd_lbl.set_halign(gtk4::Align::Fill);
+            cmd_lbl.set_xalign(0.0);
+            cmd_lbl.set_selectable(true);
+            cmd_lbl.set_wrap(true);
+            rcard.append(&cmd_lbl);
+
+            let act_row = GtkBox::new(Orientation::Horizontal, 8);
+            let run_btn = Button::with_label(t(
+                "Terminalde Onayla & Çalıştır",
+                "Approve & Run in Terminal",
+            ));
+            run_btn.add_css_class("studio-secondary-btn");
+            let rep_title = rep.title.clone();
+            let rep_cmd = rep.command.clone();
+            let st_lbl = status_lbl.clone();
+            run_btn.connect_clicked(move |_| {
+                let prop = build_command_approval_proposal(&rep_title, &rep_cmd);
+                if let Some(ref reason) = prop.blocked_reason {
+                    st_lbl.set_text(&format!(
+                        "{}: {}",
+                        t("Güvenlik engeli", "Safety shield blocked"),
+                        reason
+                    ));
+                    return;
+                }
+                match launch_approved_command_in_terminal(&prop) {
+                    Ok(()) => st_lbl.set_text(&format!(
+                        "{}: {}",
+                        t("Onarım terminalde açıldı", "Repair launched in terminal"),
+                        rep_title
+                    )),
+                    Err(e) => st_lbl.set_text(&format!("{}: {}", t("Hata", "Error"), e)),
+                }
+            });
+            act_row.append(&run_btn);
+            rcard.append(&act_row);
+            results_box.append(&rcard);
+        }
+    }
+}
+
+pub fn build_studio_agents_view(
+    fluid_cloud: FluidCloud,
+    on_state_changed: Rc<dyn Fn()>,
+    on_dispatch_prompt: Rc<dyn Fn(String)>,
+) -> (ScrolledWindow, Rc<dyn Fn()>) {
+    let scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+
+    let outer = GtkBox::new(Orientation::Vertical, 16);
+    outer.set_margin_top(12);
+    outer.set_margin_bottom(24);
+    outer.set_margin_start(14);
+    outer.set_margin_end(14);
+    scroll.set_child(Some(&outer));
+
+    let title = Label::new(Some(t(
+        "Kodlama & Sistem Ajanları",
+        "Coding & System Agents",
+    )));
+    title.add_css_class("studio-view-title");
+    title.set_halign(gtk4::Align::Start);
+    let sub = Label::new(Some(t(
+        "Persephone, Stolas ve Köz mühendislik kadrosu · Canlı Blaze SysDoctor OS hata ayıklama motoru · Harici kodlama ajanları köprüsü",
+        "Persephone, Stolas & Köz engineering roster · Live Blaze SysDoctor OS diagnostics · External coding agents bridge",
+    )));
+    sub.add_css_class("studio-view-sub");
+    sub.set_halign(gtk4::Align::Start);
+    sub.set_wrap(true);
+    sub.set_xalign(0.0);
+    outer.append(&title);
+    outer.append(&sub);
+
+    // ── Section 1: Core Engineering Roster (Persephone, Stolas, Köz) ─────────
+    let roster_hdr = Label::new(Some(t(
+        "BlazeOS Mühendislik Kadrosu",
+        "BlazeOS Engineering Roster",
+    )));
+    roster_hdr.add_css_class("studio-card-title");
+    roster_hdr.set_halign(gtk4::Align::Start);
+    outer.append(&roster_hdr);
+
+    let roster_grid = Grid::new();
+    roster_grid.set_column_spacing(12);
+    roster_grid.set_row_spacing(12);
+    roster_grid.set_column_homogeneous(true);
+    outer.append(&roster_grid);
+
+    // ── Section 2: Blaze SysDoctor — Live OS Diagnostics ─────────────────────
+    let doctor_card = GtkBox::new(Orientation::Vertical, 12);
+    doctor_card.add_css_class("studio-card");
+
+    let doc_hdr_row = GtkBox::new(Orientation::Horizontal, 10);
+    let doc_title_col = GtkBox::new(Orientation::Vertical, 3);
+    doc_title_col.set_hexpand(true);
+    let doc_title = Label::new(Some(t(
+        "Blaze SysDoctor — Canlı OS Hata Ayıklama Motoru",
+        "Blaze SysDoctor — Live OS Diagnostic Engine",
+    )));
+    doc_title.add_css_class("studio-card-title");
+    doc_title.set_halign(gtk4::Align::Start);
+    let doc_sub = Label::new(Some(t(
+        "Salt-okunur deterministik sistem taraması (blaze-doctor, blaze-bootctl, blaze-gen, systemd, journalctl, coredumpctl, SELinux, Niri, Btrfs, Sentinel). Hassas anahtarlar ve belirteçler otomatik maskelenir.",
+        "Read-only deterministic OS probes (blaze-doctor, blaze-bootctl, blaze-gen, systemd, journalctl, coredumpctl, SELinux, Niri, Btrfs, Sentinel). Tokens and private keys are automatically redacted.",
+    )));
+    doc_sub.add_css_class("studio-view-sub");
+    doc_sub.set_halign(gtk4::Align::Start);
+    doc_sub.set_wrap(true);
+    doc_sub.set_xalign(0.0);
+    doc_title_col.append(&doc_title);
+    doc_title_col.append(&doc_sub);
+    doc_hdr_row.append(&doc_title_col);
+    doctor_card.append(&doc_hdr_row);
+
+    let action_row = GtkBox::new(Orientation::Horizontal, 8);
+    let scan_all_btn = Button::with_label(t("Tam Sistem Taraması Başlat", "Run Full System Scan"));
+    scan_all_btn.add_css_class("studio-accent-btn");
+    let analyze_btn = Button::with_label(t("Persephone ile Analiz Et", "Analyze with Persephone"));
+    analyze_btn.add_css_class("studio-secondary-btn");
+    analyze_btn.set_sensitive(false);
+    let status_lbl = Label::new(Some(t(
+        "Sistem taramasına hazır",
+        "Ready to scan OS health",
+    )));
+    status_lbl.add_css_class("studio-kbd-hint");
+    status_lbl.set_hexpand(true);
+    status_lbl.set_halign(gtk4::Align::End);
+    status_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    action_row.append(&scan_all_btn);
+    action_row.append(&analyze_btn);
+    action_row.append(&status_lbl);
+    doctor_card.append(&action_row);
+
+    // Quick individual probe chips (2 clean rows of 5)
+    let probes_bar = Grid::new();
+    probes_bar.set_column_spacing(6);
+    probes_bar.set_row_spacing(6);
+    probes_bar.set_column_homogeneous(true);
+    let quick_probes: [(SysDebugProbe, &str); 10] = [
+        (SysDebugProbe::Doctor, "Blaze Doctor"),
+        (SysDebugProbe::BootState, t("Önyükleme", "Boot State")),
+        (SysDebugProbe::Generations, t("Nesiller", "Generations")),
+        (SysDebugProbe::FailedUnits, t("Servisler", "Systemd")),
+        (SysDebugProbe::JournalErrors, t("Günlük (p3)", "Journal p3")),
+        (SysDebugProbe::Coredumps, t("Çökmeler", "Coredumps")),
+        (SysDebugProbe::SelinuxAvc, "SELinux AVC"),
+        (SysDebugProbe::NiriState, "Niri / Wayland"),
+        (SysDebugProbe::StorageBtrfs, t("Btrfs & Disk", "Storage")),
+        (SysDebugProbe::SecuritySentinel, "Sentinel"),
+    ];
+    doctor_card.append(&probes_bar);
+
+    let results_box = GtkBox::new(Orientation::Vertical, 10);
+    doctor_card.append(&results_box);
+
+    // ── Swarm board: Persephone -> Stolas -> Köz pipeline + last run ─────────
+    let swarm_card = GtkBox::new(Orientation::Vertical, 8);
+    swarm_card.add_css_class("studio-card");
+    let sw_title = Label::new(Some(t(
+        "Kadro Panosu: Persephone → Stolas → Köz",
+        "Swarm Board: Persephone → Stolas → Köz",
+    )));
+    sw_title.add_css_class("studio-card-title");
+    sw_title.set_halign(gtk4::Align::Start);
+    let sw_sub = Label::new(Some(t(
+        "Çalışma Alanında /kadro <görev> yazın: Persephone salt-okunur plan çıkarır, Stolas uygular (izin kipine göre onay kartlarıyla), Köz VERDICT ile doğrular. En fazla 1 otomatik yeniden deneme; onay bekleyen değişiklikler doğrulamadan önce durur.",
+        "Type /kadro <task> in the Workspace: Persephone drafts a read-only plan, Stolas implements (with approval cards per permission mode), Köz verifies with a VERDICT. At most 1 automatic retry; pending approvals stop the run before verification.",
+    )));
+    sw_sub.add_css_class("studio-view-sub");
+    sw_sub.set_halign(gtk4::Align::Start);
+    sw_sub.set_wrap(true);
+    sw_sub.set_xalign(0.0);
+    swarm_card.append(&sw_title);
+    swarm_card.append(&sw_sub);
+    let format_swarm_last = || match crate::agent_swarm::load_last_outcome() {
+        Some(o) => format!(
+            "{}: {} · {} · {}",
+            t("Son çalıştırma", "Last run"),
+            o.final_stage.label(),
+            o.goal.chars().take(60).collect::<String>(),
+            o.summary.chars().take(90).collect::<String>()
+        ),
+        None => t("Henüz kadro çalıştırılmadı", "No swarm run recorded yet").to_string(),
+    };
+    let sw_last = Label::new(Some(&format_swarm_last()));
+    sw_last.add_css_class("studio-kbd-hint");
+    sw_last.set_halign(gtk4::Align::Start);
+    sw_last.set_wrap(true);
+    sw_last.set_xalign(0.0);
+    swarm_card.append(&sw_last);
+    outer.append(&swarm_card);
+
+    // ── Section 3: External Coding Agents Bridge & Swarm Readiness Strip ─────
+    let ext_card = GtkBox::new(Orientation::Vertical, 10);
+    ext_card.add_css_class("studio-card");
+    let ext_title = Label::new(Some(t(
+        "Harici Kodlama Ajanları Köprüsü & Çoklu Ajan Kadrosu",
+        "External Coding Agents Bridge & Multi-Agent Swarm",
+    )));
+    ext_title.add_css_class("studio-card-title");
+    ext_title.set_halign(gtk4::Align::Start);
+    let ext_sub = Label::new(Some(t(
+        "Varsayılan olarak görevler yerel Persephone / Stolas / Köz kadrosuyla çalışır. Kurulu harici ajana devretmek için: /ajan <claude|opencode|codex|cursor> <görev>. Ajanlar kendi kurulu sürümünüz ve kendi oturumunuzla çalışır; salt-okunur (/plan, İnceleme İste, Varsayılan) modda yazma yapamazlar.",
+        "By default tasks run on the native Persephone / Stolas / Köz roster. Delegate to an installed external agent with: /ajan <claude|opencode|codex|cursor> <task>. Agents run with your own install and login; they cannot write in read-only (/plan, Request Review, Default) modes.",
+    )));
+    ext_sub.add_css_class("studio-view-sub");
+    ext_sub.set_halign(gtk4::Align::Start);
+    ext_sub.set_wrap(true);
+    ext_sub.set_xalign(0.0);
+    ext_card.append(&ext_title);
+    ext_card.append(&ext_sub);
+
+    let ext_refresh_btn = Button::with_label(t("Ajanları Yeniden Tara", "Rescan Agents"));
+    ext_refresh_btn.add_css_class("studio-secondary-btn");
+    ext_refresh_btn.set_halign(gtk4::Align::Start);
+    ext_card.append(&ext_refresh_btn);
+
+    let ext_grid = Grid::new();
+    ext_grid.set_column_spacing(8);
+    ext_grid.set_row_spacing(8);
+    ext_grid.set_column_homogeneous(true);
+    ext_card.append(&ext_grid);
+    outer.append(&ext_card);
+    // SysDoctor (long diagnostic list) goes last so external agents stay above the fold.
+    outer.append(&doctor_card);
+
+    let ext_status_lbl = status_lbl.clone();
+    let rescan_external: Rc<dyn Fn()> = {
+        let grid_c = ext_grid.clone();
+        let btn_c = ext_refresh_btn.clone();
+        let st_c = ext_status_lbl.clone();
+        Rc::new(move || {
+            btn_c.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<Vec<crate::coding_bridge::DetectedExternalAgent>>(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(crate::coding_bridge::detect_installed_agents());
+            });
+            let grid_d = grid_c.clone();
+            let btn_d = btn_c.clone();
+            let st_d = st_c.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(list) = rx.recv().await {
+                    while let Some(ch) = grid_d.first_child() {
+                        grid_d.remove(&ch);
+                    }
+                    let found = list.iter().filter(|a| a.available).count();
+                    for (idx, a) in list.iter().enumerate() {
+                        let card = GtkBox::new(Orientation::Vertical, 4);
+                        card.add_css_class("studio-card-selectable");
+                        if a.available {
+                            card.add_css_class("studio-card-active");
+                        }
+                        let n = Label::new(Some(&a.display_name));
+                        n.add_css_class("blazeai-msg-speaker");
+                        n.set_halign(gtk4::Align::Start);
+                        let p = Label::new(Some(&a.protocol));
+                        p.add_css_class("studio-kbd-hint");
+                        p.set_halign(gtk4::Align::Start);
+                        let state_txt = if a.available {
+                            match &a.version {
+                                Some(v) => format!("{} · {}", t("Kurulu", "Installed"), v),
+                                None => t("Kurulu", "Installed").to_string(),
+                            }
+                        } else {
+                            t("Kurulu değil", "Not installed").to_string()
+                        };
+                        let st = Label::new(Some(&state_txt));
+                        st.add_css_class("studio-view-sub");
+                        st.set_halign(gtk4::Align::Start);
+                        st.set_wrap(true);
+                        st.set_xalign(0.0);
+                        card.append(&n);
+                        card.append(&p);
+                        card.append(&st);
+                        if !a.headless {
+                            let note = Label::new(Some(t(
+                                "Arka plan arayüzü yok: yalnızca terminalde etkileşimli",
+                                "No headless interface: interactive terminal only",
+                            )));
+                            note.add_css_class("studio-kbd-hint");
+                            note.set_halign(gtk4::Align::Start);
+                            note.set_wrap(true);
+                            note.set_xalign(0.0);
+                            card.append(&note);
+                        }
+                        if a.available {
+                            let login = Button::with_label(if a.headless {
+                                t("Terminalde Giriş Yap", "Log in via Terminal")
+                            } else {
+                                t("Terminalde Aç", "Open in Terminal")
+                            });
+                            login.add_css_class("studio-secondary-btn");
+                            let hint = a.login_hint.clone();
+                            let disp = a.display_name.clone();
+                            let st_c2 = st_d.clone();
+                            login.connect_clicked(move |_| {
+                                let prop = build_command_approval_proposal(&disp, &hint);
+                                if let Some(ref r) = prop.blocked_reason {
+                                    st_c2.set_text(r);
+                                    return;
+                                }
+                                match launch_approved_command_in_terminal(&prop) {
+                                    Ok(()) => st_c2.set_text(&format!(
+                                        "{}: {}",
+                                        disp,
+                                        t("terminal açıldı", "terminal opened")
+                                    )),
+                                    Err(e) => st_c2.set_text(&e),
+                                }
+                            });
+                            card.append(&login);
+                        }
+                        grid_d.attach(&card, (idx % 5) as i32, (idx / 5) as i32, 1, 1);
+                    }
+                    st_d.set_text(&if ui_lang().is_en() {
+                        format!("{} of {} external agents installed", found, list.len())
+                    } else {
+                        format!("{} / {} harici ajan kurulu", found, list.len())
+                    });
+                }
+                btn_d.set_sensitive(true);
+            });
+        })
+    };
+    {
+        let r = rescan_external.clone();
+        ext_refresh_btn.connect_clicked(move |_| r());
+    }
+    rescan_external();
+
+    // State shared between scan button, quick probe pills, and Persephone analysis button
+    let last_results: Rc<RefCell<Vec<SysDebugProbeResult>>> = Rc::new(RefCell::new(Vec::new()));
+    let scan_busy = Rc::new(Cell::new(false));
+    let initial_scan_started = Rc::new(Cell::new(false));
+
+    let trigger_scan: Rc<dyn Fn(Option<SysDebugProbe>)> = {
+        let busy_c = scan_busy.clone();
+        let scan_btn_c = scan_all_btn.clone();
+        let analyze_btn_c = analyze_btn.clone();
+        let status_c = status_lbl.clone();
+        let res_box_c = results_box.clone();
+        let last_res_c = last_results.clone();
+        let cloud_c = fluid_cloud.clone();
+        Rc::new(move |single_probe: Option<SysDebugProbe>| {
+            if busy_c.get() {
+                return;
+            }
+            busy_c.set(true);
+            scan_btn_c.set_sensitive(false);
+            cloud_c.pulse(
+                t("SysDoctor taraması çalışıyor...", "Running SysDoctor scan..."),
+                FluidCloudTone::Info,
+                false,
+            );
+            status_c.set_text(if let Some(p) = single_probe {
+                p.localized_title()
+            } else {
+                t(
+                    "Blaze SysDoctor 10 tanı probunu çalıştırıyor...",
+                    "Blaze SysDoctor running 10 OS probes...",
+                )
+            });
+
+            let (tx, rx) = async_channel::bounded::<Vec<SysDebugProbeResult>>(1);
+            std::thread::spawn(move || {
+                let data = match single_probe {
+                    Some(p) => vec![run_probe(p)],
+                    None => run_full_sysdoctor_snapshot(),
+                };
+                let _ = tx.send_blocking(data);
+            });
+
+            let busy_done = busy_c.clone();
+            let scan_btn_done = scan_btn_c.clone();
+            let analyze_btn_done = analyze_btn_c.clone();
+            let status_done = status_c.clone();
+            let res_box_done = res_box_c.clone();
+            let last_res_done = last_res_c.clone();
+            let cloud_done = cloud_c.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(results) = rx.recv().await {
+                    let ok_cnt = results.iter().filter(|r| r.status == "ok").count();
+                    let warn_cnt = results.iter().filter(|r| r.status == "warn").count();
+                    let err_cnt = results.iter().filter(|r| r.status == "error").count();
+                    render_sysdoctor_results_into(&res_box_done, &results, &status_done);
+                    status_done.set_text(&if ui_lang().is_en() {
+                        format!(
+                            "Scan complete · {} healthy · {} warn · {} error",
+                            ok_cnt, warn_cnt, err_cnt
+                        )
+                    } else {
+                        format!(
+                            "Tarama tamamlandı · {} sağlıklı · {} uyarı · {} hata",
+                            ok_cnt, warn_cnt, err_cnt
+                        )
+                    });
+                    *last_res_done.borrow_mut() = results;
+                    analyze_btn_done.set_sensitive(true);
+                    let tone = if err_cnt > 0 {
+                        FluidCloudTone::Warning
+                    } else {
+                        FluidCloudTone::Success
+                    };
+                    cloud_done.pulse(
+                        t("Blaze SysDoctor taraması tamamlandı", "Blaze SysDoctor scan complete"),
+                        tone,
+                        false,
+                    );
+                }
+                scan_btn_done.set_sensitive(true);
+                busy_done.set(false);
+            });
+        })
+    };
+
+    {
+        let trig = trigger_scan.clone();
+        scan_all_btn.connect_clicked(move |_| trig(None));
+    }
+
+    for (idx, (probe, label)) in quick_probes.iter().enumerate() {
+        let btn = Button::with_label(label);
+        btn.add_css_class("studio-secondary-btn");
+        let p = *probe;
+        let trig = trigger_scan.clone();
+        btn.connect_clicked(move |_| trig(Some(p)));
+        probes_bar.attach(&btn, (idx % 5) as i32, (idx / 5) as i32, 1, 1);
+    }
+
+    {
+        let last_res_c = last_results.clone();
+        let on_st = on_state_changed.clone();
+        let on_disp = on_dispatch_prompt.clone();
+        analyze_btn.connect_clicked(move |_| {
+            let results = last_res_c.borrow().clone();
+            if results.is_empty() {
+                return;
+            }
+            let _ = SolarConfig::update(|c| {
+                c.omnibar.apply_character_preset(CompanionCharacter::Persephone);
+            });
+            on_st();
+            let snapshot_txt = format_sysdoctor_for_prompt(&results);
+            let prompt = if ui_lang().is_en() {
+                format!(
+                    "Analyze this Blaze SysDoctor snapshot as Lead Architect & SysDoctor. Summarize real root causes, prioritize warnings/errors, and explain safe reversible next steps:\n\n{}",
+                    snapshot_txt
+                )
+            } else {
+                format!(
+                    "Aşağıdaki Blaze SysDoctor tarama raporunu Baş Mimar & SysDoctor rolünle analiz et. Gerçek kök nedenleri özetle, uyarı/hataları önceliklendir ve geri alınabilir güvenli çözüm adımlarını açıkla:\n\n{}",
+                    snapshot_txt
+                )
+            };
+            on_disp(prompt);
+        });
+    }
+
+    let roster_refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_roster: Rc<dyn Fn()> = {
+        let grid_c = roster_grid.clone();
+        let on_st_outer = on_state_changed.clone();
+        let self_slot = roster_refresh_slot.clone();
+        Rc::new(move || {
+            while let Some(ch) = grid_c.first_child() {
+                grid_c.remove(&ch);
+            }
+            let cfg = SolarConfig::load();
+            let active_ch = cfg.omnibar.active_character();
+
+            let core_roster = [
+                CompanionCharacter::Persephone,
+                CompanionCharacter::Stolas,
+                CompanionCharacter::Koz,
+            ];
+            for (idx, ch) in core_roster.iter().copied().enumerate() {
+                let is_active = active_ch == Some(ch);
+                let role = RosterEngineeringRole::for_character(Some(ch))
+                    .unwrap_or(RosterEngineeringRole::CoderAndDebugger);
+
+                let card = GtkBox::new(Orientation::Vertical, 10);
+                card.add_css_class("studio-card");
+                if is_active {
+                    card.add_css_class("studio-card-active");
+                }
+                card.set_hexpand(true);
+
+                let top = GtkBox::new(Orientation::Horizontal, 10);
+                let (vis_shape, vis_expr, vis_color, vis_glasses) =
+                    resolve_character_visuals(ch, &cfg.omnibar);
+                let avatar = CompanionAvatarWidget::new_with_glasses(
+                    vis_shape,
+                    vis_expr,
+                    &vis_color,
+                    vis_glasses,
+                    38,
+                );
+                top.append(avatar.widget());
+
+                let id_col = GtkBox::new(Orientation::Vertical, 2);
+                id_col.set_hexpand(true);
+                let name_lbl = Label::new(Some(ch.display_name()));
+                name_lbl.add_css_class("studio-card-title");
+                name_lbl.set_halign(gtk4::Align::Start);
+                let badge_lbl = Label::new(Some(role.localized_badge()));
+                badge_lbl.add_css_class("studio-kbd-hint");
+                badge_lbl.set_halign(gtk4::Align::Start);
+                badge_lbl.set_wrap(true);
+                badge_lbl.set_xalign(0.0);
+                id_col.append(&name_lbl);
+                id_col.append(&badge_lbl);
+                top.append(&id_col);
+                card.append(&top);
+
+                let desc = Label::new(Some(role.localized_summary()));
+                desc.add_css_class("studio-view-sub");
+                desc.set_halign(gtk4::Align::Start);
+                desc.set_wrap(true);
+                desc.set_xalign(0.0);
+                desc.set_vexpand(true);
+                card.append(&desc);
+
+                let select_btn = Button::with_label(if is_active {
+                    t("Aktif Ajan", "Active Agent")
+                } else {
+                    t("Aktif Ajan Seç", "Set Active Agent")
+                });
+                select_btn.add_css_class(if is_active {
+                    "studio-accent-btn"
+                } else {
+                    "studio-secondary-btn"
+                });
+                select_btn.set_sensitive(!is_active);
+                let on_st_btn = on_st_outer.clone();
+                let slot_btn = self_slot.clone();
+                select_btn.connect_clicked(move |_| {
+                    let _ = SolarConfig::update(|c| {
+                        c.omnibar.apply_character_preset(ch);
+                    });
+                    on_st_btn();
+                    let reb = slot_btn.borrow().clone();
+                    if let Some(f) = reb {
+                        f();
+                    }
+                });
+                card.append(&select_btn);
+                grid_c.attach(&card, idx as i32, 0, 1, 1);
+            }
+        })
+    };
+    *roster_refresh_slot.borrow_mut() = Some(rebuild_roster.clone());
+
+    let refresh: Rc<dyn Fn()> = {
+        let reb_r = rebuild_roster.clone();
+        let init_flag = initial_scan_started.clone();
+        let trig = trigger_scan.clone();
+        let sw_last_r = sw_last.clone();
+        Rc::new(move || {
+            reb_r();
+            sw_last_r.set_text(&format_swarm_last());
+            if !init_flag.get() {
+                init_flag.set(true);
+                trig(None);
+            }
+        })
+    };
+
+    rebuild_roster();
+
+    (scroll, refresh)
+}
+
+// ==============================================================================
+// VIEW 7: PLUGINS & MCP HUB VIEW (Eklentiler & MCP — Phase 2 Universal Hub)
+// - Curated official remote MCP catalog: GitHub, Figma, Cloudflare
+// - Pure-Rust OAuth 2.1 PKCE browser connect + masked API Token entry
+// - Freedesktop Secret Service / 0600 O_NOFOLLOW vault status badge
+// - Custom Streamable HTTP (HTTPS) & Local stdio MCP server builder
+// ==============================================================================
+
+pub fn build_studio_plugins_view(
+    fluid_cloud: FluidCloud,
+    on_state_changed: Rc<dyn Fn()>,
+) -> (ScrolledWindow, Rc<dyn Fn()>) {
+    let scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+
+    let outer = GtkBox::new(Orientation::Vertical, 16);
+    outer.set_margin_top(12);
+    outer.set_margin_bottom(24);
+    outer.set_margin_start(14);
+    outer.set_margin_end(14);
+    scroll.set_child(Some(&outer));
+
+    let title = Label::new(Some(t("Eklentiler & MCP Merkezi", "Plugins & MCP Hub")));
+    title.add_css_class("studio-view-title");
+    title.set_halign(gtk4::Align::Start);
+    let sub = Label::new(Some(t(
+        "GitHub, Figma, Cloudflare ve özel MCP sunucularını OAuth 2.1 PKCE veya şifreli kasa anahtarlarıyla Persephone, Stolas ve Köz'e bağlayın.",
+        "Connect GitHub, Figma, Cloudflare, and custom MCP servers to Persephone, Stolas, and Köz via OAuth 2.1 PKCE or encrypted vault tokens.",
+    )));
+    sub.add_css_class("studio-view-sub");
+    sub.set_halign(gtk4::Align::Start);
+    sub.set_wrap(true);
+    sub.set_xalign(0.0);
+    outer.append(&title);
+    outer.append(&sub);
+
+    // Security & Vault Policy Banner
+    let vault_banner = GtkBox::new(Orientation::Horizontal, 10);
+    vault_banner.add_css_class("studio-card-selectable");
+    let vault_backend_lbl = Label::new(Some(&format!(
+        "{}: {} · {}",
+        t("Kimlik Kasası", "Secret Vault"),
+        crate::mcp_vault::McpVault::open_default().active_backend_label(),
+        t(
+            "Yazma araçları fail-closed onaylı (/plan salt-okunur)",
+            "Mutating tools fail-closed approval-gated (/plan read-only)"
+        )
+    )));
+    vault_backend_lbl.add_css_class("studio-kbd-hint");
+    vault_backend_lbl.set_hexpand(true);
+    vault_backend_lbl.set_halign(gtk4::Align::Start);
+    vault_backend_lbl.set_wrap(true);
+    vault_backend_lbl.set_xalign(0.0);
+    let status_lbl = Label::new(Some(t("MCP Hub hazır", "MCP Hub ready")));
+    status_lbl.add_css_class("studio-kbd-hint");
+    status_lbl.set_halign(gtk4::Align::End);
+    vault_banner.append(&vault_backend_lbl);
+    vault_banner.append(&status_lbl);
+    outer.append(&vault_banner);
+
+    // Section 1: Curated Official MCP Catalog (GitHub, Figma, Cloudflare)
+    let cur_hdr = Label::new(Some(t(
+        "Resmi Eklenti Kataloğu (Streamable HTTP + OAuth 2.1)",
+        "Official Plugin Catalog (Streamable HTTP + OAuth 2.1)",
+    )));
+    cur_hdr.add_css_class("studio-card-title");
+    cur_hdr.set_halign(gtk4::Align::Start);
+    outer.append(&cur_hdr);
+
+    let curated_grid = Grid::new();
+    curated_grid.set_column_spacing(12);
+    curated_grid.set_row_spacing(12);
+    curated_grid.set_column_homogeneous(true);
+    outer.append(&curated_grid);
+
+    // Section 2: Custom MCP Servers (User HTTP / Local stdio)
+    let custom_hdr = Label::new(Some(t(
+        "Özel MCP Sunucuları (HTTPS & Yerel stdio)",
+        "Custom MCP Servers (HTTPS & Local stdio)",
+    )));
+    custom_hdr.add_css_class("studio-card-title");
+    custom_hdr.set_halign(gtk4::Align::Start);
+    outer.append(&custom_hdr);
+
+    let custom_list_box = GtkBox::new(Orientation::Vertical, 8);
+    outer.append(&custom_list_box);
+
+    // Inline "+ Özel MCP Sunucusu Ekle" Card
+    let add_card = GtkBox::new(Orientation::Vertical, 10);
+    add_card.add_css_class("studio-card");
+    let add_title = Label::new(Some(t(
+        "+ Özel MCP Sunucusu Ekle",
+        "+ Add Custom MCP Server",
+    )));
+    add_title.add_css_class("studio-card-title");
+    add_title.set_halign(gtk4::Align::Start);
+    add_card.append(&add_title);
+
+    let kind_row = GtkBox::new(Orientation::Horizontal, 8);
+    let mode_http_btn = Button::with_label("Streamable HTTP (HTTPS)");
+    mode_http_btn.add_css_class("studio-secondary-btn");
+    mode_http_btn.add_css_class("studio-pill-selected");
+    let mode_stdio_btn = Button::with_label(t("Yerel stdio Komutu", "Local stdio Command"));
+    mode_stdio_btn.add_css_class("studio-secondary-btn");
+    kind_row.append(&mode_http_btn);
+    kind_row.append(&mode_stdio_btn);
+    add_card.append(&kind_row);
+
+    let form_grid = Grid::new();
+    form_grid.set_column_spacing(10);
+    form_grid.set_row_spacing(8);
+    form_grid.set_column_homogeneous(true);
+
+    let id_entry = Entry::builder()
+        .placeholder_text(t("Sunucu ID (örn: linear, postgres-local)", "Server ID (e.g. linear, postgres-local)"))
+        .build();
+    let name_entry = Entry::builder()
+        .placeholder_text(t("Görünen Ad (örn: Linear Issues)", "Display Name (e.g. Linear Issues)"))
+        .build();
+    let endpoint_entry = Entry::builder()
+        .placeholder_text("https://mcp.example.com/mcp")
+        .build();
+    let token_entry = PasswordEntry::builder()
+        .placeholder_text(t("İsteğe bağlı Bearer Token (0600 kasa)", "Optional Bearer Token (0600 vault)"))
+        .show_peek_icon(true)
+        .build();
+
+    form_grid.attach(&id_entry, 0, 0, 1, 1);
+    form_grid.attach(&name_entry, 1, 0, 1, 1);
+    form_grid.attach(&endpoint_entry, 0, 1, 1, 1);
+    form_grid.attach(&token_entry, 1, 1, 1, 1);
+    add_card.append(&form_grid);
+
+    let add_submit_row = GtkBox::new(Orientation::Horizontal, 8);
+    let add_save_btn = Button::with_label(t("Sunucuyu Kaydet", "Save Server"));
+    add_save_btn.add_css_class("studio-accent-btn");
+    let add_hint = Label::new(Some(t(
+        "Uzak sunucular için yalnızca HTTPS kabul edilir; tokenlar blazeai_mcp.json yerine şifreli kasada saklanır.",
+        "Remote servers enforce HTTPS; tokens are saved in the secret vault, never in blazeai_mcp.json.",
+    )));
+    add_hint.add_css_class("studio-view-sub");
+    add_hint.set_hexpand(true);
+    add_hint.set_halign(gtk4::Align::Start);
+    add_hint.set_wrap(true);
+    add_hint.set_xalign(0.0);
+    add_submit_row.append(&add_save_btn);
+    add_submit_row.append(&add_hint);
+    add_card.append(&add_submit_row);
+    outer.append(&add_card);
+
+    let is_stdio_mode = Rc::new(Cell::new(false));
+    {
+        let m_flag = is_stdio_mode.clone();
+        let b_http = mode_http_btn.clone();
+        let b_stdio = mode_stdio_btn.clone();
+        let ep = endpoint_entry.clone();
+        let tok = token_entry.clone();
+        mode_http_btn.connect_clicked(move |_| {
+            m_flag.set(false);
+            b_http.add_css_class("studio-pill-selected");
+            b_stdio.remove_css_class("studio-pill-selected");
+            ep.set_placeholder_text(Some("https://mcp.example.com/mcp"));
+            tok.set_visible(true);
+        });
+    }
+    {
+        let m_flag = is_stdio_mode.clone();
+        let b_http = mode_http_btn.clone();
+        let b_stdio = mode_stdio_btn.clone();
+        let ep = endpoint_entry.clone();
+        let tok = token_entry.clone();
+        mode_stdio_btn.connect_clicked(move |_| {
+            m_flag.set(true);
+            b_stdio.add_css_class("studio-pill-selected");
+            b_http.remove_css_class("studio-pill-selected");
+            ep.set_placeholder_text(Some(t(
+                "Komut ve argümanlar (örn: npx -y @modelcontextprotocol/server-filesystem /path)",
+                "Command and args (e.g. npx -y @modelcontextprotocol/server-filesystem /path)",
+            )));
+            tok.set_visible(false);
+        });
+    }
+
+    let refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+    let refresh: Rc<dyn Fn()> = {
+        let cur_grid_c = curated_grid.clone();
+        let cust_box_c = custom_list_box.clone();
+        let status_c = status_lbl.clone();
+        let cloud_c = fluid_cloud.clone();
+        let on_st_c = on_state_changed.clone();
+        let self_slot = refresh_slot.clone();
+        Rc::new(move || {
+            while let Some(ch) = cur_grid_c.first_child() {
+                cur_grid_c.remove(&ch);
+            }
+            while let Some(ch) = cust_box_c.first_child() {
+                cust_box_c.remove(&ch);
+            }
+
+            let vault = crate::mcp_vault::McpVault::open_default();
+            let servers = crate::mcp_client::load_effective_mcp_servers();
+
+            let mut curated_idx = 0i32;
+            let mut custom_count = 0usize;
+
+            for srv in servers {
+                let connected = match srv.transport {
+                    crate::mcp_client::McpTransport::Stdio { .. } => true,
+                    crate::mcp_client::McpTransport::StreamableHttp { .. } => vault.has_token(&srv.id),
+                };
+
+                let card = GtkBox::new(Orientation::Vertical, 10);
+                card.add_css_class("studio-card");
+                if connected {
+                    card.add_css_class("studio-card-active");
+                }
+                card.set_hexpand(true);
+
+                // Top header row: Name + Status Badge
+                let top = GtkBox::new(Orientation::Horizontal, 8);
+                let title_l = Label::new(Some(&srv.display_name));
+                title_l.add_css_class("studio-card-title");
+                title_l.set_halign(gtk4::Align::Start);
+                title_l.set_hexpand(true);
+                let st_badge = Label::new(Some(if connected {
+                    t("BAĞLI", "CONNECTED")
+                } else {
+                    t("BAĞLI DEĞİL", "NOT CONNECTED")
+                }));
+                st_badge.add_css_class("studio-kbd-hint");
+                top.append(&title_l);
+                top.append(&st_badge);
+                card.append(&top);
+
+                // Endpoint line
+                let ep_lbl = Label::new(Some(&srv.endpoint_summary()));
+                ep_lbl.add_css_class("studio-kbd-hint");
+                ep_lbl.set_halign(gtk4::Align::Start);
+                ep_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                card.append(&ep_lbl);
+
+                if !srv.description.trim().is_empty() {
+                    let desc_l = Label::new(Some(&srv.description));
+                    desc_l.add_css_class("studio-view-sub");
+                    desc_l.set_halign(gtk4::Align::Start);
+                    desc_l.set_wrap(true);
+                    desc_l.set_xalign(0.0);
+                    desc_l.set_vexpand(true);
+                    card.append(&desc_l);
+                }
+
+                // Inline masked token reveal row (hidden by default)
+                let tok_row = GtkBox::new(Orientation::Horizontal, 6);
+                tok_row.set_visible(false);
+                let tok_in = PasswordEntry::builder()
+                    .placeholder_text(t("API / PAT Token yapıştırın...", "Paste API / PAT Token..."))
+                    .show_peek_icon(true)
+                    .hexpand(true)
+                    .build();
+                let tok_save = Button::with_label(t("Kaydet", "Save"));
+                tok_save.add_css_class("studio-accent-btn");
+                tok_row.append(&tok_in);
+                tok_row.append(&tok_save);
+                {
+                    let srv_save = srv.clone();
+                    let in_c = tok_in.clone();
+                    let st_c = status_c.clone();
+                    let cl_c = cloud_c.clone();
+                    let os_c = on_st_c.clone();
+                    let sl_c = self_slot.clone();
+                    tok_save.connect_clicked(move |_| {
+                        let raw = in_c.text().trim().to_string();
+                        if raw.is_empty() {
+                            st_c.set_text(t("Token boş olamaz", "Token cannot be empty"));
+                            return;
+                        }
+                        let v = crate::mcp_vault::McpVault::open_default();
+                        match v.save_token(
+                            &srv_save.id,
+                            &crate::mcp_vault::McpTokenRecord::bearer(raw),
+                        ) {
+                            Ok(()) => {
+                                let _ = crate::mcp_client::upsert_mcp_server(srv_save.clone());
+                                in_c.set_text("");
+                                st_c.set_text(&format!(
+                                    "{}: {}",
+                                    srv_save.display_name,
+                                    t("Token şifreli kasaya kaydedildi", "Token saved to vault")
+                                ));
+                                cl_c.pulse(
+                                    t("MCP kimliği kasaya kaydedildi", "MCP token stored in vault"),
+                                    FluidCloudTone::Success,
+                                    false,
+                                );
+                                os_c();
+                                if let Some(ref f) = *sl_c.borrow() {
+                                    f();
+                                }
+                            }
+                            Err(e) => {
+                                st_c.set_text(&format!("{}: {}", t("Kasa hatası", "Vault error"), e));
+                            }
+                        }
+                    });
+                }
+
+                // Action buttons row (2 clean rows to avoid horizontal crowding)
+                let btn_row1 = GtkBox::new(Orientation::Horizontal, 6);
+                if srv.supports_oauth {
+                    let oauth_btn = Button::with_label(t("OAuth 2.1 ile Bağla", "Connect OAuth 2.1"));
+                    oauth_btn.add_css_class("studio-accent-btn");
+                    oauth_btn.set_hexpand(true);
+                    let srv_o = srv.clone();
+                    let st_c = status_c.clone();
+                    let cl_c = cloud_c.clone();
+                    let os_c = on_st_c.clone();
+                    let sl_c = self_slot.clone();
+                    let oauth_btn_c = oauth_btn.clone();
+                    oauth_btn.connect_clicked(move |_| {
+                        let crate::mcp_client::McpTransport::StreamableHttp { ref url } =
+                            srv_o.transport
+                        else {
+                            return;
+                        };
+                        if srv_o.is_remote_cloud()
+                            && !SolarConfig::load().omnibar.allows_cloud_ai()
+                        {
+                            st_c.set_text(t(
+                                "Uzak MCP için bulut gizlilik onayı gerekli (Gizlilik ayarları)",
+                                "Cloud privacy consent required for remote MCP (Privacy settings)",
+                            ));
+                            return;
+                        }
+                        let url_owned = url.clone();
+                        let srv_bg = srv_o.clone();
+                        oauth_btn_c.set_sensitive(false);
+                        st_c.set_text(&format!(
+                            "{}: {}",
+                            srv_o.display_name,
+                            t("OAuth 2.1 tarayıcı onayı bekleniyor...", "Waiting for OAuth 2.1 browser consent...")
+                        ));
+                        cl_c.pulse(
+                            t("OAuth 2.1 yetkilendirmesi başlatıldı", "Starting OAuth 2.1 authorization"),
+                            FluidCloudTone::Info,
+                            false,
+                        );
+                        let (tx, rx) = async_channel::bounded::<Result<usize, String>>(1);
+                        std::thread::spawn(move || {
+                            let res = (|| -> Result<usize, String> {
+                                let meta = crate::mcp_oauth::discover_oauth_metadata(
+                                    &url_owned, None, false,
+                                )?;
+                                let _rec = crate::mcp_oauth::run_loopback_oauth_flow(
+                                    &srv_bg.id,
+                                    &meta,
+                                    srv_bg.oauth_client_id.as_deref(),
+                                    &srv_bg.oauth_scopes,
+                                    180,
+                                )?;
+                                let _ = crate::mcp_client::upsert_mcp_server(srv_bg.clone());
+                                let tools = crate::mcp_client::mcp_list_tools(&srv_bg)
+                                    .unwrap_or_default();
+                                Ok(tools.len())
+                            })();
+                            let _ = tx.send_blocking(res);
+                        });
+                        let btn_done = oauth_btn_c.clone();
+                        let st_done = st_c.clone();
+                        let cl_done = cl_c.clone();
+                        let os_done = os_c.clone();
+                        let sl_done = sl_c.clone();
+                        let name_done = srv_o.display_name.clone();
+                        glib::spawn_future_local(async move {
+                            if let Ok(outcome) = rx.recv().await {
+                                match outcome {
+                                    Ok(cnt) => {
+                                        st_done.set_text(&format!(
+                                            "{}: {} ({} {})",
+                                            name_done,
+                                            t("OAuth 2.1 bağlı", "OAuth 2.1 connected"),
+                                            cnt,
+                                            t("araç", "tools")
+                                        ));
+                                        cl_done.pulse(
+                                            t("OAuth 2.1 bağlantısı tamamlandı", "OAuth 2.1 connected"),
+                                            FluidCloudTone::Success,
+                                            false,
+                                        );
+                                        os_done();
+                                        if let Some(ref f) = *sl_done.borrow() {
+                                            f();
+                                        }
+                                    }
+                                    Err(err) => {
+                                        st_done.set_text(&format!(
+                                            "{}: {}",
+                                            name_done,
+                                            err.chars().take(120).collect::<String>()
+                                        ));
+                                        cl_done.pulse(
+                                            t("OAuth 2.1 tamamlanamadı", "OAuth 2.1 failed"),
+                                            FluidCloudTone::Warning,
+                                            false,
+                                        );
+                                    }
+                                }
+                            }
+                            btn_done.set_sensitive(true);
+                        });
+                    });
+                    btn_row1.append(&oauth_btn);
+                }
+
+                if srv.supports_token
+                    || matches!(
+                        srv.transport,
+                        crate::mcp_client::McpTransport::StreamableHttp { .. }
+                    )
+                {
+                    let tok_toggle = Button::with_label(t("Token Gir", "Set Token"));
+                    tok_toggle.add_css_class("studio-secondary-btn");
+                    let tr_c = tok_row.clone();
+                    tok_toggle.connect_clicked(move |_| {
+                        tr_c.set_visible(!tr_c.is_visible());
+                    });
+                    btn_row1.append(&tok_toggle);
+                }
+                if btn_row1.first_child().is_some() {
+                    card.append(&btn_row1);
+                }
+                card.append(&tok_row);
+
+                // Row 2: Test & Discover Tools + Disconnect / Remove
+                let btn_row2 = GtkBox::new(Orientation::Horizontal, 6);
+                let test_btn = Button::with_label(t("Test Et & Araçları Listele", "Test & List Tools"));
+                test_btn.add_css_class("studio-secondary-btn");
+                test_btn.set_hexpand(true);
+                {
+                    let srv_t = srv.clone();
+                    let st_c = status_c.clone();
+                    let cl_c = cloud_c.clone();
+                    let sl_c = self_slot.clone();
+                    let tb_c = test_btn.clone();
+                    test_btn.connect_clicked(move |_| {
+                        tb_c.set_sensitive(false);
+                        st_c.set_text(&format!(
+                            "{}: {}",
+                            srv_t.display_name,
+                            t("MCP araçları sorgulanıyor...", "Discovering MCP tools...")
+                        ));
+                        let srv_bg = srv_t.clone();
+                        let (tx, rx) = async_channel::bounded::<Result<usize, String>>(1);
+                        std::thread::spawn(move || {
+                            let res = crate::mcp_client::mcp_list_tools(&srv_bg).map(|v| v.len());
+                            let _ = tx.send_blocking(res);
+                        });
+                        let tb_done = tb_c.clone();
+                        let st_done = st_c.clone();
+                        let cl_done = cl_c.clone();
+                        let sl_done = sl_c.clone();
+                        let disp = srv_t.display_name.clone();
+                        glib::spawn_future_local(async move {
+                            if let Ok(outcome) = rx.recv().await {
+                                match outcome {
+                                    Ok(cnt) => {
+                                        st_done.set_text(&format!(
+                                            "{}: {} {}",
+                                            disp,
+                                            cnt,
+                                            t("MCP aracı bulundu", "MCP tools discovered")
+                                        ));
+                                        cl_done.pulse(
+                                            t("MCP araç listesi güncellendi", "MCP tools refreshed"),
+                                            FluidCloudTone::Success,
+                                            false,
+                                        );
+                                        if let Some(ref f) = *sl_done.borrow() {
+                                            f();
+                                        }
+                                    }
+                                    Err(err) => {
+                                        st_done.set_text(&format!(
+                                            "{}: {}",
+                                            disp,
+                                            err.chars().take(120).collect::<String>()
+                                        ));
+                                        cl_done.pulse(
+                                            t("MCP bağlantısı başarısız", "MCP test failed"),
+                                            FluidCloudTone::Warning,
+                                            false,
+                                        );
+                                    }
+                                }
+                            }
+                            tb_done.set_sensitive(true);
+                        });
+                    });
+                }
+                btn_row2.append(&test_btn);
+
+                if connected || !srv.is_curated {
+                    let rm_btn = Button::with_label(if srv.is_curated {
+                        t("Bağlantıyı Kes", "Disconnect")
+                    } else {
+                        t("Kaldır", "Remove")
+                    });
+                    rm_btn.add_css_class("studio-secondary-btn");
+                    let srv_rm = srv.clone();
+                    let st_c = status_c.clone();
+                    let os_c = on_st_c.clone();
+                    let sl_c = self_slot.clone();
+                    rm_btn.connect_clicked(move |_| {
+                        if srv_rm.is_curated {
+                            let _ = crate::mcp_vault::McpVault::open_default()
+                                .delete_token(&srv_rm.id);
+                            let _ =
+                                crate::mcp_client::update_cached_tools_for_server(&srv_rm.id, &[]);
+                        } else {
+                            let _ = crate::mcp_client::remove_mcp_server(&srv_rm.id);
+                        }
+                        st_c.set_text(&format!(
+                            "{}: {}",
+                            srv_rm.display_name,
+                            t("Bağlantı kaldırıldı", "Disconnected")
+                        ));
+                        os_c();
+                        if let Some(ref f) = *sl_c.borrow() {
+                            f();
+                        }
+                    });
+                    btn_row2.append(&rm_btn);
+                }
+                card.append(&btn_row2);
+
+                // Discovered Tools Expander (when cached)
+                if !srv.cached_tools.is_empty() {
+                    let exp = Expander::new(Some(&format!(
+                        "{} ({})",
+                        t("Keşfedilen Araçlar", "Discovered Tools"),
+                        srv.cached_tools.len()
+                    )));
+                    let tbox = GtkBox::new(Orientation::Vertical, 4);
+                    for ct in srv.cached_tools.iter().take(12) {
+                        let rw = if ct.is_mutating {
+                            t("YAZMA · ONAYLI", "WRITE · GATED")
+                        } else {
+                            t("SALT-OKUNUR", "READ-ONLY")
+                        };
+                        let tl = Label::new(Some(&format!("{} [{}]", ct.name, rw)));
+                        tl.add_css_class("studio-kbd-hint");
+                        tl.set_halign(gtk4::Align::Start);
+                        tl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        tbox.append(&tl);
+                    }
+                    exp.set_child(Some(&tbox));
+                    card.append(&exp);
+                }
+
+                if srv.is_curated {
+                    cur_grid_c.attach(&card, curated_idx % 3, curated_idx / 3, 1, 1);
+                    curated_idx += 1;
+                } else {
+                    cust_box_c.append(&card);
+                    custom_count += 1;
+                }
+            }
+
+            if custom_count == 0 {
+                let empty_l = Label::new(Some(t(
+                    "Henüz özel MCP sunucusu eklenmedi. Aşağıdaki formdan herhangi bir HTTPS veya yerel stdio MCP sunucusunu ekleyebilirsiniz.",
+                    "No custom MCP servers added yet. Add any Streamable HTTP (HTTPS) or local stdio MCP server below.",
+                )));
+                empty_l.add_css_class("studio-view-sub");
+                empty_l.set_halign(gtk4::Align::Start);
+                empty_l.set_wrap(true);
+                empty_l.set_xalign(0.0);
+                cust_box_c.append(&empty_l);
+            }
+        })
+    };
+    *refresh_slot.borrow_mut() = Some(refresh.clone());
+
+    // Wire "+ Add Custom MCP Server" Save Button
+    {
+        let m_flag = is_stdio_mode.clone();
+        let id_e = id_entry.clone();
+        let name_e = name_entry.clone();
+        let ep_e = endpoint_entry.clone();
+        let tok_e = token_entry.clone();
+        let st_c = status_lbl.clone();
+        let cl_c = fluid_cloud.clone();
+        let os_c = on_state_changed.clone();
+        let sl_c = refresh_slot.clone();
+        add_save_btn.connect_clicked(move |_| {
+            let raw_id = id_e.text().trim().to_string();
+            let raw_ep = ep_e.text().trim().to_string();
+            let raw_name = name_e.text().trim().to_string();
+            let clean_id = match crate::mcp_vault::sanitize_server_id(&raw_id) {
+                Ok(id) => id,
+                Err(e) => {
+                    st_c.set_text(&e);
+                    return;
+                }
+            };
+            let display = if raw_name.is_empty() {
+                clean_id.clone()
+            } else {
+                raw_name
+            };
+            let transport = if m_flag.get() {
+                let mut parts = raw_ep.split_whitespace();
+                let Some(cmd) = parts.next() else {
+                    st_c.set_text(t("stdio komutu boş olamaz", "stdio command cannot be empty"));
+                    return;
+                };
+                let args: Vec<String> = parts.map(|s| s.to_string()).collect();
+                crate::mcp_client::McpTransport::Stdio {
+                    command: cmd.to_string(),
+                    args,
+                    env_allowlist: std::collections::BTreeMap::new(),
+                }
+            } else {
+                if let Err(e) = crate::mcp_oauth::validate_oauth_endpoint_url(&raw_ep, false) {
+                    st_c.set_text(&e);
+                    return;
+                }
+                crate::mcp_client::McpTransport::StreamableHttp { url: raw_ep }
+            };
+
+            let cfg = crate::mcp_client::McpServerConfig {
+                id: clean_id.clone(),
+                display_name: display.clone(),
+                description: t("Kullanıcı tanımlı özel MCP sunucusu", "User-defined custom MCP server")
+                    .to_string(),
+                transport,
+                enabled: true,
+                supports_oauth: !m_flag.get(),
+                supports_token: !m_flag.get(),
+                oauth_client_id: None,
+                oauth_scopes: Vec::new(),
+                is_curated: false,
+                cached_tools: Vec::new(),
+            };
+            match crate::mcp_client::upsert_mcp_server(cfg) {
+                Ok(()) => {
+                    let raw_tok = tok_e.text().trim().to_string();
+                    if !raw_tok.is_empty() && !m_flag.get() {
+                        if let Err(e) = crate::mcp_vault::McpVault::open_default().save_token(
+                            &clean_id,
+                            &crate::mcp_vault::McpTokenRecord::bearer(raw_tok),
+                        ) {
+                            st_c.set_text(&format!(
+                                "{}: {}",
+                                t("Token kasaya yazılamadı", "Token could not be saved to vault"),
+                                e
+                            ));
+                            return;
+                        }
+                    }
+                    id_e.set_text("");
+                    name_e.set_text("");
+                    ep_e.set_text("");
+                    tok_e.set_text("");
+                    st_c.set_text(&format!(
+                        "{}: {}",
+                        display,
+                        t("Özel MCP sunucusu kaydedildi", "Custom MCP server saved")
+                    ));
+                    cl_c.pulse(
+                        t("Özel MCP sunucusu eklendi", "Custom MCP server added"),
+                        FluidCloudTone::Success,
+                        false,
+                    );
+                    os_c();
+                    if let Some(ref f) = *sl_c.borrow() {
+                        f();
+                    }
+                }
+                Err(e) => st_c.set_text(&e),
+            }
+        });
+    }
+
+    refresh();
     (scroll, refresh)
 }
 
@@ -5677,7 +7139,10 @@ pub fn open_studio_settings_modal(
         let cl = fluid_cloud.clone();
         btn_wipe_keys.connect_clicked(move |_| {
             let path = crate::blazeai::BlazeAiSecrets::secrets_path();
+            crate::mcp_vault::McpVault::purge_everything_default();
             if !path.exists() {
+                sp();
+                oc();
                 cl.pulse(
                     t("Silinecek kayıtlı API anahtarı yok", "No saved API keys to delete"),
                     FluidCloudTone::Info,
@@ -6720,5 +8185,15 @@ mod tests {
         assert!(h.push(StudioViewId::Usage));
         assert!(!h.can_forward());
         assert_eq!(h.current(), StudioViewId::Usage);
+
+        // Phase 1 Agents & SysDoctor + Phase 2 Plugins & MCP view CLI parsing and history
+        assert_eq!(StudioViewId::from_cli_name("agents"), Some(StudioViewId::Agents));
+        assert_eq!(StudioViewId::from_cli_name("sysdoctor"), Some(StudioViewId::Agents));
+        assert_eq!(StudioViewId::from_cli_name("plugins"), Some(StudioViewId::Plugins));
+        assert_eq!(StudioViewId::from_cli_name("mcp"), Some(StudioViewId::Plugins));
+        assert!(h.push(StudioViewId::Agents));
+        assert!(h.push(StudioViewId::Plugins));
+        assert_eq!(h.current(), StudioViewId::Plugins);
+        assert_eq!(h.go_back(), Some(StudioViewId::Agents));
     }
 }

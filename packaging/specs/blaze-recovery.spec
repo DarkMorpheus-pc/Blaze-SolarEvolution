@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.06.2
+Version:        5.07.1
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,9 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Sat Dec 12 2026 Blaze Release <release@blazeos.com.tr> - 5.07.1-1
+- Bump blaze-recovery to 5.07.1-1 (+0.01 feature release)
+
 * Fri Dec 11 2026 Blaze Release <release@blazeos.com.tr> - 5.06.2-1
 - Scrub stale /system-update and DNF5 offline state files on every restored Btrfs root subvolume and reconcile rollback in blaze-bootctl so snapshots taken inside system-update.target never bootloop
 - Add top-level GRUB instant rollback/cancel entry (hotkey r) in 99_berp using pinned blaze_fallback_kernel + fallback snapshot with blaze.rollback=1 handling in blaze-bootctl reconcile-boot, fix 99_berp kernel version sorting, extend 09_berp trial/fallback menu window to 3s, and silence early-boot D-Bus reboot noise

@@ -41,6 +41,10 @@ pub enum ToolActionKind {
     SensitiveShellCommand,
     BrowserRead,
     BrowserInteract,
+    McpRead,
+    McpMutation,
+    ExternalAgentDelegate,
+    SystemRepair,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +121,8 @@ pub enum ParsedSlashInvocation {
         rest: String,
     },
     AgentLoop(String),
+    DelegateAgent { backend: String, prompt: String },
+    Swarm(String),
     ImageGen(String),
     Custom {
         name: String,
@@ -137,6 +143,15 @@ pub enum AgentToolCall {
     Browser { action: String, arg: String },
     FetchUrl { url: String },
     WebSearch { query: String },
+    SysDebug { probe: String },
+    GitInspect { subcommand: String, path: String },
+    RunTests { title: String, command: String },
+    McpTool {
+        server_id: String,
+        tool: String,
+        args_json: String,
+    },
+    DelegateExternalAgent { backend: String, prompt: String },
 }
 
 /// Returns the localized display name for an `AgentPermissionMode` tier.
@@ -247,6 +262,9 @@ pub fn evaluate_permission_with_plan(
                 | ToolActionKind::SafeShellCommand
                 | ToolActionKind::SensitiveShellCommand
                 | ToolActionKind::BrowserInteract
+                | ToolActionKind::McpMutation
+                | ToolActionKind::ExternalAgentDelegate
+                | ToolActionKind::SystemRepair
         )
     {
         return PermissionDecision::Deny(
@@ -269,7 +287,9 @@ pub fn evaluate_permission(
     within_project: bool,
 ) -> PermissionDecision {
     match kind {
-        ToolActionKind::SafeShellCommand | ToolActionKind::SensitiveShellCommand => {
+        ToolActionKind::SafeShellCommand
+        | ToolActionKind::SensitiveShellCommand
+        | ToolActionKind::SystemRepair => {
             if let Err(reason) = validate_safe_command_proposal(target_detail) {
                 return PermissionDecision::Deny(localize_safety_shield_reason(reason));
             }
@@ -285,7 +305,11 @@ pub fn evaluate_permission(
                 );
             }
         }
-        ToolActionKind::BrowserRead | ToolActionKind::BrowserInteract => {}
+        ToolActionKind::BrowserRead
+        | ToolActionKind::BrowserInteract
+        | ToolActionKind::McpRead
+        | ToolActionKind::McpMutation
+        | ToolActionKind::ExternalAgentDelegate => {}
     }
 
     match mode {
@@ -297,11 +321,16 @@ pub fn evaluate_permission(
             .to_string(),
         ),
         AgentPermissionMode::Default => match kind {
-            ToolActionKind::ReadOnly | ToolActionKind::BrowserRead => PermissionDecision::AllowAuto,
+            ToolActionKind::ReadOnly | ToolActionKind::BrowserRead | ToolActionKind::McpRead => {
+                PermissionDecision::AllowAuto
+            }
             ToolActionKind::WorkspaceWrite
             | ToolActionKind::SafeShellCommand
             | ToolActionKind::SensitiveShellCommand
-            | ToolActionKind::BrowserInteract => PermissionDecision::RequireApproval(
+            | ToolActionKind::BrowserInteract
+            | ToolActionKind::McpMutation
+            | ToolActionKind::ExternalAgentDelegate
+            | ToolActionKind::SystemRepair => PermissionDecision::RequireApproval(
                 t(
                     "Varsayılan mod: hassas/yazma işlemi için onay gerekli",
                     "Default mode: approval required for sensitive/write actions",
@@ -312,7 +341,9 @@ pub fn evaluate_permission(
         AgentPermissionMode::Auto => match kind {
             ToolActionKind::ReadOnly
             | ToolActionKind::BrowserRead
-            | ToolActionKind::BrowserInteract => PermissionDecision::AllowAuto,
+            | ToolActionKind::BrowserInteract
+            | ToolActionKind::McpRead
+            | ToolActionKind::ExternalAgentDelegate => PermissionDecision::AllowAuto,
             ToolActionKind::WorkspaceWrite => {
                 if within_project {
                     PermissionDecision::AllowAuto
@@ -339,24 +370,41 @@ pub fn evaluate_permission(
                     PermissionDecision::AllowAuto
                 }
             }
-            ToolActionKind::SensitiveShellCommand => PermissionDecision::RequireApproval(
+            ToolActionKind::SensitiveShellCommand | ToolActionKind::SystemRepair => {
+                PermissionDecision::RequireApproval(
+                    t(
+                        "Otomatik mod: sistem onarımı veya yönetici yetkili komut onay gerektirir",
+                        "Auto mode: system repair or elevated command requires approval",
+                    )
+                    .to_string(),
+                )
+            }
+            ToolActionKind::McpMutation => PermissionDecision::RequireApproval(
                 t(
-                    "Otomatik mod: yönetici yetkili/hassas komut onay gerektirir",
-                    "Auto mode: elevated/sensitive command requires approval",
+                    "Otomatik mod: harici MCP yazma/değişiklik işlemi onay gerektirir",
+                    "Auto mode: mutating external MCP action requires approval",
                 )
                 .to_string(),
             ),
         },
         AgentPermissionMode::Turbo => {
-            // Even in Turbo mode, sudo/pkexec must run visibly in interactive terminal via approval card
-            // because non-interactive background sudo has no TTY password prompt.
-            if matches!(kind, ToolActionKind::SensitiveShellCommand)
+            // Even in Turbo mode, system repairs and sudo/pkexec commands MUST require explicit
+            // user approval so OS-level mutations never happen silently without visibility.
+            if matches!(kind, ToolActionKind::SystemRepair) {
+                PermissionDecision::RequireApproval(
+                    t(
+                        "Turbo mod: sistem onarım işlemleri her zaman kullanıcı onayı gerektirir",
+                        "Turbo mode: system repair actions always require user approval",
+                    )
+                    .to_string(),
+                )
+            } else if matches!(kind, ToolActionKind::SensitiveShellCommand)
                 && command_requires_sudo(target_detail)
             {
                 PermissionDecision::RequireApproval(
                     t(
-                        "Turbo mod: sudo şifresi için etkileşimli terminal onayı gerekir",
-                        "Turbo mode: interactive terminal approval required for sudo password",
+                        "Turbo mod: sudo/pkexec için etkileşimli terminal onayı gerekir",
+                        "Turbo mode: interactive terminal approval required for sudo/pkexec",
                     )
                     .to_string(),
                 )
@@ -410,6 +458,7 @@ pub fn is_sensitive_secret_path(raw: &str) -> bool {
         "/.blaze-signing",
         ".blaze-signing/",
         "blazeai_secrets.json",
+        "blazeai_mcp_secrets.json",
         "/.ssh/",
         "/.gnupg/",
         "/etc/shadow",
@@ -884,6 +933,131 @@ pub fn tool_search_code(
     }
 }
 
+/// Runs a strictly allowlisted read-only `/usr/bin/git` inspection subcommand inside a safe
+/// workspace directory (`status`, `diff`, `diff-patch`, `log`, `branch`, `rev-parse`).
+/// Zero shell interpolation, 15s wall-clock timeout, 16 KiB cap, and mandatory secret redaction.
+pub fn tool_git_inspect(
+    subcommand: &str,
+    raw_path: &str,
+    project_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<String, String> {
+    let sub_norm = subcommand.trim().to_ascii_lowercase();
+    let argv: &[&str] = match sub_norm.as_str() {
+        "status" => &["status", "--short", "--branch"],
+        "diff" | "diff-stat" => &["diff", "--stat", "--no-ext-diff"],
+        "diff-patch" | "patch" => &["diff", "--no-ext-diff"],
+        "log" => &["log", "-n", "15", "--oneline", "--decorate"],
+        "branch" => &["branch", "-vv"],
+        "rev-parse" | "head" => &["rev-parse", "--abbrev-ref", "HEAD"],
+        _ => {
+            return Err(format!(
+                "{}: '{}' (izinli: status, diff, diff-patch, log, branch, rev-parse)",
+                t("İzin verilmeyen git inceleme alt komutu", "Disallowed read-only git subcommand"),
+                subcommand.trim()
+            ));
+        }
+    };
+
+    let target = if raw_path.trim().is_empty() {
+        "."
+    } else {
+        raw_path.trim()
+    };
+    let (resolved, _) = resolve_safe_workspace_path(target, project_dir, home_dir)?;
+    let cwd = if resolved.is_file() {
+        resolved.parent().unwrap_or(&resolved).to_path_buf()
+    } else if resolved.is_dir() {
+        resolved
+    } else {
+        return Err(format!(
+            "{}: {}",
+            t("Git çalışma dizini bulunamadı", "Git working directory not found"),
+            target
+        ));
+    };
+
+    let git_bin = if Path::new("/usr/bin/git").is_file() {
+        "/usr/bin/git"
+    } else {
+        "git"
+    };
+
+    let mut child = Command::new(git_bin)
+        .args(argv)
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {}", t("git başlatılamadı", "failed to start git"), e))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let cap = (MAX_CMD_OUTPUT_BYTES + 2048) as u64;
+    let h_out = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stdout {
+            let _ = s.by_ref().take(cap).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let h_err = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr {
+            let _ = s.by_ref().take(cap).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let start = Instant::now();
+    let timeout = Duration::from_secs(15);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let out_txt = h_out.join().unwrap_or_default();
+    let err_txt = h_err.join().unwrap_or_default();
+    if timed_out {
+        return Err(t("git inceleme komutu zaman aşımına uğradı (15s)", "git inspect timed out (15s)").to_string());
+    }
+    let mut combined = out_txt;
+    if !err_txt.trim().is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&err_txt);
+    }
+    let redacted = crate::sysdebug::redact_sensitive_diagnostics(combined.trim());
+    let (capped, _) = crate::sysdebug::truncate_utf8_capped(&redacted, MAX_CMD_OUTPUT_BYTES);
+    let rc = status.and_then(|s| s.code()).unwrap_or(-1);
+    if rc != 0 {
+        return Err(format!("git {} (rc={}): {}", sub_norm, rc, capped));
+    }
+    if capped.trim().is_empty() {
+        Ok(format!(
+            "git {} ({}): {}",
+            sub_norm,
+            cwd.display(),
+            t("(değişiklik yok / temiz)", "(clean / no output)")
+        ))
+    } else {
+        Ok(format!("git {} @ {}\n{}", sub_norm, cwd.display(), capped))
+    }
+}
+
 /// Lists relative project paths for the live `@` file/folder autocomplete popover.
 pub fn list_workspace_files_for_mention(
     project_dir: &Path,
@@ -995,14 +1169,8 @@ pub fn tool_run_command_captured(command: &str, cwd: &Path) -> Result<String, St
         }
         combined.push_str(stderr.trim());
     }
-    if combined.len() > MAX_CMD_OUTPUT_BYTES {
-        combined.truncate(MAX_CMD_OUTPUT_BYTES);
-        combined.push_str(t(
-            "\n... [çıktı 16 KB sınırında kısaltıldı]",
-            "\n... [output truncated at 16 KB limit]",
-        ));
-    }
-    Ok(format!("{}: {}\n{}", t("Çıkış kodu", "Exit code"), rc, combined))
+    let (capped, _) = crate::sysdebug::truncate_utf8_capped(&combined, MAX_CMD_OUTPUT_BYTES);
+    Ok(format!("{}: {}\n{}", t("Çıkış kodu", "Exit code"), rc, capped))
 }
 
 /// Computes a clean unified diff with exact `+added` / `-removed` line counts.
@@ -1590,6 +1758,28 @@ pub fn available_slash_commands(brain: &BrainStore) -> Vec<SlashCommandDef> {
             is_custom: false,
         },
         SlashCommandDef {
+            command: "/kadro".to_string(),
+            title_tr: t("Kadro (Persephone · Stolas · Köz)", "Swarm (Persephone · Stolas · Köz)").to_string(),
+            description_tr: t(
+                "/kadro <görev> — Persephone planlar, Stolas uygular, Köz doğrular (en fazla 1 yeniden deneme)",
+                "/kadro <task> — Persephone plans, Stolas implements, Köz verifies (max 1 retry)",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
+            command: "/ajan".to_string(),
+            title_tr: t("Harici Kodlama Ajanına Devret", "Delegate to External Coding Agent").to_string(),
+            description_tr: t(
+                "/ajan <claude|opencode|codex|cursor> <görev> — görevi kurulu harici ajana devreder",
+                "/ajan <claude|opencode|codex|cursor> <task> — delegates the task to an installed external agent",
+            )
+            .to_string(),
+            prompt_directive: String::new(),
+            is_custom: false,
+        },
+        SlashCommandDef {
             command: "/gorsel".to_string(),
             title_tr: t("Görsel Oluştur (Sanat Yönetmeni)", "Generate Image (Art Director)").to_string(),
             description_tr: t(
@@ -1726,6 +1916,14 @@ pub fn parse_slash_invocation(prompt: &str, brain: &BrainStore) -> ParsedSlashIn
             rest,
         },
         "/agentloop" | "/altajan" | "/subagents" => ParsedSlashInvocation::AgentLoop(rest),
+        "/kadro" | "/swarm" => ParsedSlashInvocation::Swarm(rest),
+        "/ajan" | "/agent" | "/delege" => {
+            let (backend, prompt) = rest
+                .split_once(char::is_whitespace)
+                .map(|(b, p)| (b.trim().to_string(), p.trim().to_string()))
+                .unwrap_or((rest.trim().to_string(), String::new()));
+            ParsedSlashInvocation::DelegateAgent { backend, prompt }
+        }
         "/gorsel" | "/imagine" | "/resim" | "/draw" | "/ciz" => {
             ParsedSlashInvocation::ImageGen(rest)
         }
@@ -2030,6 +2228,74 @@ pub fn extract_next_agent_tool_call(reply: &str) -> Option<AgentToolCall> {
                     return Some(AgentToolCall::WebSearch {
                         query: rest.trim_matches('`').trim_matches('"').trim().to_string(),
                     });
+                }
+                "sistem_teshis" | "sys_debug" | "sysdoctor" => {
+                    let probe = if rest.is_empty() {
+                        "full_report".to_string()
+                    } else {
+                        rest.trim_matches('`').trim().to_string()
+                    };
+                    return Some(AgentToolCall::SysDebug { probe });
+                }
+                "git_durum" | "git_inspect" if !rest.is_empty() => {
+                    let (sub, p) = rest
+                        .split_once('|')
+                        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                        .unwrap_or_else(|| (rest.trim().to_string(), ".".to_string()));
+                    if !sub.is_empty() {
+                        return Some(AgentToolCall::GitInspect {
+                            subcommand: sub,
+                            path: if p.is_empty() { ".".to_string() } else { p },
+                        });
+                    }
+                }
+                "test_calistir" | "run_tests" if !rest.is_empty() => {
+                    let (title, cmd) = rest
+                        .split_once('|')
+                        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                        .unwrap_or_else(|| {
+                            (
+                                t("Test çalıştır", "Run tests").to_string(),
+                                rest.trim().to_string(),
+                            )
+                        });
+                    if !cmd.is_empty() {
+                        return Some(AgentToolCall::RunTests {
+                            title: if title.is_empty() {
+                                t("Test çalıştır", "Run tests").to_string()
+                            } else {
+                                title
+                            },
+                            command: cmd,
+                        });
+                    }
+                }
+                "ajan_delege" | "delegate_agent" if !rest.is_empty() => {
+                    if let Some((b, p)) = rest.split_once('|') {
+                        let (b, p) = (b.trim(), p.trim());
+                        if !b.is_empty() && !p.is_empty() {
+                            return Some(AgentToolCall::DelegateExternalAgent {
+                                backend: b.to_string(),
+                                prompt: p.to_string(),
+                            });
+                        }
+                    }
+                }
+                "mcp_arac" | "mcp_tool" if !rest.is_empty() => {
+                    let parts: Vec<&str> = rest.splitn(3, '|').map(|s| s.trim()).collect();
+                    if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+                        let args_json = parts
+                            .get(2)
+                            .copied()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("{}")
+                            .to_string();
+                        return Some(AgentToolCall::McpTool {
+                            server_id: parts[0].to_string(),
+                            tool: parts[1].to_string(),
+                            args_json,
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -2378,6 +2644,17 @@ pub fn strip_internal_agent_tags(reply: &str) -> String {
         "[SEARCH_CODE:",
         "[RUN_COMMAND:",
         "[BROWSER:",
+        "[SISTEM_TESHIS:",
+        "[SYS_DEBUG:",
+        "[SYSDOCTOR:",
+        "[GIT_DURUM:",
+        "[GIT_INSPECT:",
+        "[TEST_CALISTIR:",
+        "[RUN_TESTS:",
+        "[MCP_ARAC:",
+        "[MCP_TOOL:",
+        "[AJAN_DELEGE:",
+        "[DELEGATE_AGENT:",
     ];
     for pref in prefixes {
         loop {
@@ -2840,5 +3117,163 @@ Soru: Arayuz modu ne olsun?\n\
         assert_eq!(clean_w, "Derlendi:");
         assert_eq!(saved_w.len(), 1);
         assert!(brain.read_wiki_index_preview(500).contains("[[adr-test-karari]]"));
+    }
+
+    #[test]
+    fn phase1_agent_hub_permissions_secret_shield_and_git_inspect() {
+        // 1. Secret shield blocks blazeai_mcp_secrets.json even in Turbo mode
+        assert!(is_sensitive_secret_path("~/.config/solarui/blazeai_mcp_secrets.json"));
+        assert!(matches!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::ReadOnly,
+                "/tmp/user/.config/solarui/blazeai_mcp_secrets.json",
+                true,
+                false,
+            ),
+            PermissionDecision::Deny(_)
+        ));
+
+        // 2. /plan mode hard read-only lock denies McpMutation, ExternalAgentDelegate, SystemRepair
+        // while still allowing McpRead and ReadOnly
+        assert!(matches!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::McpMutation,
+                "github.delete_repo",
+                true,
+                true,
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::ExternalAgentDelegate,
+                "claude",
+                true,
+                true,
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::SystemRepair,
+                "systemctl --user restart pipewire.service",
+                true,
+                true,
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Default,
+                ToolActionKind::McpRead,
+                "github.list_issues",
+                true,
+                true,
+            ),
+            PermissionDecision::AllowAuto
+        ));
+
+        // 3. Even in Auto mode, McpMutation and SystemRepair require explicit user approval
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Auto,
+                ToolActionKind::McpMutation,
+                "cloudflare.deploy",
+                true,
+            ),
+            PermissionDecision::RequireApproval(_)
+        ));
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Auto,
+                ToolActionKind::SystemRepair,
+                "blaze-doctor fix --all-safe --dry-run",
+                true,
+            ),
+            PermissionDecision::RequireApproval(_)
+        ));
+        // Even in Turbo mode, non-sudo SystemRepair still requires explicit user approval
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::SystemRepair,
+                "systemctl --user restart pipewire.service",
+                true,
+            ),
+            PermissionDecision::RequireApproval(_)
+        ));
+        // Core Safety Shield blocks destructive SystemRepair even in Turbo mode
+        assert!(matches!(
+            evaluate_permission(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::SystemRepair,
+                "rm -rf /",
+                true,
+            ),
+            PermissionDecision::Deny(_)
+        ));
+
+        // 4. New Phase 1 tool tag extraction + stripping
+        assert_eq!(
+            extract_next_agent_tool_call("Kontrol ediyorum [SISTEM_TESHIS: doctor]"),
+            Some(AgentToolCall::SysDebug {
+                probe: "doctor".to_string()
+            })
+        );
+        assert_eq!(
+            extract_next_agent_tool_call("[GIT_DURUM: status | .]"),
+            Some(AgentToolCall::GitInspect {
+                subcommand: "status".to_string(),
+                path: ".".to_string()
+            })
+        );
+        assert_eq!(
+            extract_next_agent_tool_call("[TEST_CALISTIR: Unit Tests | cargo test --lib]"),
+            Some(AgentToolCall::RunTests {
+                title: "Unit Tests".to_string(),
+                command: "cargo test --lib".to_string()
+            })
+        );
+        assert_eq!(
+            strip_internal_agent_tags("Hazir [SISTEM_TESHIS: boot_state] [GIT_DURUM: log | .] bitti."),
+            "Hazir   bitti."
+        );
+        assert_eq!(
+            extract_next_agent_tool_call(
+                r#"Kontrol ediyorum [MCP_ARAC: github | list_repos | {"owner":"DarkMorpheus-pc"}]"#
+            ),
+            Some(AgentToolCall::McpTool {
+                server_id: "github".to_string(),
+                tool: "list_repos".to_string(),
+                args_json: r#"{"owner":"DarkMorpheus-pc"}"#.to_string(),
+            })
+        );
+        assert_eq!(
+            strip_internal_agent_tags(r#"Sonuc [MCP_ARAC: figma | get_file | {}] tamam."#),
+            "Sonuc  tamam."
+        );
+
+        // 5. tool_git_inspect strictly enforces allowlist and works on a real temp git repo
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let repo = home.join("demo_repo");
+        fs::create_dir_all(&repo).unwrap();
+        let init_ok = Command::new("/usr/bin/git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if init_ok {
+            fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+            let status_out = tool_git_inspect("status", ".", Some(&repo), home).unwrap();
+            assert!(status_out.contains("README.md"));
+            assert!(tool_git_inspect("push", ".", Some(&repo), home).is_err());
+            assert!(tool_git_inspect("status; rm -rf /", ".", Some(&repo), home).is_err());
+        }
     }
 }

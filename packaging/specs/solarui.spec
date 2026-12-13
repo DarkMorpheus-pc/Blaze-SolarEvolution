@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.06.2
+Version:        5.07.1
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -14,7 +14,7 @@ Requires:       gtk4
 Recommends:     qt6-qtmultimedia
 
 %description
-Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), Blaze AI Motion standalone studio, real-time CPU game subtitle translator, omnibar, and settings GUI.
+Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), Blaze AI Motion Agent Hub (Persephone/Stolas/Koz engineering roster, SysDoctor OS diagnostics, Universal MCP & OAuth 2.1 PKCE Hub, External Coding Agents Bridge, Multi-Agent Swarm orchestrator), real-time CPU game subtitle translator, omnibar, and settings GUI.
 
 %prep
 %setup -q -c
@@ -54,6 +54,13 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/lib64/qt6/qml/M3Shapes
 
 %changelog
+* Sat Dec 12 2026 Blaze Release <release@blazeos.com.tr> - 5.07.1-1
+- Ship Blaze SolarEvolution 5.07.1 (+0.01 feature release: Blaze AI Motion Universal Coding & System Agent Hub)
+- Add OS-native Blaze SysDoctor diagnostics engine (10 read-only probes, secret redaction, solar-shell sysdebug CLI) and Persephone/Stolas/Koz engineering roster roles in StudioViewId::Agents
+- Add Universal MCP Client (Streamable HTTP + local stdio), pure-Rust OAuth 2.1 PKCE + RFC 9728/8414/7591 + Secret Service / 0600 O_NOFOLLOW vault, curated GitHub/Figma/Cloudflare catalog, and StudioViewId::Plugins
+- Add External Coding Agents Bridge (Claude Code, OpenCode ACP, Codex CLI, Cursor CLI, honest interactive-terminal-only Antigravity) with /ajan delegation, read-only enforcement, and process-group kill
+- Add Multi-Agent Swarm Orchestrator (/kadro / /swarm: Persephone read-only Architect -> Stolas Implementer -> Koz Verifier with bounded retries, approval gate, and redacted 0600 swarm_last.json persistence)
+
 * Fri Dec 11 2026 Blaze Release <release@blazeos.com.tr> - 5.06.2-1
 - Bump SolarUI core package to Blaze SolarEvolution 5.06.2 (+0.00.1 fix release)
 

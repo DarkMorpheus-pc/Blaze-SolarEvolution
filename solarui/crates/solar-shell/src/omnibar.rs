@@ -66,13 +66,13 @@ use crate::studio_agent_ui::{
 };
 use crate::studio_theme::{build_studio_brand_mark, LiveStudioCssManager};
 use crate::studio_views::{
-    active_project_label_i18n, build_group_participant_popover, build_studio_character_popover,
-    build_studio_models_view, build_studio_providers_view, build_studio_theme_view,
-    build_studio_usage_view, effective_companion_subtitle_i18n, effective_companion_summary_i18n,
-    hardware_profile_summary, local_tier_desc, local_tier_label, open_studio_command_palette,
-    open_studio_settings_modal, permission_mode_description, permission_mode_title,
-    provider_display_name, voice_profile_tone, CommandPaletteCallbacks, StudioNavHistory,
-    StudioViewId,
+    active_project_label_i18n, build_group_participant_popover, build_studio_agents_view,
+    build_studio_character_popover, build_studio_models_view, build_studio_plugins_view,
+    build_studio_providers_view, build_studio_theme_view, build_studio_usage_view,
+    effective_companion_subtitle_i18n, effective_companion_summary_i18n, hardware_profile_summary,
+    local_tier_desc, local_tier_label, open_studio_command_palette, open_studio_settings_modal,
+    permission_mode_description, permission_mode_title, provider_display_name, voice_profile_tone,
+    CommandPaletteCallbacks, StudioNavHistory, StudioViewId,
 };
 use crate::subagent_router::parse_brain_slash_command;
 use crate::voice_pipeline::{
@@ -967,13 +967,27 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 pub fn launch_omnibar_window() {
-    launch_omnibar_window_with_options(false, None, false);
+    launch_omnibar_window_with_view(false, None, false, None);
 }
 
 pub fn launch_omnibar_window_with_options(
     start_in_studio: bool,
     initial_session_id: Option<String>,
     open_privacy_on_start: bool,
+) {
+    launch_omnibar_window_with_view(
+        start_in_studio,
+        initial_session_id,
+        open_privacy_on_start,
+        None,
+    );
+}
+
+pub fn launch_omnibar_window_with_view(
+    start_in_studio: bool,
+    initial_session_id: Option<String>,
+    open_privacy_on_start: bool,
+    initial_view: Option<StudioViewId>,
 ) {
     refresh_ui_lang();
     glib::set_prgname(Some("solar-omnibar"));
@@ -1001,6 +1015,7 @@ pub fn launch_omnibar_window_with_options(
         start_in_studio,
         initial_session_id,
         open_privacy_on_start,
+        initial_view,
     );
     main_loop.run();
 
@@ -2408,6 +2423,7 @@ fn build_omnibar_ui_with_studio(
     start_in_studio: bool,
     initial_session_id: Option<String>,
     open_privacy_on_start: bool,
+    initial_view: Option<StudioViewId>,
 ) {
     let _migrated_secrets = migrate_legacy_api_key_if_needed();
     let initial_cfg = SolarConfig::load();
@@ -6978,6 +6994,30 @@ fn build_omnibar_ui_with_studio(
     );
     studio_stack.add_named(&studio_theme_scroll, Some(StudioViewId::Theme.as_str()));
 
+    let (studio_agents_scroll, refresh_studio_agents) = build_studio_agents_view(
+        fluid_cloud.clone(),
+        on_studio_state_changed.clone(),
+        {
+            let nav_s = studio_nav_slot.clone();
+            let d_slot = dispatch_slot.clone();
+            Rc::new(move |prompt: String| {
+                if let Some(ref nav) = *nav_s.borrow() {
+                    nav(StudioViewId::Workspace, true);
+                }
+                if let Some(ref f) = *d_slot.borrow() {
+                    f(prompt);
+                }
+            })
+        },
+    );
+    studio_stack.add_named(&studio_agents_scroll, Some(StudioViewId::Agents.as_str()));
+
+    let (studio_plugins_scroll, refresh_studio_plugins) = build_studio_plugins_view(
+        fluid_cloud.clone(),
+        on_studio_state_changed.clone(),
+    );
+    studio_stack.add_named(&studio_plugins_scroll, Some(StudioViewId::Plugins.as_str()));
+
     let voice_stage = VoiceStageHandle::build(
         &window,
         store_rc.clone(),
@@ -7024,6 +7064,8 @@ fn build_omnibar_ui_with_studio(
         let ref_p = refresh_studio_providers.clone();
         let ref_u = refresh_studio_usage.clone();
         let ref_t = refresh_studio_theme.clone();
+        let ref_a = refresh_studio_agents.clone();
+        let ref_pl = refresh_studio_plugins.clone();
         let ref_w = refresh_ui_state.clone();
         let vs_nav = voice_stage.clone();
         Rc::new(move |view: StudioViewId, record_history: bool| {
@@ -7059,6 +7101,8 @@ fn build_omnibar_ui_with_studio(
                 StudioViewId::Providers => ref_p(),
                 StudioViewId::Usage => ref_u(),
                 StudioViewId::Theme => ref_t(),
+                StudioViewId::Agents => ref_a(),
+                StudioViewId::Plugins => ref_pl(),
             }
         })
     };
@@ -7324,7 +7368,7 @@ fn build_omnibar_ui_with_studio(
                 }
                 OMNIBAR_REBUILDING_FOR_LANG.store(false, Ordering::SeqCst);
                 refresh_ui_lang();
-                build_omnibar_ui_with_studio(loop_in, css_in, was_studio, None, false);
+                build_omnibar_ui_with_studio(loop_in, css_in, was_studio, None, false, None);
             });
         })
     };
@@ -9758,6 +9802,14 @@ fn build_omnibar_ui_with_studio(
                         nav_k(StudioViewId::Theme, true);
                         return glib::Propagation::Stop;
                     }
+                    gdk::Key::_7 => {
+                        nav_k(StudioViewId::Agents, true);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::_8 => {
+                        nav_k(StudioViewId::Plugins, true);
+                        return glib::Propagation::Stop;
+                    }
                     _ => {}
                 }
             }
@@ -10020,6 +10072,11 @@ fn build_omnibar_ui_with_studio(
 
     if start_in_studio {
         apply_studio_mode(true);
+        if let Some(target_view) = initial_view {
+            if let Some(ref nav) = *studio_nav_slot.borrow() {
+                nav(target_view, true);
+            }
+        }
     } else {
         refresh_ui_state();
     }

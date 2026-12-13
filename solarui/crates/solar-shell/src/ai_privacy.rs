@@ -557,6 +557,16 @@ pub fn purge_all_local_ai_data_in_dir(
                 report.removed_entries += 1;
             }
         }
+        // Also purge sibling MCP fallback vault if present (never following symlinks)
+        if let Some(parent) = sp.parent() {
+            let mcp_vault_file = parent.join("blazeai_mcp_secrets.json");
+            if let Ok(meta) = fs::symlink_metadata(&mcp_vault_file) {
+                if !meta.file_type().is_symlink() && fs::remove_file(&mcp_vault_file).is_ok() {
+                    report.removed_secrets = true;
+                    report.removed_entries += 1;
+                }
+            }
+        }
     }
 
     Ok(report)
@@ -568,7 +578,11 @@ pub fn purge_all_local_ai_data(
 ) -> Result<LocalAiPurgeReport, String> {
     let data_dir = LocalMemoryStore::default_data_dir();
     let secrets_path = include_secrets.then(BlazeAiSecrets::secrets_path);
-    purge_all_local_ai_data_in_dir(&data_dir, store, secrets_path.as_deref())
+    let report = purge_all_local_ai_data_in_dir(&data_dir, store, secrets_path.as_deref())?;
+    if include_secrets {
+        crate::mcp_vault::McpVault::purge_everything_default();
+    }
+    Ok(report)
 }
 
 pub fn format_consent_status_line(cfg: &OmnibarConfig) -> String {

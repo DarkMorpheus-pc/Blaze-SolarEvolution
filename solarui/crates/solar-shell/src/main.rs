@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod agent_swarm;
 pub mod agent_stream;
 pub mod agent_tools;
 pub mod ai_privacy;
@@ -10,6 +11,7 @@ pub mod brain_store;
 pub mod browser_cdp;
 pub mod character_brain;
 pub mod clipboard_media;
+pub mod coding_bridge;
 pub mod companion_avatar;
 pub mod workspace_agent;
 pub mod engine;
@@ -23,6 +25,9 @@ pub mod local_ai;
 pub mod magic_pointer_evdev;
 pub mod magic_pointer_gui;
 pub mod magic_pointer_shortcut;
+pub mod mcp_client;
+pub mod mcp_oauth;
+pub mod mcp_vault;
 pub mod noctalia_config;
 pub mod pixel_clock;
 pub mod prompt_enhancer;
@@ -40,6 +45,7 @@ pub mod subagent_router;
 pub mod subtitle_translator;
 pub mod supervisor;
 pub mod switcher;
+pub mod sysdebug;
 pub mod system_settings_tabs;
 pub mod voice_pipeline;
 pub mod voice_stage;
@@ -518,12 +524,25 @@ async fn main() -> Result<()> {
                 .windows(2)
                 .find(|w| w[0] == "--session")
                 .map(|w| w[1].clone());
+            let initial_view = args
+                .windows(2)
+                .find(|w| w[0] == "--studio-view" || w[0] == "--view")
+                .and_then(|w| studio_views::StudioViewId::from_cli_name(&w[1]));
 
-            // Toggle behavior: if Omnibar is already open, close it and return (unless jumping into --studio/--session/--open-privacy)
-            if !start_studio && !open_privacy && initial_session.is_none() && omnibar::close_running_omnibar() {
+            // Toggle behavior: if Omnibar is already open, close it and return (unless jumping into --studio/--session/--open-privacy/--view)
+            if !start_studio
+                && !open_privacy
+                && initial_session.is_none()
+                && initial_view.is_none()
+                && omnibar::close_running_omnibar()
+            {
                 info!("SolarUI Omnibar was already open; toggled closed.");
                 return Ok(());
-            } else if start_studio || open_privacy || initial_session.is_some() {
+            } else if start_studio
+                || open_privacy
+                || initial_session.is_some()
+                || initial_view.is_some()
+            {
                 let _ = omnibar::close_running_omnibar();
             }
 
@@ -531,8 +550,11 @@ async fn main() -> Result<()> {
             // Super+Space always opens Solar Omnibar across ALL shells (Noctalia, Caelestia,
             // end4-pC, We10X) whenever Omnibar is enabled; Super+R routes directly to the
             // active shell's stock launcher (`solar-shell route launcher`).
-            let should_route_to_shell_launcher =
-                !force && !start_studio && !open_privacy && !cfg.omnibar.enabled;
+            let should_route_to_shell_launcher = !force
+                && !start_studio
+                && !open_privacy
+                && initial_view.is_none()
+                && !cfg.omnibar.enabled;
 
             if should_route_to_shell_launcher {
                 info!(
@@ -545,14 +567,15 @@ async fn main() -> Result<()> {
             }
 
             info!(
-                "Launching SolarUI Omnibar Command Hub (studio={}, open_privacy={})...",
-                start_studio, open_privacy
+                "Launching SolarUI Omnibar Command Hub (studio={}, open_privacy={}, view={:?})...",
+                start_studio, open_privacy, initial_view
             );
             tokio::task::block_in_place(|| {
-                omnibar::launch_omnibar_window_with_options(
-                    start_studio || open_privacy,
+                omnibar::launch_omnibar_window_with_view(
+                    start_studio || open_privacy || initial_view.is_some(),
                     initial_session,
                     open_privacy,
+                    initial_view,
                 );
             });
             Ok(())
@@ -1124,10 +1147,27 @@ async fn main() -> Result<()> {
                 .windows(2)
                 .find(|w| w[0] == "--session")
                 .map(|w| w[1].clone());
+            let initial_view = args
+                .windows(2)
+                .find(|w| w[0] == "--studio-view" || w[0] == "--view")
+                .and_then(|w| studio_views::StudioViewId::from_cli_name(&w[1]));
             tokio::task::block_in_place(|| {
-                omnibar::launch_omnibar_window_with_options(true, initial_session, open_privacy);
+                omnibar::launch_omnibar_window_with_view(
+                    true,
+                    initial_session,
+                    open_privacy,
+                    initial_view,
+                );
             });
             Ok(())
+        }
+        "sysdebug" | "sysdoctor" => {
+            sysdebug::run_sysdebug_cli(&args).map_err(|e| anyhow::anyhow!(e))
+        }
+        "mcp" => mcp_client::run_mcp_cli(&args).map_err(|e| anyhow::anyhow!(e)),
+        "swarm" => agent_swarm::run_swarm_cli(&args).map_err(|e| anyhow::anyhow!(e)),
+        "coding-bridge" => {
+            coding_bridge::run_coding_bridge_cli(&args).map_err(|e| anyhow::anyhow!(e))
         }
         "subtitle" => subtitle_translator::run_subtitle_cli(&args).map_err(|e| anyhow::anyhow!(e)),
         "gameforge" => gameforge::run_gameforge_cli(&args).map_err(|e| anyhow::anyhow!(e)),

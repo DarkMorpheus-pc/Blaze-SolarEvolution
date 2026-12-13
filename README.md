@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.05
+# Blaze SolarEvolution 5.07.1
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,19 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.05
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.07.1
+
+Bu ozellik surumu (`5.07.1`), Blaze AI Motion platformunu evrensel bir kodlama ve sistem hata ayiklama merkezine (**Blaze Agent Hub**) donustururken, `5.06.2` cevrimdisi guncelleme ve GRUB anlik geri alma guvencelerini uzerine ekler:
+
+- **Blaze SysDoctor & Muhendislik Kadrosu (`Ajanlar & SysDoctor`):** Persephone (Bas Mimar & SysDoctor), Stolas (Kodlama & Hata Ayiklama) ve Koz (Kaos / QA & Otomasyon) rolleri; 10 salt-okunur sistem tani probu (`blaze-doctor`, Btrfs, GRUB/BLS, systemd, journal, coredump, SELinux AVC, Niri/Wayland, Sentinel), otomatik sir maskeleme ve `solar-shell sysdebug` CLI araci.
+- **Evrensel MCP & OAuth 2.1 PKCE Merkezi (`Eklentiler & MCP`):** Streamable HTTP ve yerel `stdio` MCP istemcisi, saf-Rust OAuth 2.1 PKCE (RFC 9728/8414/7591), Freedesktop Secret Service / `0600 O_NOFOLLOW` gizli kasasi ve GitHub, Figma, Cloudflare resmi entegrasyon katalogu (`solar-shell mcp`).
+- **Harici Kodlama Ajanlari Koprusu (`/ajan`):** Kullanicinin kendi kurulu Claude Code, OpenCode (ACP JSON-RPC), Codex CLI ve Cursor CLI araclarina salt-okunur kilit korumali gorev devri; Antigravity (`agy`) icin durust etkilesimli terminal destegi (`solar-shell coding-bridge`).
+- **Coklu Ajan Kadrosu (`/kadro` / `/swarm`):** Persephone (salt-okunur plan) -> Stolas (uygulama + onay kapisi) -> Koz (`VERDICT: PASS/FAIL` dogrulama, en fazla 1 yeniden deneme) boru hatti ve `solar-shell swarm status`.
+- **Dayanikli Cevrimdisi Guncelleme ve Anlik GRUB Geri Alma (`5.06.2`):** `DNF_SYSTEM_UPGRADE_NO_REBOOT=1` ile erken yeniden baslatma yarisinin giderilmesi, geri alinan Btrfs alt hacimlerinde `/system-update` temizligi ve GRUB ust duzey `r` kisa yol tusuyla anlik geri alma girisi.
+
+---
+
+## Onceki Surum Notlari — Blaze SolarEvolution 5.05
 
 Bu surum (`5.05`), SolarEvolution ekosistemine FireHub 1.9.0 BCDL Kinetic Glass ve GPL-3.0 lisans uyumunu, saglamlastirilmis Anaconda OOBE / SDDM ilk acilis mimarisini, arindirilmis ve modernlestirilmis SolarUI Masaustu Rehberini, optimize edilmis BlazeHouse kontrol merkezini, guncel stok Noctalia arama motorunu, coklu masaustu provizyonunu ve dayanikli kurtarma (BERP/BERE) katmanini kazandirir:
 

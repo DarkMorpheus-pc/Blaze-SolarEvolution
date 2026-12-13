@@ -293,14 +293,9 @@ impl BgTaskRegistry {
             ));
         }
 
-        let mut combined = collected.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if combined.len() > MAX_CMD_OUTPUT_BYTES {
-            combined.truncate(MAX_CMD_OUTPUT_BYTES);
-            combined.push_str(t(
-                "\n... [çıktı 16 KB sınırında kısaltıldı]",
-                "\n... [output truncated at 16 KB limit]",
-            ));
-        }
+        let raw_combined = collected.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (combined, _) =
+            crate::sysdebug::truncate_utf8_capped(&raw_combined, MAX_CMD_OUTPUT_BYTES);
         Ok(format!(
             "{}: {}\n{}",
             t("Çıkış kodu", "Exit code"),
@@ -542,6 +537,16 @@ const INTERNAL_STREAM_TAG_PREFIXES: &[&str] = &[
     "[RUN_COMMAND:",
     "[BROWSER:",
     "[LINK:",
+    "[SISTEM_TESHIS:",
+    "[SYS_DEBUG:",
+    "[GIT_DURUM:",
+    "[GIT_INSPECT:",
+    "[TEST_CALISTIR:",
+    "[RUN_TESTS:",
+    "[MCP_ARAC:",
+    "[MCP_TOOL:",
+    "[AJAN_DELEGE:",
+    "[DELEGATE_AGENT:",
 ];
 
 const BLOCK_CLOSE_TAGS: &[(&str, &str)] = &[
@@ -823,5 +828,17 @@ mod tests {
         assert_eq!(snaps[0].exit_code, Some(0));
         assert!(snaps[0].output_lines.iter().any(|l| l.contains("line_one")));
         assert!(updates.lock().unwrap().len() >= 2);
+
+        // Odd ASCII prefix + 2-byte Turkish chars forces byte 16384 to land mid-character
+        let utf8_out = reg
+            .run_tracked_command(
+                "UTF-8 Cap Test",
+                "python3 -c 'print(\"A\" + \"Şğüöçıİ\" * 4000)'",
+                tmp.path(),
+                10,
+                None,
+            )
+            .unwrap();
+        assert!(utf8_out.contains("[output truncated"));
     }
 }

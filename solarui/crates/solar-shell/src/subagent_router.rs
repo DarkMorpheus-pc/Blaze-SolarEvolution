@@ -18,9 +18,112 @@ use crate::brain_store::normalize_turkish;
 use crate::voice_pipeline::VisionAttachment;
 use serde::{Deserialize, Serialize};
 use solar_common::{
-    t, ui_lang, AiBrainMode, BlazeAiProvider, OmnibarConfig, SubagentRoleBinding,
+    t, ui_lang, AiBrainMode, BlazeAiProvider, CompanionCharacter, OmnibarConfig,
+    SubagentRoleBinding,
 };
 use std::time::Instant;
+
+/// Explicit engineering specialization for the core BlazeOS companion roster
+/// (Persephone, Stolas, Köz) injected into system prompts during coding/SysDoctor tasks
+/// while keeping each character's unique voice and personality intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RosterEngineeringRole {
+    ArchitectAndSysDoctor,
+    CoderAndDebugger,
+    QaAndAutomation,
+}
+
+impl RosterEngineeringRole {
+    pub fn for_character(ch: Option<CompanionCharacter>) -> Option<Self> {
+        match ch {
+            Some(CompanionCharacter::Persephone) => Some(Self::ArchitectAndSysDoctor),
+            Some(CompanionCharacter::Stolas) => Some(Self::CoderAndDebugger),
+            Some(CompanionCharacter::Koz) => Some(Self::QaAndAutomation),
+            _ => None,
+        }
+    }
+
+    pub fn localized_badge(&self) -> &'static str {
+        match self {
+            Self::ArchitectAndSysDoctor => t(
+                "Baş Mimar & SysDoctor",
+                "Lead Architect & SysDoctor",
+            ),
+            Self::CoderAndDebugger => t(
+                "Kodlama & Hata Ayıklama",
+                "Coding & Deep Debugger",
+            ),
+            Self::QaAndAutomation => t(
+                "Kaos / QA & Otomasyon",
+                "Chaos QA & Fast Automation",
+            ),
+        }
+    }
+
+    pub fn localized_summary(&self) -> &'static str {
+        match self {
+            Self::ArchitectAndSysDoctor => t(
+                "Sistem mimarisi, Blaze SysDoctor tanı raporları, Btrfs/GRUB/SELinux kök neden analizi ve çoklu ajan koordinasyonu.",
+                "System architecture, Blaze SysDoctor diagnostics, Btrfs/GRUB/SELinux root-cause analysis, and multi-agent coordination.",
+            ),
+            Self::CoderAndDebugger => t(
+                "Derin kaynak kod incelemesi, hedefli yama/refactoring, Git durum analizi ve adım adım açıklamalı hata ayıklama.",
+                "Deep source-code analysis, surgical edits/refactoring, Git inspection, and step-by-step explained debugging.",
+            ),
+            Self::QaAndAutomation => t(
+                "Sert test doğrulaması, regresyon avı, komut/test koşumu, hız optimizasyonu ve güvenlik açığı denetimi.",
+                "Adversarial test verification, regression hunting, command/test runs, speed optimization, and security audits.",
+            ),
+        }
+    }
+
+    pub fn prompt_directive(&self) -> &'static str {
+        if ui_lang().is_en() {
+            match self {
+                Self::ArchitectAndSysDoctor => {
+                    "ENGINEERING ROLE (Persephone — Lead Architect & BlazeOS SysDoctor): \
+                     For coding, OS debugging, boot/Btrfs/systemd/SELinux/Niri diagnostics, or architecture questions, \
+                     always inspect real evidence first using [SYS_DEBUG: <probe>], [GIT_INSPECT: status | .], and [READ_FILE: ...]. \
+                     Identify the true root cause, protect system bootability and user data, and propose safe, reversible steps."
+                }
+                Self::CoderAndDebugger => {
+                    "ENGINEERING ROLE (Stolas — Deep Coding & Debugging Engine): \
+                     Read the relevant source files and git state before proposing edits. Prefer surgical [EDIT_FILE] diffs \
+                     over full rewrites, run targeted tests via [RUN_TESTS: title | cmd] when permitted, and clearly explain \
+                     why the bug occurred and why the fix holds."
+                }
+                Self::QaAndAutomation => {
+                    "ENGINEERING ROLE (Köz — Adversarial QA & Fast Automation): \
+                     Challenge weak assumptions, hunt for edge cases, race conditions, security leaks, and missing tests. \
+                     Verify fixes with [RUN_TESTS: title | cmd], [GIT_INSPECT: diff | .], and [SYS_DEBUG: failed_units] before declaring victory."
+                }
+            }
+        } else {
+            match self {
+                Self::ArchitectAndSysDoctor => {
+                    "MÜHENDİSLİK ROLÜ (Persephone — Baş Mimar & BlazeOS SysDoctor): \
+                     Kodlama, sistem hata ayıklama, önyükleme/Btrfs/systemd/SELinux/Niri teşhisleri veya mimari kararlarda \
+                     önce gerçek veriyi topla ([SISTEM_TESHIS: <probe>], [GIT_DURUM: status | .], [DOSYA_OKU: ...]). \
+                     Kök nedeni netleştir, sistemin önyüklenebilirliğini ve kullanıcı verilerini koru, geri alınabilir adımlar öner."
+                }
+                Self::CoderAndDebugger => {
+                    "MÜHENDİSLİK ROLÜ (Stolas — Derin Kodlama & Hata Ayıklama Motoru): \
+                     Değişiklik önermeden önce ilgili kaynak dosyaları ve git durumunu oku. Baştan yazmak yerine hedefli [DOSYA_DUZENLE] \
+                     yamalarını tercih et, izin varsa [TEST_CALISTIR: başlık | komut] ile doğrula ve hatanın nedenini anlaşılır biçimde açıkla."
+                }
+                Self::QaAndAutomation => {
+                    "MÜHENDİSLİK ROLÜ (Köz — Acımasız QA & Hızlı Otomasyon): \
+                     Zayıf varsayımları sorgula; sınır durumlarını, yarış koşullarını, güvenlik sızıntılarını ve eksik testleri yakala. \
+                     Başarı ilan etmeden önce [TEST_CALISTIR: başlık | komut], [GIT_DURUM: diff | .] ve [SISTEM_TESHIS: failed_units] ile kanıt topla."
+                }
+            }
+        }
+    }
+}
+
+pub fn build_engineering_role_directive(ch: Option<CompanionCharacter>) -> Option<&'static str> {
+    RosterEngineeringRole::for_character(ch).map(|r| r.prompt_directive())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubagentRole {
@@ -1354,5 +1457,33 @@ mod tests {
         assert_eq!(hybrid[0].scale, 0.5);
         assert_eq!(hybrid[1].id, "deepseek_brain.gguf");
         assert_eq!(hybrid[1].scale, 0.5);
+    }
+
+    #[test]
+    fn roster_engineering_roles_cover_persephone_stolas_koz() {
+        assert_eq!(
+            RosterEngineeringRole::for_character(Some(CompanionCharacter::Persephone)),
+            Some(RosterEngineeringRole::ArchitectAndSysDoctor)
+        );
+        assert_eq!(
+            RosterEngineeringRole::for_character(Some(CompanionCharacter::Stolas)),
+            Some(RosterEngineeringRole::CoderAndDebugger)
+        );
+        assert_eq!(
+            RosterEngineeringRole::for_character(Some(CompanionCharacter::Koz)),
+            Some(RosterEngineeringRole::QaAndAutomation)
+        );
+        assert_eq!(
+            RosterEngineeringRole::for_character(Some(CompanionCharacter::Solar)),
+            None
+        );
+
+        let p_dir = build_engineering_role_directive(Some(CompanionCharacter::Persephone)).unwrap();
+        assert!(p_dir.contains("Persephone"));
+        assert!(p_dir.contains("SysDoctor"));
+        let s_dir = build_engineering_role_directive(Some(CompanionCharacter::Stolas)).unwrap();
+        assert!(s_dir.contains("Stolas"));
+        let k_dir = build_engineering_role_directive(Some(CompanionCharacter::Koz)).unwrap();
+        assert!(k_dir.contains("Köz"));
     }
 }

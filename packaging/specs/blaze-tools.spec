@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
-Version:        5.06.2
+Version:        5.07.1
 Release:        1%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
@@ -65,6 +65,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Sat Dec 12 2026 Blaze Release <release@blazeos.com.tr> - 5.07.1-1
+- Bump blaze-tools to 5.07.1-1 (+0.01 feature release)
+
 * Fri Dec 11 2026 Blaze Release <release@blazeos.com.tr> - 5.06.2-1
 - Fix premature dnf5 offline _execute login1 Reboot/PowerOff race via DNF_SYSTEM_UPGRADE_NO_REBOOT=1 in blazeos-offline-update so txn-commit, grub-sync, and BERE vault refresh always complete before rebooting
 - Preserve offline-transaction-state.toml poweroff_after intent, default offline trial count to 1 (overridable via BLAZE_OFFLINE_BOOT_TRIES), scrub /system-update on failure/completion, and stop swallowing blaze-bootctl stderr logs

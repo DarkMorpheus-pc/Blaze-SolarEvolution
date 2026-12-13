@@ -28,9 +28,10 @@ use crate::prompt_enhancer::{
     build_semantic_preserving_enhancement, classify_prompt_archetype, PromptTaskArchetype,
 };
 use crate::subagent_router::{
-    decide_subagent_route, execute_subagent_route, parse_brain_slash_command, LoraRequestSpec,
-    SubagentRoutePlan, SubagentStepLog,
+    build_engineering_role_directive, decide_subagent_route, execute_subagent_route,
+    parse_brain_slash_command, LoraRequestSpec, SubagentRoutePlan, SubagentStepLog,
 };
+use crate::sysdebug::{parse_probe_name, run_probe};
 use crate::voice_pipeline::VisionAttachment;
 use crate::workspace_agent::{
     build_command_approval_proposal, build_smart_project_bundle, command_requires_sudo,
@@ -38,7 +39,7 @@ use crate::workspace_agent::{
     extract_grill_cards_from_reply, extract_learned_tags_from_reply, extract_next_agent_tool_call,
     extract_plan_cards_from_reply, parse_slash_invocation, permission_mode_description,
     permission_mode_title, reply_ended_with_stripped_tool_tag, resolve_safe_workspace_path,
-    strip_internal_agent_tags, tool_edit_file_auto, tool_list_dir, tool_read_file,
+    strip_internal_agent_tags, tool_edit_file_auto, tool_git_inspect, tool_list_dir, tool_read_file,
     tool_search_code, tool_write_file_auto_with_diff, AgentToolCall, AgentToolStepLog,
     ChangedFileDiff, GrillQuestionCard, ParsedSlashInvocation, PendingPlanCard, PermissionDecision,
     ToolActionKind, MAX_AGENT_TOOL_STEPS,
@@ -2033,13 +2034,13 @@ pub fn build_system_prompt_with_brain(
     // Layer 1: Immutable technical & safety core
     parts.push(
         t(
-            "Sen BlazeOS SolarEvolution 5.06.2 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
+            "Sen BlazeOS SolarEvolution 5.07.1 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
 masaüstünde çalışan yerel bir asistansın. Teknik olarak doğru ve dürüst yanıt ver. \
 Komut önerirken kesinlikle Debian/Ubuntu (apt/apt-get) komutları yerine bu sistemle uyumlu Fedora 45 / BlazeOS komutlarını \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <paket>, resmi Linux arşivi vb.) kullan. \
 Bilmediğin bir bayrağı, linki veya komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
 Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla.",
-            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.06.2 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
+            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.07.1 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
 Give technically accurate and honest answers. \
 When suggesting commands, never use Debian/Ubuntu (apt/apt-get) commands; always use Fedora 45 / BlazeOS compatible commands \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <package>, official Linux archives, etc.). \
@@ -2136,6 +2137,11 @@ emit one tool tag at a time and the system will run it and return real output:\n
 - Read a file (supports batch reading up to 4 files with `|`): [READ_FILE: Cargo.toml | src/main.rs]\n\
 - List a directory: [LIST_DIR: .]\n\
 - Search code inside the project: [SEARCH_CODE: search_text | .]\n\
+- Inspect read-only Git repository state (`status`, `diff`, `diff-patch`, `log`, `branch`, `rev-parse`): [GIT_INSPECT: status | .]\n\
+- Run deterministic BlazeOS SysDoctor OS diagnostics (`doctor`, `boot_state`, `generations`, `failed_units`, `journal_errors`, `coredumps`, `selinux_avc`, `niri_state`, `storage_btrfs`, `security_sentinel`, `full_report`): [SYS_DEBUG: doctor]\n\
+- Run a project test suite (permission-gated): [RUN_TESTS: Short title | cargo test --lib]\n\
+- Call a connected MCP plugin tool (GitHub, Figma, Cloudflare, or custom MCP; mutating calls require approval): [MCP_TOOL: server_id | tool_name | {{\"arg\":\"value\"}}]\n\
+- Delegate a coding task to an installed external agent (claude, opencode, codex, cursor; runs under the user's own login): [DELEGATE_AGENT: backend | task description]\n\
 - Search the web: [WEB_SEARCH: focused keywords]\n\
 - Run a command (runs automatically or shows an approval card per permission mode): [RUN_COMMAND: Short title | single_line_command]\n\
 - Create/update a full file (writes automatically or shows an approval card per permission mode): [WRITE_FILE: path]\\ncontent\\n[/WRITE_FILE]\n\
@@ -2161,6 +2167,11 @@ tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı 
 - Dosya oku (`|` ile tek adımda 4 dosyaya kadar toplu okunabilir): [DOSYA_OKU: Cargo.toml | src/main.rs]\n\
 - Dizin listele: [DIZIN_LISTELE: .]\n\
 - Proje içinde kod ara: [KOD_ARA: aranan_metin | .]\n\
+- Salt-okunur Git depo durumunu incele (`status`, `diff`, `diff-patch`, `log`, `branch`, `rev-parse`): [GIT_DURUM: status | .]\n\
+- BlazeOS SysDoctor sistem teşhisi çalıştır (`doctor`, `boot_state`, `generations`, `failed_units`, `journal_errors`, `coredumps`, `selinux_avc`, `niri_state`, `storage_btrfs`, `security_sentinel`, `full_report`): [SISTEM_TESHIS: doctor]\n\
+- Proje testlerini çalıştır (izin moduna göre çalışır veya onay kartı çıkarır): [TEST_CALISTIR: Kısa başlık | cargo test --lib]\n\
+- Bağlı bir MCP eklenti aracını çağır (GitHub, Figma, Cloudflare veya özel MCP; yazma araçları onay gerektirir): [MCP_ARAC: sunucu_id | arac_adi | {{\"arg\":\"deger\"}}]\n\
+- Kurulu harici kodlama ajanına görev devret (claude, opencode, codex, cursor; kullanıcının kendi oturumuyla çalışır): [AJAN_DELEGE: ajan | görev açıklaması]\n\
 - Web araştırması yap: [WEB_ARA: odaklanmış anahtar kelimeler]\n\
 - Komut çalıştır (izin moduna göre otomatik çalışır veya onay kartı çıkarır): [KOMUT_CALISTIR: Kısa başlık | tek_satir_komut]\n\
 - Dosya oluştur/baştan yaz (izin moduna göre yazar veya onay kartı çıkarır): [DOSYA_YAZ: yol]\\niçerik\\n[/DOSYA_YAZ]\n\
@@ -2314,6 +2325,10 @@ Ek ifade tonu ({}): {}",
     };
     parts.push(persona_block);
 
+    if let Some(eng_role) = build_engineering_role_directive(cfg.active_character()) {
+        parts.push(eng_role.to_string());
+    }
+
     let char_brain = CharacterBrainStore::open_default();
     let static_char_block = char_brain.build_static_character_prefix(cfg);
     if !static_char_block.trim().is_empty() {
@@ -2333,6 +2348,11 @@ Ek ifade tonu ({}): {}",
     let dynamic_growth = char_brain.build_dynamic_character_growth(cfg, brain_context);
     if !dynamic_growth.trim().is_empty() {
         parts.push(dynamic_growth);
+    }
+
+    let mcp_summary = crate::mcp_client::build_connected_mcp_prompt_summary();
+    if !mcp_summary.trim().is_empty() {
+        parts.push(mcp_summary);
     }
 
     if !brain_context.trim().is_empty() {
@@ -4736,6 +4756,193 @@ fn previous_assistant_and_user_before_latest(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Runs the `/kadro` multi-agent pipeline. Each role turn goes through the normal agent loop
+/// (permission tiers, `/plan` lock, Core Safety Shield, diffs, approval cards).
+#[allow(clippy::too_many_arguments)]
+fn run_swarm_turn(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    memory_facts: &[MemoryFact],
+    history: &[ChatMessage],
+    goal: &str,
+    visions: &[VisionAttachment],
+    active_session_id: &str,
+    data_dir_override: Option<&Path>,
+    live_tx: Option<async_channel::Sender<LiveTurnEvent>>,
+    turn_started: std::time::Instant,
+) -> Result<ChatCompletionOutcome, String> {
+    use crate::agent_swarm::{SwarmRole, SwarmTurnResult, SwarmTurnRunner};
+
+    if goal.trim().is_empty() {
+        return Err(t(
+            "Kullanım: /kadro <görev açıklaması>",
+            "Usage: /kadro <task description>",
+        )
+        .to_string());
+    }
+
+    struct Runner<'a> {
+        cfg: &'a OmnibarConfig,
+        secrets: &'a BlazeAiSecrets,
+        memory_facts: &'a [MemoryFact],
+        history: &'a [ChatMessage],
+        visions: &'a [VisionAttachment],
+        session: &'a str,
+        data_dir: Option<&'a Path>,
+        live_tx: Option<async_channel::Sender<LiveTurnEvent>>,
+        tool_steps: Vec<AgentToolStepLog>,
+        file_proposals: Vec<PendingFileProposal>,
+        command_proposals: Vec<PendingCommandProposal>,
+        changed_files: Vec<ChangedFileDiff>,
+        plan_cards: Vec<PendingPlanCard>,
+    }
+
+    impl SwarmTurnRunner for Runner<'_> {
+        fn run_turn(&mut self, role: SwarmRole, prompt: &str) -> Result<SwarmTurnResult, String> {
+            if let Some(ref tx) = self.live_tx {
+                let _ = tx.try_send(LiveTurnEvent::AnswerReset);
+            }
+            let mut c = self.cfg.clone();
+            c.apply_character_preset(role.character());
+            // Each role is exactly one direct turn (no nested Orchestrator/Coder/Critic or HybridBrain loops).
+            c.subagent_router.auto_subagents_enabled = false;
+            c.subagent_router.active_brain = solar_common::AiBrainMode::Auto;
+            // The architect is hard-locked read-only through the real `/plan` lock.
+            let effective_prompt = if role == SwarmRole::Architect {
+                format!("/plan {}", prompt)
+            } else {
+                prompt.to_string()
+            };
+            let outcome = send_chat_completion_with_session_streaming(
+                &c,
+                self.secrets,
+                self.memory_facts,
+                self.history,
+                &effective_prompt,
+                self.visions,
+                false,
+                self.session,
+                self.data_dir,
+                self.live_tx.clone(),
+            )?;
+            match outcome {
+                ChatCompletionOutcome::Reply {
+                    cleaned_text,
+                    file_proposals,
+                    command_proposals,
+                    tool_steps,
+                    plan_cards,
+                    changed_files,
+                    ..
+                } => {
+                    let pending = file_proposals.len() + command_proposals.len();
+                    let changed = changed_files.len();
+                    let mut text = cleaned_text;
+                    for pc in &plan_cards {
+                        text.push_str("\n\n");
+                        text.push_str(&pc.content);
+                    }
+                    self.tool_steps.extend(tool_steps);
+                    if matches!(role, SwarmRole::Implementer | SwarmRole::Verifier) {
+                        self.file_proposals.extend(file_proposals);
+                        self.command_proposals.extend(command_proposals);
+                    }
+                    self.changed_files.extend(changed_files);
+                    if role == SwarmRole::Architect {
+                        self.plan_cards.extend(plan_cards);
+                    }
+                    Ok(SwarmTurnResult {
+                        text,
+                        pending_approvals: if role == SwarmRole::Implementer { pending } else { 0 },
+                        changed_files: changed,
+                    })
+                }
+                ChatCompletionOutcome::FallbackToWebSearch { .. } => Err(t(
+                    "Model yanıt vermedi (web aramasına düşüldü)",
+                    "Model did not answer (fell back to web search)",
+                )
+                .to_string()),
+            }
+        }
+    }
+
+    // Real chat appends the triggering `User("/kadro ...")` message to `history` before
+    // invoking us. Trim trailing user turns so `ensure_user_turn_in_history` always
+    // appends each role's `effective_prompt` (Architect/Implementer/Verifier directives).
+    let mut prior_end = history.len();
+    while prior_end > 0 && history[prior_end - 1].role == ChatRole::User {
+        prior_end -= 1;
+    }
+    let prior_history = &history[..prior_end];
+
+    let mut runner = Runner {
+        cfg,
+        secrets,
+        memory_facts,
+        history: prior_history,
+        visions,
+        session: active_session_id,
+        data_dir: data_dir_override,
+        live_tx: live_tx.clone(),
+        tool_steps: Vec::new(),
+        file_proposals: Vec::new(),
+        command_proposals: Vec::new(),
+        changed_files: Vec::new(),
+        plan_cards: Vec::new(),
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let live_for_cards = live_tx.clone();
+    let outcome = crate::agent_swarm::run_swarm_pipeline(goal, &mut runner, &cancel, &mut |card| {
+        if let Some(ref tx) = live_for_cards {
+            let _ = tx.try_send(LiveTurnEvent::PhaseChanged(format!(
+                "{} · {}: {}",
+                card.character,
+                card.stage.label(),
+                compact_snippet(&card.summary, 60)
+            )));
+            let _ = tx.try_send(LiveTurnEvent::StepUpdated(AgentToolStepLog {
+                tool: format!("{} · {}", t("Kadro", "Swarm"), card.character),
+                target: card.role_name.clone(),
+                status: card.stage.label().to_string(),
+                preview: compact_snippet(&card.summary, 140),
+            }));
+        }
+    });
+    if data_dir_override.is_none() {
+        crate::agent_swarm::save_last_outcome(&outcome);
+    }
+    let board = crate::agent_swarm::format_board(&outcome);
+    let Runner {
+        tool_steps,
+        file_proposals,
+        command_proposals,
+        changed_files,
+        plan_cards,
+        ..
+    } = runner;
+
+    Ok(ChatCompletionOutcome::Reply {
+        raw_text: board.clone(),
+        cleaned_text: board,
+        thinking_text: String::new(),
+        extracted_facts: Vec::new(),
+        suggested_actions: Vec::new(),
+        file_proposals,
+        web_links: Vec::new(),
+        command_proposals,
+        tool_steps,
+        plan_cards,
+        subagent_steps: Vec::new(),
+        brain_badge: t("Kadro", "Swarm").to_string(),
+        upgraded_model: None,
+        fallback_model_used: None,
+        changed_files,
+        grill_cards: Vec::new(),
+        character_learnings: Vec::new(),
+        duration_secs: turn_started.elapsed().as_secs(),
+    })
+}
+
 pub fn send_chat_completion_with_session_streaming(
     cfg: &OmnibarConfig,
     secrets: &BlazeAiSecrets,
@@ -4750,6 +4957,24 @@ pub fn send_chat_completion_with_session_streaming(
 ) -> Result<ChatCompletionOutcome, String> {
     let turn_started = std::time::Instant::now();
     crate::ai_privacy::ensure_ai_request_allowed(cfg)?;
+    let resolved_data_dir = data_dir_override
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(LocalMemoryStore::default_data_dir);
+    let brain = BrainStore::open_in_dir(resolved_data_dir.join("brain"));
+    if let ParsedSlashInvocation::Swarm(goal) = parse_slash_invocation(latest_prompt, &brain) {
+        return run_swarm_turn(
+            cfg,
+            secrets,
+            memory_facts,
+            history,
+            &goal,
+            visions,
+            active_session_id,
+            data_dir_override,
+            live_tx,
+            turn_started,
+        );
+    }
     let emit_phase = |label: &str| {
         if let Some(ref tx) = live_tx {
             let _ = tx.try_send(LiveTurnEvent::PhaseChanged(label.to_string()));
@@ -4783,10 +5008,6 @@ pub fn send_chat_completion_with_session_streaming(
     }
 
     let api_key = secrets.key_for(cfg.ai_provider);
-    let resolved_data_dir = data_dir_override
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(LocalMemoryStore::default_data_dir);
-    let brain = BrainStore::open_in_dir(resolved_data_dir.join("brain"));
     let char_brain = CharacterBrainStore::open_in_brain_dir(resolved_data_dir.join("brain"));
     let home_dir = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()));
     let active_project_path: Option<PathBuf> = {
@@ -4964,8 +5185,19 @@ araçlarıyla doğrudan incele; gerçek dosya adları ve satır numaralarına da
                 directive
             ));
         }
+        ParsedSlashInvocation::DelegateAgent { backend, prompt } => {
+            ctx_parts.push(format!(
+                "{} {}",
+                t(
+                    "AKTİF MOD — /ajan: Kullanıcı bu görevi harici kodlama ajanına devretmeni istedi. Başka araç çağırmadan YALNIZCA şu etiketi üret:",
+                    "ACTIVE MODE — /ajan: The user wants this task delegated to an external coding agent. Emit ONLY this tag, no other tool:",
+                ),
+                format!("[AJAN_DELEGE: {} | {}]", backend, prompt.replace(']', ")").replace('\n', " "))
+            ));
+        }
         ParsedSlashInvocation::UseBrain { .. }
         | ParsedSlashInvocation::AgentLoop(_)
+        | ParsedSlashInvocation::Swarm(_)
         | ParsedSlashInvocation::ImageGen(_)
         | ParsedSlashInvocation::ClearChat
         | ParsedSlashInvocation::None => {}
@@ -5096,6 +5328,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             | ParsedSlashInvocation::Learn(_)
             | ParsedSlashInvocation::Browser(_)
             | ParsedSlashInvocation::Review(_)
+            | ParsedSlashInvocation::DelegateAgent { .. }
     ) {
         SubagentRoutePlan::Direct
     } else {
@@ -5227,6 +5460,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             let Some(tool_call) = extract_next_agent_tool_call(&raw_reply) else {
                 break;
             };
+            let prev_step_count = tool_steps.len();
 
             let (tool_label, target_label, kind, perm_detail, in_proj) = match &tool_call {
                 AgentToolCall::ReadFile { path } => {
@@ -5329,6 +5563,50 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                     query.clone(),
                     true,
                 ),
+                AgentToolCall::SysDebug { probe } => (
+                    t("Sistem Teşhisi", "System Diagnostics"),
+                    probe.clone(),
+                    ToolActionKind::ReadOnly,
+                    probe.clone(),
+                    true,
+                ),
+                AgentToolCall::GitInspect { subcommand, path } => (
+                    t("Git İnceleme", "Git Inspect"),
+                    format!("git {} @ {}", subcommand, path),
+                    ToolActionKind::ReadOnly,
+                    path.clone(),
+                    true,
+                ),
+                AgentToolCall::RunTests { title, command } => {
+                    let k = if command_requires_sudo(command) {
+                        ToolActionKind::SensitiveShellCommand
+                    } else {
+                        ToolActionKind::SafeShellCommand
+                    };
+                    (t("Test Çalıştır", "Run Tests"), title.clone(), k, command.clone(), true)
+                }
+                AgentToolCall::DelegateExternalAgent { backend, prompt } => (
+                    t("Harici Ajan", "External Agent"),
+                    format!("{}: {}", backend, compact_snippet(prompt, 60)),
+                    ToolActionKind::ExternalAgentDelegate,
+                    backend.clone(),
+                    true,
+                ),
+                AgentToolCall::McpTool { server_id, tool, .. } => {
+                    let is_mut = crate::mcp_client::is_server_tool_mutating(server_id, tool);
+                    let k = if is_mut {
+                        ToolActionKind::McpMutation
+                    } else {
+                        ToolActionKind::McpRead
+                    };
+                    (
+                        t("MCP Eklentisi", "MCP Plugin"),
+                        format!("{}.{}", server_id, tool),
+                        k,
+                        format!("{}.{}", server_id, tool),
+                        true,
+                    )
+                }
             };
 
             // Enforce immutable /plan read-only lock (denies writes/edits/commands even in Turbo)
@@ -5367,12 +5645,30 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                     match tool_call {
                         AgentToolCall::RunCommand { title, command } => {
                             deferred_cmd_proposals.push(build_command_approval_proposal(&title, &command));
-                            tool_steps.push(AgentToolStepLog {
+                            let step_log = AgentToolStepLog {
                                 tool: t("Komut", "Command").to_string(),
                                 target: title,
                                 status: t("Onay kartı", "Approval card").to_string(),
                                 preview: command,
-                            });
+                            };
+                            if let Some(ref tx) = live_tx {
+                                let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
+                            }
+                            tool_steps.push(step_log);
+                            break;
+                        }
+                        AgentToolCall::RunTests { title, command } => {
+                            deferred_cmd_proposals.push(build_command_approval_proposal(&title, &command));
+                            let step_log = AgentToolStepLog {
+                                tool: t("Test Çalıştır", "Run Tests").to_string(),
+                                target: title,
+                                status: t("Onay kartı", "Approval card").to_string(),
+                                preview: command,
+                            };
+                            if let Some(ref tx) = live_tx {
+                                let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
+                            }
+                            tool_steps.push(step_log);
                             break;
                         }
                         AgentToolCall::WriteFile { path, content } => {
@@ -5433,9 +5729,6 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                                 status: t("İzin gerekli", "Permission required").to_string(),
                                 preview: reason.clone(),
                             };
-                            if let Some(ref tx) = live_tx {
-                                let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
-                            }
                             tool_steps.push(step_log);
                             tool_feedback = format!(
                                 "PERMISSION REQUIRED ({}): {}. Present the proposed edit clearly to the user for approval.",
@@ -5561,9 +5854,6 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                                     status: t("Çalıştırıldı", "Executed").to_string(),
                                     preview: compact_snippet(&txt, 140),
                                 };
-                                if let Some(ref tx) = live_tx {
-                                    let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
-                                }
                                 tool_steps.push(step_log);
                                 tool_feedback = format!("[KOMUT_CALISTIR SONUCU: {}]\n{}", command, txt);
                             }
@@ -5574,9 +5864,6 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                                     status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 };
-                                if let Some(ref tx) = live_tx {
-                                    let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
-                                }
                                 tool_steps.push(step_log);
                                 tool_feedback = format!("[KOMUT_CALISTIR HATA]: {}", err);
                             }
@@ -5597,7 +5884,6 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                                 };
                                 if let Some(ref tx) = live_tx {
                                     let _ = tx.try_send(LiveTurnEvent::FileChanged(diff.clone()));
-                                    let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
                                 }
                                 changed_files.push(diff);
                                 tool_steps.push(step_log);
@@ -5610,9 +5896,6 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                                     status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 };
-                                if let Some(ref tx) = live_tx {
-                                    let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
-                                }
                                 tool_steps.push(step_log);
                                 tool_feedback = format!("[DOSYA_YAZ HATA]: {}", err);
                             }
@@ -5649,7 +5932,6 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                                 };
                                 if let Some(ref tx) = live_tx {
                                     let _ = tx.try_send(LiveTurnEvent::FileChanged(diff.clone()));
-                                    let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
                                 }
                                 changed_files.push(diff);
                                 tool_steps.push(step_log);
@@ -5665,9 +5947,6 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                                     status: t("Hata", "Error").to_string(),
                                     preview: err.clone(),
                                 };
-                                if let Some(ref tx) = live_tx {
-                                    let _ = tx.try_send(LiveTurnEvent::StepUpdated(step_log.clone()));
-                                }
                                 tool_steps.push(step_log);
                                 tool_feedback = format!("[DOSYA_DUZENLE HATA]: {}", err);
                             }
@@ -5801,6 +6080,281 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                             }
                         }
                     }
+                    AgentToolCall::SysDebug { probe } => {
+                        if let Some(parsed) = parse_probe_name(&probe) {
+                            let res = run_probe(parsed);
+                            tool_steps.push(AgentToolStepLog {
+                                tool: t("Sistem Teşhisi", "System Diagnostics").to_string(),
+                                target: res.probe.clone(),
+                                status: res.status.to_uppercase(),
+                                preview: compact_snippet(&res.summary, 140),
+                            });
+                            let mut repair_notes = String::new();
+                            for rep in &res.repair_suggestions {
+                                repair_notes.push_str(&format!(
+                                    "\n- [Önerilen Onarım / Approval Required] {}: `{}`",
+                                    rep.title, rep.command
+                                ));
+                            }
+                            tool_feedback = format!(
+                                "[SISTEM_TESHIS SONUCU: {} (status={}, rc={})]\nÖzet: {}\n{}{}",
+                                res.probe,
+                                res.status,
+                                res.exit_code,
+                                res.summary,
+                                res.output,
+                                repair_notes
+                            );
+                        } else {
+                            let err_msg = format!(
+                                "{}: '{}' (valid: doctor, boot_state, generations, failed_units, journal_errors, coredumps, selinux_avc, niri_state, storage_btrfs, security_sentinel, full_report)",
+                                t("Geçersiz sistem teşhis probu", "Unknown system diagnostic probe"),
+                                probe
+                            );
+                            tool_steps.push(AgentToolStepLog {
+                                tool: t("Sistem Teşhisi", "System Diagnostics").to_string(),
+                                target: probe,
+                                status: t("Hata", "Error").to_string(),
+                                preview: compact_snippet(&err_msg, 140),
+                            });
+                            tool_feedback = format!("[SISTEM_TESHIS HATA]: {}", err_msg);
+                        }
+                    }
+                    AgentToolCall::GitInspect { subcommand, path } => {
+                        match tool_git_inspect(&subcommand, &path, active_project_path.as_deref(), &home_dir) {
+                            Ok(txt) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: t("Git İnceleme", "Git Inspect").to_string(),
+                                    target: format!("git {} @ {}", subcommand, path),
+                                    status: t("Tamamlandı", "Completed").to_string(),
+                                    preview: compact_snippet(&txt, 140),
+                                });
+                                tool_feedback = format!("[GIT_DURUM SONUCU]\n{}", txt);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: t("Git İnceleme", "Git Inspect").to_string(),
+                                    target: format!("git {} @ {}", subcommand, path),
+                                    status: t("Hata", "Error").to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[GIT_DURUM HATA]: {}", err);
+                            }
+                        }
+                    }
+                    AgentToolCall::RunTests { title, command } => {
+                        let cwd = active_project_path.as_deref().unwrap_or(&home_dir);
+                        let live_tx_cmd = live_tx.clone();
+                        let bg_cb = move |snap: crate::agent_stream::BgTaskSnapshot| {
+                            if let Some(ref tx) = live_tx_cmd {
+                                let _ = tx.try_send(LiveTurnEvent::BgTaskUpdated(snap));
+                            }
+                        };
+                        match global_bg_tasks().run_tracked_command(
+                            &title,
+                            &command,
+                            cwd,
+                            60,
+                            Some(&bg_cb),
+                        ) {
+                            Ok(txt) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: t("Test Çalıştır", "Run Tests").to_string(),
+                                    target: format!("{} ($ {})", title, compact_snippet(&command, 42)),
+                                    status: t("Tamamlandı", "Completed").to_string(),
+                                    preview: compact_snippet(&txt, 140),
+                                });
+                                tool_feedback = format!("[TEST_CALISTIR SONUCU: {}]\n{}", command, txt);
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: t("Test Çalıştır", "Run Tests").to_string(),
+                                    target: title,
+                                    status: t("Hata", "Error").to_string(),
+                                    preview: err.clone(),
+                                });
+                                tool_feedback = format!("[TEST_CALISTIR HATA]: {}", err);
+                            }
+                        }
+                    }
+                    AgentToolCall::DelegateExternalAgent { backend, prompt } => {
+                        let label = t("Harici Ajan", "External Agent");
+                        if let Some(kind) = crate::coding_bridge::ExternalAgentKind::parse_backend(&backend) {
+                        // Writes only when /plan is off AND the permission tier is Auto/Turbo.
+                        let write_allowed = !is_plan_mode
+                            && matches!(
+                                cfg.ai_permission_mode,
+                                solar_common::AgentPermissionMode::Auto
+                                    | solar_common::AgentPermissionMode::Turbo
+                            );
+                        let cwd = active_project_path
+                            .clone()
+                            .unwrap_or_else(|| home_dir.clone());
+                        let req = crate::coding_bridge::BridgeRunRequest::new(
+                            kind, &prompt, cwd, write_allowed,
+                        );
+                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                        let live_tx_ev = live_tx.clone();
+                        let res = crate::coding_bridge::run_external_agent_stream(
+                            &req,
+                            &cancel,
+                            &mut |ev| match ev {
+                                crate::coding_bridge::BridgeEvent::Tool(s) => {
+                                    if let Some(ref tx) = live_tx_ev {
+                                        let _ = tx.try_send(LiveTurnEvent::StepUpdated(AgentToolStepLog {
+                                            tool: format!("{} · {}", kind.display_name(), t("araç", "tool")),
+                                            target: compact_snippet(&s, 60),
+                                            status: t("Çalışıyor", "Running").to_string(),
+                                            preview: String::new(),
+                                        }));
+                                    }
+                                }
+                                crate::coding_bridge::BridgeEvent::Phase(s) => {
+                                    if let Some(ref tx) = live_tx_ev {
+                                        let _ = tx.try_send(LiveTurnEvent::PhaseChanged(s));
+                                    }
+                                }
+                                crate::coding_bridge::BridgeEvent::Text(_) => {}
+                            },
+                            // No interactive approval surface mid-turn: deny (secure default).
+                            &mut |_title| false,
+                        );
+                        match res {
+                            Ok(out) => {
+                                let failed_exit = out.exit_code.is_some_and(|c| c != 0);
+                                let status = if out.cancelled {
+                                    t("İptal", "Cancelled")
+                                } else if out.timed_out.is_some() {
+                                    t("Zaman aşımı", "Timed out")
+                                } else if failed_exit {
+                                    t("Hata", "Error")
+                                } else {
+                                    t("Tamamlandı", "Completed")
+                                };
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: format!("{} ({})", label, kind.display_name()),
+                                    target: compact_snippet(&prompt, 60),
+                                    status: status.to_string(),
+                                    preview: compact_snippet(&out.final_text, 140),
+                                });
+                                tool_feedback = format!(
+                                    "[AJAN_DELEGE SONUCU: {} | write={} | exit={:?} | timed_out={:?} | cancelled={}]\n{}{}",
+                                    kind.display_name(),
+                                    write_allowed,
+                                    out.exit_code,
+                                    out.timed_out,
+                                    out.cancelled,
+                                    out.final_text,
+                                    if out.stderr_tail.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("\n[stderr]\n{}", compact_snippet(&out.stderr_tail, 600))
+                                    }
+                                );
+                            }
+                            Err(err) => {
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: format!("{} ({})", label, kind.display_name()),
+                                    target: compact_snippet(&prompt, 60),
+                                    status: t("Hata", "Error").to_string(),
+                                    preview: compact_snippet(&err, 140),
+                                });
+                                tool_feedback = format!("[AJAN_DELEGE HATA]: {}", err);
+                            }
+                        }
+                        } else {
+                            let msg = format!("{}: '{}'", t("Bilinmeyen ajan", "Unknown agent"), backend);
+                            tool_steps.push(AgentToolStepLog {
+                                tool: label.to_string(),
+                                target: backend.clone(),
+                                status: t("Hata", "Error").to_string(),
+                                preview: msg.clone(),
+                            });
+                            tool_feedback = format!("[AJAN_DELEGE HATA]: {}", msg);
+                        }
+                    }
+                    AgentToolCall::McpTool {
+                        server_id,
+                        tool,
+                        args_json,
+                    } => {
+                        if let Some(srv) = crate::mcp_client::find_mcp_server(&server_id) {
+                            if !srv.enabled {
+                                let msg = format!(
+                                    "{}: '{}'",
+                                    t("MCP sunucusu devre dışı", "MCP server is disabled"),
+                                    srv.display_name
+                                );
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: t("MCP Eklentisi", "MCP Plugin").to_string(),
+                                    target: format!("{}.{}", server_id, tool),
+                                    status: t("Engellendi", "Blocked").to_string(),
+                                    preview: msg.clone(),
+                                });
+                                tool_feedback = format!("[MCP_ARAC ENGELLENDİ]: {}", msg);
+                            } else if srv.is_remote_cloud() && !cfg.allows_cloud_ai() {
+                                let msg = t(
+                                    "Yalnızca Yerel gizlilik modunda uzak bulut MCP sunucuları çağrılamaz",
+                                    "Remote cloud MCP servers are blocked in Local-Only privacy mode",
+                                )
+                                .to_string();
+                                tool_steps.push(AgentToolStepLog {
+                                    tool: t("MCP Eklentisi", "MCP Plugin").to_string(),
+                                    target: format!("{}.{}", server_id, tool),
+                                    status: t("Engellendi", "Blocked").to_string(),
+                                    preview: msg.clone(),
+                                });
+                                tool_feedback = format!("[MCP_ARAC ENGELLENDİ]: {}", msg);
+                            } else {
+                                let parsed_args =
+                                    serde_json::from_str::<serde_json::Value>(&args_json)
+                                        .unwrap_or_else(|_| serde_json::json!({}));
+                                match crate::mcp_client::mcp_call_tool(&srv, &tool, &parsed_args) {
+                                    Ok(out) => {
+                                        tool_steps.push(AgentToolStepLog {
+                                            tool: format!("MCP · {}", srv.display_name),
+                                            target: tool.clone(),
+                                            status: if out.is_error {
+                                                t("Hata", "Error").to_string()
+                                            } else {
+                                                t("Tamamlandı", "Completed").to_string()
+                                            },
+                                            preview: compact_snippet(&out.text, 140),
+                                        });
+                                        tool_feedback = format!(
+                                            "[MCP_ARAC SONUCU: {}.{}]\n{}",
+                                            server_id, tool, out.text
+                                        );
+                                    }
+                                    Err(err) => {
+                                        tool_steps.push(AgentToolStepLog {
+                                            tool: format!("MCP · {}", srv.display_name),
+                                            target: tool.clone(),
+                                            status: t("Hata", "Error").to_string(),
+                                            preview: compact_snippet(&err, 140),
+                                        });
+                                        tool_feedback = format!(
+                                            "[MCP_ARAC HATA: {}.{}]: {}",
+                                            server_id, tool, err
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            let msg = format!(
+                                "{}: '{}'",
+                                t("MCP sunucusu bulunamadı", "MCP server not found"),
+                                server_id
+                            );
+                            tool_steps.push(AgentToolStepLog {
+                                tool: t("MCP Eklentisi", "MCP Plugin").to_string(),
+                                target: format!("{}.{}", server_id, tool),
+                                status: t("Hata", "Error").to_string(),
+                                preview: msg.clone(),
+                            });
+                            tool_feedback = format!("[MCP_ARAC HATA]: {}", msg);
+                        }
+                    }
                 },
             }
 
@@ -5860,8 +6414,10 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             });
 
             if let Some(ref tx) = live_tx {
-                if let Some(last_step) = tool_steps.last() {
-                    let _ = tx.try_send(LiveTurnEvent::StepUpdated(last_step.clone()));
+                if tool_steps.len() > prev_step_count {
+                    if let Some(last_step) = tool_steps.last() {
+                        let _ = tx.try_send(LiveTurnEvent::StepUpdated(last_step.clone()));
+                    }
                 }
                 let _ = tx.try_send(LiveTurnEvent::AnswerReset);
             }
@@ -7650,6 +8206,170 @@ mod tests {
             related.contains("VirtualBox"),
             "Explicitly related query should retrieve matching past session snippet: {related}"
         );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn kadro_swarm_runs_end_to_end_through_the_real_chat_loop_against_a_loopback_model() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let roles_seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (rs, st) = (roles_seen.clone(), stop.clone());
+        let srv = std::thread::spawn(move || {
+            while !st.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(800)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut sent_100 = false;
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&raw).to_string();
+                            if let Some(h) = text.find("\r\n\r\n") {
+                                let headers = text[..h].to_ascii_lowercase();
+                                if !sent_100 && headers.contains("expect: 100-continue") {
+                                    let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                                    sent_100 = true;
+                                }
+                                let clen = headers
+                                    .lines()
+                                    .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                                    .unwrap_or(0);
+                                if raw.len() >= h + 4 + clen {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                let body = String::from_utf8_lossy(&raw).to_string();
+                let (role, reply) = if body.contains("Verifier (Köz)") || body.contains("Doğrulayıcı (Köz)") {
+                    ("verifier", "Her sey yolunda.\nVERDICT: PASS")
+                } else if body.contains("Implementer (Stolas)") || body.contains("Uygulayıcı (Stolas)") {
+                    ("implementer", "Uygulandi: demo.txt guncellendi.")
+                } else if body.contains("Lead Architect") || body.contains("Baş Mimar (Persephone)") {
+                    ("architect", "1. demo.txt dosyasini duzenle\nVERIFY: cat demo.txt")
+                } else {
+                    ("other", "?")
+                };
+                rs.lock().unwrap().push(role);
+                let stream_mode = body.contains("\"stream\":true");
+                let resp = if stream_mode {
+                    let chunk_json = serde_json::json!({"choices":[{"delta":{"content": reply}}]}).to_string();
+                    let sse = format!("data: {}\n\ndata: [DONE]\n\n", chunk_json);
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", sse.len(), sse)
+                } else {
+                    let j = serde_json::json!({"choices":[{"message":{"content": reply}}]}).to_string();
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", j.len(), j)
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("blaze_swarm_e2e_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-11T12:00:00Z",
+        );
+        cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg.ai_model = "mock".to_string();
+        cfg.ai_custom_base_url = format!("http://127.0.0.1:{}/v1", port);
+        // Exercise both former blockers: Hybrid brain active + real chat trailing User("/kadro ...") in history.
+        cfg.subagent_router.active_brain = solar_common::AiBrainMode::Hybrid;
+        cfg.subagent_router.auto_subagents_enabled = true;
+        let mut secrets = BlazeAiSecrets::default();
+        secrets.set_key_for(BlazeAiProvider::OpenAiCompatible, "swarm-test-token");
+
+        let history = vec![
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "Önceki yanıt".to_string(),
+                timestamp: String::new(),
+                speaker_name: "Stolas".to_string(),
+                character_id: None,
+                model_tag: String::new(),
+                suggested_actions: Vec::new(),
+                thinking_text: String::new(),
+                file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
+                attached_image_count: 0,
+                changed_files: Vec::new(),
+                grill_cards: Vec::new(),
+                character_learnings: Vec::new(),
+                duration_secs: 0,
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: "/kadro demo.txt dosyasini guncelle".to_string(),
+                timestamp: String::new(),
+                speaker_name: "Sen".to_string(),
+                character_id: None,
+                model_tag: String::new(),
+                suggested_actions: Vec::new(),
+                thinking_text: String::new(),
+                file_proposals: Vec::new(),
+                web_links: Vec::new(),
+                command_proposals: Vec::new(),
+                tool_steps: Vec::new(),
+                plan_cards: Vec::new(),
+                subagent_steps: Vec::new(),
+                generated_images: Vec::new(),
+                attached_image_count: 0,
+                changed_files: Vec::new(),
+                grill_cards: Vec::new(),
+                character_learnings: Vec::new(),
+                duration_secs: 0,
+            },
+        ];
+
+        let out = send_chat_completion_with_session_streaming(
+            &cfg,
+            &secrets,
+            &[],
+            &history,
+            "/kadro demo.txt dosyasini guncelle",
+            &[],
+            false,
+            "swarm-e2e",
+            Some(&tmp),
+            None,
+        )
+        .unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = srv.join();
+
+        match out {
+            ChatCompletionOutcome::Reply { cleaned_text, brain_badge, .. } => {
+                assert!(cleaned_text.contains("demo.txt dosyasini guncelle"), "{cleaned_text}");
+                assert!(cleaned_text.contains("Persephone"), "{cleaned_text}");
+                assert!(cleaned_text.contains("Stolas"), "{cleaned_text}");
+                assert!(cleaned_text.contains("Köz"), "{cleaned_text}");
+                assert!(cleaned_text.contains("VERDICT PASS"), "{cleaned_text}");
+                assert!(!brain_badge.is_empty());
+            }
+            _ => panic!("swarm must return a Reply"),
+        }
+        let seen = roles_seen.lock().unwrap().clone();
+        assert_eq!(seen, vec!["architect", "implementer", "verifier"], "exactly one turn per role, in order");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

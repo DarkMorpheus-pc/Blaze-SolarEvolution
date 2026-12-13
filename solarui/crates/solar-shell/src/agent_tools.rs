@@ -725,6 +725,7 @@ pub fn validate_safe_user_path(raw_path: &str, home_dir: &Path) -> Result<PathBu
         ".config/autostart",
         ".config/systemd",
         ".config/solarui/blazeai_secrets.json",
+        ".config/solarui/blazeai_mcp_secrets.json",
         ".bashrc",
         ".bash_profile",
         ".profile",

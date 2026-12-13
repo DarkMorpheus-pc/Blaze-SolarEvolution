@@ -57,6 +57,7 @@ const BLOCKED_SEGMENTS: &[&str] = &[
     ".ssh",
     ".blaze-signing",
     "blazeai_secrets.json",
+    "blazeai_mcp_secrets.json",
 ];
 
 /// Hard safety boundary: Time-Scrubber must NEVER snapshot or overwrite OS recovery ledgers,

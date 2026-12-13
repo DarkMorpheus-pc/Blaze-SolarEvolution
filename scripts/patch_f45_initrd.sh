@@ -154,15 +154,17 @@ EOF
   # Preserve an explicit Fedora base marker in initrd-release so Ventoy'\''s
   # rhel7/ventoy-hook.sh (`grep -q Fedora /etc/os-release`) triggers iso-scan cleanly.
   dracut_ver="$(sed -n "s/^DRACUT_VERSION=//p" usr/lib/initrd-release 2>/dev/null | head -n 1 | tr -d "\"")"
+  blaze_ver="$(sed -n "s/^VERSION_ID=//p" "$overlay/usr/share/blazeos/identity/os-release" 2>/dev/null | head -n 1 | tr -d "\"")"
+  blaze_ver="${blaze_ver:-5.07.1}"
   install -D -m 0644 "$overlay/usr/share/blazeos/identity/os-release" usr/lib/initrd-release
   printf "BASE_DISTRO=\"Fedora Linux 45\"\n" >> usr/lib/initrd-release
   if [[ -n "$dracut_ver" ]]; then
-    sed -i -e "s|^VERSION=.*|VERSION=\"5.05.1 ${dracut_ver}\"|" \
-           -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"Blaze SolarEvolution 5.05.1 ${dracut_ver} (Initramfs)\"|" \
+    sed -i -e "s|^VERSION=.*|VERSION=\"${blaze_ver} ${dracut_ver}\"|" \
+           -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"Blaze SolarEvolution ${blaze_ver} ${dracut_ver} (Initramfs)\"|" \
            usr/lib/initrd-release
     printf "DRACUT_VERSION=\"%s\"\n" "$dracut_ver" >> usr/lib/initrd-release
   else
-    sed -i -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"Blaze SolarEvolution 5.05.1 (Initramfs)\"|" usr/lib/initrd-release
+    sed -i -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"Blaze SolarEvolution ${blaze_ver} (Initramfs)\"|" usr/lib/initrd-release
   fi
   ln -sf ../usr/lib/initrd-release etc/initrd-release
   ln -sf initrd-release usr/lib/os-release

@@ -798,7 +798,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
         self.assertEqual((OVERLAY / 'etc/os-release').read_text(), (id_dir / 'os-release').read_text())
         self.assertEqual((OVERLAY / 'usr/lib/os-release').read_text(), (id_dir / 'os-release').read_text())
-        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.2 (SolarEvolution)')
+        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)')
         self.assertIn('GRUB_DISTRIBUTOR="Blaze SolarEvolution"', (OVERLAY / 'etc/default/grub').read_text())
         self.assertEqual((OVERLAY / 'etc/dnf/vars/releasever').read_text().strip(), '45')
         self.assertIn('excludepkgs=fedora-release*', (OVERLAY / 'etc/dnf/libdnf5.conf.d/10-blaze-identity.conf').read_text())
@@ -850,8 +850,8 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
             res = subprocess.run([str(sync_bin), f'--sysroot={root}'], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.2"', (root / 'usr/lib/os-release').read_text())
-            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.06.2 (SolarEvolution)')
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.07.1"', (root / 'usr/lib/os-release').read_text())
+            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)')
             self.assertIn('BLAZE_BASE_ID=fedora', (root / 'usr/lib/os-release').read_text())
             self.assertIn('BLAZE_BASE_VERSION_ID=45', (root / 'usr/lib/os-release').read_text())
             self.assertNotIn('PLATFORM_ID=', (root / 'usr/lib/os-release').read_text())
@@ -859,10 +859,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertEqual((root / 'etc/dnf/vars/releasever').read_text().strip(), '45')
 
             bls1 = (root / 'boot/loader/entries/abc-7.3.4-300.fc45.x86_64.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.06.2', bls1)
+            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.07.1', bls1)
             self.assertIn('grub_class blazeos', bls1)
             bls2 = (root / 'boot/loader/entries/abc-7.2.11-300.fc45.x86_64~debug.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.06.2 with debugging', bls2)
+            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.07.1 with debugging', bls2)
             snap_bls = (root / 'boot/loader/entries/abc-snapshot.conf').read_text()
             self.assertIn('title Blaze snapshot 20261123 (kernel 7.2.11-300.fc45.x86_64)', snap_bls)
 
@@ -1367,7 +1367,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn('ID_LIKE=fedora', osr)
             self.assertIn('BLAZE_BASE_ID=fedora', osr)
             self.assertIn('BLAZE_BASE_VERSION_ID=45', osr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.06.2"', osr)
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.07.1"', osr)
             self.assertNotIn('PLATFORM_ID=', osr)
 
         # 3. Verify CI .grype.yaml exists cleanly scoped
@@ -2597,6 +2597,46 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         self.assertEqual(c99.returncode, 0, c99.stderr)
         self.assertIn('--hotkey r', r99.stdout)
         self.assertIn('rd.luks.uuid=luks-aaaa-bbbb', r99.stdout)
+
+    def test_agent_hub_5071_sysdoctor_mcp_bridge_swarm_invariants(self):
+        shell_src = ROOT / 'solarui/crates/solar-shell/src'
+        required_modules = (
+            'sysdebug.rs',
+            'mcp_vault.rs',
+            'mcp_oauth.rs',
+            'mcp_client.rs',
+            'coding_bridge.rs',
+            'agent_swarm.rs',
+        )
+        for mod in required_modules:
+            p = shell_src / mod
+            self.assertTrue(p.is_file(), f'Missing Phase 1-4 Agent Hub module: {mod}')
+            txt = p.read_text(encoding='utf-8')
+            self.assertNotIn('/home/darkmorpheus', txt, f'Hardcoded home path in {mod}')
+
+        sysdebug_rs = (shell_src / 'sysdebug.rs').read_text(encoding='utf-8')
+        self.assertIn('pub fn redact_sensitive_diagnostics(', sysdebug_rs)
+        self.assertIn('pub fn run_full_sysdoctor_snapshot(', sysdebug_rs)
+
+        ai_priv_rs = (shell_src / 'ai_privacy.rs').read_text(encoding='utf-8')
+        self.assertIn('McpVault::purge_everything_default', ai_priv_rs)
+
+        scrubber_rs = (shell_src / 'time_scrubber.rs').read_text(encoding='utf-8')
+        self.assertIn('mcp_secrets.json', scrubber_rs)
+
+        bridge_rs = (shell_src / 'coding_bridge.rs').read_text(encoding='utf-8')
+        self.assertIn('setsid', bridge_rs)
+        self.assertIn('killpg', bridge_rs)
+        self.assertIn('Antigravity', bridge_rs)
+
+        swarm_rs = (shell_src / 'agent_swarm.rs').read_text(encoding='utf-8')
+        self.assertIn('pub const MAX_SWARM_RETRIES: usize = 1;', swarm_rs)
+        self.assertIn('redact_sensitive_diagnostics', swarm_rs)
+        self.assertIn('O_NOFOLLOW', swarm_rs)
+
+        blazeai_rs = (shell_src / 'blazeai.rs').read_text(encoding='utf-8')
+        self.assertIn('c.subagent_router.active_brain = solar_common::AiBrainMode::Auto;', blazeai_rs)
+        self.assertIn('let prior_history = &history[..prior_end];', blazeai_rs)
 
 
 if __name__ == '__main__':
