@@ -497,6 +497,38 @@ pub struct ChatMessage {
     pub duration_secs: u64,
 }
 
+impl ChatMessage {
+    pub fn new_assistant_note(
+        speaker_name: &str,
+        character_id: Option<CompanionCharacter>,
+        model_tag: &str,
+        content: String,
+    ) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content,
+            timestamp: Local::now().to_rfc3339(),
+            speaker_name: speaker_name.to_string(),
+            character_id,
+            model_tag: model_tag.to_string(),
+            suggested_actions: Vec::new(),
+            thinking_text: String::new(),
+            file_proposals: Vec::new(),
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 0,
+            changed_files: Vec::new(),
+            grill_cards: Vec::new(),
+            character_learnings: Vec::new(),
+            duration_secs: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryFact {
     pub id: String,
@@ -874,6 +906,72 @@ impl LocalMemoryStore {
         }
         self.save_session_index()?;
         Ok(())
+    }
+
+    /// Creates or updates a standalone archived session without overwriting `active_session_id`
+    /// or `current.json`, so background digests and proactive greetings never clobber an active chat.
+    pub fn create_background_session(
+        &mut self,
+        session_id: &str,
+        title: &str,
+        character_name: &str,
+        msg: ChatMessage,
+    ) -> io::Result<String> {
+        if !is_safe_session_id(session_id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Unsafe background session ID",
+            ));
+        }
+        let now = Local::now().to_rfc3339();
+        let preview = derive_session_preview(std::slice::from_ref(&msg));
+        let clean_title = {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                derive_session_title(std::slice::from_ref(&msg))
+            } else {
+                trimmed.chars().take(80).collect()
+            }
+        };
+        let char_name = if character_name.trim().is_empty() {
+            msg.speaker_name.clone()
+        } else {
+            character_name.trim().to_string()
+        };
+
+        let messages = vec![msg];
+        let json = serde_json::to_string_pretty(&messages).map_err(io::Error::other)?;
+        write_private_atomic(&self.session_file_path(session_id), json.as_bytes())?;
+
+        if let Some(existing) = self
+            .session_index
+            .sessions
+            .iter_mut()
+            .find(|m| m.id == session_id)
+        {
+            existing.title = clean_title;
+            existing.character_name = char_name;
+            existing.updated_at = now;
+            existing.message_count = messages.len();
+            existing.preview = preview;
+        } else {
+            self.session_index.sessions.push(ChatSessionMeta {
+                id: session_id.to_string(),
+                title: clean_title,
+                character_name: char_name,
+                created_at: now.clone(),
+                updated_at: now,
+                message_count: messages.len(),
+                preview,
+                project_dir: SolarConfig::load().omnibar.ai_active_project_dir,
+                participants: Vec::new(),
+            });
+        }
+        self.session_index
+            .sessions
+            .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        self.save_session_index()?;
+        Ok(session_id.to_string())
     }
 
     /// Archives the current non-empty conversation (NEVER deletes it) and opens a fresh active chat.
@@ -2034,13 +2132,13 @@ pub fn build_system_prompt_with_brain(
     // Layer 1: Immutable technical & safety core
     parts.push(
         t(
-            "Sen BlazeOS SolarEvolution 5.07.1 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
+            "Sen BlazeOS SolarEvolution 5.09.3 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
 masaüstünde çalışan yerel bir asistansın. Teknik olarak doğru ve dürüst yanıt ver. \
 Komut önerirken kesinlikle Debian/Ubuntu (apt/apt-get) komutları yerine bu sistemle uyumlu Fedora 45 / BlazeOS komutlarını \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <paket>, resmi Linux arşivi vb.) kullan. \
 Bilmediğin bir bayrağı, linki veya komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
 Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla.",
-            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.07.1 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
+            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.09.3 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
 Give technically accurate and honest answers. \
 When suggesting commands, never use Debian/Ubuntu (apt/apt-get) commands; always use Fedora 45 / BlazeOS compatible commands \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <package>, official Linux archives, etc.). \
@@ -2425,11 +2523,20 @@ pub fn suggest_safe_actions(user_prompt: &str, reply_text: &str) -> Vec<Suggeste
         ),
         (
             &[
+                "portadora",
+                "aur",
+                "pkgbuild",
+            ],
+            "Portadora AUR Köprüsü'nü aç",
+            "Open Portadora AUR Bridge",
+            "solar-shell portadora",
+        ),
+        (
+            &[
                 "firehub",
                 "mağaza",
                 "magaza",
                 "store",
-                "portadora",
                 "flathub",
                 "uygulama kur",
                 "install app",
@@ -2477,6 +2584,7 @@ pub fn execute_suggested_action(command: &str) -> bool {
         "solar-shell welcome" => Command::new("solar-shell").arg("welcome").spawn().is_ok(),
         "akrep-ui" => Command::new("akrep-ui").spawn().is_ok(),
         "firehub" => Command::new("firehub").spawn().is_ok(),
+        "solar-shell portadora" => Command::new("solar-shell").arg("portadora").spawn().is_ok(),
         "solar-shell gamezone" => Command::new("solar-shell").arg("gamezone").spawn().is_ok(),
         _ => false,
     }
@@ -6790,7 +6898,7 @@ fn reject_if_symlink(path: &Path) -> io::Result<()> {
     }
 }
 
-fn read_private_file(path: &Path) -> io::Result<String> {
+pub(crate) fn read_private_file(path: &Path) -> io::Result<String> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -6800,7 +6908,7 @@ fn read_private_file(path: &Path) -> io::Result<String> {
     Ok(content)
 }
 
-fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     reject_if_symlink(path)?;
     let parent = path
         .parent()

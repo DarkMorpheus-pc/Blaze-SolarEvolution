@@ -20,7 +20,7 @@ WlSessionLockSurface {
     contentItem.Config.screen: screen.name
     contentItem.Tokens.screen: screen.name
 
-    color: "transparent"
+    color: Colours.palette.m3surface
 
     Connections {
         function onUnlock(): void {

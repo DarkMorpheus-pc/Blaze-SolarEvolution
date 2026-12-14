@@ -237,7 +237,7 @@ Singleton {
         if (icon.includes("?path=")) {
             const [name, path] = icon.split("?path=");
             const file = name.slice(name.lastIndexOf("/") + 1);
-            const themed = Quickshell.iconPath(file, true);
+            const themed = (file && Quickshell.hasThemeIcon(file)) ? Quickshell.iconPath(file) : "";
             icon = themed ? themed : Qt.resolvedUrl(`${path}/${file}`);
         }
         return icon;

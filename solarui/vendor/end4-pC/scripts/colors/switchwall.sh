@@ -35,7 +35,19 @@ monitor_json() {
 
 monitor_names() { monitor_json | jq -r '.[].name'; }
 
+is_theme_locked() {
+    local theme_lock="${XDG_CONFIG_HOME:-$HOME/.config}/solarui/theme-lock"
+    [ "${SOLARUI_THEME_LOCK:-0}" = "1" ] && return 0
+    if [ -f "$theme_lock" ]; then
+        local val
+        val="$(tr -d '[:space:]' < "$theme_lock" 2>/dev/null || true)"
+        [ "$val" = "1" ] && return 0
+    fi
+    return 1
+}
+
 handle_kde_material_you_colors() {
+    # Check if Qt app theming is enabled in config
     if [ -f "$SHELL_CONFIG_FILE" ]; then
         enable_qt_apps=$(jq -r '.appearance.wallpaperTheming.enableQtApps' "$SHELL_CONFIG_FILE")
         if [ "$enable_qt_apps" == "false" ]; then
@@ -44,6 +56,9 @@ handle_kde_material_you_colors() {
     fi
 
     local kde_scheme_variant=""
+    if is_theme_locked; then
+        return 0
+    fi
     case "$type_flag" in
         scheme-content|scheme-expressive|scheme-fidelity|scheme-fruit-salad|scheme-monochrome|scheme-neutral|scheme-rainbow|scheme-tonal-spot)
             kde_scheme_variant="$type_flag"
@@ -59,12 +74,14 @@ handle_kde_material_you_colors() {
 
 pre_process() {
     local mode_flag="$1"
-    if [[ "$mode_flag" == "dark" ]]; then
-        gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
-        gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3-dark'
-    elif [[ "$mode_flag" == "light" ]]; then
-        gsettings set org.gnome.desktop.interface color-scheme 'prefer-light'
-        gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3'
+    if ! is_theme_locked; then
+        if [[ "$mode_flag" == "dark" ]]; then
+            gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
+            gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3-dark'
+        elif [[ "$mode_flag" == "light" ]]; then
+            gsettings set org.gnome.desktop.interface color-scheme 'prefer-light'
+            gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3'
+        fi
     fi
 
     if [ ! -d "$CACHE_DIR"/user/generated ]; then
@@ -89,6 +106,9 @@ post_process() {
 apply_named_scheme() {
     local mode_flag="$1"
     local wallpaper_path="$2"
+    if is_theme_locked; then
+        return 0
+    fi
     python3 "$SCRIPT_DIR/named_scheme.py" \
         --scheme "$named_scheme" \
         --mode "$mode_flag" \
@@ -107,6 +127,9 @@ apply_named_scheme() {
 }
 
 apply_named_qt() {
+    if is_theme_locked; then
+        return 0
+    fi
     if [ -f "$SHELL_CONFIG_FILE" ] && [ "$(jq -r '.appearance.wallpaperTheming.enableQtApps' "$SHELL_CONFIG_FILE")" == "false" ]; then
         return
     fi
@@ -411,7 +434,24 @@ switch() {
         done
     fi
 
-    matugen "${matugen_args[@]}"
+    if is_theme_locked && [[ -z "$colors_lock_flag" ]]; then
+        local locked_matugen_cfg
+        locked_matugen_cfg="$(mktemp --suffix=.toml)"
+        if [[ -f "$XDG_CONFIG_HOME/matugen/templates/colors.json" ]]; then
+            cat > "$locked_matugen_cfg" <<EOF
+[config]
+version_check = false
+
+[templates.m3colors]
+input_path = '$XDG_CONFIG_HOME/matugen/templates/colors.json'
+output_path = '$colors_json_path'
+EOF
+            matugen --config "$locked_matugen_cfg" "${matugen_args[@]}"
+        fi
+        rm -f "$locked_matugen_cfg"
+    else
+        matugen "${matugen_args[@]}"
+    fi
 
     if [[ -n "$colors_lock_flag" ]]; then
         if [[ -f "$colors_json_path" ]]; then

@@ -119,7 +119,7 @@ Scope {
 
     SystemClock {
         id: barClock
-        precision: SystemClock.Minutes
+        precision: We10xState.showSeconds ? SystemClock.Seconds : SystemClock.Minutes
     }
 
     PanelWindow {
@@ -628,7 +628,7 @@ Scope {
 
             // ── 10. Two-Line Clock & Date (CalendarFlyout trigger) ─────────
             Rectangle {
-                Layout.preferredWidth: 74
+                Layout.preferredWidth: (We10xState.showSeconds || !We10xState.clock24h) ? 86 : 74
                 Layout.fillHeight: true
                 color: (We10xState.calendarOpen || clockMouse.containsMouse) ? We10xState.hoverBg : "transparent"
 
@@ -638,7 +638,9 @@ Scope {
 
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: Qt.formatTime(barClock.date, "HH:mm")
+                        text: We10xState.clock24h
+                            ? (We10xState.showSeconds ? Qt.formatTime(barClock.date, "HH:mm:ss") : Qt.formatTime(barClock.date, "HH:mm"))
+                            : (We10xState.showSeconds ? Qt.formatTime(barClock.date, "hh:mm:ss AP") : Qt.formatTime(barClock.date, "hh:mm AP"))
                         color: We10xState.textPrimary
                         font.pixelSize: 12
                     }

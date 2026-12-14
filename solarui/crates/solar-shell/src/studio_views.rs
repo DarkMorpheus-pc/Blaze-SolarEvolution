@@ -48,16 +48,16 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, DropDown, Entry, EventControllerKey, Expander, FileDialog, FileFilter,
-    Grid, IconTheme, Image, Label, Orientation, PasswordEntry, Popover, ProgressBar, Scale,
-    ScrolledWindow, Separator, Stack, StringList, Switch, TextView, Window,
+    Box as GtkBox, Button, CheckButton, DropDown, Entry, EventControllerKey, Expander, FileDialog,
+    FileFilter, Grid, IconTheme, Image, Label, Orientation, PasswordEntry, Popover, ProgressBar,
+    Scale, ScrolledWindow, Separator, SpinButton, Stack, StringList, Switch, TextView, Window,
 };
 use solar_common::{
     normalize_hex_color, save_ui_language_pref, t, ui_lang, AgentPermissionMode, AiBrainMode,
-    BlazeAiProvider, BlazeAppearanceConfig, BlazeThemeCategory, BlazeThemePreset, ChatParticipant,
-    CompanionCharacter, CompanionExpression, ImageBackendPref, LiveVisionMode, OmnibarConfig,
-    PerformanceProfile, SolarConfig, StudioDensityMode, StudioRadiusScale, SubtitleEngineMode,
-    SubtitleOverlayMode, UiLanguagePref, BLAZE_ACCENT_SWATCHES,
+    AiDigestInterval, BlazeAiProvider, BlazeAppearanceConfig, BlazeThemeCategory, BlazeThemePreset,
+    ChatParticipant, CompanionCharacter, CompanionExpression, ImageBackendPref, LiveVisionMode,
+    OmnibarConfig, PerformanceProfile, SolarConfig, StudioDensityMode, StudioRadiusScale,
+    SubtitleEngineMode, SubtitleOverlayMode, UiLanguagePref, BLAZE_ACCENT_SWATCHES,
 };
 use std::cell::{Cell, RefCell};
 use std::process::Command;
@@ -3692,6 +3692,11 @@ pub fn build_studio_plugins_view(
                 }));
                 st_badge.add_css_class("studio-kbd-hint");
                 top.append(&title_l);
+                if matches!(srv.id.as_str(), "gmail" | "gcal_caldav" | "linkedin") {
+                    let ro_badge = Label::new(Some(t("Salt-Okunur", "Read-Only")));
+                    ro_badge.add_css_class("studio-kbd-hint");
+                    top.append(&ro_badge);
+                }
                 top.append(&st_badge);
                 card.append(&top);
 
@@ -7829,8 +7834,506 @@ pub fn open_studio_settings_modal(
     gsub_scroll.set_child(Some(&gsub_box));
     stack.add_named(&gsub_scroll, Some("game_subtitles"));
 
+    // --- TAB 9: PERİYODİK ÖZET & PROAKTİF / DIGEST & PROACTIVE ---
+    let dp_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .vexpand(true)
+        .build();
+    let dp_box = GtkBox::new(Orientation::Vertical, 12);
+    dp_box.set_margin_start(22);
+    dp_box.set_margin_end(22);
+    dp_box.set_margin_bottom(22);
+
+    let dp_cfg0 = SolarConfig::load();
+    let dp_sub = Label::new(Some(t(
+        "Gmail, Takvim (.ics) ve LinkedIn bildirimlerinden periyodik salt-okunur özetler üretin; FireBond ile telefona gönderin ve proaktif başlangıç selamlamasını yönetin.",
+        "Generate periodic read-only digests from Gmail, Calendar (.ics), and LinkedIn notifications; push over encrypted FireBond to your phone and tune proactive startup greetings.",
+    )));
+    dp_sub.add_css_class("studio-view-sub");
+    dp_sub.set_wrap(true);
+    dp_sub.set_xalign(0.0);
+    dp_sub.set_halign(gtk4::Align::Start);
+    dp_box.append(&dp_sub);
+
+    // Card A: Periodic AI Digest
+    let dig_card = GtkBox::new(Orientation::Vertical, 10);
+    dig_card.add_css_class("studio-card");
+    let dig_hdr = Label::new(Some(t(
+        "Periyodik AI Özet (Gmail / Takvim / LinkedIn)",
+        "Periodic AI Digest (Gmail / Calendar / LinkedIn)",
+    )));
+    dig_hdr.add_css_class("studio-card-title");
+    dig_hdr.set_halign(gtk4::Align::Start);
+    dig_card.append(&dig_hdr);
+
+    let dig_grid = Grid::new();
+    dig_grid.set_column_spacing(14);
+    dig_grid.set_row_spacing(10);
+
+    let dig_en_lbl = Label::new(Some(t(
+        "Periyodik Özet Arka Plan Döngüsü (Varsayılan: Kapalı)",
+        "Periodic Digest Background Loop (Default: Off)",
+    )));
+    dig_en_lbl.add_css_class("studio-view-sub");
+    dig_en_lbl.set_halign(gtk4::Align::Start);
+    dig_en_lbl.set_hexpand(true);
+    let dig_en_sw = Switch::new();
+    dig_en_sw.set_halign(gtk4::Align::End);
+    dig_en_sw.set_active(dp_cfg0.omnibar.ai_digest.enabled);
+    {
+        let cl = fluid_cloud.clone();
+        dig_en_sw.connect_state_set(move |_, active| {
+            let cur = SolarConfig::load();
+            if active && !cur.omnibar.allows_local_ai() {
+                cl.pulse(
+                    t(
+                        "Önce Gizlilik & KVKK sekmesinden Yerel Yapay Zeka onayını açın",
+                        "Enable KVKK Local AI consent in Privacy tab first",
+                    ),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+            }
+            let _ = SolarConfig::update(|c| c.omnibar.ai_digest.enabled = active);
+            glib::Propagation::Proceed
+        });
+    }
+    dig_grid.attach(&dig_en_lbl, 0, 0, 1, 1);
+    dig_grid.attach(&dig_en_sw, 1, 0, 1, 1);
+
+    let intv_lbl = Label::new(Some(t("Raporlama Aralığı", "Report Interval")));
+    intv_lbl.add_css_class("studio-view-sub");
+    intv_lbl.set_halign(gtk4::Align::Start);
+    let intv_dd = DropDown::new(
+        Some(StringList::new(&[
+            t("Saatte 1 (1 saat)", "Hourly (1h)"),
+            t("4 Saatte 1 (4 saat)", "Every 4 Hours (4h)"),
+            t("Günde 1 (24 saat)", "Daily (24h)"),
+        ])),
+        gtk4::Expression::NONE,
+    );
+    intv_dd.set_selected(match dp_cfg0.omnibar.ai_digest.interval {
+        AiDigestInterval::Hourly => 0,
+        AiDigestInterval::EveryFourHours => 1,
+        AiDigestInterval::Daily => 2,
+    });
+    intv_dd.connect_selected_notify(|dd| {
+        let val = match dd.selected() {
+            1 => AiDigestInterval::EveryFourHours,
+            2 => AiDigestInterval::Daily,
+            _ => AiDigestInterval::Hourly,
+        };
+        let _ = SolarConfig::update(|c| c.omnibar.ai_digest.interval = val);
+    });
+    dig_grid.attach(&intv_lbl, 0, 1, 1, 1);
+    dig_grid.attach(&intv_dd, 1, 1, 1, 1);
+
+    let notify_lbl = Label::new(Some(t(
+        "Masaüstü Bildirimi Göster",
+        "Show Desktop Notification",
+    )));
+    notify_lbl.add_css_class("studio-view-sub");
+    notify_lbl.set_halign(gtk4::Align::Start);
+    let notify_sw = Switch::new();
+    notify_sw.set_halign(gtk4::Align::End);
+    notify_sw.set_active(dp_cfg0.omnibar.ai_digest.desktop_notify);
+    notify_sw.connect_state_set(|_, active| {
+        let _ = SolarConfig::update(|c| c.omnibar.ai_digest.desktop_notify = active);
+        glib::Propagation::Proceed
+    });
+    dig_grid.attach(&notify_lbl, 0, 2, 1, 1);
+    dig_grid.attach(&notify_sw, 1, 2, 1, 1);
+
+    let fb_push_lbl = Label::new(Some(t(
+        "FireBond ile Eşli Telefona İlet (Şifreli)",
+        "Push to Paired Phone over FireBond (Encrypted)",
+    )));
+    fb_push_lbl.add_css_class("studio-view-sub");
+    fb_push_lbl.set_halign(gtk4::Align::Start);
+    let fb_push_sw = Switch::new();
+    fb_push_sw.set_halign(gtk4::Align::End);
+    fb_push_sw.set_active(dp_cfg0.omnibar.ai_digest.push_to_firebond);
+    fb_push_sw.connect_state_set(|_, active| {
+        let _ = SolarConfig::update(|c| c.omnibar.ai_digest.push_to_firebond = active);
+        glib::Propagation::Proceed
+    });
+    dig_grid.attach(&fb_push_lbl, 0, 3, 1, 1);
+    dig_grid.attach(&fb_push_sw, 1, 3, 1, 1);
+
+    // Paired FireBond peer selector
+    let peer_lbl = Label::new(Some(t("Hedef FireBond Eşleşmesi", "Target FireBond Peer")));
+    peer_lbl.add_css_class("studio-view-sub");
+    peer_lbl.set_halign(gtk4::Align::Start);
+    let mut peer_ids: Vec<String> = vec![String::new()];
+    let mut peer_labels: Vec<String> =
+        vec![t("Tüm Güvenilir Eşler", "All Trusted Peers").to_string()];
+    let ts_path = blaze_firebond::protocol::trust_store_path();
+    if ts_path.exists() {
+        if let Ok(ts) = blaze_firebond::protocol::TrustStore::load_or_create_at(&ts_path, "blazeos")
+        {
+            for p in ts.peers.values().filter(|p| !p.revoked) {
+                peer_ids.push(p.peer_id.clone());
+                peer_labels.push(format!("{} ({})", p.display_name, p.peer_id));
+            }
+        }
+    }
+    let peer_label_refs: Vec<&str> = peer_labels.iter().map(String::as_str).collect();
+    let peer_dd = DropDown::new(
+        Some(StringList::new(&peer_label_refs)),
+        gtk4::Expression::NONE,
+    );
+    let cur_peer_idx = peer_ids
+        .iter()
+        .position(|id| id == dp_cfg0.omnibar.ai_digest.target_firebond_peer_id.trim())
+        .unwrap_or(0) as u32;
+    peer_dd.set_selected(cur_peer_idx);
+    {
+        let peer_ids_c = peer_ids.clone();
+        peer_dd.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            let chosen = peer_ids_c.get(idx).cloned().unwrap_or_default();
+            let _ = SolarConfig::update(|c| c.omnibar.ai_digest.target_firebond_peer_id = chosen);
+        });
+    }
+    dig_grid.attach(&peer_lbl, 0, 4, 1, 1);
+    dig_grid.attach(&peer_dd, 1, 4, 1, 1);
+    dig_card.append(&dig_grid);
+
+    // Sources checkboxes
+    let src_row = GtkBox::new(Orientation::Horizontal, 14);
+    let chk_gmail = CheckButton::with_label(t("Gmail (Salt-Okunur)", "Gmail (Read-Only)"));
+    chk_gmail.set_active(dp_cfg0.omnibar.ai_digest.gmail_enabled);
+    chk_gmail.connect_toggled(|c| {
+        let on = c.is_active();
+        let _ = SolarConfig::update(|cfg| cfg.omnibar.ai_digest.gmail_enabled = on);
+    });
+    let chk_cal = CheckButton::with_label(t("Takvim (.ics / CalDAV)", "Calendar (.ics / CalDAV)"));
+    chk_cal.set_active(dp_cfg0.omnibar.ai_digest.calendar_enabled);
+    chk_cal.connect_toggled(|c| {
+        let on = c.is_active();
+        let _ = SolarConfig::update(|cfg| cfg.omnibar.ai_digest.calendar_enabled = on);
+    });
+    let chk_li = CheckButton::with_label(t("LinkedIn Bildirimleri", "LinkedIn Notifications"));
+    chk_li.set_active(dp_cfg0.omnibar.ai_digest.linkedin_enabled);
+    chk_li.connect_toggled(|c| {
+        let on = c.is_active();
+        let _ = SolarConfig::update(|cfg| cfg.omnibar.ai_digest.linkedin_enabled = on);
+    });
+    src_row.append(&chk_gmail);
+    src_row.append(&chk_cal);
+    src_row.append(&chk_li);
+    dig_card.append(&src_row);
+
+    // .ics URL row
+    let ics_row = GtkBox::new(Orientation::Horizontal, 8);
+    let ics_entry = Entry::builder()
+        .placeholder_text("https://calendar.example.com/private/basic.ics")
+        .hexpand(true)
+        .build();
+    ics_entry.set_text(&dp_cfg0.omnibar.ai_digest.calendar_ics_url);
+    let ics_save_btn = Button::with_label(t(".ics Kaydet", "Save .ics"));
+    ics_save_btn.add_css_class("studio-secondary-btn");
+    let dig_status_lbl = Label::new(Some(""));
+    dig_status_lbl.add_css_class("studio-kbd-hint");
+    dig_status_lbl.set_wrap(true);
+    dig_status_lbl.set_xalign(0.0);
+    dig_status_lbl.set_halign(gtk4::Align::Start);
+    {
+        let ie = ics_entry.clone();
+        let ds = dig_status_lbl.clone();
+        ics_save_btn.connect_clicked(move |_| {
+            let raw = ie.text().trim().to_string();
+            if raw.is_empty() {
+                let _ = SolarConfig::update(|c| c.omnibar.ai_digest.calendar_ics_url.clear());
+                ds.set_text(t("Takvim .ics URL temizlendi.", "Calendar .ics URL cleared."));
+                return;
+            }
+            match crate::ai_digest::validate_outbound_feed_url(&raw) {
+                Ok(clean) => {
+                    let _ = SolarConfig::update(|c| c.omnibar.ai_digest.calendar_ics_url = clean);
+                    ds.set_text(t("Takvim .ics URL kaydedildi.", "Calendar .ics URL saved."));
+                }
+                Err(e) => {
+                    ds.set_text(&format!("{}: {}", t("Geçersiz URL", "Invalid URL"), e));
+                }
+            }
+        });
+    }
+    ics_row.append(&ics_entry);
+    ics_row.append(&ics_save_btn);
+    dig_card.append(&ics_row);
+
+    let dig_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    let run_dig_btn = Button::with_label(t("Şimdi Özet Oluştur", "Run Digest Now"));
+    run_dig_btn.add_css_class("studio-accent-btn");
+    let open_fb_btn = Button::with_label(t("FireBond Uygulamasını Aç", "Open FireBond App"));
+    open_fb_btn.add_css_class("studio-secondary-btn");
+    dig_btn_row.append(&run_dig_btn);
+    dig_btn_row.append(&open_fb_btn);
+    dig_card.append(&dig_btn_row);
+    dig_card.append(&dig_status_lbl);
+
+    let dig_hist_hdr = Label::new(Some(t("Son Özet Kayıtları", "Recent Digests")));
+    dig_hist_hdr.add_css_class("studio-view-sub");
+    dig_hist_hdr.set_halign(gtk4::Align::Start);
+    dig_card.append(&dig_hist_hdr);
+    let dig_hist_box = GtkBox::new(Orientation::Vertical, 4);
+    let refresh_dig_hist: Rc<dyn Fn()> = {
+        let hb = dig_hist_box.clone();
+        Rc::new(move || {
+            while let Some(ch) = hb.first_child() {
+                hb.remove(&ch);
+            }
+            let entries = crate::ai_digest::load_digest_history();
+            if entries.is_empty() {
+                let emp = Label::new(Some(t(
+                    "Henüz oluşturulmuş özet yok.",
+                    "No digests generated yet.",
+                )));
+                emp.add_css_class("studio-kbd-hint");
+                emp.set_halign(gtk4::Align::Start);
+                hb.append(&emp);
+            } else {
+                for h in entries.iter().take(5) {
+                    let row_lbl = Label::new(Some(&format!(
+                        "{} · {} ({} {}, FireBond: {})",
+                        h.generated_at_rfc3339,
+                        h.title,
+                        h.item_count,
+                        t("öğe", "items"),
+                        h.firebond_outcomes
+                            .iter()
+                            .filter(|o| o.delivered)
+                            .count()
+                    )));
+                    row_lbl.add_css_class("studio-kbd-hint");
+                    row_lbl.set_wrap(true);
+                    row_lbl.set_xalign(0.0);
+                    row_lbl.set_halign(gtk4::Align::Start);
+                    hb.append(&row_lbl);
+                }
+            }
+        })
+    };
+    refresh_dig_hist();
+    dig_card.append(&dig_hist_box);
+
+    {
+        let st_c = dig_status_lbl.clone();
+        let cl_c = fluid_cloud.clone();
+        let ref_c = refresh_dig_hist.clone();
+        let btn_c = run_dig_btn.clone();
+        run_dig_btn.connect_clicked(move |_| {
+            btn_c.set_sensitive(false);
+            st_c.set_text(t("Özet hazırlanıyor...", "Preparing digest..."));
+            let (tx, rx) =
+                async_channel::unbounded::<Result<crate::ai_digest::DigestRunOutcome, String>>();
+            std::thread::spawn(move || {
+                let cfg = SolarConfig::load();
+                let res = crate::ai_digest::run_digest_once(&cfg, true);
+                let _ = tx.send_blocking(res);
+            });
+            let st_c2 = st_c.clone();
+            let cl_c2 = cl_c.clone();
+            let ref_c2 = ref_c.clone();
+            let btn_c2 = btn_c.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    btn_c2.set_sensitive(true);
+                    match res {
+                        Ok(out) => {
+                            let preview: String =
+                                out.entry.summary.chars().take(180).collect();
+                            st_c2.set_text(&format!(
+                                "{} ({} {}): {}",
+                                out.entry.digest_id,
+                                out.entry.item_count,
+                                t("öğe", "items"),
+                                preview
+                            ));
+                            ref_c2();
+                            cl_c2.pulse(
+                                t("AI Özet oluşturuldu", "AI Digest created"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            st_c2.set_text(&e);
+                            cl_c2.pulse(&e, FluidCloudTone::Warning, false);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    open_fb_btn.connect_clicked(|_| {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = Command::new(exe).arg("firebond-gui").spawn();
+        }
+    });
+    dp_box.append(&dig_card);
+
+    // Card B: Proactive Startup Greeting
+    let pro_card = GtkBox::new(Orientation::Vertical, 10);
+    pro_card.add_css_class("studio-card");
+    let pro_hdr = Label::new(Some(t(
+        "Proaktif Başlangıç Mesajı (Sistem Açılışında Sıcak Kontrol)",
+        "Proactive Startup Greeting (Context-Aware Boot Check-in)",
+    )));
+    pro_hdr.add_css_class("studio-card-title");
+    pro_hdr.set_halign(gtk4::Align::Start);
+    pro_card.append(&pro_hdr);
+
+    let pro_grid = Grid::new();
+    pro_grid.set_column_spacing(14);
+    pro_grid.set_row_spacing(10);
+
+    let pro_en_lbl = Label::new(Some(t(
+        "Proaktif Açılış Mesajı (Varsayılan: Kapalı)",
+        "Proactive Boot Greeting (Default: Off)",
+    )));
+    pro_en_lbl.add_css_class("studio-view-sub");
+    pro_en_lbl.set_halign(gtk4::Align::Start);
+    pro_en_lbl.set_hexpand(true);
+    let pro_en_sw = Switch::new();
+    pro_en_sw.set_halign(gtk4::Align::End);
+    pro_en_sw.set_active(dp_cfg0.omnibar.proactive_ai.enabled);
+    pro_en_sw.connect_state_set(|_, active| {
+        let _ = SolarConfig::update(|c| c.omnibar.proactive_ai.enabled = active);
+        glib::Propagation::Proceed
+    });
+    pro_grid.attach(&pro_en_lbl, 0, 0, 1, 1);
+    pro_grid.attach(&pro_en_sw, 1, 0, 1, 1);
+
+    let delay_lbl = Label::new(Some(t("Açılış Gecikmesi (sn, 15-45)", "Boot Delay (sec, 15-45)")));
+    delay_lbl.add_css_class("studio-view-sub");
+    delay_lbl.set_halign(gtk4::Align::Start);
+    let delay_spin = SpinButton::with_range(15.0, 45.0, 1.0);
+    delay_spin.set_value(dp_cfg0.omnibar.proactive_ai.effective_delay_secs() as f64);
+    delay_spin.connect_value_changed(|sb| {
+        let v = sb.value().round().clamp(15.0, 45.0) as u32;
+        let _ = SolarConfig::update(|c| c.omnibar.proactive_ai.delay_secs = v);
+    });
+    pro_grid.attach(&delay_lbl, 0, 1, 1, 1);
+    pro_grid.attach(&delay_spin, 1, 1, 1, 1);
+
+    let qs_lbl = Label::new(Some(t("Sessiz Saat Başlangıcı (0-23)", "Quiet Hours Start (0-23)")));
+    qs_lbl.add_css_class("studio-view-sub");
+    qs_lbl.set_halign(gtk4::Align::Start);
+    let qs_spin = SpinButton::with_range(0.0, 23.0, 1.0);
+    qs_spin.set_value(dp_cfg0.omnibar.proactive_ai.effective_quiet_start_hour() as f64);
+    qs_spin.connect_value_changed(|sb| {
+        let v = sb.value().round().clamp(0.0, 23.0) as u8;
+        let _ = SolarConfig::update(|c| c.omnibar.proactive_ai.quiet_start_hour = v);
+    });
+    pro_grid.attach(&qs_lbl, 0, 2, 1, 1);
+    pro_grid.attach(&qs_spin, 1, 2, 1, 1);
+
+    let qe_lbl = Label::new(Some(t("Sessiz Saat Bitişi (0-23)", "Quiet Hours End (0-23)")));
+    qe_lbl.add_css_class("studio-view-sub");
+    qe_lbl.set_halign(gtk4::Align::Start);
+    let qe_spin = SpinButton::with_range(0.0, 23.0, 1.0);
+    qe_spin.set_value(dp_cfg0.omnibar.proactive_ai.effective_quiet_end_hour() as f64);
+    qe_spin.connect_value_changed(|sb| {
+        let v = sb.value().round().clamp(0.0, 23.0) as u8;
+        let _ = SolarConfig::update(|c| c.omnibar.proactive_ai.quiet_end_hour = v);
+    });
+    pro_grid.attach(&qe_lbl, 0, 3, 1, 1);
+    pro_grid.attach(&qe_spin, 1, 3, 1, 1);
+
+    let cd_lbl = Label::new(Some(t(
+        "Minimum Bekleme Süresi (saat, 1-72)",
+        "Minimum Cooldown (hours, 1-72)",
+    )));
+    cd_lbl.add_css_class("studio-view-sub");
+    cd_lbl.set_halign(gtk4::Align::Start);
+    let cd_spin = SpinButton::with_range(1.0, 72.0, 1.0);
+    cd_spin.set_value(dp_cfg0.omnibar.proactive_ai.effective_min_cooldown_hours() as f64);
+    cd_spin.connect_value_changed(|sb| {
+        let v = sb.value().round().clamp(1.0, 72.0) as u8;
+        let _ = SolarConfig::update(|c| c.omnibar.proactive_ai.min_cooldown_hours = v);
+    });
+    pro_grid.attach(&cd_lbl, 0, 4, 1, 1);
+    pro_grid.attach(&cd_spin, 1, 4, 1, 1);
+
+    let humor_lbl = Label::new(Some(t(
+        "Karaktere Uygun Geliştirici Mizahı",
+        "Character-Appropriate Developer Humor",
+    )));
+    humor_lbl.add_css_class("studio-view-sub");
+    humor_lbl.set_halign(gtk4::Align::Start);
+    let humor_sw = Switch::new();
+    humor_sw.set_halign(gtk4::Align::End);
+    humor_sw.set_active(dp_cfg0.omnibar.proactive_ai.humor_enabled);
+    humor_sw.connect_state_set(|_, active| {
+        let _ = SolarConfig::update(|c| c.omnibar.proactive_ai.humor_enabled = active);
+        glib::Propagation::Proceed
+    });
+    pro_grid.attach(&humor_lbl, 0, 5, 1, 1);
+    pro_grid.attach(&humor_sw, 1, 5, 1, 1);
+    pro_card.append(&pro_grid);
+
+    let test_pro_btn = Button::with_label(t(
+        "Proaktif Mesajı Test Et",
+        "Test Proactive Greeting",
+    ));
+    test_pro_btn.add_css_class("studio-accent-btn");
+    test_pro_btn.set_halign(gtk4::Align::Start);
+    let pro_status_lbl = Label::new(Some(""));
+    pro_status_lbl.add_css_class("studio-kbd-hint");
+    pro_status_lbl.set_wrap(true);
+    pro_status_lbl.set_xalign(0.0);
+    pro_status_lbl.set_halign(gtk4::Align::Start);
+    {
+        let ps = pro_status_lbl.clone();
+        let cl = fluid_cloud.clone();
+        let bt = test_pro_btn.clone();
+        test_pro_btn.connect_clicked(move |_| {
+            bt.set_sensitive(false);
+            ps.set_text(t("Proaktif selamlama üretiliyor...", "Generating proactive greeting..."));
+            let (tx, rx) =
+                async_channel::unbounded::<Result<crate::proactive_ai::ProactiveOutcome, String>>();
+            std::thread::spawn(move || {
+                let res = crate::proactive_ai::run_proactive_once(true);
+                let _ = tx.send_blocking(res);
+            });
+            let ps2 = ps.clone();
+            let cl2 = cl.clone();
+            let bt2 = bt.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    bt2.set_sensitive(true);
+                    match res {
+                        Ok(out) => {
+                            ps2.set_text(&format!("[{}] {}", out.session_id, out.message));
+                            cl2.pulse(
+                                t("Proaktif mesaj gönderildi", "Proactive greeting sent"),
+                                FluidCloudTone::Success,
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            ps2.set_text(&e);
+                            cl2.pulse(&e, FluidCloudTone::Warning, false);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    pro_card.append(&test_pro_btn);
+    pro_card.append(&pro_status_lbl);
+    dp_box.append(&pro_card);
+
+    dp_scroll.set_child(Some(&dp_box));
+    stack.add_named(&dp_scroll, Some("digest_proactive"));
+
     // Wire left rail buttons
-    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 8] = [
+    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 9] = [
         ("general", t("Genel", "General"), &["emblem-system-symbolic"]),
         (
             "privacy",
@@ -7847,6 +8350,11 @@ pub fn open_studio_settings_modal(
             "game_subtitles",
             t("Oyunlarda Altyazı Çeviri", "Game Subtitles"),
             &["applications-games-symbolic", "preferences-desktop-locale-symbolic"],
+        ),
+        (
+            "digest_proactive",
+            t("Özet & Proaktif", "Digest & Proactive"),
+            &["mail-unread-symbolic", "network-transmit-receive-symbolic"],
         ),
         ("memory", t("Hafıza & Kurallar", "Memory & Rules"), &["document-edit-symbolic"]),
         ("browser", t("Tarayıcı", "Browser"), &["web-browser-symbolic"]),
@@ -8049,6 +8557,13 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
                 "Automatic Game Subtitle Translation (MarianMT / NLLB-200)",
             ),
         ),
+        (
+            "digest_proactive",
+            t(
+                "Periyodik AI Özet (Gmail/Takvim/LinkedIn) & Proaktif Başlangıç",
+                "Periodic AI Digest (Gmail/Calendar/LinkedIn) & Proactive Greeting",
+            ),
+        ),
         ("shortcuts", t("Klavye Kısayolları", "Keyboard Shortcuts")),
     ] {
         let cb = cbs.on_open_settings.clone();
@@ -8058,6 +8573,19 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
             action: Rc::new(move || cb(tab)),
         });
     }
+    items.push(PaletteEntry {
+        label: t(
+            "FireBond Süreklilik Uygulamasını Aç (Cihaz Eşleştirme & Özet)",
+            "Open FireBond Continuity App (Device Pairing & Digest)",
+        )
+        .to_string(),
+        category: t("Uygulama", "App"),
+        action: Rc::new(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = Command::new(exe).arg("firebond-gui").spawn();
+            }
+        }),
+    });
     {
         let cb = cbs.on_new_session.clone();
         items.push(PaletteEntry {

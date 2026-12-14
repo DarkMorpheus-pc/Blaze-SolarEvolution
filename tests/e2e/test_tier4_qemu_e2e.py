@@ -19,6 +19,7 @@ from tests.e2e.config import (
 from tests.e2e.harness.imaging import (
     frame_diff_ratio,
     is_anaconda_webui_rendered,
+    is_blaze_installer_rendered,
     is_firehub_rendered,
     is_non_black_content,
 )
@@ -104,9 +105,12 @@ class Tier4QemuE2ETests(unittest.TestCase):
 
     @staticmethod
     def _has_installer_ui_proc(procs: list[str]) -> bool:
-        """Return True only when the actual installer browser/UI process (not webui-desktop wrapper) is active."""
+        """Return True only when the actual installer UI/browser process (not webui-desktop wrapper) is active."""
         return any(
-            "firefox" in p or "slitherer" in p or "anaconda-webui/index.html" in p
+            ("blaze-installer" in p and "webui-desktop" not in p)
+            or "firefox" in p
+            or "slitherer" in p
+            or "anaconda-webui/index.html" in p
             for p in procs
         )
 
@@ -216,7 +220,7 @@ class Tier4QemuE2ETests(unittest.TestCase):
     def _wait_for_anaconda_backend_ready(
         self, vm: QemuVM, firmware: str, timeout: float = 50.0
     ) -> list[str]:
-        """Gate 1: Wait for /run/anaconda/backend_ready, Cockpit WebUI HTTP 200, and UI proc."""
+        """Gate 1: Wait for /run/anaconda/backend_ready, D-Bus/Cockpit readiness, and UI proc."""
         deadline = time.monotonic() + timeout
         ana_procs: list[str] = []
         backend_ready = False
@@ -224,13 +228,25 @@ class Tier4QemuE2ETests(unittest.TestCase):
         while time.monotonic() < deadline:
             ana_procs = self._find_installer_procs(vm)
             if self._has_installer_ui_proc(ana_procs):
-                res = vm.qga.run_shell(
-                    "test -f /run/anaconda/backend_ready && "
-                    "code=$(curl -fsS -o /dev/null -w '%{http_code}' "
-                    "http://127.0.0.1/cockpit/@localhost/anaconda-webui/index.html 2>/dev/null || echo 000) && "
-                    "echo \"HTTP:$code\" && [ \"$code\" = \"200\" ]",
-                    timeout=15.0,
+                is_native = any(
+                    "blaze-installer" in p and "webui-desktop" not in p
+                    for p in ana_procs
                 )
+                if is_native:
+                    res = vm.qga.run_shell(
+                        "test -f /run/anaconda/backend_ready && "
+                        "test -s /run/anaconda/bus.address && "
+                        "echo NATIVE_DBUS_OK",
+                        timeout=15.0,
+                    )
+                else:
+                    res = vm.qga.run_shell(
+                        "test -f /run/anaconda/backend_ready && "
+                        "code=$(curl -fsS -o /dev/null -w '%{http_code}' "
+                        "http://127.0.0.1/cockpit/@localhost/anaconda-webui/index.html 2>/dev/null || echo 000) && "
+                        "echo \"HTTP:$code\" && [ \"$code\" = \"200\" ]",
+                        timeout=15.0,
+                    )
                 last_diag = f"rc={res.exitcode} out={res.stdout!r} err={res.stderr!r}"
                 if res.exitcode == 0:
                     backend_ready = True
@@ -404,7 +420,12 @@ class Tier4QemuE2ETests(unittest.TestCase):
             try:
                 non_black = is_non_black_content(cand_a)
                 diff_desktop = frame_diff_ratio(desktop_png, cand_a)
-                rendered_a, stats_a = is_anaconda_webui_rendered(cand_a)
+                rendered_native, stats_native = is_blaze_installer_rendered(cand_a)
+                rendered_web, stats_web = (
+                    (False, {}) if rendered_native else is_anaconda_webui_rendered(cand_a)
+                )
+                rendered_a = rendered_native or rendered_web
+                stats_a = stats_native if rendered_native else stats_web
                 last_stats = stats_a
                 last_diff = diff_desktop
                 if non_black and diff_desktop > 0.10 and rendered_a:
@@ -416,7 +437,12 @@ class Tier4QemuE2ETests(unittest.TestCase):
                         f"[{firmware}] Gate 4 cand_a and cand_b must be distinct paths: {cand_a}",
                     )
                     settle_diff = frame_diff_ratio(cand_a, cand_b)
-                    rendered_b, stats_b = is_anaconda_webui_rendered(cand_b)
+                    rendered_nb, stats_nb = is_blaze_installer_rendered(cand_b)
+                    rendered_wb, stats_wb = (
+                        (False, {}) if rendered_nb else is_anaconda_webui_rendered(cand_b)
+                    )
+                    rendered_b = rendered_nb or rendered_wb
+                    stats_b = stats_nb if rendered_nb else stats_wb
                     last_stats = stats_b
                     last_diff = frame_diff_ratio(desktop_png, cand_b)
                     last_settle_diff = settle_diff
@@ -438,7 +464,12 @@ class Tier4QemuE2ETests(unittest.TestCase):
 
         if settled_png is None:
             ana_png = vm.capture_png(f"05_anaconda_{firmware}")
-            rendered_final, stats_final = is_anaconda_webui_rendered(ana_png)
+            rendered_nf, stats_nf = is_blaze_installer_rendered(ana_png)
+            rendered_wf, stats_wf = (
+                (False, {}) if rendered_nf else is_anaconda_webui_rendered(ana_png)
+            )
+            rendered_final = rendered_nf or rendered_wf
+            stats_final = stats_nf if rendered_nf else stats_wf
             diff_final = frame_diff_ratio(desktop_png, ana_png)
             self.assertTrue(
                 is_non_black_content(ana_png),
@@ -714,11 +745,11 @@ class Tier4QemuE2ETests(unittest.TestCase):
                 "test -f /usr/share/dnf5/repos.d/blaze.repo; "
                 "test -f /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze; "
                 "rpm -q blaze-release >/dev/null; "
-                "grep -qx 'PRETTY_NAME=\"Blaze SolarEvolution 5.07.1\"' /etc/os-release; "
+                "grep -qx 'PRETTY_NAME=\"Blaze SolarEvolution 5.10.1\"' /etc/os-release; "
                 "grep -qx 'BLAZE_BASE_ID=fedora' /etc/os-release; "
                 "grep -qx 'BLAZE_BASE_VERSION_ID=45' /etc/os-release; "
-                "grep -qx 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)' /etc/redhat-release; "
-                "grep -qx 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)' /etc/system-release; "
+                "grep -qx 'Blaze SolarEvolution release 5.10.1 (SolarEvolution)' /etc/redhat-release; "
+                "grep -qx 'Blaze SolarEvolution release 5.10.1 (SolarEvolution)' /etc/system-release; "
                 "grep -qx 'GRUB_DISTRIBUTOR=\"Blaze SolarEvolution\"' /etc/default/grub; "
                 "test -f /.buildstamp && grep -qx 'Product=Blaze SolarEvolution' /.buildstamp; "
                 "LC_ALL=C dnf5 --dump-variables | grep -qx 'releasever = 45'; "
@@ -1201,7 +1232,7 @@ class Tier4QemuE2ETests(unittest.TestCase):
                     continue
                 pid, label, comm = parts
                 comm_lower = comm.lower()
-                if any(tok in comm_lower for tok in ("liveinst", "anaconda", "firefox")):
+                if any(tok in comm_lower for tok in ("liveinst", "anaconda", "firefox", "blaze-installer", "solar-shell")):
                     matched_installer_procs.append((pid, label, comm))
                     self.assertNotIn(
                         ":xdm_t:",

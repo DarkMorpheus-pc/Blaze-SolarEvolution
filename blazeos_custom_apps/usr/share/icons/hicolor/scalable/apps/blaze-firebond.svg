@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="fb_bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141824"/>
+      <stop offset="100%" stop-color="#221728"/>
+    </linearGradient>
+    <linearGradient id="fb_ring1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFB74D"/>
+      <stop offset="100%" stop-color="#FF6F43"/>
+    </linearGradient>
+    <linearGradient id="fb_ring2" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="30" fill="url(#fb_bg)"/>
+  <circle cx="52" cy="64" r="24" fill="none" stroke="url(#fb_ring1)" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="76" cy="64" r="24" fill="none" stroke="url(#fb_ring2)" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="7" fill="#FFF7ED"/>
+</svg>

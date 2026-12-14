@@ -262,8 +262,21 @@ impl DiagContext {
         }
         let euid = unsafe { libc::geteuid() };
         if euid == 0 {
-            let root_state = PathBuf::from("/root/.local/state/blazeos");
-            return root_state.exists().then_some(root_state);
+            let candidate = std::env::var_os("XDG_STATE_HOME")
+                .filter(|v| !v.is_empty())
+                .map(|v| PathBuf::from(v).join("blazeos"))
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .filter(|h| !h.is_empty())
+                        .map(|h| PathBuf::from(h).join(".local/state/blazeos"))
+                });
+            if let Some(root_state) = candidate {
+                let canonical = fs::canonicalize(&root_state).unwrap_or_else(|_| root_state.clone());
+                if !canonical.starts_with("/home") && !root_state.starts_with("/home") {
+                    return root_state.exists().then_some(root_state);
+                }
+            }
+            return None;
         }
         Some(get_blaze_user_state_dir())
     }

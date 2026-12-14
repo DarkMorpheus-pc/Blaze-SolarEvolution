@@ -56,6 +56,7 @@ ShellRoot {
     property real avatarNormX: 0.86
     property real avatarNormY: 0.78
     property bool bubbleOpen: false
+    property double lastLocalBubbleToggleMs: 0
 
     // Blaze AI Motion Studio Unslop palette tokens (hex only, never CSS rgba)
     property bool stIsLight: false
@@ -134,7 +135,9 @@ ShellRoot {
             if (ev.vision_mode !== undefined) visionMode = String(ev.vision_mode)
             if (ev.vision_mode_label !== undefined) visionModeLabel = String(ev.vision_mode_label)
             if (ev.onboarding_seen !== undefined) onboardingSeen = !!ev.onboarding_seen
-            if (ev.bubble_open !== undefined) bubbleOpen = !!ev.bubble_open
+            if (ev.bubble_open !== undefined && (Date.now() - liveRoot.lastLocalBubbleToggleMs) > 1500) {
+                bubbleOpen = !!ev.bubble_open
+            }
             if (ev.is_cloud !== undefined) isCloud = !!ev.is_cloud
             if (ev.provider_label !== undefined) providerLabel = String(ev.provider_label)
             if (ev.tts_enabled !== undefined) ttsEnabled = !!ev.tts_enabled
@@ -152,14 +155,19 @@ ShellRoot {
                 var prevDriving = driveActive
                 driveActive = !!ev.drive_active
                 if (!prevDriving && driveActive && !bubbleOpen) {
+                    lastLocalBubbleToggleMs = Date.now()
                     bubbleOpen = true
                     sendIpc({ cmd: "bubble_state", open: true })
                 }
                 if (!driveActive) driveGameName = allowlistedGame
             }
             if (ev.drive_goal !== undefined) driveGoal = String(ev.drive_goal)
-            if (typeof ev.avatar_x === "number") avatarNormX = Math.max(0.05, Math.min(0.95, ev.avatar_x))
-            if (typeof ev.avatar_y === "number") avatarNormY = Math.max(0.05, Math.min(0.95, ev.avatar_y))
+            if (typeof ev.avatar_x === "number" && isFinite(ev.avatar_x) && ev.avatar_x >= 0.02 && ev.avatar_x <= 0.98) {
+                avatarNormX = Math.max(0.05, Math.min(0.95, ev.avatar_x))
+            }
+            if (typeof ev.avatar_y === "number" && isFinite(ev.avatar_y) && ev.avatar_y >= 0.02 && ev.avatar_y <= 0.98) {
+                avatarNormY = Math.max(0.05, Math.min(0.95, ev.avatar_y))
+            }
             if (ev.palette) {
                 if (ev.palette.primary) auroraPrimary = ev.palette.primary
                 if (ev.palette.secondary) auroraSecondary = ev.palette.secondary
@@ -189,6 +197,7 @@ ShellRoot {
             break
 
         case "open_bubble":
+            lastLocalBubbleToggleMs = Date.now()
             bubbleOpen = true
             break
 
@@ -237,6 +246,7 @@ ShellRoot {
             break
 
         case "bubble_message":
+            lastLocalBubbleToggleMs = Date.now()
             bubbleOpen = true
             chatModel.append({
                 role: String(ev.role || "assistant"),
@@ -248,6 +258,7 @@ ShellRoot {
             break
 
         case "tool_approval_request":
+            lastLocalBubbleToggleMs = Date.now()
             bubbleOpen = true
             approvalModel.append({
                 reqId: String(ev.id || ""),
@@ -290,6 +301,7 @@ ShellRoot {
             if (ev.handbrake !== undefined) driveHandbrake = !!ev.handbrake
             if (ev.stall_recovery !== undefined) driveStallRecovery = !!ev.stall_recovery
             if (!wasDriving && driveActive && !bubbleOpen) {
+                lastLocalBubbleToggleMs = Date.now()
                 bubbleOpen = true
                 sendIpc({ cmd: "bubble_state", open: true })
             }
@@ -328,6 +340,13 @@ ShellRoot {
 
             property bool inputArmed: false
             property bool draggingAvatar: false
+            readonly property real effW: overlayWin.width > 120
+                ? overlayWin.width
+                : (modelData && modelData.width > 120 ? modelData.width : 1920)
+            readonly property real effH: overlayWin.height > 120
+                ? overlayWin.height
+                : (modelData && modelData.height > 120 ? modelData.height : 1080)
+            readonly property bool geometryReady: overlayWin.width > 120 && overlayWin.height > 120
 
             anchors {
                 top: true
@@ -449,18 +468,18 @@ ShellRoot {
                 height: 112
                 z: 20
 
-                property real targetPxX: Math.max(12, Math.min(overlayWin.width - width - 12, liveRoot.avatarNormX * overlayWin.width - width * 0.5))
-                property real targetPxY: Math.max(12, Math.min(overlayWin.height - height - 12, liveRoot.avatarNormY * overlayWin.height - height * 0.5))
+                property real targetPxX: Math.max(12, Math.min(overlayWin.effW - width - 12, liveRoot.avatarNormX * overlayWin.effW - width * 0.5))
+                property real targetPxY: Math.max(12, Math.min(overlayWin.effH - height - 12, liveRoot.avatarNormY * overlayWin.effH - height * 0.5))
 
                 x: targetPxX
                 y: targetPxY
 
                 Behavior on x {
-                    enabled: !overlayWin.draggingAvatar
+                    enabled: !overlayWin.draggingAvatar && overlayWin.geometryReady
                     SpringAnimation { spring: 3.4; damping: 0.34; mass: 1.0 }
                 }
                 Behavior on y {
-                    enabled: !overlayWin.draggingAvatar
+                    enabled: !overlayWin.draggingAvatar && overlayWin.geometryReady
                     SpringAnimation { spring: 3.4; damping: 0.34; mass: 1.0 }
                 }
 
@@ -538,18 +557,19 @@ ShellRoot {
 
                     onPositionChanged: (mouse) => {
                         if (pressed) {
+                            if (!overlayWin.geometryReady) return
                             var pt = mapToItem(overlayWin.contentItem, mouse.x, mouse.y)
                             var dx = pt.x - pressWinX
                             var dy = pt.y - pressWinY
-                            if (Math.hypot(dx, dy) > 5) {
+                            if (Math.hypot(dx, dy) > 10) {
                                 movedDuringDrag = true
                                 overlayWin.draggingAvatar = true
                             }
                             if (overlayWin.draggingAvatar) {
-                                var nx = Math.max(12, Math.min(overlayWin.width - avatarContainer.width - 12, startContX + dx))
-                                var ny = Math.max(12, Math.min(overlayWin.height - avatarContainer.height - 12, startContY + dy))
-                                liveRoot.avatarNormX = Math.max(0.05, Math.min(0.95, (nx + avatarContainer.width * 0.5) / Math.max(1, overlayWin.width)))
-                                liveRoot.avatarNormY = Math.max(0.05, Math.min(0.95, (ny + avatarContainer.height * 0.5) / Math.max(1, overlayWin.height)))
+                                var nx = Math.max(12, Math.min(overlayWin.effW - avatarContainer.width - 12, startContX + dx))
+                                var ny = Math.max(12, Math.min(overlayWin.effH - avatarContainer.height - 12, startContY + dy))
+                                liveRoot.avatarNormX = Math.max(0.05, Math.min(0.95, (nx + avatarContainer.width * 0.5) / overlayWin.effW))
+                                liveRoot.avatarNormY = Math.max(0.05, Math.min(0.95, (ny + avatarContainer.height * 0.5) / overlayWin.effH))
                             }
                         } else {
                             var gx = Math.max(-5.0, Math.min(5.0, (mouse.x - avatarContainer.width * 0.5) * 0.12))
@@ -576,15 +596,18 @@ ShellRoot {
                     onReleased: {
                         if (overlayWin.draggingAvatar) {
                             overlayWin.draggingAvatar = false
-                            liveRoot.sendIpc({
-                                cmd: "avatar_dragged",
-                                x: liveRoot.avatarNormX,
-                                y: liveRoot.avatarNormY
-                            })
+                            if (overlayWin.geometryReady) {
+                                liveRoot.sendIpc({
+                                    cmd: "avatar_dragged",
+                                    x: liveRoot.avatarNormX,
+                                    y: liveRoot.avatarNormY
+                                })
+                            }
                         } else if (!movedDuringDrag) {
                             if (liveRoot.voiceState === "speaking") {
                                 liveRoot.sendIpc({ cmd: "barge_in" })
                             } else {
+                                liveRoot.lastLocalBubbleToggleMs = Date.now()
                                 liveRoot.bubbleOpen = !liveRoot.bubbleOpen
                                 liveRoot.sendIpc({ cmd: "bubble_state", open: liveRoot.bubbleOpen })
                             }
@@ -602,10 +625,10 @@ ShellRoot {
                 accentColor: liveRoot.stAccent
                 z: 28
 
-                x: Math.max(16, Math.min(overlayWin.width - width - 16, avatarContainer.x + avatarContainer.width * 0.5 - width * 0.5))
+                x: Math.max(16, Math.min(overlayWin.effW - width - 16, avatarContainer.x + avatarContainer.width * 0.5 - width * 0.5))
                 y: (avatarContainer.y - height - 14 >= 16)
                     ? (avatarContainer.y - height - 14)
-                    : Math.min(overlayWin.height - height - 16, avatarContainer.y + avatarContainer.height + 12)
+                    : Math.min(overlayWin.effH - height - 16, avatarContainer.y + avatarContainer.height + 12)
 
                 onCompleted: {
                     liveRoot.onboardingSeen = true
@@ -625,10 +648,10 @@ ShellRoot {
                 border.color: liveRoot.hairlineBorder
                 z: 25
 
-                x: Math.max(14, Math.min(overlayWin.width - width - 14, avatarContainer.x + avatarContainer.width * 0.5 - width * 0.5))
+                x: Math.max(14, Math.min(overlayWin.effW - width - 14, avatarContainer.x + avatarContainer.width * 0.5 - width * 0.5))
                 y: (avatarContainer.y - height - 12 >= 14)
                     ? (avatarContainer.y - height - 12)
-                    : Math.min(overlayWin.height - height - 14, avatarContainer.y + avatarContainer.height + 12)
+                    : Math.min(overlayWin.effH - height - 14, avatarContainer.y + avatarContainer.height + 12)
 
                 ColumnLayout {
                     id: bubbleLayout
@@ -774,6 +797,7 @@ ShellRoot {
                                 onClicked: {
                                     chatInput.focus = false
                                     overlayWin.inputArmed = false
+                                    liveRoot.lastLocalBubbleToggleMs = Date.now()
                                     liveRoot.bubbleOpen = false
                                     liveRoot.sendIpc({ cmd: "bubble_state", open: false })
                                 }

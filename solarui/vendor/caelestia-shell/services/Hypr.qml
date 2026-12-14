@@ -14,7 +14,7 @@ Singleton {
     readonly property var toplevels: Hyprland.toplevels
     readonly property var workspaces: Hyprland.workspaces
     readonly property var monitors: Hyprland.monitors
-    readonly property bool usingLua: Hyprland.usingLua
+    readonly property bool usingLua: Boolean(Hyprland.usingLua)
 
     readonly property HyprlandToplevel activeToplevel: {
         const t = Hyprland.activeToplevel;
@@ -99,6 +99,8 @@ Singleton {
     }
 
     function reloadDynamicConfs(): void {
+        if (NiriService.isNiri)
+            return;
         if (usingLua) {
             extras.batchMessage(['eval hl.bind("Caps_Lock", hl.dsp.global("caelestia:refreshDevices"), { locked = true, non_consuming = true, ignore_mods = true, release = true })', 'eval hl.bind("Num_Lock", hl.dsp.global("caelestia:refreshDevices"), { locked = true, non_consuming = true, ignore_mods = true, release = true })']);
         } else {
@@ -209,6 +211,6 @@ Singleton {
     HyprExtras {
         id: extras
 
-        usingLua: Hyprland.usingLua
+        usingLua: Boolean(Hyprland.usingLua)
     }
 }

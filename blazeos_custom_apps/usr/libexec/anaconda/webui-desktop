@@ -1,0 +1,260 @@
+#!/usr/bin/bash
+# BlazeOS Hybrid Anaconda Frontend Launcher
+# - Default on Live ISO graphical session: Native Rust + GTK4 /usr/bin/blaze-installer
+#   speaking directly to Fedora 45 Anaconda D-Bus (zero Firefox/Cockpit overhead).
+# - Fallback (BLAZE_CLASSIC_WEBUI=1, remote WebUI, or missing binary): Classic Cockpit WebUI.
+
+set -eu
+
+BROWSER_HOME=""
+BLOCK_ON_PID=""
+
+THEME_ID="default"
+WEBUI_REMOTE=0
+WEBUI_NOAUTH=0
+while getopts t:r:n: option
+do
+    case "${option}"
+        in
+        t)THEME_ID=${OPTARG};;
+        r)WEBUI_REMOTE=${OPTARG};;
+        n)WEBUI_NOAUTH=${OPTARG};;
+        *) echo "Usage: $0 [-t THEME_ID] [-r WEBUI_REMOTE] [-n WEBUI_NOAUTH]" >&2
+       exit 1 ;;
+    esac
+done
+
+setup_user_environment() {
+    if [ -n "${PKEXEC_UID:-}" ]; then
+      INSTALLER_USER=$(id -n -u "${PKEXEC_UID}")
+    else
+      INSTALLER_USER=$(grep '/usr/bin/bash' /etc/passwd | grep -v '^root' | cut -d: -f1 | head -n 1 || true)
+      if [ -z "${INSTALLER_USER:-}" ]; then
+        INSTALLER_USER=$(id -un)
+      fi
+    fi
+
+    HOME_DIR=$(grep "^${INSTALLER_USER}:" /etc/passwd | cut -d: -f6 || true)
+    if [ -z "${HOME_DIR:-}" ]; then
+        HOME_DIR="/home/${INSTALLER_USER}"
+    fi
+    if [ ! -d "$HOME_DIR" ]; then
+      mkdir -p "$HOME_DIR"
+      chown "$INSTALLER_USER" "$HOME_DIR"
+    fi
+
+    echo "$INSTALLER_USER"
+}
+
+cleanup() {
+    set +e
+    if [ -n "${BLOCK_ON_PID:-}" ]; then
+        kill "$BLOCK_ON_PID" 2>/dev/null || :
+    fi
+    [[ -n $BROWSER_HOME ]] && rm -rf "$BROWSER_HOME"
+}
+trap 'cleanup' EXIT INT QUIT PIPE
+
+# Default BlazeOS Native GTK4 Installer path (bypass Cockpit + Firefox completely)
+if [[ "$WEBUI_REMOTE" != "1" ]] && [[ "${BLAZE_CLASSIC_WEBUI:-0}" != "1" ]] && [ -x /usr/bin/blaze-installer ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+    INSTALLER_USER=$(setup_user_environment)
+    INSTALLER_UID=$(id -u "${INSTALLER_USER}")
+    HOME_DIR=$(grep "^${INSTALLER_USER}:" /etc/passwd | cut -d: -f6 || echo "/home/${INSTALLER_USER}")
+    INSTALLER_XDG_RUNTIME_DIR="/run/user/${INSTALLER_UID}"
+    if [ ! -d "${INSTALLER_XDG_RUNTIME_DIR}" ]; then
+        mkdir -p "${INSTALLER_XDG_RUNTIME_DIR}"
+        chown "${INSTALLER_USER}" "${INSTALLER_XDG_RUNTIME_DIR}"
+        chmod 0700 "${INSTALLER_XDG_RUNTIME_DIR}"
+    fi
+
+    mkdir -p /run/anaconda/choices
+    chown "${INSTALLER_USER}:${INSTALLER_USER}" /run/anaconda/choices 2>/dev/null || chown "${INSTALLER_USER}" /run/anaconda/choices
+    chmod 0750 /run/anaconda/choices
+
+    if user_env_output=$(runuser -u "${INSTALLER_USER}" -- env XDG_RUNTIME_DIR="${INSTALLER_XDG_RUNTIME_DIR}" systemctl --user show-environment 2>/dev/null); then
+        readarray -t user_environment <<< "$user_env_output"
+    else
+        user_environment=()
+    fi
+    for var in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XAUTHORITY NIRI_SOCKET; do
+        if [ -n "${!var:-}" ] && ! printf '%s\n' "${user_environment[@]:-}" | grep -q "^${var}="; then
+            user_environment+=("${var}=${!var}")
+        fi
+    done
+
+    echo "Launching native BlazeOS GTK4 Installer (/usr/bin/blaze-installer --liveinst) as ${INSTALLER_USER}" >&2
+    runuser -u "${INSTALLER_USER}" -- env \
+        HOME="${HOME_DIR}" \
+        "${user_environment[@]}" \
+        BLAZE_LIVEINST_MODE=1 \
+        /usr/bin/blaze-installer --liveinst &
+    BLOCK_ON_PID=$!
+    wait "$BLOCK_ON_PID"
+    exit $?
+fi
+
+# Fallback Classic Anaconda Cockpit WebUI + Firefox path
+URL_PATH="/cockpit/@localhost/anaconda-webui/index.html"
+REMOTE_AUTH_DROPIN="/etc/anaconda/cockpit/conf.d/50-remote-auth.conf"
+REMOTE_AUTH_SOURCE="/usr/share/anaconda/cockpit/conf.d/50-remote-auth.conf"
+WEBUI_AUTH=0
+
+if [[ "$WEBUI_REMOTE" == "1" && "$WEBUI_NOAUTH" == "0" ]]; then
+    cp "$REMOTE_AUTH_SOURCE" "$REMOTE_AUTH_DROPIN"
+    WEBUI_AUTH=1
+else
+    rm -f "$REMOTE_AUTH_DROPIN"
+fi
+echo "WEBUI_AUTH=$WEBUI_AUTH" > /tmp/webui-cockpit-ws.env
+echo "WEBUI_REMOTE=$WEBUI_REMOTE" >> /tmp/webui-cockpit-ws.env
+
+systemctl start webui-cockpit-ws
+
+if [[ "$WEBUI_REMOTE" == "1" ]]; then
+    systemctl start webui-tls-proxy
+fi
+
+get_default_browser() {
+    timeout=60
+    elapsed=0
+
+    while [ ! -f /run/anaconda/anaconda.conf ]; do
+        if [ "$elapsed" -ge "$timeout" ]; then
+            echo "Timed out waiting for anaconda.conf to be available." >&2
+            exit 1
+        fi
+        sleep 1
+        elapsed=$((elapsed + 1))
+    done
+
+    DEFAULT_BROWSER=$(grep '^webui_web_engine =' /run/anaconda/anaconda.conf | cut -d'=' -f2 || true)
+    if [ -n "$DEFAULT_BROWSER" ]; then
+        DEFAULT_BROWSER=$(echo "$DEFAULT_BROWSER" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        echo "$DEFAULT_BROWSER"
+    else
+        echo "firefox"
+    fi
+}
+
+prepare_firefox_cmd() {
+    INSTALLER_USER=$1
+    INSTALLER_XDG_RUNTIME_DIR=$2
+
+    FIREFOX_THEME_DIR="/usr/share/anaconda/firefox-theme"
+    FIREFOX_PROFILE_PATH="${INSTALLER_XDG_RUNTIME_DIR}/anaconda/firefox-profile"
+
+    if [ -d "${FIREFOX_PROFILE_PATH}" ]; then
+        rm -rf "${FIREFOX_PROFILE_PATH}"
+    fi
+    pkexec --user "${INSTALLER_USER}" mkdir -p "${FIREFOX_PROFILE_PATH}"
+
+    THEME_PATH="${FIREFOX_THEME_DIR}/${THEME_ID}"
+    pkexec --user "${INSTALLER_USER}" cp -a "${THEME_PATH}/." "${FIREFOX_PROFILE_PATH}"
+
+    BROWSER_ENV=(MOZ_APP_TITLE="" MOZ_APP_REMOTINGNAME="liveinst" MOZ_CRASHREPORTER_DISABLE=1 MOZ_GTK_TITLEBAR_DECORATION=client)
+    BROWSER=(/usr/bin/env "${BROWSER_ENV[@]}" /usr/bin/firefox --new-instance --profile "${FIREFOX_PROFILE_PATH}")
+    declare -p BROWSER
+}
+
+if [[ "$WEBUI_REMOTE" == "1" ]]
+then
+    /bin/sleep infinity &
+    BLOCK_ON_PID=$!
+else
+    INSTALLER_USER=$(setup_user_environment)
+    INSTALLER_UID=$(id -u "${INSTALLER_USER}")
+
+    INSTALLER_XDG_RUNTIME_DIR="/run/user/${INSTALLER_UID}"
+    if [ ! -d "${INSTALLER_XDG_RUNTIME_DIR}" ]; then
+        mkdir -p "${INSTALLER_XDG_RUNTIME_DIR}"
+        chown "${INSTALLER_USER}" "${INSTALLER_XDG_RUNTIME_DIR}"
+        chmod 0700 "${INSTALLER_XDG_RUNTIME_DIR}"
+    fi
+
+    if type nc >/dev/null 2>&1; then
+        for _ in $(seq 10); do
+            nc -z 127.0.0.1 80 && break
+            sleep 0.5
+        done
+    else
+        sleep 3
+    fi
+
+    if user_env_output=$(pkexec --user "${INSTALLER_USER}" env XDG_RUNTIME_DIR="${INSTALLER_XDG_RUNTIME_DIR}" systemctl --user show-environment 2>/dev/null); then
+        readarray -t user_environment <<< "$user_env_output"
+        USER_SESSION_AVAILABLE=1
+    else
+        user_environment=()
+        USER_SESSION_AVAILABLE=0
+    fi
+
+    USER_GRAPHICAL_SESSION_AVAILABLE=0
+    if [ "$USER_SESSION_AVAILABLE" = "1" ] && [ -n "${PKEXEC_UID:-}" ]; then
+        if printf '%s\n' "${user_environment[@]}" | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)='; then
+            USER_GRAPHICAL_SESSION_AVAILABLE=1
+        fi
+    fi
+
+    if [ "$USER_GRAPHICAL_SESSION_AVAILABLE" = "1" ]; then
+        for var in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XAUTHORITY; do
+            if [ -n "${!var:-}" ] && ! printf '%s\n' "${user_environment[@]}" | grep -q "^${var}="; then
+                user_environment+=("${var}=${!var}")
+            fi
+        done
+    fi
+
+    DEFAULT_BROWSER_CMD=$(get_default_browser)
+    if [[ "${DEFAULT_BROWSER_CMD}" == "firefox" ]]; then
+        eval "$(prepare_firefox_cmd "$INSTALLER_USER" "$INSTALLER_XDG_RUNTIME_DIR")"
+    else
+        BROWSER=(${DEFAULT_BROWSER_CMD})
+    fi
+
+    BROWSER_HOME=$(mktemp --directory --tmpdir cockpit.desktop.XXXXXX)
+    chown "${INSTALLER_USER}" "${BROWSER_HOME}"
+    WEBUI_URL=http://127.0.0.1"$URL_PATH"
+
+    TOTAL_RAM_MIB="$(awk '/^MemTotal:/ { printf "%d", int($2/1024) }' /proc/meminfo 2>/dev/null || echo 4096)"
+
+    if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        if [ "$USER_GRAPHICAL_SESSION_AVAILABLE" = "1" ]; then
+            if [ "${TOTAL_RAM_MIB:-4096}" -le 5120 ] && command -v systemd-run >/dev/null 2>&1; then
+                HOME="$BROWSER_HOME" \
+                9>&- systemd-run --system --scope --quiet --unit="blaze-webui-firefox-$$" -p MemoryHigh=525M \
+                    runuser -u "$INSTALLER_USER" -- env XDG_CURRENT_DESKTOP=GNOME "${user_environment[@]}" "${BROWSER[@]}" "$WEBUI_URL" &
+            else
+                HOME="$BROWSER_HOME" \
+                runuser -u "$INSTALLER_USER" -- env XDG_CURRENT_DESKTOP=GNOME "${user_environment[@]}" "${BROWSER[@]}" "$WEBUI_URL" &
+            fi
+            BLOCK_ON_PID=$!
+        else
+            type dbus-run-session >/dev/null 2>&1 || { echo "Error: dbus-run-session is not ready, cannot continue." >&2; exit 1; }
+
+            ROOT_XDG_RUNTIME_DIR="/run/user/0"
+            ROOT_WAYLAND_SOCKET="$(find "${ROOT_XDG_RUNTIME_DIR}" -maxdepth 1 -type s -name 'wl-sysinstall-*' | head -n 1)"
+
+            if [ -z "${ROOT_WAYLAND_SOCKET}" ]; then
+                echo "Error: root Wayland socket not found under ${ROOT_XDG_RUNTIME_DIR}" >&2
+                exit 1
+            fi
+
+            chmod 711 "${ROOT_XDG_RUNTIME_DIR}"
+            chmod a+rw "${ROOT_WAYLAND_SOCKET}"
+
+            HOME="$BROWSER_HOME" \
+            pkexec --user "$INSTALLER_USER" env \
+                XDG_CURRENT_DESKTOP=GNOME \
+                XDG_SESSION_TYPE=wayland \
+                XDG_RUNTIME_DIR="${INSTALLER_XDG_RUNTIME_DIR}" \
+                WAYLAND_DISPLAY="${ROOT_WAYLAND_SOCKET}" \
+                dbus-run-session -- "${BROWSER[@]}" "$WEBUI_URL" \
+                >/tmp/webui-browser.log 2>&1 &
+            BLOCK_ON_PID=$!
+        fi
+    else
+        echo "Error: no graphical session detected (DISPLAY and WAYLAND_DISPLAY are unset)." >&2
+        exit 1
+    fi
+fi
+
+wait "$BLOCK_ON_PID"

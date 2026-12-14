@@ -998,6 +998,25 @@ impl State {
                     mapped.toplevel().send_close();
                 }
             }
+            Action::KillWindow => {
+                if let Some(mapped) = self.niri.layout.focus() {
+                    let wl_surface = mapped.toplevel().wl_surface().clone();
+                    mapped.toplevel().send_close();
+                    if let Some(creds) = crate::utils::get_credentials_for_surface(&wl_surface) {
+                        crate::utils::force_terminate_window_pid(creds.pid);
+                    }
+                }
+            }
+            Action::KillWindowById(id) => {
+                let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
+                if let Some((_, mapped)) = window {
+                    let wl_surface = mapped.toplevel().wl_surface().clone();
+                    mapped.toplevel().send_close();
+                    if let Some(creds) = crate::utils::get_credentials_for_surface(&wl_surface) {
+                        crate::utils::force_terminate_window_pid(creds.pid);
+                    }
+                }
+            }
             Action::FullscreenWindow => {
                 let focus = self.niri.layout.focus().map(|m| m.window.clone());
                 if let Some(window) = focus {

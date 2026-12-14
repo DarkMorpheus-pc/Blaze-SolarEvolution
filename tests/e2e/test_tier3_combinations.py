@@ -101,10 +101,11 @@ class Tier3CrossFeatureTests(unittest.TestCase):
             "usr/share/solarui/noctalia-assets/noctalia.svg",
             "usr/bin/caelestia",
             "usr/bin/quickshell.bin",
-            "usr/bin/quickshell-fedora",
+            "usr/bin/quickshell",
             "etc/skel/.config/noctalia/settings.toml",
             "etc/skel/.config/caelestia/shell.json",
             "usr/share/quickshell/end4-pC",
+            "usr/share/quickshell/ii-p3drovfx",
         ):
             self.assertTrue(
                 any(p == path or p.startswith(path + "/") for p in self.squashfs_paths),

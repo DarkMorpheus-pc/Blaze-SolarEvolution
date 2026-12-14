@@ -30,11 +30,10 @@ ShellRoot {
     Background {}
     Drawers {}
     AreaPicker {}
-    // Lock and IdleMonitors are handled natively by Noctalia / SolarUI session management (solar-lock).
-    // Disabling Caelestia internal idle lock prevents random 3-minute lockscreen freezes and VM crashes.
-    // Lock {
-    //     id: lock
-    // }
+    // Lock surface enabled under BlazeOS solar-lock; IdleMonitors remains off to prevent idle freeze.
+    Lock {
+        id: lock
+    }
 
     Shortcuts {}
     BatteryMonitor {}

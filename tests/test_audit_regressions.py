@@ -270,10 +270,11 @@ class AuditRegressions(unittest.TestCase):
         offline_build = (ROOT / 'build_f45_offline.sh').read_text()
         self.assertNotIn('--setopt=updates-testing-modular', provision)
         self.assertIn('DNF_STABLE=(--setopt=updates-testing.enabled=0)', provision)
-        self.assertIn('/usr/bin/quickshell-fedora', provider)
+        self.assertIn('solar_common::resolve_quickshell_binary', provider)
         for build in (final_build, offline_build):
             self.assertNotIn('cp -a --no-preserve=ownership /usr/lib64/qt6/qml/Qt5Compat', build)
-            self.assertIn('quickshell-fedora', build)
+            self.assertNotIn('mv -f "$ROOTFS/usr/bin/quickshell" "$ROOTFS/usr/bin/quickshell-fedora"', build)
+            self.assertIn('readelf -V "$ROOTFS/usr/bin/quickshell"', build)
             self.assertIn('Qt_6.11_PRIVATE_API', build)
         expected = {
             'qt6-qt5compat-6.11.2-1.fc45.x86_64.rpm': '36677b8a807c93e12b0fb1ee9036f925bede904938ad7d7e8d9bb241b945e068',
@@ -634,7 +635,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         solar_shell = OVERLAY / 'usr/bin/solar-shell'
         probe = subprocess.run([str(solar_shell), 'switch', '__invalid_probe__'], capture_output=True, text=True, timeout=10)
         self.assertNotEqual(probe.returncode, 0)
-        self.assertIn('noctalia, caelestia, end4-pc, we10x', probe.stdout + probe.stderr)
+        self.assertIn('noctalia, caelestia, end4-pc, ii-p3drovfx, we10x', probe.stdout + probe.stderr)
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_home = Path(tmp) / 'newuser'
@@ -798,7 +799,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
         self.assertEqual((OVERLAY / 'etc/os-release').read_text(), (id_dir / 'os-release').read_text())
         self.assertEqual((OVERLAY / 'usr/lib/os-release').read_text(), (id_dir / 'os-release').read_text())
-        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)')
+        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.10.1 (SolarEvolution)')
         self.assertIn('GRUB_DISTRIBUTOR="Blaze SolarEvolution"', (OVERLAY / 'etc/default/grub').read_text())
         self.assertEqual((OVERLAY / 'etc/dnf/vars/releasever').read_text().strip(), '45')
         self.assertIn('excludepkgs=fedora-release*', (OVERLAY / 'etc/dnf/libdnf5.conf.d/10-blaze-identity.conf').read_text())
@@ -850,8 +851,8 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
             res = subprocess.run([str(sync_bin), f'--sysroot={root}'], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.07.1"', (root / 'usr/lib/os-release').read_text())
-            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)')
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.10.1"', (root / 'usr/lib/os-release').read_text())
+            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.10.1 (SolarEvolution)')
             self.assertIn('BLAZE_BASE_ID=fedora', (root / 'usr/lib/os-release').read_text())
             self.assertIn('BLAZE_BASE_VERSION_ID=45', (root / 'usr/lib/os-release').read_text())
             self.assertNotIn('PLATFORM_ID=', (root / 'usr/lib/os-release').read_text())
@@ -859,10 +860,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertEqual((root / 'etc/dnf/vars/releasever').read_text().strip(), '45')
 
             bls1 = (root / 'boot/loader/entries/abc-7.3.4-300.fc45.x86_64.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.07.1', bls1)
+            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.10.1', bls1)
             self.assertIn('grub_class blazeos', bls1)
             bls2 = (root / 'boot/loader/entries/abc-7.2.11-300.fc45.x86_64~debug.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.07.1 with debugging', bls2)
+            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.10.1 with debugging', bls2)
             snap_bls = (root / 'boot/loader/entries/abc-snapshot.conf').read_text()
             self.assertIn('title Blaze snapshot 20261123 (kernel 7.2.11-300.fc45.x86_64)', snap_bls)
 
@@ -1367,7 +1368,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn('ID_LIKE=fedora', osr)
             self.assertIn('BLAZE_BASE_ID=fedora', osr)
             self.assertIn('BLAZE_BASE_VERSION_ID=45', osr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.07.1"', osr)
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.10.1"', osr)
             self.assertNotIn('PLATFORM_ID=', osr)
 
         # 3. Verify CI .grype.yaml exists cleanly scoped
@@ -2226,7 +2227,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         self.assertIn('xcursor-theme "Moga-Cursor"', we10x_rs)
 
         caelestia_rs = (ROOT / 'solarui/crates/solar-shell/src/providers/caelestia.rs').read_text(encoding='utf-8')
-        for sym in ('/usr/bin/quickshell-fedora', '/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml', '/usr/lib64/qt6/qml/M3Shapes'):
+        for sym in ('solar_common::resolve_quickshell_binary', '/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml', '/usr/lib64/qt6/qml/M3Shapes'):
             self.assertIn(sym, caelestia_rs)
         m3_plugin = ROOT / 'blazeos_custom_apps/usr/lib64/qt6/qml/M3Shapes/libm3shapesplugin.so'
         self.assertTrue(m3_plugin.is_file(), 'Missing Fedora 45 Qt 6.11.2 M3Shapes QML plugin')
@@ -2637,6 +2638,425 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         blazeai_rs = (shell_src / 'blazeai.rs').read_text(encoding='utf-8')
         self.assertIn('c.subagent_router.active_brain = solar_common::AiBrainMode::Auto;', blazeai_rs)
         self.assertIn('let prior_history = &history[..prior_end];', blazeai_rs)
+
+    def test_phase1_wallpaper_gaming_niri_and_live_companion_fixes(self):
+        niri_paths = [
+            OVERLAY / 'etc/solarui/niri.kdl',
+            OVERLAY / 'etc/skel/.config/solarui/niri.kdl',
+            OVERLAY / 'usr/share/solarui/niri.kdl',
+            OVERLAY / 'usr/share/solarui/defaults/niri.kdl',
+            ROOT / 'solarui/data/niri.kdl',
+        ]
+        digests = {hashlib.sha256(p.read_bytes()).hexdigest() for p in niri_paths}
+        self.assertEqual(len(digests), 1, 'All 5 niri.kdl copies must remain identical')
+        kdl_txt = niri_paths[0].read_text(encoding='utf-8')
+        self.assertIn('Mod+Q             allow-inhibiting=false { close-window; }', kdl_txt)
+        self.assertIn('Mod+Ctrl+Q        allow-inhibiting=false { kill-window; }', kdl_txt)
+        self.assertIn('Alt+F4            allow-inhibiting=false { close-window; }', kdl_txt)
+        self.assertIn('Mod+Tab           allow-inhibiting=false { toggle-overview; }', kdl_txt)
+
+        swp_qml = (OVERLAY / 'usr/share/solarui/solarwallpaper-bg/shell.qml').read_text(encoding='utf-8')
+        self.assertIn('id: ringManifestView', swp_qml)
+        self.assertIn('id: ringTimer', swp_qml)
+        self.assertIn('surface.dynamicVideoItem.videoReady', swp_qml)
+        self.assertIn('scheduleMediaSync()', swp_qml)
+
+        live_qml = (OVERLAY / 'usr/share/quickshell/blaze-live/shell.qml').read_text(encoding='utf-8')
+        self.assertIn('readonly property bool geometryReady:', live_qml)
+        self.assertIn('readonly property real effW:', live_qml)
+        self.assertIn('readonly property real effH:', live_qml)
+        self.assertIn('property double lastLocalBubbleToggleMs: 0', live_qml)
+        self.assertIn('Math.hypot(dx, dy) > 10', live_qml)
+
+        spec_txt = (ROOT / 'packaging/specs/solarui.spec').read_text(encoding='utf-8')
+        self.assertIn('Requires:       qt6-qtmultimedia', spec_txt)
+
+    def test_phase2_live_iso_zero_lag_and_native_blaze_installer(self):
+        livesys_txt = (
+            OVERLAY / 'usr/libexec/livesys/sessions.d/livesys-solarui'
+        ).read_text(encoding='utf-8')
+        self.assertIn('TOTAL_RAM_MIB', livesys_txt)
+        self.assertIn('-le 5120', livesys_txt)
+        self.assertIn('sysctl -w vm.swappiness=60', livesys_txt)
+        self.assertIn('profile = "legacy"', livesys_txt)
+        self.assertNotIn('while true; do', livesys_txt)
+
+        wrapper_txt = (OVERLAY / 'usr/bin/solar-session-wrapper').read_text(encoding='utf-8')
+        self.assertIn('-le 5120', wrapper_txt)
+
+        for rel in (
+            'etc/systemd/system/blaze-optimization.service',
+            'etc/systemd/system/blaze-sentinel.service',
+            'usr/lib/systemd/system/akrepd.service',
+            'usr/lib/systemd/system/akrep-privd.service',
+        ):
+            unit_txt = (OVERLAY / rel).read_text(encoding='utf-8')
+            self.assertIn(
+                'ConditionKernelCommandLine=!rd.live.image',
+                unit_txt,
+                f'Missing live ISO condition in {rel}',
+            )
+
+        webui_desktop = OVERLAY / 'usr/libexec/anaconda/webui-desktop'
+        self.assertTrue(webui_desktop.is_file())
+        wd_txt = webui_desktop.read_text(encoding='utf-8')
+        self.assertIn('/usr/bin/blaze-installer --liveinst', wd_txt)
+        self.assertIn('BLAZE_CLASSIC_WEBUI', wd_txt)
+
+        bi_link = OVERLAY / 'usr/bin/blaze-installer'
+        self.assertTrue(bi_link.is_symlink())
+        self.assertEqual(os.readlink(bi_link), 'solar-shell')
+
+        spec_txt = (ROOT / 'packaging/specs/solarui.spec').read_text(encoding='utf-8')
+        self.assertIn('/usr/bin/blaze-installer', spec_txt)
+        pkg_json = (ROOT / 'packaging/packages.json').read_text(encoding='utf-8')
+        self.assertIn('"/usr/bin/blaze-installer"', pkg_json)
+        own_yaml = (ROOT / 'packaging/ownership-manifest.yaml').read_text(encoding='utf-8')
+        self.assertIn('usr/bin/blaze-installer', own_yaml)
+        self.assertIn('usr/libexec/anaconda/webui-desktop', own_yaml)
+
+        kdl_txt = (ROOT / 'solarui/data/niri.kdl').read_text(encoding='utf-8')
+        self.assertIn(
+            'Mod+Shift+Q allow-inhibiting=false { spawn "solar-shell" "route" "session"; }',
+            kdl_txt,
+        )
+
+    def test_phase3_ii_p3drovfx_lock_icons_and_cross_shell_settings(self):
+        # 1. ii-p3drovfx & ii-icon-pack overlay staging & zero home leaks
+        ii_dir = OVERLAY / 'usr/share/quickshell/ii-p3drovfx'
+        self.assertTrue((ii_dir / 'shell.qml').is_file())
+        self.assertTrue((ii_dir / 'services/NiriBackend.qml').is_file())
+        weather_qml = (ii_dir / 'services/Weather.qml').read_text(encoding='utf-8')
+        self.assertNotIn('QtPositioning', weather_qml)
+        self.assertIn('target: "solarui"', (ii_dir / 'shell.qml').read_text(encoding='utf-8'))
+        self.assertIn(
+            'solarLoopActive',
+            (ii_dir / 'modules/ii/background/BackgroundRoot.qml').read_text(encoding='utf-8'),
+        )
+        self.assertIn(
+            'SOLARUI_THEME_LOCK',
+            (ii_dir / 'scripts/colors/apply_icon_theme.sh').read_text(encoding='utf-8'),
+        )
+        self.assertIn(
+            'SOLARUI_THEME_LOCK',
+            (OVERLAY / 'usr/share/quickshell/end4-pC/scripts/system-appearance.sh').read_text(encoding='utf-8'),
+        )
+        self.assertIn(
+            'SOLARUI_THEME_LOCK',
+            (OVERLAY / 'usr/share/quickshell/end4-pC/scripts/colors/switchwall.sh').read_text(encoding='utf-8'),
+        )
+        self.assertIn(
+            'SOLARUI_THEME_LOCK',
+            (OVERLAY / 'usr/share/quickshell/ii-p3drovfx/scripts/colors/switchwall.sh').read_text(encoding='utf-8'),
+        )
+
+        iipack_script = OVERLAY / 'usr/share/ii-icon-pack/scripts/iipack.py'
+        self.assertTrue(iipack_script.is_file())
+        rendered_theme = OVERLAY / 'usr/share/icons/ii-icon-pack'
+        self.assertTrue((rendered_theme / 'index.theme').is_file())
+        pack_meta = (rendered_theme / '.ii-icon-pack.json').read_text(encoding='utf-8')
+        self.assertNotIn('/home/', pack_meta)
+        self.assertIn('/usr/share/ii-icon-pack', pack_meta)
+
+        # 2. Packaging specs & ownership
+        self.assertTrue((ROOT / 'packaging/specs/solarui-shells.spec').is_file())
+        spec_txt = (ROOT / 'packaging/specs/solarui.spec').read_text(encoding='utf-8')
+        self.assertIn('/usr/share/quickshell/blaze-lock', spec_txt)
+        pkg_json = (ROOT / 'packaging/packages.json').read_text(encoding='utf-8')
+        self.assertIn('solarui-shells', pkg_json)
+        self.assertIn('"/usr/share/quickshell/blaze-lock"', pkg_json)
+        own_yaml = (ROOT / 'packaging/ownership-manifest.yaml').read_text(encoding='utf-8')
+        self.assertIn('usr/share/quickshell/blaze-lock', own_yaml)
+        self.assertIn('usr/share/quickshell/ii-p3drovfx', own_yaml)
+
+        # 3. Unified Super+L lock & Caelestia lock repair
+        blaze_lock_qml = (OVERLAY / 'usr/share/quickshell/blaze-lock/shell.qml').read_text(encoding='utf-8')
+        self.assertIn('WlSessionLock', blaze_lock_qml)
+        self.assertIn('PamContext', blaze_lock_qml)
+        self.assertIn('SetLockedHint', blaze_lock_qml)
+        self.assertIn('target: "lock"', blaze_lock_qml)
+
+        for cael_root in (
+            OVERLAY / 'etc/skel/.config/quickshell/caelestia',
+            ROOT / 'solarui/vendor/caelestia-shell',
+        ):
+            cshell = (cael_root / 'shell.qml').read_text(encoding='utf-8')
+            self.assertNotIn('// Lock {', cshell)
+            self.assertIn('Lock {\n        id: lock', cshell)
+            clock = (cael_root / 'modules/lock/Lock.qml').read_text(encoding='utf-8')
+            self.assertNotIn('CustomShortcut', clock)
+            self.assertNotIn('ScreencopyView', clock)
+            self.assertIn('SetLockedHint', clock)
+
+        solar_lock = (OVERLAY / 'usr/bin/solar-lock').read_text(encoding='utf-8')
+        self.assertIn('solar-shell lock', solar_lock)
+        self.assertIn(r'rd\.live\.image', solar_lock)
+
+        # 4. We10X clock/pin persistence QML mirrored cleanly
+        vendor_state = (ROOT / 'solarui/vendor/we10x-shell/modules/We10xState.qml').read_text(encoding='utf-8')
+        overlay_state = (OVERLAY / 'usr/share/quickshell/we10x/modules/We10xState.qml').read_text(encoding='utf-8')
+        self.assertEqual(vendor_state, overlay_state)
+        self.assertIn('set-pinned-apps', overlay_state)
+        self.assertIn('clock24h', overlay_state)
+
+        vendor_tb = (ROOT / 'solarui/vendor/we10x-shell/modules/Taskbar.qml').read_text(encoding='utf-8')
+        overlay_tb = (OVERLAY / 'usr/share/quickshell/we10x/modules/Taskbar.qml').read_text(encoding='utf-8')
+        self.assertEqual(vendor_tb, overlay_tb)
+        self.assertIn('We10xState.clock24h', overlay_tb)
+        self.assertIn('We10xState.showSeconds', overlay_tb)
+
+    def test_phase4_firebond_apps_relay_digest_and_proactive_ai(self):
+        # 1. Zero-Knowledge Cloudflare Worker + SQLite Durable Object relay
+        wrangler = (ROOT / 'firebond-relay/wrangler.jsonc').read_text(encoding='utf-8')
+        self.assertIn('new_sqlite_classes', wrangler)
+        self.assertIn('"FireBondRelayRoom"', wrangler)
+        self.assertIn('"enabled": true', wrangler)
+        relay_src = ''.join(
+            p.read_text(encoding='utf-8')
+            for p in (ROOT / 'firebond-relay/src').glob('*.ts')
+        )
+        self.assertNotRegex(relay_src, r'/home/(darkmorpheus|liveuser)')
+
+        # 2. FireBond GTK4 Desktop App + launcher + icon + packaging parity
+        fb_gui_bin = OVERLAY / 'usr/bin/blaze-firebond-gui'
+        self.assertTrue(fb_gui_bin.is_symlink() or fb_gui_bin.is_file())
+        self.assertTrue((OVERLAY / 'usr/share/applications/blaze-firebond.desktop').is_file())
+        self.assertTrue((OVERLAY / 'usr/share/icons/hicolor/scalable/apps/blaze-firebond.svg').is_file())
+        solarui_spec = (ROOT / 'packaging/specs/solarui.spec').read_text(encoding='utf-8')
+        manifest_yaml = (ROOT / 'packaging/ownership-manifest.yaml').read_text(encoding='utf-8')
+        for entry in (
+            '/usr/bin/blaze-firebond',
+            '/usr/bin/blaze-firebond-gui',
+            '/usr/share/applications/blaze-firebond.desktop',
+            '/usr/share/icons/hicolor/scalable/apps/blaze-firebond.svg',
+        ):
+            self.assertIn(entry, solarui_spec)
+            self.assertIn(entry.lstrip('/'), manifest_yaml)
+
+        # 3. Android Kotlin APK crypto + interop KAT test parity
+        android_root = ROOT / 'firebond-android'
+        self.assertTrue((android_root / 'app/src/main/java/tr/com/blazeos/firebond/crypto/FireBondCrypto.kt').is_file())
+        self.assertTrue((android_root / 'app/src/test/java/tr/com/blazeos/firebond/FireBondInteropTest.kt').is_file())
+
+        # 4. AI Digest & Proactive AI opt-in defaults, zero hardcoded paths, zero stubs
+        digest_rs = (ROOT / 'solarui/crates/solar-shell/src/ai_digest.rs').read_text(encoding='utf-8')
+        proactive_rs = (ROOT / 'solarui/crates/solar-shell/src/proactive_ai.rs').read_text(encoding='utf-8')
+        cfg_rs = (ROOT / 'solarui/crates/solar-common/src/config.rs').read_text(encoding='utf-8')
+        self.assertIn('pub struct AiDigestConfig', cfg_rs)
+        self.assertIn('pub struct ProactiveAiConfig', cfg_rs)
+        for mod_src in (digest_rs, proactive_rs):
+            self.assertNotRegex(mod_src, r'/home/(darkmorpheus|liveuser)')
+            self.assertNotIn('unimplemented!(', mod_src)
+            self.assertNotIn('todo!(', mod_src)
+
+        # 5. Version 5.10.1 alignment across core specs, os-release, and publish-repo.sh
+        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.10.1"', (OVERLAY / 'etc/os-release').read_text(encoding='utf-8'))
+        pub_sh = (ROOT / 'packaging/publish-repo.sh').read_text(encoding='utf-8')
+        self.assertIn('"series": "5.10.1"', pub_sh)
+        self.assertIn('"solarui-shells"', pub_sh)
+        for spec_name in (
+            'blaze-release.spec',
+            'solarui.spec',
+            'solarui-config.spec',
+            'solarui-shells.spec',
+            'blaze-tools.spec',
+            'blaze-recovery.spec',
+            'blaze-scap-compat.spec',
+        ):
+            spec_txt = (ROOT / 'packaging/specs' / spec_name).read_text(encoding='utf-8')
+            self.assertRegex(spec_txt, r'(?m)^Version:\s+5\.10\.1$')
+
+    def test_5092_qt6_abi_quickshell_watchdog_and_shells_requires(self):
+        # 1. solarui-config must pull solarui-shells in lockstep on every upgrade
+        cfg_spec = (ROOT / 'packaging/specs/solarui-config.spec').read_text(encoding='utf-8')
+        self.assertRegex(cfg_spec, r'(?m)^Requires:\s+solarui-shells\s*=\s*%\{version\}-%\{release\}$')
+
+        # 2. solarui.spec posttrans removes stale unowned ABI-broken /usr/bin/quickshell-fedora safely
+        sol_spec = (ROOT / 'packaging/specs/solarui.spec').read_text(encoding='utf-8')
+        self.assertIn('%posttrans', sol_spec)
+        self.assertIn('rm -f /usr/bin/quickshell-fedora', sol_spec)
+
+        # 3. All Rust Quickshell callers use solar_common::resolve_quickshell_binary (zero hardcoded quickshell-fedora preference)
+        for rel in (
+            'solarui/crates/solar-shell/src/providers/caelestia.rs',
+            'solarui/crates/solar-shell/src/providers/end4_pc.rs',
+            'solarui/crates/solar-shell/src/providers/ii_p3drovfx.rs',
+            'solarui/crates/solar-shell/src/providers/we10x.rs',
+            'solarui/crates/solar-shell/src/solar_wallpaper.rs',
+            'solarui/crates/solar-shell/src/wallpaper.rs',
+            'solarui/crates/solar-shell/src/lock_manager.rs',
+            'solarui/crates/solar-shell/src/subtitle_translator.rs',
+            'solarui/crates/blaze-firebond/src/main.rs',
+        ):
+            src = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertIn('resolve_quickshell_binary', src, f'Missing centralized resolver in {rel}')
+            self.assertNotIn('PathBuf::from("/usr/bin/quickshell-fedora")', src, f'Hardcoded quickshell-fedora in {rel}')
+            self.assertNotIn('Path::new("/usr/bin/quickshell-fedora")', src, f'Hardcoded quickshell-fedora in {rel}')
+
+        # 4. Watchdog circuit breaker and fail-fast daemon waiter exist
+        sup_src = (ROOT / 'solarui/crates/solar-shell/src/supervisor.rs').read_text(encoding='utf-8')
+        self.assertIn('struct WatchdogCircuitBreaker', sup_src)
+        self.assertIn('should_skip_reconcile', sup_src)
+        prov_mod = (ROOT / 'solarui/crates/solar-shell/src/providers/mod.rs').read_text(encoding='utf-8')
+        self.assertIn('wait_for_quickshell_daemon_ready', prov_mod)
+
+    def test_5093_ii_p3drovfx_qt612_persistent_wallpaper_and_watchdog_hardening(self):
+        import re
+        # 1. AST-like scan: ZERO nested JsonObject `property var` across ALL packaged Quickshell QML files
+        qs_root = ROOT / 'blazeos_custom_apps/usr/share/quickshell'
+        bad_nested_vars = []
+        for qml in sorted(qs_root.rglob('*.qml')):
+            txt = qml.read_text(encoding='utf-8', errors='ignore')
+            if 'JsonAdapter' not in txt or 'JsonObject' not in txt:
+                continue
+            depth = 0
+            stack = []
+            for lineno, line in enumerate(txt.splitlines(), 1):
+                code = re.sub(r'//.*$', '', line)
+                m = re.search(r'\b(JsonAdapter|JsonObject)\s*\{', code)
+                if m:
+                    stack.append((m.group(1), depth + 1))
+                if stack and stack[-1][0] == 'JsonObject' and re.search(r'\bproperty\s+var\b', code):
+                    bad_nested_vars.append(f'{qml.relative_to(ROOT)}:{lineno}: {line.strip()}')
+                depth += code.count('{') - code.count('}')
+                while stack and depth < stack[-1][1]:
+                    stack.pop()
+        self.assertEqual(bad_nested_vars, [], f'Nested JsonObject property var crashes Quickshell Qt 6.12+: {bad_nested_vars}')
+
+        # 2. Byte-for-byte parity between vendor and overlay ii-p3drovfx fixes + helper read-only staging
+        for rel in (
+            'modules/common/Persistent.qml',
+            'modules/ii/background/BackgroundRoot.qml',
+            'GlobalStates.qml',
+            'scripts/rust-helpers.sh',
+            'scripts/appStats/install-net-helper.sh',
+            'services/OskAutoShow.qml',
+            'services/TouchGestureService.qml',
+        ):
+            vendor_bytes = (ROOT / 'solarui/vendor/ii-p3drovfx' / rel).read_bytes()
+            overlay_bytes = (ROOT / 'blazeos_custom_apps/usr/share/quickshell/ii-p3drovfx' / rel).read_bytes()
+            self.assertEqual(vendor_bytes, overlay_bytes, f'Vendor/overlay drift in ii-p3drovfx/{rel}')
+
+        rust_helpers = (ROOT / 'blazeos_custom_apps/usr/share/quickshell/ii-p3drovfx/scripts/rust-helpers.sh').read_text(encoding='utf-8')
+        self.assertIn('target_dir_of()', rust_helpers)
+        self.assertIn('mktemp -d', rust_helpers)
+        net_helper = (ROOT / 'blazeos_custom_apps/usr/share/quickshell/ii-p3drovfx/scripts/appStats/install-net-helper.sh').read_text(encoding='utf-8')
+        self.assertIn('[[ ! -w "$SRC" ]]', net_helper)
+        for svc in ('services/OskAutoShow.qml', 'services/TouchGestureService.qml'):
+            svc_txt = (ROOT / 'blazeos_custom_apps/usr/share/quickshell/ii-p3drovfx' / svc).read_text(encoding='utf-8')
+            self.assertIn('startsWith("/usr/") || Directories.scriptPath.startsWith("/etc/")', svc_txt)
+        gs_txt = (ROOT / 'blazeos_custom_apps/usr/share/quickshell/ii-p3drovfx/GlobalStates.qml').read_text(encoding='utf-8')
+        self.assertNotIn('/home/pedro', gs_txt)
+
+        # 3. Legacy states.json migrator & wallpaper pre-sync (after leave_we10x_profile) are wired in Rust
+        ii_prov = (ROOT / 'solarui/crates/solar-shell/src/providers/ii_p3drovfx.rs').read_text(encoding='utf-8')
+        self.assertIn('migrate_legacy_states_json', ii_prov)
+        self.assertIn('sync_wallpaper_config_for_engine', ii_prov)
+        self.assertIn('libc::O_NOFOLLOW', ii_prov)
+        wp_src = (ROOT / 'solarui/crates/solar-shell/src/wallpaper.rs').read_text(encoding='utf-8')
+        self.assertIn('sync_ii_p3drovfx_wallpaper_json_file', wp_src)
+        sw_src = (ROOT / 'solarui/crates/solar-shell/src/switcher.rs').read_text(encoding='utf-8')
+        self.assertIn('leave_we10x_profile().await;\n                    crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::IiP3drovfx)', sw_src)
+
+        # 4. Sliding crash-window WatchdogCircuitBreaker, We10X leave on fallback, + persistent shell-supervisor.log
+        sup_src = (ROOT / 'solarui/crates/solar-shell/src/supervisor.rs').read_text(encoding='utf-8')
+        self.assertIn('WATCHDOG_CRASH_WINDOW', sup_src)
+        self.assertIn('WATCHDOG_STABILITY_SOAK', sup_src)
+        self.assertIn('record_reconciled_at', sup_src)
+        self.assertIn('leave_we10x_profile().await', sup_src)
+        main_src = (ROOT / 'solarui/crates/solar-shell/src/main.rs').read_text(encoding='utf-8')
+        self.assertIn('shell-supervisor.log', main_src)
+        self.assertIn('O_NOFOLLOW', main_src)
+        self.assertIn('rotate_if_oversized', main_src)
+
+        # 5. SCAP CPE dictionary & adapter preserve 5.09.2 alongside 5.09.3
+        cpe_xml = (ROOT / 'blazeos_custom_apps/usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml').read_text(encoding='utf-8')
+        self.assertIn('cpe:/o:blazeos:solarevolution:5.09.3', cpe_xml)
+        self.assertIn('cpe:/o:blazeos:solarevolution:5.09.2', cpe_xml)
+        scap_adapt = (ROOT / 'blazeos_custom_apps/usr/bin/blazeos-scap-adapt').read_text(encoding='utf-8')
+        self.assertIn('cpe:/o:blazeos:solarevolution:5.09.3', scap_adapt)
+        self.assertIn('cpe:/o:blazeos:solarevolution:5.09.2', scap_adapt)
+
+    def test_5094_ii_p3drovfx_caelestia_niri_i18n_lockscreen_and_startup_optimizations(self):
+        """5.09.4 invariants: ii-p3drovfx Niri app launch, iconPath guard, opaque wallpaper lockscreen,
+        SolarUI branding, Caelestia Tr.trMarked/tr_TR.mo & NiriService activeWindow, Turkish coverage,
+        and startup/hot-swap optimizations."""
+        import gettext as _gettext
+        import json as _json
+
+        ii_ov = OVERLAY / 'usr/share/quickshell/ii-p3drovfx'
+        ii_vn = ROOT / 'solarui/vendor/ii-p3drovfx'
+        cae_sk = OVERLAY / 'etc/skel/.config/quickshell/caelestia'
+        cae_vn = ROOT / 'solarui/vendor/caelestia-shell'
+        end4_ov = OVERLAY / 'usr/share/quickshell/end4-pC'
+
+        # 1. Zero Qt6 Quickshell.iconPath(..., true) overload bugs across ii-p3drovfx
+        for qml in ii_ov.rglob('*.qml'):
+            txt = qml.read_text(encoding='utf-8', errors='ignore')
+            for lineno, line in enumerate(txt.splitlines(), 1):
+                if 'Quickshell.iconPath(' in line:
+                    self.assertNotIn(', true)', line, f'Qt6 overload bug in {qml}:{lineno}')
+
+        # 2. ii-p3drovfx launchDesktopEntry uses Niri-safe execution + LockScreen is opaque with synced wallpaper
+        gs = (ii_ov / 'GlobalStates.qml').read_text(encoding='utf-8')
+        self.assertIn('WM.compositor !== "hyprland"', gs)
+        self.assertIn('entry.execute()', gs)
+        lock_qml = (ii_ov / 'modules/common/panels/lock/LockScreen.qml').read_text(encoding='utf-8')
+        self.assertIn('WM.compositor === "niri"', lock_qml)
+        self.assertIn('lockscreenWallpaperPath', lock_qml)
+        self.assertNotIn('colorAnimation', lock_qml)
+        end4_lock = (end4_ov / 'modules/common/panels/lock/LockScreen.qml').read_text(encoding='utf-8')
+        self.assertIn('numberAnimation', end4_lock)
+
+        # 3. ii-p3drovfx SolarUI branding & BlazeHouse updates
+        settings_qml = (ii_ov / 'apps/settingsApp/settings.qml').read_text(encoding='utf-8')
+        self.assertIn('SolarUI Ayarları', settings_qml)
+        about_qml = (ii_ov / 'modules/settings/configs/AboutConfig.qml').read_text(encoding='utf-8')
+        self.assertIn('ShellUpdates.isSolarUiManaged', about_qml)
+        self.assertIn('blazehouse', about_qml)
+        reg_qml = (ii_ov / 'modules/common/SettingsPageRegistry.qml').read_text(encoding='utf-8')
+        self.assertIn('"SolarUI"', reg_qml)
+
+        # 4. Caelestia Tr.trMarked fixes, NiriService.activeWindow, opaque lockscreen, and tr_TR.mo
+        for rel in (
+            'modules/utilities/toasts/ToastItem.qml',
+            'modules/launcher/items/ActionItem.qml',
+            'modules/launcher/items/CalcItem.qml',
+            'modules/BatteryMonitor.qml',
+        ):
+            txt = (cae_sk / rel).read_text(encoding='utf-8')
+            self.assertIn('Tr.trMarked', txt, f'Missing Tr.trMarked in {rel}')
+            self.assertEqual((cae_vn / rel).read_bytes(), (cae_sk / rel).read_bytes(), f'Drift in Caelestia {rel}')
+        self.assertIn('activeWindow', (cae_sk / 'services/NiriService.qml').read_text(encoding='utf-8'))
+        self.assertIn('NiriService.activeWindow', (cae_sk / 'modules/bar/components/ActiveWindow.qml').read_text(encoding='utf-8'))
+        self.assertIn('Colours.palette.m3surface', (cae_sk / 'modules/lock/LockSurface.qml').read_text(encoding='utf-8'))
+
+        tr_tr_mo = OVERLAY / 'usr/share/caelestia/translations/tr_TR.mo'
+        self.assertTrue(tr_tr_mo.is_file(), 'Missing Caelestia tr_TR.mo')
+        with tr_tr_mo.open('rb') as fh:
+            cat = _gettext.GNUTranslations(fh)
+        for key in ('Config loaded', 'No weather', 'Desktop', 'Shut down', 'Lock'):
+            self.assertNotEqual(cat.gettext(key), key, f'Untranslated Caelestia key: {key}')
+        self.assertIn('/usr/share/caelestia/translations/tr_TR.mo', (ROOT / 'packaging/specs/solarui-shells.spec').read_text(encoding='utf-8'))
+
+        # 5. Turkish catalog coverage for ii-p3drovfx and end4-pC
+        ii_tr = _json.loads((ii_ov / 'translations/tr_TR.json').read_text(encoding='utf-8'))
+        end4_tr = _json.loads((end4_ov / 'translations/tr_TR.json').read_text(encoding='utf-8'))
+        self.assertGreaterEqual(len(ii_tr), 1900)
+        self.assertGreaterEqual(len(end4_tr), 1800)
+        self.assertEqual(ii_tr.get('Search, calculate or run'), 'Ara, hesapla veya çalıştır')
+        self.assertEqual((ii_vn / 'translations/tr_TR.json').read_bytes(), (ii_ov / 'translations/tr_TR.json').read_bytes())
+
+        # 6. Startup & hot-swap optimizations in QML + Rust
+        self.assertIn('settings.watchFiles: false', (ii_ov / 'shell.qml').read_text(encoding='utf-8'))
+        self.assertIn('settings.watchFiles: false', (end4_ov / 'shell.qml').read_text(encoding='utf-8'))
+        self.assertIn('settings.watchFiles: false', (OVERLAY / 'usr/share/quickshell/we10x/shell.qml').read_text(encoding='utf-8'))
+        self.assertIn('watch_line', (ii_ov / 'scripts/startup/build-local-qml.py').read_text(encoding='utf-8'))
+        self.assertIn('ensure_states_json_ready', (ROOT / 'solarui/crates/solar-shell/src/providers/ii_p3drovfx.rs').read_text(encoding='utf-8'))
+        self.assertIn('ensure_local_qml_cache', (ROOT / 'solarui/crates/solar-shell/src/providers/ii_p3drovfx.rs').read_text(encoding='utf-8'))
+        self.assertIn('has_quickshell_ipc_socket', (ROOT / 'solarui/crates/solar-shell/src/providers/mod.rs').read_text(encoding='utf-8'))
+        self.assertIn('sync_external_shell_languages', (ROOT / 'solarui/crates/solar-shell/src/providers/mod.rs').read_text(encoding='utf-8'))
+        self.assertIn('quickshell-abi.cache', (ROOT / 'solarui/crates/solar-common/src/quickshell.rs').read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

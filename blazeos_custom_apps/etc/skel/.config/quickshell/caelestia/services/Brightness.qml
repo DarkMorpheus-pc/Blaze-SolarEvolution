@@ -26,7 +26,7 @@ Singleton {
 
     function getMonitor(query: string): var {
         if (query === "active") {
-            return monitors.find(m => Hypr.monitorFor(m.modelData)?.focused); // qmllint disable missing-property
+            return monitors.find(m => Hypr.monitorFor(m.modelData)?.focused) ?? (monitors.length > 0 ? monitors[0] : null); // qmllint disable missing-property
         }
 
         if (query.startsWith("model:")) {

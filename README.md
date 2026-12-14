@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.07.1
+# Blaze SolarEvolution 5.10.1
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,17 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.07.1
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.10.1
+
+Bu buyuk ozellik surumu (`5.10.1`, Fedora 45 tabanli), kilit ve giris ekranlarina Pixel esintili saat motorunu, Fedora 45 icin rootless AUR koprusunu (**Portadora**) ve donan oyun/dizgici kurtarma gozcusu **Blaze Freeze-Guard** mimarisini getirir:
+
+- **Pixel Esintili SDDM & Kilit Ekrani Saat Stilleri:** Tum 5 masaustu kabugunda (Noctalia, Caelestia, end4-pC, ii-p3drovfx, We10X) ve Pixie SDDM giris ekraninda tek ortak saf-Qt6 saat motoru (`BlazeClockFace.qml`): Klasik, Dynamic 2x2, Small Yatay, Number Overlap (die-cut), Inflate (Cherry Bomb One) ve Puff (DynaPuff) — yuzde 100 SIL OFL 1.1 fontlar, istege bagli yerel `.ttf/.otf` font yukleyici ve SolarUI Ayarlari canli Cairo onizleme secici.
+- **Portadora AUR Koprusu & Rootless CIL (`/usr/bin/portadora`, `solar-shell portadora`):** `~/.local/share/portadora/` altinda sifir root / SELinux Enforcing uyumlu izolasyon, saf-Rust USTAR/PAX guvenli arsiv acici, deterministik PKGBUILD guvenlik kapisi (kritik bulguda mutlak `Rejected` vetosu), Portability Score (`0-100`), Arch -> Fedora 45 bagimlilik veritabani, saf-Rust ELF64 ABI kesfi, Fedora 45 RPM `.spec` uretici, Hibrit Cift Strateji (Native `bwrap` + Arch OCI `podman` sandbox) ve KVKK onayli yerel Ollama danismani.
+- **Blaze Freeze-Guard (`/usr/bin/blaze-freeze-guard`):** Tam ekran Wine/Proton/Steam oyun veya dizgici kilitlenmelerinde 5-8 sn icinde once yalnizca donan oyunu kapatan (Aşama 1), kilitlenme surerse 9 sn'de `solar-session` icinden Niri dizgicisini oturum icinde otomatik yeniden baslatan (Aşama 2, 10 dk'da en fazla 2 kez firtina korumali, kok sistem geri almasina dokunmayan) bagimsiz kullanici gozcusu ve SolarUI Ayarlari Sistem Sagligi paneli.
+
+---
+
+## Onceki Surum Notlari — Blaze SolarEvolution 5.07.1
 
 Bu ozellik surumu (`5.07.1`), Blaze AI Motion platformunu evrensel bir kodlama ve sistem hata ayiklama merkezine (**Blaze Agent Hub**) donustururken, `5.06.2` cevrimdisi guncelleme ve GRUB anlik geri alma guvencelerini uzerine ekler:
 
@@ -98,7 +108,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.05** is a high-performance Linux operating system ecosystem built on Fedora Workstation, specifically optimized for gamers, developers, and content creators.
+**Blaze SolarEvolution 5.10.1** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
 
 The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -131,30 +141,31 @@ The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offlin
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.05
+Blaze-SolarEvolution 5.10.1
 |-- build_f45_final.sh          # Online ISO build script (Squashfs + xorriso + SELinux)
 |-- build_f45_offline.sh        # Offline ISO build script
 |-- blazeos_custom_apps/        # Custom-developed system tools and desktop configurations
 |   |-- etc/                    # Systemd, SDDM, PAM, and Anaconda configs
-|   |-- usr/local/bin/
+|   |-- usr/bin/
 |   |   |-- blazeos-control     # GTK4 Control Center
 |   |   |-- blazeos-welcome     # Welcome and initial setup wizard
 |   |   |-- blaze-bootloader    # Limine / GRUB2 switching tool
 |   |   |-- blazeos-postinstall # Post-installation automation service
-|   |   `-- blaze-optimize      # ZRAM & kernel optimizations
-|   |-- usr/bin/
+|   |   |-- blaze-optimize      # ZRAM & kernel optimizations
 |   |   |-- firehub             # FireHub smart Wayland wrapper
 |   |   |-- berp-recovery-gui   # Emergency recovery launcher
 |   |   |-- blaze-house         # Blaze House control center
+|   |   |-- portadora           # Portadora AUR Bridge & Rootless CIL
+|   |   |-- blaze-freeze-guard  # Game & compositor hard-freeze watchdog
 |   |   |-- solar-shell         # SolarUI desktop manager binary
 |   |   `-- solar-settings      # SolarUI configuration GUI
-|   |-- usr/share/caelestia/    # Caelestia translations (tr.mo)
+|   |-- usr/share/caelestia/    # Caelestia translations (tr.mo, tr_TR.mo, tr_Latn_TR.mo)
 |   `-- usr/lib64/quickshell/   # Quickshell Caelestia I18n and plugin modules
-|-- solarui/                    # SolarUI Rust crates (solar-shell, session, common)
+|-- solarui/                    # SolarUI Rust crates (solar-shell, session, common, portadora, freeze-guard)
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit & regression verification suite
-|-- Blaze-SolarEvolution-5-x86_64.iso.sha256 # Official build checksum
-`-- README.md                   # Release documentation (5.05)
+|-- Blaze-SolarEvolution-5.10.1-RC-x86_64.iso.sha256 # Official build checksum
+`-- README.md                   # Release documentation (5.10.1)
 ```
 
 ---
@@ -203,10 +214,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official Checksum (SHA-256):
-```text
-ca4d33c5eb6a7d59242083c1c4d5348b95fb0883231e022d424e489ec648d287  Blaze-SolarEvolution-5.05.1-RC-x86_64.iso
-```
+Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.10.1-RC-x86_64.iso.sha256`.
 
 ---
 

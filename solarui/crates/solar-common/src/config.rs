@@ -32,6 +32,117 @@ pub struct SolarConfig {
     pub ui_language: crate::i18n::UiLanguagePref,
     #[serde(default)]
     pub game_subtitle: GameSubtitleConfig,
+    #[serde(default)]
+    pub lock: LockConfig,
+    #[serde(default)]
+    pub freeze_guard: FreezeGuardConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FreezeGuardConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Seconds of confirmed compositor/game stall before Stage 1 surgical game kill (clamped 4..=15)
+    #[serde(default = "default_fg_game_kill_secs")]
+    pub game_kill_secs: u64,
+    /// Seconds of persistent compositor stall before Stage 2 in-session Niri revival (clamped 6..=20)
+    #[serde(default = "default_fg_compositor_restart_secs")]
+    pub compositor_restart_secs: u64,
+    #[serde(default = "default_true")]
+    pub allow_game_kill: bool,
+    #[serde(default = "default_true")]
+    pub allow_compositor_restart: bool,
+    /// Storm guard ceiling: max automatic compositor restarts within a 10-minute sliding window
+    #[serde(default = "default_fg_max_restarts")]
+    pub max_restarts_per_10m: u32,
+    /// Skip active killing on Live ISO media by default unless overridden via env
+    #[serde(default = "default_true")]
+    pub ignore_on_live_iso: bool,
+}
+
+fn default_fg_game_kill_secs() -> u64 {
+    5
+}
+
+fn default_fg_compositor_restart_secs() -> u64 {
+    9
+}
+
+fn default_fg_max_restarts() -> u32 {
+    2
+}
+
+impl Default for FreezeGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            game_kill_secs: default_fg_game_kill_secs(),
+            compositor_restart_secs: default_fg_compositor_restart_secs(),
+            allow_game_kill: true,
+            allow_compositor_restart: true,
+            max_restarts_per_10m: default_fg_max_restarts(),
+            ignore_on_live_iso: true,
+        }
+    }
+}
+
+impl FreezeGuardConfig {
+    pub fn effective_game_kill_secs(&self) -> u64 {
+        self.game_kill_secs.clamp(4, 15)
+    }
+
+    pub fn effective_compositor_restart_secs(&self) -> u64 {
+        let g = self.effective_game_kill_secs();
+        self.compositor_restart_secs.clamp(g.saturating_add(2).max(6), 20)
+    }
+
+    pub fn effective_max_restarts(&self) -> u32 {
+        self.max_restarts_per_10m.clamp(1, 5)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LockConfig {
+    /// "auto" (prefer active shell's native lock if healthy, fallback to blaze-lock),
+    /// "blaze-lock" (always unified BlazeOS lock screen), or "native" (shell lock only with fallback)
+    #[serde(default = "default_lock_style")]
+    pub style: String,
+    #[serde(default = "default_true")]
+    pub lock_before_sleep: bool,
+    #[serde(default = "default_true")]
+    pub enable_fingerprint: bool,
+    #[serde(default = "default_true")]
+    pub blur_wallpaper: bool,
+    #[serde(default)]
+    pub aod_enabled: bool,
+    /// Pixel-inspired lock clock style: "classic" | "dynamic" | "small" | "overlap" | "inflate" | "puff"
+    #[serde(default = "default_lock_clock_style")]
+    pub clock_style: String,
+    /// Optional managed local custom clock font path copied into $XDG_STATE_HOME/solar/
+    #[serde(default)]
+    pub clock_custom_font: String,
+}
+
+fn default_lock_style() -> String {
+    "auto".to_string()
+}
+
+fn default_lock_clock_style() -> String {
+    "classic".to_string()
+}
+
+impl Default for LockConfig {
+    fn default() -> Self {
+        Self {
+            style: default_lock_style(),
+            lock_before_sleep: true,
+            enable_fingerprint: true,
+            blur_wallpaper: true,
+            aod_enabled: false,
+            clock_style: default_lock_clock_style(),
+            clock_custom_font: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -257,6 +368,41 @@ impl SolarConfig {
         Ok((canonical, cfg))
     }
 
+    /// Detects whether a kernel command line represents a Live ISO boot.
+    pub fn is_live_iso_cmdline(cmdline: &str) -> bool {
+        cmdline
+            .split_whitespace()
+            .any(|tok| tok == "rd.live.image" || tok.starts_with("root=live:"))
+    }
+
+    /// Detects whether the current environment is booted from Live ISO media.
+    pub fn is_live_iso_boot() -> bool {
+        if std::path::Path::new("/run/initramfs/live").exists()
+            || std::path::Path::new("/dev/mapper/live-base").exists()
+        {
+            return true;
+        }
+        fs::read_to_string("/proc/cmdline")
+            .map(|c| Self::is_live_iso_cmdline(&c))
+            .unwrap_or(false)
+    }
+
+    /// Applies zero-lag Live ISO performance defaults (`Legacy`, GPU blur/shadows disabled).
+    pub fn apply_live_iso_defaults(&mut self) {
+        self.performance.profile = PerformanceProfile::Legacy;
+        self.performance.blur = false;
+        self.performance.shadows = false;
+    }
+
+    /// Builds environment-aware defaults (`PerformanceProfile::Legacy` on Live ISO).
+    pub fn default_for_env(is_live: bool) -> Self {
+        let mut cfg = Self::default();
+        if is_live {
+            cfg.apply_live_iso_defaults();
+        }
+        cfg
+    }
+
     /// Resolves effective configuration across all 3 layers (vendor -> `/etc` -> XDG user delta).
     pub fn try_load_layered(paths: &crate::layered::LayeredConfigPaths) -> std::io::Result<Self> {
         let report = crate::layered::inspect_layers(paths)?;
@@ -265,7 +411,21 @@ impl SolarConfig {
 
     /// Missing configuration uses layered system defaults; corrupt user config is an error.
     pub fn try_load() -> std::io::Result<Self> {
-        Self::try_load_layered(&crate::layered::LayeredConfigPaths::from_env())
+        let paths = crate::layered::LayeredConfigPaths::from_env();
+        let report = crate::layered::inspect_layers(&paths)?;
+        let mut cfg = report.effective_config;
+        if Self::is_live_iso_boot() {
+            let user_has_perf = report
+                .user_delta
+                .as_object()
+                .and_then(|o| o.get("performance"))
+                .is_some()
+                || cfg.appearance.configured;
+            if !user_has_perf {
+                cfg.apply_live_iso_defaults();
+            }
+        }
+        Ok(cfg)
     }
 
     /// Parses and validates a single `config.toml` overlaid onto system defaults.
@@ -379,7 +539,7 @@ impl SolarConfig {
     pub fn load() -> Self {
         Self::try_load().unwrap_or_else(|e| {
             tracing::error!("Cannot read SolarUI configuration: {e}");
-            Self::default()
+            Self::default_for_env(Self::is_live_iso_boot())
         })
     }
 
@@ -417,7 +577,11 @@ impl SolarConfig {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        self.save_layered(&crate::layered::LayeredConfigPaths::from_env())
+        let res = self.save_layered(&crate::layered::LayeredConfigPaths::from_env());
+        if res.is_ok() {
+            let _ = crate::lock_clock::write_lock_clock_state(self, None);
+        }
+        res
     }
 
     /// Persists only user-layer delta relative to vendor + system layers into `paths.user_config_toml`.
@@ -434,7 +598,14 @@ impl SolarConfig {
     }
 
     pub fn update(edit: impl FnOnce(&mut Self)) -> std::io::Result<()> {
-        Self::update_layered(&crate::layered::LayeredConfigPaths::from_env(), edit)
+        let paths = crate::layered::LayeredConfigPaths::from_env();
+        let res = Self::update_layered(&paths, edit);
+        if res.is_ok() {
+            if let Ok(updated) = Self::try_load_layered(&paths) {
+                let _ = crate::lock_clock::write_lock_clock_state(&updated, None);
+            }
+        }
+        res
     }
 
     /// Applies an edit callback atomically against layered configuration and writes only the Layer 3 delta.
@@ -480,6 +651,8 @@ pub enum ShellEngine {
     Caelestia,
     #[serde(rename = "end4-pc")]
     End4Pc,
+    #[serde(rename = "ii-p3drovfx")]
+    IiP3drovfx,
     We10x,
 }
 
@@ -499,6 +672,7 @@ impl ShellEngine {
             ShellEngine::Noctalia => "noctalia",
             ShellEngine::Caelestia => "caelestia",
             ShellEngine::End4Pc => "end4-pc",
+            ShellEngine::IiP3drovfx => "ii-p3drovfx",
             ShellEngine::We10x => "we10x",
         }
     }
@@ -517,11 +691,12 @@ impl std::str::FromStr for ShellEngine {
             "noctalia" | "noctalia-v5" | "native" => Ok(ShellEngine::Noctalia),
             "caelestia" | "quickshell" | "qml" => Ok(ShellEngine::Caelestia),
             "end4-pc" | "end4pc" | "end4" => Ok(ShellEngine::End4Pc),
+            "ii-p3drovfx" | "p3drovfx" | "ii-vynx" => Ok(ShellEngine::IiP3drovfx),
             "we10x" | "we10xos" | "win10" | "windows10" => Ok(ShellEngine::We10x),
             // Legacy Hybrid configurations migrate to the safe single-shell mode.
             "hybrid" | "mixed" | "surface-router" => Ok(ShellEngine::Noctalia),
             other => Err(format!(
-                "Bilinmeyen kabuk motoru: '{}'. Geçerli seçenekler: noctalia, caelestia, end4-pc, we10x",
+                "Bilinmeyen kabuk motoru: '{}'. Geçerli seçenekler: noctalia, caelestia, end4-pc, ii-p3drovfx, we10x",
                 other
             )),
         }
@@ -536,6 +711,8 @@ pub enum SurfaceProvider {
     Caelestia,
     #[serde(rename = "end4-pc")]
     End4Pc,
+    #[serde(rename = "ii-p3drovfx")]
+    IiP3drovfx,
     We10x,
     SolarUI,
 }
@@ -556,6 +733,7 @@ impl SurfaceProvider {
             SurfaceProvider::Noctalia => "noctalia",
             SurfaceProvider::Caelestia => "caelestia",
             SurfaceProvider::End4Pc => "end4-pc",
+            SurfaceProvider::IiP3drovfx => "ii-p3drovfx",
             SurfaceProvider::We10x => "we10x",
             SurfaceProvider::SolarUI => "solarui",
         }
@@ -575,10 +753,11 @@ impl std::str::FromStr for SurfaceProvider {
             "noctalia" | "noctalia-v5" => Ok(SurfaceProvider::Noctalia),
             "caelestia" | "quickshell" => Ok(SurfaceProvider::Caelestia),
             "end4-pc" | "end4pc" | "end4" => Ok(SurfaceProvider::End4Pc),
+            "ii-p3drovfx" | "p3drovfx" | "ii-vynx" => Ok(SurfaceProvider::IiP3drovfx),
             "we10x" | "we10xos" | "win10" | "windows10" => Ok(SurfaceProvider::We10x),
             "solarui" | "native" => Ok(SurfaceProvider::SolarUI),
             other => Err(format!(
-                "Bilinmeyen sağlayıcı: '{}'. Geçerli seçenekler: noctalia, caelestia, end4-pc, we10x, solarui",
+                "Bilinmeyen sağlayıcı: '{}'. Geçerli seçenekler: noctalia, caelestia, end4-pc, ii-p3drovfx, we10x, solarui",
                 other
             )),
         }
@@ -653,6 +832,12 @@ pub struct SolarShellConfig {
     pub we10x_taskbar_opacity_pct: u8,
     #[serde(default)]
     pub we10x_wallpaper: String,
+    #[serde(default = "default_true")]
+    pub we10x_clock_24h: bool,
+    #[serde(default)]
+    pub we10x_show_seconds: bool,
+    #[serde(default = "default_we10x_pinned_apps")]
+    pub we10x_pinned_apps: Vec<String>,
 }
 
 fn default_surface_noctalia() -> SurfaceProvider {
@@ -669,6 +854,15 @@ fn default_we10x_accent_color() -> String {
 }
 fn default_we10x_taskbar_opacity_pct() -> u8 {
     95
+}
+fn default_we10x_pinned_apps() -> Vec<String> {
+    vec![
+        "org.gnome.Nautilus".to_string(),
+        "firehub".to_string(),
+        "browser".to_string(),
+        "kitty".to_string(),
+        "solar-settings".to_string(),
+    ]
 }
 
 impl Default for SolarShellConfig {
@@ -687,6 +881,9 @@ impl Default for SolarShellConfig {
             we10x_colorize_surfaces: false,
             we10x_taskbar_opacity_pct: default_we10x_taskbar_opacity_pct(),
             we10x_wallpaper: String::new(),
+            we10x_clock_24h: true,
+            we10x_show_seconds: false,
+            we10x_pinned_apps: default_we10x_pinned_apps(),
         }
     }
 }
@@ -1919,6 +2116,161 @@ pub struct OmnibarConfig {
     /// True once the user has completed the 4-phrase personal voice calibration wizard.
     #[serde(default)]
     pub wake_word_enrolled: bool,
+    /// Periodic read-only AI digest summary settings (strictly opt-in, disabled by default).
+    #[serde(default)]
+    pub ai_digest: AiDigestConfig,
+    /// Context-aware proactive AI startup greeting settings (strictly opt-in, disabled by default).
+    #[serde(default)]
+    pub proactive_ai: ProactiveAiConfig,
+}
+
+/// Cadence for periodic read-only AI digest synthesis.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiDigestInterval {
+    #[default]
+    Hourly,
+    EveryFourHours,
+    Daily,
+}
+
+impl AiDigestInterval {
+    pub fn interval_secs(self) -> u64 {
+        match self {
+            Self::Hourly => 3600,
+            Self::EveryFourHours => 14_400,
+            Self::Daily => 86_400,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hourly => "hourly",
+            Self::EveryFourHours => "every_four_hours",
+            Self::Daily => "daily",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "every_four_hours" | "4h" | "four_hours" => Self::EveryFourHours,
+            "daily" | "24h" | "1d" => Self::Daily,
+            _ => Self::Hourly,
+        }
+    }
+}
+
+/// Periodic read-only AI digest configuration (Gmail / Calendar .ics / LinkedIn notifications).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiDigestConfig {
+    /// Strictly disabled by default; requires explicit KVKK local AI consent.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub interval: AiDigestInterval,
+    #[serde(default)]
+    pub gmail_enabled: bool,
+    #[serde(default)]
+    pub calendar_enabled: bool,
+    #[serde(default)]
+    pub linkedin_enabled: bool,
+    #[serde(default)]
+    pub calendar_ics_url: String,
+    #[serde(default)]
+    pub gmail_imap_user: String,
+    #[serde(default = "default_true")]
+    pub push_to_firebond: bool,
+    #[serde(default)]
+    pub target_firebond_peer_id: String,
+    #[serde(default = "default_true")]
+    pub desktop_notify: bool,
+}
+
+impl Default for AiDigestConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval: AiDigestInterval::Hourly,
+            gmail_enabled: false,
+            calendar_enabled: false,
+            linkedin_enabled: false,
+            calendar_ics_url: String::new(),
+            gmail_imap_user: String::new(),
+            push_to_firebond: true,
+            target_firebond_peer_id: String::new(),
+            desktop_notify: true,
+        }
+    }
+}
+
+fn default_proactive_delay_secs() -> u32 {
+    25
+}
+
+fn default_proactive_quiet_start_hour() -> u8 {
+    23
+}
+
+fn default_proactive_quiet_end_hour() -> u8 {
+    8
+}
+
+fn default_proactive_cooldown_hours() -> u8 {
+    6
+}
+
+/// Context-aware proactive AI startup greeting configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProactiveAiConfig {
+    /// Strictly disabled by default; opt-in via Blaze AI Motion Settings.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Startup delay in seconds (clamped 15..=45 via `effective_delay_secs`).
+    #[serde(default = "default_proactive_delay_secs")]
+    pub delay_secs: u32,
+    /// Quiet window start hour in local 24h time (0..=23).
+    #[serde(default = "default_proactive_quiet_start_hour")]
+    pub quiet_start_hour: u8,
+    /// Quiet window end hour in local 24h time (0..=23).
+    #[serde(default = "default_proactive_quiet_end_hour")]
+    pub quiet_end_hour: u8,
+    /// Minimum hours between proactive startup messages (clamped 1..=72).
+    #[serde(default = "default_proactive_cooldown_hours")]
+    pub min_cooldown_hours: u8,
+    /// Include playful character-appropriate developer humor when coding context is present.
+    #[serde(default = "default_true")]
+    pub humor_enabled: bool,
+}
+
+impl Default for ProactiveAiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            delay_secs: default_proactive_delay_secs(),
+            quiet_start_hour: default_proactive_quiet_start_hour(),
+            quiet_end_hour: default_proactive_quiet_end_hour(),
+            min_cooldown_hours: default_proactive_cooldown_hours(),
+            humor_enabled: true,
+        }
+    }
+}
+
+impl ProactiveAiConfig {
+    pub fn effective_delay_secs(&self) -> u32 {
+        self.delay_secs.clamp(15, 45)
+    }
+
+    pub fn effective_quiet_start_hour(&self) -> u8 {
+        self.quiet_start_hour.min(23)
+    }
+
+    pub fn effective_quiet_end_hour(&self) -> u8 {
+        self.quiet_end_hour.min(23)
+    }
+
+    pub fn effective_min_cooldown_hours(&self) -> u8 {
+        self.min_cooldown_hours.clamp(1, 72)
+    }
 }
 
 /// Open-source CPU-only translation engine mode for real-time game subtitle translation.
@@ -2299,6 +2651,8 @@ impl Default for OmnibarConfig {
             wake_word_speaker_threshold: default_wake_word_speaker_threshold(),
             wake_word_require_speaker_match: true,
             wake_word_enrolled: false,
+            ai_digest: AiDigestConfig::default(),
+            proactive_ai: ProactiveAiConfig::default(),
         }
     }
 }
@@ -2725,6 +3079,18 @@ mod tests {
             ShellEngine::End4Pc
         );
         assert_eq!(
+            "ii-p3drovfx".parse::<ShellEngine>().unwrap(),
+            ShellEngine::IiP3drovfx
+        );
+        assert_eq!(
+            "p3drovfx".parse::<ShellEngine>().unwrap(),
+            ShellEngine::IiP3drovfx
+        );
+        assert_eq!(
+            "ii-vynx".parse::<ShellEngine>().unwrap(),
+            ShellEngine::IiP3drovfx
+        );
+        assert_eq!(
             "we10x".parse::<ShellEngine>().unwrap(),
             ShellEngine::We10x
         );
@@ -2733,7 +3099,7 @@ mod tests {
             ShellEngine::We10x
         );
         let err = "invalid_engine".parse::<ShellEngine>().unwrap_err();
-        assert!(err.contains("noctalia, caelestia, end4-pc, we10x"));
+        assert!(err.contains("noctalia, caelestia, end4-pc, ii-p3drovfx, we10x"));
     }
 
     #[test]
@@ -2753,6 +3119,10 @@ mod tests {
         assert_eq!(
             "end4-pc".parse::<SurfaceProvider>().unwrap(),
             SurfaceProvider::End4Pc
+        );
+        assert_eq!(
+            "ii-p3drovfx".parse::<SurfaceProvider>().unwrap(),
+            SurfaceProvider::IiP3drovfx
         );
         assert_eq!(
             "we10x".parse::<SurfaceProvider>().unwrap(),
@@ -3114,5 +3484,74 @@ enable_web_search = false
             reparsed.omnibar.live_sensitive_app_blocklist,
             vec!["my-bank".to_string()]
         );
+    }
+
+    #[test]
+    fn live_iso_detection_and_legacy_performance_defaults() {
+        assert!(SolarConfig::is_live_iso_cmdline(
+            "BOOT_IMAGE=/images/pxeboot/vmlinuz root=live:CDLABEL=BlazeOS rd.live.image quiet"
+        ));
+        assert!(SolarConfig::is_live_iso_cmdline("root=live:/dev/sr0"));
+        assert!(!SolarConfig::is_live_iso_cmdline(
+            "BOOT_IMAGE=/vmlinuz root=UUID=1234 ro rhgb quiet"
+        ));
+
+        let normal = SolarConfig::default_for_env(false);
+        assert_eq!(normal.performance.profile, PerformanceProfile::Balanced);
+        assert!(normal.performance.blur);
+
+        let live = SolarConfig::default_for_env(true);
+        assert_eq!(live.performance.profile, PerformanceProfile::Legacy);
+        assert!(!live.performance.blur);
+        assert!(!live.performance.shadows);
+        assert!(!live.effective_appearance().glass_blur_enabled);
+    }
+
+    #[test]
+    fn ai_digest_and_proactive_defaults_clamping_and_toml_roundtrip() {
+        let cfg = SolarConfig::default();
+        assert!(!cfg.omnibar.ai_digest.enabled);
+        assert!(!cfg.omnibar.ai_digest.gmail_enabled);
+        assert!(!cfg.omnibar.ai_digest.calendar_enabled);
+        assert!(!cfg.omnibar.ai_digest.linkedin_enabled);
+        assert!(cfg.omnibar.ai_digest.push_to_firebond);
+        assert!(cfg.omnibar.ai_digest.desktop_notify);
+        assert_eq!(cfg.omnibar.ai_digest.interval, AiDigestInterval::Hourly);
+        assert_eq!(cfg.omnibar.ai_digest.interval.interval_secs(), 3600);
+        assert_eq!(
+            AiDigestInterval::from_str_lossy("4h"),
+            AiDigestInterval::EveryFourHours
+        );
+        assert_eq!(AiDigestInterval::from_str_lossy("daily").interval_secs(), 86_400);
+
+        assert!(!cfg.omnibar.proactive_ai.enabled);
+        assert_eq!(cfg.omnibar.proactive_ai.effective_delay_secs(), 25);
+        assert_eq!(cfg.omnibar.proactive_ai.effective_quiet_start_hour(), 23);
+        assert_eq!(cfg.omnibar.proactive_ai.effective_quiet_end_hour(), 8);
+        assert_eq!(cfg.omnibar.proactive_ai.effective_min_cooldown_hours(), 6);
+        assert!(cfg.omnibar.proactive_ai.humor_enabled);
+
+        let clamped = ProactiveAiConfig {
+            enabled: true,
+            delay_secs: 3,
+            quiet_start_hour: 99,
+            quiet_end_hour: 42,
+            min_cooldown_hours: 200,
+            humor_enabled: false,
+        };
+        assert_eq!(clamped.effective_delay_secs(), 15);
+        assert_eq!(clamped.effective_quiet_start_hour(), 23);
+        assert_eq!(clamped.effective_quiet_end_hour(), 23);
+        assert_eq!(clamped.effective_min_cooldown_hours(), 72);
+
+        let mut custom = SolarConfig::default();
+        custom.omnibar.ai_digest.enabled = true;
+        custom.omnibar.ai_digest.interval = AiDigestInterval::EveryFourHours;
+        custom.omnibar.ai_digest.calendar_ics_url = "https://calendar.example.com/feed.ics".into();
+        custom.omnibar.proactive_ai = clamped;
+        let encoded = toml::to_string(&custom).expect("serialize config");
+        let parsed: SolarConfig = toml::from_str(&encoded).expect("deserialize config");
+        assert_eq!(parsed.omnibar.ai_digest, custom.omnibar.ai_digest);
+        assert_eq!(parsed.omnibar.proactive_ai, custom.omnibar.proactive_ai);
     }
 }

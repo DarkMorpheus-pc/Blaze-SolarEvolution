@@ -450,7 +450,10 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
                     f"Missing {tok} .ttf font in squashfs under {font_dir}",
                 )
 
-        ref_walls = [p.name for p in (REF_WORK_DIR / "rootfs/usr/share/blazeos/wallpapers").iterdir()]
+        ref_wall_dir = REF_WORK_DIR / "rootfs/usr/share/blazeos/wallpapers"
+        wall_dir = ref_wall_dir if ref_wall_dir.is_dir() else (OVERLAY_DIR / "usr/share/blazeos/wallpapers")
+        ref_walls = [p.name for p in wall_dir.iterdir()]
+        self.assertTrue(ref_walls, f"No wallpapers found in {wall_dir}")
         for wname in ref_walls:
             self.assertIn(
                 f"usr/share/blazeos/wallpapers/{wname}",
@@ -793,11 +796,11 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         self.assertIn("blaze-release", installed_set, "blaze-release RPM not installed in squashfs")
 
         for rel, expected in (
-            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.07.1"'),
-            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.07.1"'),
-            ("etc/redhat-release", "Blaze SolarEvolution release 5.07.1 (SolarEvolution)"),
-            ("etc/system-release", "Blaze SolarEvolution release 5.07.1 (SolarEvolution)"),
-            ("etc/fedora-release", "Blaze SolarEvolution release 5.07.1 (SolarEvolution)"),
+            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.10.1"'),
+            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.10.1"'),
+            ("etc/redhat-release", "Blaze SolarEvolution release 5.10.1 (SolarEvolution)"),
+            ("etc/system-release", "Blaze SolarEvolution release 5.10.1 (SolarEvolution)"),
+            ("etc/fedora-release", "Blaze SolarEvolution release 5.10.1 (SolarEvolution)"),
             (".buildstamp", "Product=Blaze SolarEvolution"),
             ("etc/default/grub", 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"'),
             ("etc/dnf/vars/releasever", "45"),
@@ -837,10 +840,10 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         initrd_rel = (ext_id / "usr/lib/initrd-release").read_text(encoding="utf-8")
         self.assertIn("ID=blazeos", initrd_rel)
         self.assertIn("Fedora", initrd_rel)
-        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.07.1', initrd_rel)
+        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.10.1', initrd_rel)
         self.assertEqual(
             (ext_id / "usr/lib/fedora-release").read_text(encoding="utf-8").strip(),
-            "Blaze SolarEvolution release 5.07.1 (SolarEvolution)",
+            "Blaze SolarEvolution release 5.10.1 (SolarEvolution)",
         )
         self.assertIn("Product=Blaze SolarEvolution", (ext_id / ".buildstamp").read_text(encoding="utf-8"))
 

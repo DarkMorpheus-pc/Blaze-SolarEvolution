@@ -7,11 +7,33 @@ import Quickshell.Io
 Singleton {
     id: root
 
-    readonly property bool isNiri: Boolean(Quickshell.env("NIRI_SOCKET")) || Quickshell.env("XDG_CURRENT_DESKTOP") === "niri"
+    readonly property bool isNiri: Boolean(Quickshell.env("NIRI_SOCKET")) || (Quickshell.env("XDG_CURRENT_DESKTOP") ?? "").toLowerCase().includes("niri")
     property var workspaces: []
     property int activeWsId: 1
     property var windows: []
+    property var activeWindow: null
     property var occupied: ({})
+    property var keyboardLayouts: []
+    property int keyboardLayoutIndex: 0
+    readonly property string kbLayout: {
+        const name = String(keyboardLayouts?.[keyboardLayoutIndex] ?? "").trim();
+        if (!name)
+            return "??";
+        const low = name.toLowerCase();
+        if (low.startsWith("turkish") || low.startsWith("türkçe"))
+            return "tr";
+        if (low.startsWith("english (us)") || low === "english")
+            return "us";
+        if (low.startsWith("english (uk)"))
+            return "gb";
+        return name.slice(0, 2).toLowerCase();
+    }
+
+    function switchKeyboardLayout(target): void {
+        if (!isNiri)
+            return;
+        Quickshell.execDetached(["niri", "msg", "action", "switch-layout", String(target ?? "next")]);
+    }
 
     function focusWorkspace(idx: int): void {
         if (!isNiri)
@@ -54,6 +76,7 @@ Singleton {
         }
 
         root.occupied = occ;
+        root.activeWindow = root.windows.find(w => w.is_focused) ?? null;
     }
 
     Process {
@@ -78,18 +101,33 @@ Singleton {
                     root.workspaces = event.WorkspacesChanged.workspaces;
                     root._updateState();
                 } else if (event.WorkspaceActivated) {
-                    const wsObj = root.workspaces.find(w => w.id === event.WorkspaceActivated.id);
-                    if (wsObj?.idx)
-                        root.activeWsId = wsObj.idx;
-                    else if (event.WorkspaceActivated.id)
-                        root.activeWsId = event.WorkspaceActivated.id;
+                    const actId = event.WorkspaceActivated.id;
+                    const focused = event.WorkspaceActivated.focused !== false;
+                    const targetWs = root.workspaces.find(w => w.id === actId);
+                    const targetOutput = targetWs?.output;
+                    if (root.workspaces.length > 0) {
+                        root.workspaces = root.workspaces.map(w => {
+                            const sameOutput = targetOutput !== undefined && w.output === targetOutput;
+                            const isTarget = w.id === actId;
+                            return Object.assign({}, w, {
+                                is_focused: focused ? isTarget : w.is_focused,
+                                is_active: isTarget ? true : (sameOutput ? false : w.is_active)
+                            });
+                        });
+                    }
+                    if (targetWs?.idx)
+                        root.activeWsId = targetWs.idx;
+                    else if (actId)
+                        root.activeWsId = actId;
                     root._updateState();
                 } else if (event.WindowsChanged) {
                     root.windows = event.WindowsChanged.windows;
                     root._updateState();
                 } else if (event.WindowOpenedOrChanged) {
                     const w = event.WindowOpenedOrChanged.window;
-                    const updated = root.windows.filter(win => win.id !== w.id);
+                    const updated = root.windows
+                        .filter(win => win.id !== w.id)
+                        .map(win => w.is_focused ? Object.assign({}, win, { is_focused: false }) : win);
                     updated.push(w);
                     root.windows = updated;
                     root._updateState();
@@ -97,7 +135,15 @@ Singleton {
                     root.windows = root.windows.filter(win => win.id !== event.WindowClosed.id);
                     root._updateState();
                 } else if (event.WindowFocusChanged) {
+                    const fid = event.WindowFocusChanged.id;
+                    root.windows = root.windows.map(win => Object.assign({}, win, { is_focused: win.id === fid }));
                     root._updateState();
+                } else if (event.KeyboardLayoutsChanged) {
+                    const kl = event.KeyboardLayoutsChanged.keyboard_layouts;
+                    root.keyboardLayouts = kl?.names ?? [];
+                    root.keyboardLayoutIndex = kl?.current_idx ?? 0;
+                } else if (event.KeyboardLayoutSwitched) {
+                    root.keyboardLayoutIndex = event.KeyboardLayoutSwitched.idx ?? 0;
                 }
             }
         }

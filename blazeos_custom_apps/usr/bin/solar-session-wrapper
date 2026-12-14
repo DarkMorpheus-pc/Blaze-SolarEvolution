@@ -117,7 +117,8 @@ fi
                 _ready_secs=$((_ready_step / 2))
                 echo "Live environment detected with WAYLAND_DISPLAY=${WAYLAND_DISPLAY} (waited ${_ready_secs}s), launching Anaconda installer..." >> "$LOG_FILE" 2>&1
                 if [ -x /usr/bin/liveinst ]; then
-                    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -p CPUWeight=40 -p IOWeight=40 true >/dev/null 2>&1; then
+                    TOTAL_RAM_MIB="$(awk '/^MemTotal:/ { printf "%d", int($2/1024) }' /proc/meminfo 2>/dev/null || echo 4096)"
+                    if [ "${TOTAL_RAM_MIB:-4096}" -le 5120 ] && command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -p CPUWeight=40 -p IOWeight=40 true >/dev/null 2>&1; then
                         systemd-run --user --scope --quiet -p CPUWeight=40 -p IOWeight=40 /usr/bin/liveinst >> "$LOG_FILE" 2>&1 &
                     else
                         /usr/bin/liveinst >> "$LOG_FILE" 2>&1 &

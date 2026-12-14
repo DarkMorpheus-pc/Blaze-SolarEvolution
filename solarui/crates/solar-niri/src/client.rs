@@ -298,29 +298,52 @@ pub(crate) fn map_window(w: Window) -> SolarWindowInfo {
     }
 }
 
+fn is_live_unix_socket(path: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
 pub fn find_niri_socket() -> Result<PathBuf> {
     if let Ok(sock) = std::env::var("NIRI_SOCKET") {
         let p = PathBuf::from(sock);
-        if p.exists() {
+        if p.exists() && is_live_unix_socket(&p) {
             return Ok(p);
         }
     }
 
-    // Try finding in XDG_RUNTIME_DIR
+    // Try finding a live connectable socket in XDG_RUNTIME_DIR (newest mtime first)
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-        let dir = Path::new(&runtime_dir);
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if name_str.starts_with("niri") && name_str.ends_with(".sock") {
-                    return Ok(entry.path());
-                }
-            }
+        if let Some(live) = find_live_niri_socket_in_dir(Path::new(&runtime_dir)) {
+            return Ok(live);
         }
     }
 
     bail!("Could not find running Niri socket. Is Niri running and $NIRI_SOCKET or $XDG_RUNTIME_DIR set?")
+}
+
+pub fn find_live_niri_socket_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with("niri") && name_str.ends_with(".sock") {
+                let path = entry.path();
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((mtime, path))
+            } else {
+                None
+            }
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates
+        .into_iter()
+        .map(|(_, p)| p)
+        .find(|p| is_live_unix_socket(p))
 }
 
 #[cfg(test)]
@@ -384,5 +407,20 @@ mod regression_tests {
             .unwrap_err();
         assert!(error.to_string().contains("timed out"));
         server.abort();
+    }
+
+    #[test]
+    fn find_live_niri_socket_skips_dead_stale_socket_and_picks_live_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead = dir.path().join("niri.wayland-0.11111.sock");
+        let live = dir.path().join("niri.wayland-1.22222.sock");
+        // Create a bound-then-dropped stale socket file
+        {
+            let _dead_listener = std::os::unix::net::UnixListener::bind(&dead).unwrap();
+        }
+        assert!(dead.exists());
+        let _live_listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
+        let found = find_live_niri_socket_in_dir(dir.path()).expect("should find live socket");
+        assert_eq!(found, live);
     }
 }

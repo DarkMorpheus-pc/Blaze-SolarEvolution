@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell.Io
 import Caelestia
 import Caelestia.Config
+import qs.services
 
 // TODO: handle this better later
 
@@ -16,17 +17,79 @@ Item {
     property var _xkbMap: ({})
     property bool _notifiedLimit: false
 
+    function _niriShortCode(name) {
+        const s = String(name ?? "").trim();
+        const lower = s.toLowerCase();
+        if (lower.startsWith("turkish") || lower.startsWith("türkçe"))
+            return "TR";
+        if (lower.startsWith("english (us)") || lower === "english")
+            return "US";
+        if (lower.startsWith("english (uk)"))
+            return "GB";
+        if (lower.startsWith("german") || lower.startsWith("deutsch"))
+            return "DE";
+        if (lower.startsWith("french") || lower.startsWith("français"))
+            return "FR";
+        if (lower.startsWith("spanish") || lower.startsWith("español"))
+            return "ES";
+        if (lower.startsWith("russian"))
+            return "RU";
+        if (lower.startsWith("japanese"))
+            return "JP";
+        if (lower.startsWith("korean"))
+            return "KR";
+        return s.slice(0, 2).toUpperCase() || "??";
+    }
+
+    function _applyNiriLayouts(names, currentIdx) {
+        layoutsModel.clear();
+        const list = Array.isArray(names) ? names : [];
+        for (let i = 0; i < list.length; i++) {
+            const name = String(list[i] ?? "").trim();
+            const code = _niriShortCode(name);
+            layoutsModel.append({
+                layoutIndex: i,
+                token: code.toLowerCase(),
+                label: name ? `${code} - ${name}` : code
+            });
+        }
+        const idx = (typeof currentIdx === "number" && currentIdx >= 0 && currentIdx < layoutsModel.count) ? currentIdx : (layoutsModel.count > 0 ? 0 : -1);
+        model.activeIndex = idx;
+        model.activeLabel = (idx >= 0 && idx < layoutsModel.count) ? layoutsModel.get(idx).label : "";
+        model._rebuildVisible();
+    }
+
+    function _syncFromNiri() {
+        if (NiriService.keyboardLayouts && NiriService.keyboardLayouts.length > 0) {
+            _applyNiriLayouts(NiriService.keyboardLayouts, NiriService.keyboardLayoutIndex);
+        } else if (!fetchNiriLayouts.running) {
+            fetchNiriLayouts.running = true;
+        }
+    }
+
     function start() {
+        if (NiriService.isNiri) {
+            _syncFromNiri();
+            return;
+        }
         xkbXmlBase.running = true;
         getKbLayoutOpt.running = true;
     }
 
     function refresh() {
         _notifiedLimit = false;
+        if (NiriService.isNiri) {
+            _syncFromNiri();
+            return;
+        }
         getKbLayoutOpt.running = true;
     }
 
     function switchTo(idx) {
+        if (NiriService.isNiri) {
+            NiriService.switchKeyboardLayout(String(idx));
+            return;
+        }
         switchProc.command = ["hyprctl", "switchxkblayout", "all", String(idx)];
         switchProc.running = true;
     }
@@ -212,10 +275,40 @@ Item {
         }
     }
 
+    Connections {
+        target: NiriService
+        enabled: NiriService.isNiri
+        function onKeyboardLayoutsChanged() {
+            model._syncFromNiri();
+        }
+        function onKeyboardLayoutIndexChanged() {
+            model._syncFromNiri();
+        }
+    }
+
+    Process {
+        id: fetchNiriLayouts
+
+        command: ["niri", "msg", "-j", "keyboard-layouts"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const j = JSON.parse(text);
+                    const names = j?.names ?? [];
+                    const idx = j?.current_idx ?? 0;
+                    if (names.length > 0) {
+                        NiriService.keyboardLayouts = names;
+                        NiriService.keyboardLayoutIndex = idx;
+                    }
+                } catch (e) {}
+            }
+        }
+    }
+
     Process {
         id: switchProc
 
-        onRunningChanged: if (!running)
+        onRunningChanged: if (!running && !NiriService.isNiri)
             fetchActiveLayouts.running = true
     }
 }

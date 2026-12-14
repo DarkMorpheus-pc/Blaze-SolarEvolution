@@ -792,14 +792,7 @@ impl OverlaySupervisor {
         let Some(qml_dir) = find_subtitle_overlay_dir() else {
             return Self { child: None };
         };
-        let qs_bin = [
-            PathBuf::from("/usr/bin/quickshell-fedora"),
-            PathBuf::from("/usr/bin/qs"),
-            PathBuf::from("/usr/bin/quickshell"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file());
-        let Some(qs_bin) = qs_bin else {
+        let Some(qs_bin) = solar_common::resolve_quickshell_binary_checked() else {
             return Self { child: None };
         };
         let mut cmd = Command::new(qs_bin);

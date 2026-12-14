@@ -2,7 +2,9 @@ pub mod actions;
 pub mod agent_swarm;
 pub mod agent_stream;
 pub mod agent_tools;
+pub mod ai_digest;
 pub mod ai_privacy;
+pub mod anaconda_dbus;
 pub mod appearance_sync;
 pub mod apps;
 pub mod bar;
@@ -11,10 +13,12 @@ pub mod brain_store;
 pub mod browser_cdp;
 pub mod character_brain;
 pub mod clipboard_media;
+pub mod clock_preview_ui;
 pub mod coding_bridge;
 pub mod companion_avatar;
 pub mod workspace_agent;
 pub mod engine;
+pub mod firebond_gui;
 pub mod gui;
 pub mod ipc;
 pub mod image_gen;
@@ -22,6 +26,7 @@ pub mod live_companion;
 pub mod live_desktop_control;
 pub mod live_motor;
 pub mod local_ai;
+pub mod lock_manager;
 pub mod magic_pointer_evdev;
 pub mod magic_pointer_gui;
 pub mod magic_pointer_shortcut;
@@ -30,12 +35,15 @@ pub mod mcp_oauth;
 pub mod mcp_vault;
 pub mod noctalia_config;
 pub mod pixel_clock;
+pub mod portadora_gui;
+pub mod proactive_ai;
 pub mod prompt_enhancer;
 pub mod providers;
 pub mod router;
 pub mod session_recovery_gui;
 pub mod settings_gui;
 pub mod shelf;
+pub mod shell_settings_sync;
 pub mod snap_gui;
 pub mod solar_wallpaper;
 pub mod studio_agent_ui;
@@ -119,9 +127,130 @@ async fn do_restore(target_id: u64) -> Result<()> {
     solar_niri::minimized::restore(&solar_niri::NiriClient::new()?, target_id).await
 }
 
+struct SupervisorLogWriter {
+    file: Option<std::fs::File>,
+}
+
+impl std::io::Write for SupervisorLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), buf);
+        if let Some(ref mut f) = self.file {
+            let _ = std::io::Write::write_all(f, buf);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        if let Some(ref mut f) = self.file {
+            let _ = std::io::Write::flush(f);
+        }
+        Ok(())
+    }
+}
+
+struct SupervisorLogMakeWriter {
+    log_path: Option<std::path::PathBuf>,
+}
+
+impl SupervisorLogMakeWriter {
+    const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+
+    fn for_command(command: &str) -> Self {
+        let persistent = matches!(
+            command,
+            "autostart" | "switch" | "reconcile" | "status" | "supervisor" | "engine"
+        );
+        if !persistent {
+            return Self { log_path: None };
+        }
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| std::path::PathBuf::from(h).join(".local/share"))
+            });
+        let Some(data_dir) = base else {
+            return Self { log_path: None };
+        };
+        let dir = data_dir.join("solarui");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return Self { log_path: None };
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let path = dir.join("shell-supervisor.log");
+        if Self::is_symlink(&path) {
+            return Self { log_path: None };
+        }
+        Self::rotate_if_oversized(&path);
+        Self {
+            log_path: Some(path),
+        }
+    }
+
+    fn is_symlink(path: &std::path::Path) -> bool {
+        std::fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    }
+
+    fn rotate_if_oversized(path: &std::path::Path) {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.file_type().is_symlink() && meta.len() > Self::MAX_LOG_BYTES {
+                if let Some(parent) = path.parent() {
+                    let backup = parent.join("shell-supervisor.log.1");
+                    let _ = std::fs::rename(path, &backup);
+                }
+            }
+        }
+    }
+
+    fn open_append(&self) -> Option<std::fs::File> {
+        let path = self.log_path.as_ref()?;
+        if Self::is_symlink(path) {
+            return None;
+        }
+        Self::rotate_if_oversized(path);
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o600)
+            .open(path)
+            .ok()
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SupervisorLogMakeWriter {
+    type Writer = SupervisorLogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        SupervisorLogWriter {
+            file: self.open_append(),
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let pre_args: Vec<String> = std::env::args().collect();
+    let pre_cmd = pre_args
+        .get(1)
+        .map(|s| s.trim())
+        .filter(|s| !s.starts_with('-'))
+        .unwrap_or("run");
+    let writer = SupervisorLogMakeWriter::for_command(pre_cmd);
+    let log_to_file = writer.log_path.is_some();
     tracing_subscriber::fmt()
+        .with_ansi(!log_to_file)
+        .with_writer(writer)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "solar_shell=info".into()),
@@ -171,6 +300,10 @@ async fn main() -> Result<()> {
         "ai-motion"
     } else if bin_name.ends_with("solar-omnibar") || bin_name.ends_with("omnibar") {
         "omnibar"
+    } else if bin_name.ends_with("blaze-firebond-gui") || bin_name.ends_with("firebond-gui") {
+        "firebond-gui"
+    } else if bin_name.ends_with("portadora-gui") {
+        "portadora"
     } else if bin_name.ends_with("solar-installer-gui") || bin_name.ends_with("blaze-installer") {
         "installer"
     } else {
@@ -185,6 +318,7 @@ async fn main() -> Result<()> {
         "sync-appearance" => {
             let cfg = SolarConfig::load();
             appearance_sync::sync_system_appearance_headless(&cfg);
+            let _ = solar_common::lock_clock::write_lock_clock_state(&cfg, None);
             Ok(())
         }
         "sync-wallpaper" => {
@@ -286,6 +420,7 @@ async fn main() -> Result<()> {
         "autostart" => {
             info!("SolarUI Autostart: Initializing portal environment & reconciling configured shell engine...");
             ensure_portal_and_graphical_session();
+            let _ = solar_common::lock_clock::write_lock_clock_state(&SolarConfig::load(), None);
             let supervisor = Arc::new(supervisor::SolarShellSupervisor::new());
             if let Err(e) = supervisor.reconcile().await {
                 tracing::error!("Failed to reconcile shell engine on autostart: {}", e);
@@ -351,6 +486,45 @@ async fn main() -> Result<()> {
                 });
             }
 
+            // Blaze Freeze-Guard post-recovery notification toast (runs after Stage 2 in-session revival)
+            {
+                let fg_paths = solar_common::freeze_guard::FreezeGuardPaths::from_env();
+                if let Ok(Some(fg_notice)) =
+                    solar_common::freeze_guard::load_pending_notice(&fg_paths)
+                {
+                    let _ = solar_common::freeze_guard::dismiss_pending_notice(&fg_paths);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(2200));
+                        let mut detail = solar_common::t(
+                            "Masaüstü ortamı kilitlenme nedeniyle otomatik olarak yeniden başlatıldı.",
+                            "Desktop compositor automatically recovered from a hard freeze.",
+                        )
+                        .to_string();
+                        if let Some(ref game) = fg_notice.killed_game_name {
+                            detail.push_str(&format!("\nEtkin uygulama: {game}"));
+                        }
+                        if let Some(ref gpu) = fg_notice.gpu_hint {
+                            detail.push_str(&format!("\nGPU/Çekirdek: {gpu}"));
+                        }
+                        let _ = std::process::Command::new("/usr/bin/notify-send")
+                            .args([
+                                "-a",
+                                "Blaze Freeze-Guard",
+                                "-u",
+                                "normal",
+                                "-i",
+                                "dialog-information-symbolic",
+                                solar_common::t(
+                                    "Blaze Freeze-Guard — Masaüstü Kurtarıldı",
+                                    "Blaze Freeze-Guard — Desktop Recovered",
+                                ),
+                                &detail,
+                            ])
+                            .status();
+                    });
+                }
+            }
+
             if !live_installer_present
                 && cfg.omnibar.wake_word_enabled
                 && cfg.omnibar.allows_local_ai()
@@ -364,6 +538,34 @@ async fn main() -> Result<()> {
                 && cfg.omnibar.allows_local_ai()
             {
                 subtitle_translator::ensure_subtitle_daemon_state(true);
+            }
+
+            if !live_installer_present
+                && cfg.omnibar.ai_digest.enabled
+                && cfg.omnibar.allows_local_ai()
+            {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(&exe)
+                        .args(["ai-digest", "daemon"])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                }
+            }
+
+            if !live_installer_present
+                && cfg.omnibar.proactive_ai.enabled
+                && cfg.omnibar.allows_local_ai()
+            {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(&exe)
+                        .arg("proactive-startup")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                }
             }
 
             if cfg.taskbar.enabled {
@@ -480,8 +682,18 @@ async fn main() -> Result<()> {
         }
         "installer" | "install-os" => {
             info!("Launching BlazeOS Solar Native Disk Installer Wizard...");
+            let opts = installer_gui::parse_installer_args(&args);
+            if !opts.show_help && std::env::var("DBUS_ANACONDA_SESSION_ADDRESS").is_err() {
+                if let Some(ref custom_bus) = opts.bus_address_override {
+                    if let Ok(addr) = std::fs::read_to_string(custom_bus) {
+                        if !addr.trim().is_empty() {
+                            std::env::set_var("DBUS_ANACONDA_SESSION_ADDRESS", addr.trim());
+                        }
+                    }
+                }
+            }
             tokio::task::block_in_place(|| {
-                installer_gui::launch_installer_window();
+                installer_gui::launch_installer_window_with_opts(opts);
             });
             Ok(())
         }
@@ -671,6 +883,13 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "session-recovery" => session_recovery_gui::run_session_recovery_command(&args),
+        "portadora" | "portadora-gui" => {
+            info!("Launching Portadora AUR Bridge & Rootless CIL GUI...");
+            tokio::task::block_in_place(|| {
+                portadora_gui::launch_portadora_window();
+            });
+            Ok(())
+        }
         "route" => {
             let action_str = args.get(2).map(|s| s.as_str()).unwrap_or("");
             let action: actions::ShellAction =
@@ -689,6 +908,7 @@ async fn main() -> Result<()> {
                     engine::ShellEngine::Noctalia => engine::SurfaceProvider::Noctalia,
                     engine::ShellEngine::Caelestia => engine::SurfaceProvider::Caelestia,
                     engine::ShellEngine::End4Pc => engine::SurfaceProvider::End4Pc,
+                    engine::ShellEngine::IiP3drovfx => engine::SurfaceProvider::IiP3drovfx,
                     engine::ShellEngine::We10x => engine::SurfaceProvider::We10x,
                 };
                 SolarConfig::update(|c| {
@@ -1005,6 +1225,9 @@ async fn main() -> Result<()> {
                         "taskbar_opacity_pct": cfg.shell.we10x_taskbar_opacity_pct,
                         "wallpaper": eff_wp,
                         "desktop_icons": cfg.shell.we10x_desktop_icons,
+                        "clock_24h": cfg.shell.we10x_clock_24h,
+                        "show_seconds": cfg.shell.we10x_show_seconds,
+                        "pinned_apps": cfg.shell.we10x_pinned_apps,
                         "is_live": is_live,
                         "trash_has_items": trash_has_items,
                         "username": user,
@@ -1105,6 +1328,42 @@ async fn main() -> Result<()> {
                             .await;
                     }
                 }
+                "set-clock-24h" => {
+                    if let Some(v) = args.get(3) {
+                        let enabled = matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on");
+                        SolarConfig::update(|c| {
+                            c.shell.we10x_clock_24h = enabled;
+                        })?;
+                        let _ = providers::We10xProvider::new()
+                            .ipc("reloadConfig", "reload")
+                            .await;
+                    }
+                }
+                "set-show-seconds" => {
+                    if let Some(v) = args.get(3) {
+                        let enabled = matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on");
+                        SolarConfig::update(|c| {
+                            c.shell.we10x_show_seconds = enabled;
+                        })?;
+                        let _ = providers::We10xProvider::new()
+                            .ipc("reloadConfig", "reload")
+                            .await;
+                    }
+                }
+                "set-pinned-apps" => {
+                    let raw = args.get(3).map(|s| s.as_str()).unwrap_or("");
+                    let list: Vec<String> = raw
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    SolarConfig::update(|c| {
+                        c.shell.we10x_pinned_apps = list;
+                    })?;
+                    let _ = providers::We10xProvider::new()
+                        .ipc("reloadConfig", "reload")
+                        .await;
+                }
                 "provision-user" => {
                     let target_home = args
                         .get(3)
@@ -1119,7 +1378,7 @@ async fn main() -> Result<()> {
                 }
                 other => {
                     anyhow::bail!(
-                        "Unknown we10x-config subcommand '{}'. Valid: get, set-theme, set-start-icon, set-desktop-icons, provision-user",
+                        "Unknown we10x-config subcommand '{}'. Valid: get, set-theme, set-start-icon, set-desktop-icons, set-wallpaper, set-clock-24h, set-show-seconds, set-pinned-apps, provision-user",
                         other
                     );
                 }
@@ -1175,6 +1434,21 @@ async fn main() -> Result<()> {
             time_scrubber::run_time_scrubber_cli(&args).map_err(|e| anyhow::anyhow!(e))
         }
         "intent" => intent_workspaces::run_intent_cli(&args).map_err(|e| anyhow::anyhow!(e)),
+        "lock" => {
+            let fallback_only = args.iter().any(|a| a == "--fallback-only");
+            lock_manager::execute_lock(fallback_only).await
+        }
+        "firebond-gui" | "firebond" => {
+            info!("Launching Blaze FireBond Continuity GUI...");
+            tokio::task::block_in_place(|| {
+                firebond_gui::run_firebond_gui();
+            });
+            Ok(())
+        }
+        "ai-digest" => ai_digest::run_ai_digest_cli(&args).map_err(|e| anyhow::anyhow!(e)),
+        "proactive-startup" => {
+            proactive_ai::run_proactive_startup_cli(&args).map_err(|e| anyhow::anyhow!(e))
+        }
         other => {
             anyhow::bail!("Unknown command: '{}'. Valid: omnibar, live, magic-pointer, magic-pointer-daemon, solar-wallpaper, gamezone, route, switch, sync-noctalia, sync-appearance, play-startup-chime, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
         }
@@ -1217,6 +1491,9 @@ async fn run_gamezone_shell_session() -> Result<()> {
     let end4 = providers::End4PcProvider::default();
     let _ = end4.stop().await;
 
+    let ii_p3drovfx = providers::IiP3drovfxProvider::default();
+    let _ = ii_p3drovfx.stop().await;
+
     let we10x = providers::We10xProvider::default();
     let _ = we10x.stop().await;
 
@@ -1228,6 +1505,9 @@ async fn run_gamezone_shell_session() -> Result<()> {
         .status();
     let _ = std::process::Command::new("pkill")
         .args(["-TERM", "-f", "(qs|quickshell).*end4"])
+        .status();
+    let _ = std::process::Command::new("pkill")
+        .args(["-TERM", "-f", "(qs|quickshell).*ii-p3drovfx"])
         .status();
     let _ = std::process::Command::new("pkill")
         .args(["-TERM", "-f", "(qs|quickshell).*we10x"])
@@ -1369,6 +1649,7 @@ async fn sync_noctalia_settings() -> Result<()> {
 }
 
 fn ensure_portal_and_graphical_session() {
+    let mut wrote_service = false;
     if let Ok(home) = std::env::var("HOME") {
         let home_path = std::path::PathBuf::from(home);
 
@@ -1392,7 +1673,9 @@ fn ensure_portal_and_graphical_session() {
         let service_file = systemd_dir.join("solarui-session.service");
         if !service_file.exists() {
             let content = "[Unit]\nDescription=SolarUI Session Manager\nBindsTo=graphical-session.target\nBefore=graphical-session.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\nNice=-10\nOOMScoreAdjust=-500\n";
-            let _ = std::fs::write(&service_file, content);
+            if std::fs::write(&service_file, content).is_ok() {
+                wrote_service = true;
+            }
         }
     }
 
@@ -1400,31 +1683,37 @@ fn ensure_portal_and_graphical_session() {
     std::env::set_var("XDG_SESSION_DESKTOP", "SolarUI");
     std::env::set_var("DESKTOP_SESSION", "SolarUI");
 
-    let _ = std::process::Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .status();
-    let _ = std::process::Command::new("systemctl")
-        .args([
-            "--user",
-            "import-environment",
-            "WAYLAND_DISPLAY",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_TYPE",
-            "XDG_SESSION_DESKTOP",
-            "DESKTOP_SESSION",
-        ])
-        .status();
-    let _ = std::process::Command::new("dbus-update-activation-environment")
-        .args([
-            "--systemd",
-            "WAYLAND_DISPLAY",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_TYPE",
-            "XDG_SESSION_DESKTOP",
-            "DESKTOP_SESSION",
-        ])
-        .status();
-    let _ = std::process::Command::new("systemctl")
-        .args(["--user", "start", "solarui-session.service"])
-        .status();
+    // Run systemd/dbus session propagation off the critical autostart path so the desktop
+    // shell launches immediately instead of stalling behind synchronous systemctl calls.
+    std::thread::spawn(move || {
+        if wrote_service {
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "daemon-reload"])
+                .status();
+        }
+        let _ = std::process::Command::new("systemctl")
+            .args([
+                "--user",
+                "import-environment",
+                "WAYLAND_DISPLAY",
+                "XDG_CURRENT_DESKTOP",
+                "XDG_SESSION_TYPE",
+                "XDG_SESSION_DESKTOP",
+                "DESKTOP_SESSION",
+            ])
+            .status();
+        let _ = std::process::Command::new("dbus-update-activation-environment")
+            .args([
+                "--systemd",
+                "WAYLAND_DISPLAY",
+                "XDG_CURRENT_DESKTOP",
+                "XDG_SESSION_TYPE",
+                "XDG_SESSION_DESKTOP",
+                "DESKTOP_SESSION",
+            ])
+            .status();
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "start", "solarui-session.service"])
+            .status();
+    });
 }

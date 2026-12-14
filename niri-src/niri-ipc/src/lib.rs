@@ -294,6 +294,15 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         id: Option<u64>,
     },
+    /// Force-terminate a frozen or unresponsive window process (SIGTERM -> SIGKILL).
+    #[cfg_attr(feature = "clap", clap(about = "Force-kill the focused window process"))]
+    KillWindow {
+        /// Id of the window to kill.
+        ///
+        /// If `None`, uses the focused window.
+        #[cfg_attr(feature = "clap", arg(long))]
+        id: Option<u64>,
+    },
     /// Toggle fullscreen on a window.
     #[cfg_attr(
         feature = "clap",

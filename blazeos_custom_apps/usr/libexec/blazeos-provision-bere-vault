@@ -422,7 +422,7 @@ if [[ "$UPDATE_BERE" -eq 1 ]]; then
 fi
 
 VAULT_MODE="full"
-for mf in /tmp/anaconda_bere_vault_mode "${SYSROOT}/etc/blazeos-bere-vault-mode"; do
+for mf in /run/anaconda/choices/bere_vault_mode /tmp/anaconda_bere_vault_mode "${SYSROOT}/etc/blazeos-bere-vault-mode"; do
     if [[ -f "$mf" ]]; then
         m_val="$(tr -d '[:space:]' < "$mf" | tr '[:upper:]' '[:lower:]')"
         if [[ "$m_val" == "full" || "$m_val" == "minimal" || "$m_val" == "none" ]]; then

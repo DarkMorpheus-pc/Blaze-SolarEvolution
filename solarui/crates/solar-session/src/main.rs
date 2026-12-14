@@ -438,13 +438,14 @@ fn setup_desktop_portals() {
         let service_file = systemd_dir.join("solarui-session.service");
         if !service_file.exists() {
             let content = "[Unit]\nDescription=SolarUI Session Manager\nBindsTo=graphical-session.target\nBefore=graphical-session.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\nNice=-10\nOOMScoreAdjust=-500\n";
-            let _ = std::fs::write(&service_file, content);
+            if std::fs::write(&service_file, content).is_ok() {
+                let _ = Command::new("systemctl")
+                    .args(["--user", "daemon-reload"])
+                    .status();
+            }
         }
     }
 
-    let _ = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .status();
     let _ = Command::new("systemctl")
         .args([
             "--user",

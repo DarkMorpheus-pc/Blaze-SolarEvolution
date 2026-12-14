@@ -10,7 +10,7 @@
         }
     },
     "general": {
-        "language": "tr",
+        "language": "",
         "idle": {
             "timeouts": []
         }

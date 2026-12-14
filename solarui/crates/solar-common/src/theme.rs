@@ -498,7 +498,7 @@ pub const BLAZE_ACCENT_SWATCHES: &[BlazeAccentSwatch] = &[
     },
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BlazeAppearanceConfig {
     #[serde(default)]
     pub preset: BlazeThemePreset,
@@ -529,6 +529,18 @@ pub struct BlazeAppearanceConfig {
     /// installed icon theme name is respected verbatim.
     #[serde(default)]
     pub icon_theme_override: String,
+    #[serde(default)]
+    pub cursor_theme: String,
+    #[serde(default = "default_cursor_size")]
+    pub cursor_size: u16,
+    #[serde(default = "default_ii_icon_shape")]
+    pub ii_icon_shape: String,
+    #[serde(default)]
+    pub ii_icon_use_accent: bool,
+    #[serde(default = "default_blaze_true")]
+    pub theme_lock_external_shells: bool,
+    #[serde(default = "default_animation_speed")]
+    pub animation_speed: f32,
 }
 
 fn default_blaze_accent_hex() -> String {
@@ -551,6 +563,18 @@ fn default_glass_opacity_pct() -> u8 {
     74
 }
 
+fn default_cursor_size() -> u16 {
+    32
+}
+
+fn default_ii_icon_shape() -> String {
+    "squircle".to_string()
+}
+
+fn default_animation_speed() -> f32 {
+    1.0
+}
+
 impl Default for BlazeAppearanceConfig {
     fn default() -> Self {
         Self {
@@ -565,6 +589,12 @@ impl Default for BlazeAppearanceConfig {
             configured: false,
             sync_system_gtk: true,
             icon_theme_override: String::new(),
+            cursor_theme: String::new(),
+            cursor_size: default_cursor_size(),
+            ii_icon_shape: default_ii_icon_shape(),
+            ii_icon_use_accent: false,
+            theme_lock_external_shells: true,
+            animation_speed: default_animation_speed(),
         }
     }
 }
@@ -583,6 +613,12 @@ impl BlazeAppearanceConfig {
             configured: false,
             sync_system_gtk: true,
             icon_theme_override: String::new(),
+            cursor_theme: String::new(),
+            cursor_size: default_cursor_size(),
+            ii_icon_shape: default_ii_icon_shape(),
+            ii_icon_use_accent: false,
+            theme_lock_external_shells: true,
+            animation_speed: default_animation_speed(),
         }
     }
 
@@ -1701,6 +1737,7 @@ pub fn resolve_edge_aurora_palette(cfg: &crate::config::SolarConfig) -> EdgeAuro
             crate::config::ShellEngine::Noctalia => [noctalia, caelestia, end4],
             crate::config::ShellEngine::Caelestia => [caelestia, noctalia, end4],
             crate::config::ShellEngine::End4Pc => [end4, noctalia, caelestia],
+            crate::config::ShellEngine::IiP3drovfx => [end4, noctalia, caelestia],
             crate::config::ShellEngine::We10x => [noctalia, caelestia, end4],
         };
 
@@ -1745,6 +1782,7 @@ mod appearance_tests {
                     configured: true,
                     sync_system_gtk: true,
                     icon_theme_override: String::new(),
+                    ..Default::default()
                 };
                 let t = resolve_theme_tokens(&cfg);
                 assert_eq!(t.is_light, preset.is_light());

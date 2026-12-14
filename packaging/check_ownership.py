@@ -155,48 +155,42 @@ def main() -> int:
                 print(f"  MISSING ({owner}): /{rel}", file=sys.stderr)
             return 1
 
-        # Batch query rpm -qf --qf '%{NAME}\n' (handle Fedora /usr/lib/sysimage/rpm across non-Fedora build hosts)
+        # Bulk-query rpm -ql per unique expected owner_rpm (~14 packages instead of 550+ rpm -qf DB opens)
         rpm_cmd = ["rpm", "--root", str(rfs)]
         if (rfs / "usr/lib/sysimage/rpm/rpmdb.sqlite").exists():
             rpm_cmd.extend(["--dbpath", "/usr/lib/sysimage/rpm"])
 
-        batch_sz = 300
-        mismatches = []
-        for i in range(0, len(query_targets), batch_sz):
-            batch = query_targets[i : i + batch_sz]
-            paths_only = [b[2] for b in batch]
+        owned_files: dict[str, set[str]] = {}
+        missing_rpms: set[str] = set()
+        for owner in sorted({owner for _, owner, _ in query_targets}):
             proc = subprocess.run(
-                rpm_cmd + ["-qf", "--qf", "%{NAME}\\n"] + paths_only,
+                rpm_cmd + ["-ql", owner],
                 capture_output=True,
                 text=True,
             )
-            lines = proc.stdout.splitlines()
-            if proc.returncode != 0 or len(lines) != len(batch):
-                # Fallback one-by-one to pinpoint exact orphan file
-                for rel, owner, absp in batch:
-                    sub = subprocess.run(
-                        rpm_cmd + ["-qf", "--qf", "%{NAME}\\n", absp],
-                        capture_output=True,
-                        text=True,
-                    )
-                    if sub.returncode != 0:
-                        mismatches.append((rel, owner, sub.stderr.strip() or "UNOWNED"))
-                    else:
-                        owners = [x.strip() for x in sub.stdout.splitlines() if x.strip()]
-                        if owner not in owners:
-                            mismatches.append((rel, owner, f"owned by {owners}"))
+            if proc.returncode != 0:
+                missing_rpms.add(owner)
+                owned_files[owner] = set()
             else:
-                for (rel, owner, _), got in zip(batch, lines):
-                    if got.strip() != owner:
-                        # Check multi-owner directory files cleanly
-                        sub = subprocess.run(
-                            rpm_cmd + ["-qf", "--qf", "%{NAME}\\n", f"/{rel}"],
-                            capture_output=True,
-                            text=True,
-                        )
-                        owners = [x.strip() for x in sub.stdout.splitlines() if x.strip()]
-                        if owner not in owners:
-                            mismatches.append((rel, owner, f"owned by {owners}"))
+                owned_files[owner] = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+
+        mismatches = []
+        for rel, owner, absp in query_targets:
+            if owner in missing_rpms:
+                mismatches.append((rel, owner, f"package {owner} not installed"))
+                continue
+            if absp not in owned_files.get(owner, ()):
+                sub = subprocess.run(
+                    rpm_cmd + ["-qf", "--qf", "%{NAME}\\n", absp],
+                    capture_output=True,
+                    text=True,
+                )
+                if sub.returncode != 0:
+                    mismatches.append((rel, owner, sub.stderr.strip() or "UNOWNED"))
+                else:
+                    owners = [x.strip() for x in sub.stdout.splitlines() if x.strip()]
+                    if owner not in owners:
+                        mismatches.append((rel, owner, f"owned by {owners}"))
 
         if mismatches:
             print(f"FATAL: {len(mismatches)} rootfs files failed first-party RPM ownership:", file=sys.stderr)

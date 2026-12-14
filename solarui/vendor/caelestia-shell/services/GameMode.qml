@@ -25,27 +25,41 @@ Singleton {
         });
     }
 
+    property bool _prevDndState: false
+
     onEnabledChanged: {
         if (enabled) {
-            setDynamicConfs();
+            if (NiriService.isNiri) {
+                root._prevDndState = Notifs.dnd;
+                Notifs.dnd = true;
+                Quickshell.execDetached(["bash", "-c", "command -v powerprofilesctl >/dev/null && powerprofilesctl set performance || true"]);
+            } else {
+                setDynamicConfs();
+            }
             if (GlobalConfig.utilities.toasts.gameModeChanged)
-                Toaster.toast(qsTr("Game mode enabled"), qsTr("Disabled Hyprland animations, blur, gaps and shadows"), "gamepad");
+                Toaster.toast(qsTr("Game mode enabled"), NiriService.isNiri ? qsTr("Performance power profile and Do Not Disturb active") : qsTr("Disabled Hyprland animations, blur, gaps and shadows"), "gamepad");
         } else {
-            Hypr.extras.message("reload");
+            if (NiriService.isNiri) {
+                Notifs.dnd = root._prevDndState;
+                Quickshell.execDetached(["bash", "-c", "command -v powerprofilesctl >/dev/null && powerprofilesctl set balanced || true"]);
+            } else {
+                Hypr.extras.message("reload");
+            }
             if (GlobalConfig.utilities.toasts.gameModeChanged)
-                Toaster.toast(qsTr("Game mode disabled"), qsTr("Hyprland settings restored"), "gamepad");
+                Toaster.toast(qsTr("Game mode disabled"), NiriService.isNiri ? qsTr("Balanced power profile and notifications restored") : qsTr("Hyprland settings restored"), "gamepad");
         }
     }
 
     PersistentProperties {
         id: props
 
-        property bool enabled: Hypr.options["animations:enabled"] === 0 // qmllint disable missing-property
+        property bool enabled: NiriService.isNiri ? false : (Hypr.options["animations:enabled"] === 0) // qmllint disable missing-property
 
         reloadableId: "gameMode"
     }
 
     Connections {
+        enabled: !NiriService.isNiri
         function onConfigReloaded(): void {
             if (props.enabled)
                 root.setDynamicConfs();

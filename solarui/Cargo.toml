@@ -20,6 +20,8 @@ members = [
     "crates/blaze-akrep-daemon",
     "crates/blaze-akrep-ui",
     "crates/blaze-firebond",
+    "crates/blaze-portadora",
+    "crates/blaze-freeze-guard",
 ]
 
 [workspace.package]
@@ -61,3 +63,5 @@ blaze-layout = { path = "crates/blaze-layout" }
 blaze-kernel-pin = { path = "crates/blaze-kernel-pin" }
 blaze-boot-state = { path = "crates/blaze-boot-state" }
 blaze-config-migrate = { path = "crates/blaze-config-migrate" }
+blaze-firebond = { path = "crates/blaze-firebond" }
+blaze-portadora = { path = "crates/blaze-portadora" }

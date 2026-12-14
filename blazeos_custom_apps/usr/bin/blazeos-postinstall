@@ -144,6 +144,12 @@ if [ -z "$FIRST_HUMAN_USER" ]; then
         # Migrate liveuser to blaze preserving home configuration
         usermod -l blaze -d /home/blaze -m liveuser 2>/dev/null || true
         groupmod -n blaze liveuser 2>/dev/null || true
+        # Keep rootless podman/bwrap subordinate ID mappings synchronized with renamed user
+        for _subf in /etc/subuid /etc/subgid; do
+            if [ -f "$_subf" ] && grep -q '^liveuser:' "$_subf" 2>/dev/null && ! grep -q '^blaze:' "$_subf" 2>/dev/null; then
+                sed -i 's/^liveuser:/blaze:/' "$_subf" 2>/dev/null || true
+            fi
+        done
         FIRST_HUMAN_USER="blaze"
     else
         useradd -m -s /bin/bash -U blaze 2>/dev/null || true
@@ -159,6 +165,17 @@ else
         userdel -rf liveuser 2>/dev/null || true
         rm -rf /home/liveuser /var/lib/AccountsService/users/liveuser /etc/sudoers.d/liveuser
     fi
+fi
+
+# Guarantee primary human user has subordinate UID/GID ranges for rootless podman (Portadora)
+if [ -n "$FIRST_HUMAN_USER" ] && id -u "$FIRST_HUMAN_USER" &>/dev/null; then
+    for _subf in /etc/subuid /etc/subgid; do
+        [ -f "$_subf" ] || touch "$_subf"
+        if ! grep -q "^${FIRST_HUMAN_USER}:" "$_subf" 2>/dev/null; then
+            _next_sub="$(awk -F: 'NF>=3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { end=$2+$3; if (end > max) max=end } END { if (max < 100000) print 100000; else print max }' "$_subf" 2>/dev/null || echo 100000)"
+            printf '%s:%s:65536\n' "$FIRST_HUMAN_USER" "$_next_sub" >> "$_subf" 2>/dev/null || true
+        fi
+    done
 fi
 
 # Ensure valid hostname and /etc/hosts

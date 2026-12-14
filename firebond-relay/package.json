@@ -1,0 +1,15 @@
+{
+  "name": "blaze-firebond-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-knowledge encrypted mailbox and WebSocket relay for BlazeOS FireBond",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test test/relay.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "typescript": "^5.8.2"
+  }
+}

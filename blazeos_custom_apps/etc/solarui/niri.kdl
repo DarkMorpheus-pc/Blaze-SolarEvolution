@@ -432,9 +432,10 @@ binds {
     Mod+Ctrl+Right { move-column-right; }
 
     // ── Window Actions (KDE & Console GameZone Habits) ────────────
-    Mod+Q             { close-window; }
-    Ctrl+Shift+X      { close-window; }
-    Alt+F4            { close-window; }
+    Mod+Q             allow-inhibiting=false { close-window; }
+    Mod+Ctrl+Q        allow-inhibiting=false { kill-window; }
+    Ctrl+Shift+X      allow-inhibiting=false { close-window; }
+    Alt+F4            allow-inhibiting=false { close-window; }
     Mod+Y             { spawn-sh "solar-shell minimize"; }
     Mod+Ctrl+Down     { spawn-sh "solar-shell minimize"; }
     Mod+T             { toggle-window-floating; }
@@ -445,7 +446,7 @@ binds {
     Mod+Shift+Z       { spawn "solar-shell" "time-scrubber"; }
     Mod+Shift+T       { spawn "solar-shell" "subtitle" "toggle"; }
     Mod+Shift+V       { switch-focus-between-floating-and-tiling; }
-    Mod+Tab           { toggle-overview; }
+    Mod+Tab           allow-inhibiting=false { toggle-overview; }
     Mod+D             { spawn "solar-shell" "route" "dashboard"; }
 
     // ── Console & Desktop Workspace Switching (Ctrl+Shift+1..4 & Mod+1..4) ──
@@ -471,7 +472,7 @@ binds {
     Mod+I               { spawn "solar-shell" "settings"; }
     Mod+Comma           { spawn "solar-shell" "route" "settings"; }
     Mod+Shift+S         { spawn "solar-shell" "settings"; }
-    Mod+Shift+Q         { spawn "solar-shell" "route" "session"; }
+    Mod+Shift+Q allow-inhibiting=false { spawn "solar-shell" "route" "session"; }
     Mod+Alt+R           { spawn "solar-shell" "supervisor"; }
     Mod+Alt+S           { spawn "solar-shell" "settings"; }
     Mod+F1              { spawn "solar-shell" "welcome"; }
@@ -499,7 +500,7 @@ binds {
     Alt+Print { spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \"$IMG\" && wl-copy < \"$IMG\" && swappy -f \"$IMG\"; rm -f \"$IMG\""; }
 
     // ── Session ────────────────────────────────────────────────────
-    Mod+Shift+E     { quit; }
+    Mod+Shift+E     allow-inhibiting=false { quit; }
     Ctrl+Alt+Delete { spawn "blaze-system-monitor"; }
     Mod+L           { spawn "solar-lock"; }
 }

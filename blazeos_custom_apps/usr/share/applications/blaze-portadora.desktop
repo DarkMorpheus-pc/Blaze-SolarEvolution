@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=Portadora AUR Bridge
+Name[tr]=Portadora AUR Köprüsü
+GenericName=Isolated AUR Package Bridge
+GenericName[tr]=İzole AUR Paket Köprüsü
+Comment=Audit and install AUR packages safely on Blaze SolarEvolution with rootless isolation
+Comment[tr]=Blaze SolarEvolution üzerinde AUR paketlerini güvenlik denetimi ve izole katmanla kurun
+Exec=/usr/bin/solar-shell portadora
+Icon=blaze-portadora
+Terminal=false
+Type=Application
+Categories=System;PackageManager;Utility;GTK;
+Keywords=portadora;aur;arch;pkgbuild;rpm;sandbox;bwrap;podman;blaze;
+StartupNotify=true
+StartupWMClass=tr.com.blazeos.Portadora

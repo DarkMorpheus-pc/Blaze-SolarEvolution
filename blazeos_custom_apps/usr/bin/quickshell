@@ -1,8 +1,6 @@
 #!/bin/sh
-# BlazeOS Quickshell launcher: prefer Fedora-native Qt 6.11.2 binary with
-# /usr/lib64 and /usr/lib64/qt6/qml first so native QML plugins (M3Shapes,
-# Qt5Compat, QtWayland) match Fedora Qt ABI while keeping Caelestia helper libs
-# discoverable at the tail.
+# Legacy BlazeOS Quickshell launcher fallback (RPM-managed /usr/bin/quickshell ELF
+# takes precedence on Fedora 45+ installs). Uses bounded ABI probe before exec.
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 export QS_NO_RELOAD_POPUP="${QS_NO_RELOAD_POPUP:-1}"
 export QS_DROP_EXPENSIVE_FONTS="${QS_DROP_EXPENSIVE_FONTS:-1}"
@@ -17,7 +15,7 @@ if [ -z "${QSG_RENDER_LOOP:-}" ]; then
 fi
 export QT_QUICK_FLICKABLE_WHEEL_DECELERATION=10000
 
-if [ -x /usr/bin/quickshell-fedora ]; then
+if [ -x /usr/bin/quickshell-fedora ] && timeout 2s env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH /usr/bin/quickshell-fedora --version >/dev/null 2>&1; then
     unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
     export QML2_IMPORT_PATH="/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
     export QML_IMPORT_PATH="/usr/lib64/qt6/qml:/usr/lib64/quickshell/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"

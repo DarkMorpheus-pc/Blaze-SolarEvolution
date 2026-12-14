@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 solar-common = { workspace = true }
 solar-niri = { workspace = true }
+blaze-firebond = { workspace = true }
+blaze-portadora = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
@@ -29,6 +31,7 @@ pangocairo = "0.22"
 async-channel = "2.3"
 async-trait = { workspace = true }
 libc = "0.2"
+zbus = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

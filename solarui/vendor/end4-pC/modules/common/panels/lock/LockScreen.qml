@@ -16,13 +16,13 @@ Scope {
     property alias context: lockContext
     property Component sessionLockSurface: WlSessionLockSurface {
         id: sessionLockSurface
-        color: "transparent"
+        color: WM.compositor === "niri" ? (Appearance.colors.colLayer0 ?? "#080b12") : "transparent"
         Loader {
             active: GlobalStates.screenLocked
             anchors.fill: parent
             opacity: active ? 1 : 0
             Behavior on opacity {
-                animation: Appearance.animation.elementMoveFast.colorAnimation.createObject(this)
+                animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(this)
             }
             sourceComponent: root.lockSurface
         }
@@ -92,11 +92,16 @@ Scope {
         surface: root.sessionLockSurface
         onSecureChanged: {
             if (lock.secure) GlobalStates.startupLockPending = false;
+            lockedHintProc.exec(["busctl", "--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "SetLockedHint", "b", lock.secure ? "true" : "false"]);
         }
     }
 
+    Process {
+        id: lockedHintProc
+    }
+
     function lock() {
-        if (Config.options.lock.useHyprlock) {
+        if (WM.compositor !== "niri" && Config.options.lock.useHyprlock) {
             Quickshell.execDetached(["bash", "-c", "pidof hyprlock || hyprlock"]);
             return;
         }
@@ -108,6 +113,9 @@ Scope {
 
         function activate(): void {
             root.lock();
+        }
+        function isLocked(): bool {
+            return GlobalStates.screenLocked || lock.secure;
         }
         function focus(): void {
             lockContext.shouldReFocus();

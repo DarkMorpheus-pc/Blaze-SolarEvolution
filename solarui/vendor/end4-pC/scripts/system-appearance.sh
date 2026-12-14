@@ -53,6 +53,15 @@ set_qt_font() {
 action="$1"
 shift
 
+CONF_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+if [ "${SOLARUI_THEME_LOCK:-0}" = "1" ] || { [ -f "$CONF_HOME/solarui/theme-lock" ] && [ "$(tr -d '[:space:]' < "$CONF_HOME/solarui/theme-lock" 2>/dev/null)" = "1" ]; }; then
+    case "$action" in
+        --set-icons|--set-cursor|--apply-cursor|--set-font)
+            exit 0
+            ;;
+    esac
+fi
+
 case "$action" in
     --list-icons)
         theme_dirs | while read -r dir; do

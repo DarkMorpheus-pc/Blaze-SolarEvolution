@@ -4,9 +4,14 @@
 
 use blaze_firebond::firesync::{apply_mpris_sync, merge_firesync_state, FireSyncState};
 use blaze_firebond::protocol::{
-    accept_pairing_offer, choose_adaptive_chunk_size, create_pairing_offer, finalize_pairing_reply,
-    handshake_initiator, handshake_responder, receive_file_resumable, send_file_resumable,
-    trust_store_path, FireBondMessage, PairingOffer, TransportKind, TrustStore,
+    accept_pairing_offer, build_interop_kat_vectors, choose_adaptive_chunk_size,
+    create_pairing_offer, finalize_pairing_reply, handshake_initiator, handshake_responder,
+    receive_file_resumable, send_file_resumable, trust_store_path, AiDigestItem, FireBondMessage,
+    PairingOffer, TransportKind, TrustStore,
+};
+use blaze_firebond::relay::{
+    detect_tailscale_ipv4, poll_local_relay_mailboxes, push_message_to_peer,
+    seen_envelopes_path, DigestDeliveryLog, DigestLogEntry, FireBondAppConfig,
 };
 use solar_common::SolarConfig;
 use std::fs;
@@ -56,12 +61,8 @@ fn write_overlay_state(
     let _ = fs::write(&path, serde_json::to_vec(&payload).unwrap_or_default());
 }
 
-fn find_quickshell_binary() -> &'static str {
-    if Path::new("/usr/bin/quickshell-fedora").is_file() {
-        "/usr/bin/quickshell-fedora"
-    } else {
-        "quickshell"
-    }
+fn find_quickshell_binary() -> Option<PathBuf> {
+    solar_common::resolve_quickshell_binary_checked()
 }
 
 /// Spawns the Fedora 45 native Quickshell Solar Flare Magnetic Bridge overlay with sanitized
@@ -70,13 +71,16 @@ fn spawn_solar_flare_overlay() {
     if !Path::new(FIREBOND_OVERLAY_QML).exists() {
         return;
     }
+    let Some(qs_bin) = find_quickshell_binary() else {
+        return;
+    };
     let cfg = SolarConfig::load();
     let palette = solar_common::resolve_edge_aurora_palette(&cfg);
-    let qs_bin = find_quickshell_binary();
-    if let Ok(mut child) = Command::new(qs_bin)
+    if let Ok(mut child) = Command::new(&qs_bin)
         .args(["-p", FIREBOND_OVERLAY_QML])
         .env_remove("LD_LIBRARY_PATH")
         .env_remove("QT_PLUGIN_PATH")
+        .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
         .env_remove("QML_IMPORT_PATH")
         .env_remove("QML2_IMPORT_PATH")
         .env("BLAZE_FIREBOND_STATE", overlay_state_path())
@@ -103,9 +107,14 @@ fn print_usage() {
          \tblaze-firebond pair-finalize <firebond://pair-reply?...>\n\
          \tblaze-firebond peers\n\
          \tblaze-firebond revoke <peer-id>\n\
-         \tblaze-firebond daemon [--bind 127.0.0.1:47890] [--dest DIR]\n\
+         \tblaze-firebond daemon [--bind 0.0.0.0:47890] [--dest DIR]\n\
          \tblaze-firebond send <peer-id> <file-path> --addr <HOST:PORT>\n\
          \tblaze-firebond sync-play <peer-id> --addr <HOST:PORT> --media ID --title TITLE --pos-ms MS [--playing true|false]\n\
+         \tblaze-firebond send-digest <peer-id|all> --title TITLE --summary SUMMARY [--character Stolas]\n\
+         \tblaze-firebond send-clipboard <peer-id> <TEXT>\n\
+         \tblaze-firebond relay-poll\n\
+         \tblaze-firebond tailscale-status\n\
+         \tblaze-firebond kat-vectors\n\
          \tblaze-firebond status"
     );
 }
@@ -353,6 +362,47 @@ async fn main() -> anyhow::Result<()> {
                                 })
                                 .await;
                             }
+                            FireBondMessage::AiDigest {
+                                digest_id,
+                                character,
+                                title,
+                                summary,
+                                items,
+                                generated_at_rfc3339,
+                                ..
+                            } => {
+                                let mut log = DigestDeliveryLog::load();
+                                let _ = log.append_and_save(DigestLogEntry {
+                                    digest_id,
+                                    peer_id: chan.peer_id.clone(),
+                                    peer_name: peer_name.clone(),
+                                    character: character.clone(),
+                                    title: title.clone(),
+                                    summary: summary.clone(),
+                                    items,
+                                    generated_at_rfc3339,
+                                    delivered_at_rfc3339: chrono::Utc::now().to_rfc3339(),
+                                    route: TransportKind::WifiLanDirect.display_label().to_string(),
+                                    direction: "inbound".to_string(),
+                                });
+                                write_overlay_state(
+                                    "digest",
+                                    &peer_name,
+                                    &title,
+                                    1.0,
+                                    0.0,
+                                    "FireBond Digest",
+                                );
+                                spawn_solar_flare_overlay();
+                                let notify_body = format!("{}: {}", character, summary);
+                                let notify_title = format!("Blaze AI Motion · {}", title);
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    let _ = Command::new("notify-send")
+                                        .args(["-a", "Blaze FireBond", "--", &notify_title, &notify_body])
+                                        .status();
+                                })
+                                .await;
+                            }
                             offer @ FireBondMessage::TransferOffer { .. } => {
                                 let fname = match &offer {
                                     FireBondMessage::TransferOffer { file_name, .. } => {
@@ -548,6 +598,159 @@ async fn main() -> anyhow::Result<()> {
                 .await
                 .map_err(|e| anyhow::anyhow!(e))?;
             println!("{}", serde_json::to_string_pretty(&state)?);
+            Ok(())
+        }
+        "send-digest" => {
+            let target = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("Usage: blaze-firebond send-digest <peer-id|all> --title TITLE --summary SUMMARY"))?;
+            let title = args
+                .windows(2)
+                .find(|w| w[0] == "--title")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "Blaze AI Motion Summary".to_string());
+            let summary = args
+                .windows(2)
+                .find(|w| w[0] == "--summary")
+                .map(|w| w[1].clone())
+                .ok_or_else(|| anyhow::anyhow!("Missing --summary"))?;
+            let character = args
+                .windows(2)
+                .find(|w| w[0] == "--character")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "Stolas".to_string());
+
+            let store = TrustStore::load_or_create_at(&store_path, &host_name)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let cfg = FireBondAppConfig::load();
+            let digest_id = format!("digest-{}", chrono::Utc::now().timestamp_millis());
+            let now_rfc = chrono::Utc::now().to_rfc3339();
+            let msg = FireBondMessage::AiDigest {
+                digest_id: digest_id.clone(),
+                character: character.clone(),
+                title: title.clone(),
+                summary: summary.clone(),
+                items: Vec::<AiDigestItem>::new(),
+                generated_at_rfc3339: now_rfc.clone(),
+                unread: true,
+            };
+            let targets: Vec<_> = if target == "all" {
+                store.peers.values().filter(|p| !p.revoked).cloned().collect()
+            } else {
+                vec![store
+                    .active_peer(target)
+                    .ok_or_else(|| anyhow::anyhow!("Peer '{}' not found or revoked", target))?
+                    .clone()]
+            };
+            let mut outcomes = Vec::new();
+            let mut log = DigestDeliveryLog::load();
+            for peer in &targets {
+                let out = push_message_to_peer(&store, peer, &msg, &cfg).await;
+                if out.delivered {
+                    let _ = log.append_and_save(DigestLogEntry {
+                        digest_id: digest_id.clone(),
+                        peer_id: peer.peer_id.clone(),
+                        peer_name: peer.display_name.clone(),
+                        character: character.clone(),
+                        title: title.clone(),
+                        summary: summary.clone(),
+                        items: Vec::new(),
+                        generated_at_rfc3339: now_rfc.clone(),
+                        delivered_at_rfc3339: chrono::Utc::now().to_rfc3339(),
+                        route: out.route.clone(),
+                        direction: "outbound".to_string(),
+                    });
+                }
+                outcomes.push(out);
+            }
+            println!("{}", serde_json::to_string_pretty(&outcomes)?);
+            Ok(())
+        }
+        "send-clipboard" => {
+            let peer_id = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("Usage: blaze-firebond send-clipboard <peer-id> <TEXT>"))?;
+            let text = args
+                .get(3)
+                .ok_or_else(|| anyhow::anyhow!("Missing clipboard text"))?
+                .clone();
+            let store = TrustStore::load_or_create_at(&store_path, &host_name)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let peer = store
+                .active_peer(peer_id)
+                .ok_or_else(|| anyhow::anyhow!("Peer '{}' not found or revoked", peer_id))?
+                .clone();
+            let cfg = FireBondAppConfig::load();
+            let out = push_message_to_peer(
+                &store,
+                &peer,
+                &FireBondMessage::ClipboardPush {
+                    mime: "text/plain".to_string(),
+                    text,
+                },
+                &cfg,
+            )
+            .await;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            if out.delivered {
+                Ok(())
+            } else {
+                anyhow::bail!("{}", out.detail);
+            }
+        }
+        "relay-poll" => {
+            let store = TrustStore::load_or_create_at(&store_path, &host_name)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let cfg = FireBondAppConfig::load();
+            let seen = seen_envelopes_path();
+            let items = tokio::task::spawn_blocking(move || {
+                poll_local_relay_mailboxes(&store, &cfg, &seen)
+            })
+            .await?
+            .map_err(|e| anyhow::anyhow!(e))?;
+            let mut log = DigestDeliveryLog::load();
+            for (pid, pname, msg) in &items {
+                if let FireBondMessage::AiDigest {
+                    digest_id,
+                    character,
+                    title,
+                    summary,
+                    items: d_items,
+                    generated_at_rfc3339,
+                    ..
+                } = msg
+                {
+                    let _ = log.append_and_save(DigestLogEntry {
+                        digest_id: digest_id.clone(),
+                        peer_id: pid.clone(),
+                        peer_name: pname.clone(),
+                        character: character.clone(),
+                        title: title.clone(),
+                        summary: summary.clone(),
+                        items: d_items.clone(),
+                        generated_at_rfc3339: generated_at_rfc3339.clone(),
+                        delivered_at_rfc3339: chrono::Utc::now().to_rfc3339(),
+                        route: TransportKind::ZeroKnowledgeRelay.display_label().to_string(),
+                        direction: "inbound".to_string(),
+                    });
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&items)?);
+            Ok(())
+        }
+        "tailscale-status" => {
+            let ip = detect_tailscale_ipv4();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "available": ip.is_some(),
+                    "ipv4": ip,
+                }))?
+            );
+            Ok(())
+        }
+        "kat-vectors" => {
+            println!("{}", serde_json::to_string_pretty(&build_interop_kat_vectors())?);
             Ok(())
         }
         _ => {

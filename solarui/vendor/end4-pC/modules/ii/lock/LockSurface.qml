@@ -11,6 +11,7 @@ import qs.modules.common.functions
 import qs.modules.common.panels.lock
 import qs.modules.ii.bar as Bar
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.SystemTray
 
 MouseArea {
@@ -117,7 +118,44 @@ MouseArea {
         active: WM.compositor === "niri"
 
         sourceComponent: Item {
+            id: end4NiriBackdrop
             anchors.fill: parent
+            property string pixelClockStyle: "classic"
+            property string pixelClockCustomFont: ""
+
+            function normalizePixelClockStyle(raw) {
+                const s = (raw || "classic").toString().trim().toLowerCase();
+                if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff")
+                    return s;
+                return "classic";
+            }
+
+            readonly property string solarStateDir: {
+                const xdg = (Quickshell.env("XDG_STATE_HOME") || "").trim();
+                if (xdg.length > 0)
+                    return xdg + "/solar";
+                return (Quickshell.env("HOME") || "") + "/.local/state/solar";
+            }
+
+            FileView {
+                id: end4LockClockView
+                path: end4NiriBackdrop.solarStateDir + "/lock_clock.json"
+                watchChanges: true
+                onFileChanged: reload()
+                onLoaded: {
+                    try {
+                        const parsed = JSON.parse(text());
+                        if (parsed && typeof parsed === "object") {
+                            if (typeof parsed.style === "string")
+                                end4NiriBackdrop.pixelClockStyle = end4NiriBackdrop.normalizePixelClockStyle(parsed.style);
+                            if (typeof parsed.customFont === "string")
+                                end4NiriBackdrop.pixelClockCustomFont = parsed.customFont.trim();
+                        }
+                    } catch (e) {
+                        end4NiriBackdrop.pixelClockStyle = "classic";
+                    }
+                }
+            }
 
             Image {
                 id: lockBgSource
@@ -132,6 +170,65 @@ MouseArea {
                 anchors.fill: parent
                 source: lockBgSource
                 radius: 0 // fixme
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: Qt.rgba(0, 0, 0, 0.24)
+            }
+
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.topMargin: end4NiriBackdrop.pixelClockStyle === "classic"
+                    ? Math.round(parent.height * 0.14)
+                    : Math.round(parent.height * 0.10)
+                spacing: 8
+
+                Loader {
+                    id: end4PixelClockLoader
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    active: end4NiriBackdrop.pixelClockStyle !== "classic"
+                    visible: active && status === Loader.Ready
+                    source: "file:///usr/share/blazeos/clock-styles/BlazeClockFace.qml"
+                    onLoaded: {
+                        if (!item) return;
+                        item.clockStyle = Qt.binding(() => end4NiriBackdrop.pixelClockStyle);
+                        item.hoursText = Qt.binding(() => DateTime.hourStr);
+                        item.minutesText = Qt.binding(() => DateTime.minuteStr);
+                        item.amPmText = Qt.binding(() => DateTime.use12HourFormat
+                            ? (DateTime.hour24 >= 12 ? "PM" : "AM")
+                            : "");
+                        item.accentColor = Qt.binding(() => Appearance.m3colors.m3primary ?? "#38BDF8");
+                        item.customFontPath = Qt.binding(() => end4NiriBackdrop.pixelClockCustomFont);
+                        item.pixelScale = Qt.binding(() => {
+                            const base = Math.max(0.70, Math.min(1.15, root.height / 1080.0));
+                            return end4NiriBackdrop.pixelClockStyle === "small" ? base : base * 0.88;
+                        });
+                    }
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: end4NiriBackdrop.pixelClockStyle === "classic" || end4PixelClockLoader.status !== Loader.Ready
+                    text: DateTime.time
+                    font.family: Appearance.font.family.main
+                    font.pixelSize: Math.max(72, Math.round(root.height * 0.115))
+                    font.weight: Font.Bold
+                    color: "#FFFFFF"
+                    style: Text.Raised
+                    styleColor: Qt.rgba(0, 0, 0, 0.45)
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: DateTime.collapsedCalendarFormat
+                    font.family: Appearance.font.family.main
+                    font.pixelSize: Math.max(18, Math.round(root.height * 0.024))
+                    font.weight: Font.Medium
+                    color: Qt.rgba(1, 1, 1, 0.9)
+                    style: Text.Raised
+                    styleColor: Qt.rgba(0, 0, 0, 0.45)
+                }
             }
         }
     }
@@ -472,7 +569,7 @@ MouseArea {
                 Loader {
                     anchors.verticalCenter: parent.verticalCenter
                     sourceComponent: StyledText {
-                        text: HyprlandXkb.currentLayoutCode
+                        text: WM.compositor === "niri" ? NiriXkb.currentLayoutCode : HyprlandXkb.currentLayoutCode
                         color: Appearance.colors.colOnSurfaceVariant
                         animateChange: true
                     }

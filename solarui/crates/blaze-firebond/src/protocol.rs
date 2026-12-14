@@ -74,7 +74,9 @@ impl CompressionMode {
 pub enum TransportKind {
     UsbDirect,
     WifiLanDirect,
+    TailscaleWireGuard,
     WifiDirectSoftAp,
+    ZeroKnowledgeRelay,
     BleWakeOnly,
 }
 
@@ -83,8 +85,10 @@ impl TransportKind {
         match self {
             Self::UsbDirect => 0,
             Self::WifiLanDirect => 1,
-            Self::WifiDirectSoftAp => 2,
-            Self::BleWakeOnly => 3,
+            Self::TailscaleWireGuard => 2,
+            Self::WifiDirectSoftAp => 3,
+            Self::ZeroKnowledgeRelay => 4,
+            Self::BleWakeOnly => 5,
         }
     }
 
@@ -92,7 +96,9 @@ impl TransportKind {
         match self {
             Self::UsbDirect => "USB-C Direct",
             Self::WifiLanDirect => "Wi-Fi LAN",
+            Self::TailscaleWireGuard => "Tailscale / WireGuard P2P",
             Self::WifiDirectSoftAp => "Wi-Fi Direct / SoftAP",
+            Self::ZeroKnowledgeRelay => "Zero-Knowledge Relay",
             Self::BleWakeOnly => "BLE Wake",
         }
     }
@@ -108,9 +114,9 @@ pub fn choose_adaptive_chunk_size(measured_bytes_per_sec: u64, transport: Transp
     if measured_bytes_per_sec == 0 {
         return match transport {
             TransportKind::UsbDirect => 512 * 1024,
-            TransportKind::WifiLanDirect => DEFAULT_CHUNK_BYTES,
+            TransportKind::WifiLanDirect | TransportKind::TailscaleWireGuard => DEFAULT_CHUNK_BYTES,
             TransportKind::WifiDirectSoftAp => 128 * 1024,
-            TransportKind::BleWakeOnly => 64 * 1024,
+            TransportKind::ZeroKnowledgeRelay | TransportKind::BleWakeOnly => 64 * 1024,
         };
     }
     if measured_bytes_per_sec < 1_500_000 {
@@ -128,7 +134,7 @@ pub fn choose_adaptive_chunk_size(measured_bytes_per_sec: u64, transport: Transp
 // Default-Deny Trust Store & Out-of-Band X25519 Pairing
 // ============================================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PairedPeer {
     pub peer_id: String,
     pub display_name: String,
@@ -137,6 +143,12 @@ pub struct PairedPeer {
     pub paired_at: String,
     #[serde(default)]
     pub revoked: bool,
+    #[serde(default)]
+    pub last_endpoint: String,
+    #[serde(default)]
+    pub tailscale_endpoint: String,
+    #[serde(default)]
+    pub relay_url: String,
 }
 
 impl PairedPeer {
@@ -178,11 +190,25 @@ pub fn trust_store_path() -> PathBuf {
 
 impl TrustStore {
     pub fn load_or_create_at(path: &Path, default_name: &str) -> Result<Self, String> {
-        if path.exists() {
-            let raw = fs::read_to_string(path).map_err(|e| format!("read peers.json failed: {e}"))?;
-            let store: Self =
-                serde_json::from_str(&raw).map_err(|e| format!("parse peers.json failed: {e}"))?;
-            return Ok(store);
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("Refusing symlink for peers.json".to_string());
+                }
+                let mut f = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(path)
+                    .map_err(|e| format!("open peers.json failed: {e}"))?;
+                let mut raw = String::new();
+                std::io::Read::read_to_string(&mut std::io::Read::take(&mut f, 2 * 1024 * 1024), &mut raw)
+                    .map_err(|e| format!("read peers.json failed: {e}"))?;
+                let store: Self =
+                    serde_json::from_str(&raw).map_err(|e| format!("parse peers.json failed: {e}"))?;
+                return Ok(store);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("stat peers.json failed: {e}")),
         }
         let (sec, pubk) = x25519_keypair()?;
         let mut id_bytes = [0u8; 8];
@@ -401,6 +427,9 @@ pub fn complete_pairing(
         pair_root_key_hex: hex_encode(&pair_root_key),
         paired_at: chrono::Local::now().to_rfc3339(),
         revoked: false,
+        last_endpoint: offer.addr_hint.trim().to_string(),
+        tailscale_endpoint: String::new(),
+        relay_url: String::new(),
     };
     zeroize_bytes(&mut pair_root_key);
     store.peers.insert(peer.peer_id.clone(), peer.clone());
@@ -1039,6 +1068,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
 // High-Level FireBond Protocol Messages & Resumable File Engine
 // ============================================================================
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiDigestItem {
+    pub source: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub priority: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FireBondMessage {
@@ -1055,6 +1095,16 @@ pub enum FireBondMessage {
     },
     FireSyncUpdate(FireSyncState),
     ScreenSignal(ScreenShareSignal),
+    AiDigest {
+        digest_id: String,
+        character: String,
+        title: String,
+        summary: String,
+        items: Vec<AiDigestItem>,
+        generated_at_rfc3339: String,
+        #[serde(default)]
+        unread: bool,
+    },
     TransferOffer {
         transfer_id: String,
         file_name: String,
@@ -1094,6 +1144,7 @@ impl FireBondMessage {
             | Self::Pong { .. }
             | Self::ClipboardPush { .. }
             | Self::FireSyncUpdate(_)
+            | Self::AiDigest { .. }
             | Self::TransferOffer { .. }
             | Self::TransferAccept { .. }
             | Self::TransferAck { .. }
@@ -1103,6 +1154,232 @@ impl FireBondMessage {
             Self::TransferChunk { .. } => Lane::BulkTransfer,
         }
     }
+}
+
+// ============================================================================
+// Zero-Knowledge Relay Envelopes (Opaque Mailbox + End-to-End AEAD)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayEnvelope {
+    pub version: u8,
+    pub mailbox_id: String,
+    pub envelope_id: String,
+    pub sender_tag: String,
+    pub nonce_hex: String,
+    pub ciphertext_hex: String,
+    pub tag_hex: String,
+    pub created_at_ms: i64,
+}
+
+/// Derives `(mailbox_id_hex_32, mailbox_secret_hex_64)` for a given recipient peer.
+/// The relay server verifies `sha256("fb-mb-id-v1:" || bearer_secret)[..16] == mailbox_id`,
+/// learning neither device identities nor encryption keys.
+pub fn derive_relay_mailbox(pair_root_key: &[u8; 32], recipient_peer_id: &str) -> (String, String) {
+    let mut prk = hkdf_extract(b"firebond-relay-salt-v1", pair_root_key);
+    let info = format!("firebond-relay-secret-v1:{}", recipient_peer_id);
+    let mut mailbox_secret = [0u8; 32];
+    hkdf_expand(&prk, info.as_bytes(), &mut mailbox_secret);
+    zeroize_bytes(&mut prk);
+
+    let mut id_input = Vec::with_capacity(12 + 32);
+    id_input.extend_from_slice(b"fb-mb-id-v1:");
+    id_input.extend_from_slice(&mailbox_secret);
+    let mb_hash = sha256(&id_input);
+    let mailbox_id = hex_encode(&mb_hash[..16]);
+    let secret_hex = hex_encode(&mailbox_secret);
+    zeroize_bytes(&mut mailbox_secret);
+    (mailbox_id, secret_hex)
+}
+
+pub fn derive_sender_tag(pair_root_key: &[u8; 32], sender_device_id: &str) -> String {
+    let msg = format!("fb-sender-tag-v1:{}", sender_device_id);
+    let mac = hmac_sha256(pair_root_key, msg.as_bytes());
+    hex_encode(&mac[..8])
+}
+
+fn derive_relay_aead_key(pair_root_key: &[u8; 32], mailbox_id: &str) -> [u8; 32] {
+    let mut prk = hkdf_extract(b"firebond-relay-salt-v1", pair_root_key);
+    let info = format!("firebond-relay-aead-v1:{}", mailbox_id);
+    let mut env_key = [0u8; 32];
+    hkdf_expand(&prk, info.as_bytes(), &mut env_key);
+    zeroize_bytes(&mut prk);
+    env_key
+}
+
+fn relay_envelope_aad(mailbox_id: &str, sender_tag: &str, envelope_id: &str) -> Vec<u8> {
+    format!("fb-relay-env-v1:{}:{}:{}", mailbox_id, sender_tag, envelope_id).into_bytes()
+}
+
+pub fn seal_relay_envelope_with_nonce(
+    pair_root_key: &[u8; 32],
+    sender_device_id: &str,
+    recipient_peer_id: &str,
+    msg: &FireBondMessage,
+    nonce: [u8; 12],
+    envelope_id: &str,
+    created_at_ms: i64,
+) -> Result<RelayEnvelope, String> {
+    let (mailbox_id, _) = derive_relay_mailbox(pair_root_key, recipient_peer_id);
+    let sender_tag = derive_sender_tag(pair_root_key, sender_device_id);
+    let mut env_key = derive_relay_aead_key(pair_root_key, &mailbox_id);
+    let plaintext = serde_json::to_vec(msg).map_err(|e| format!("encode relay msg failed: {e}"))?;
+    let aad = relay_envelope_aad(&mailbox_id, &sender_tag, envelope_id);
+    let (ct, tag) = chacha20_poly1305_seal(&env_key, &nonce, &aad, &plaintext);
+    zeroize_bytes(&mut env_key);
+    Ok(RelayEnvelope {
+        version: PROTOCOL_VERSION,
+        mailbox_id,
+        envelope_id: envelope_id.to_string(),
+        sender_tag,
+        nonce_hex: hex_encode(&nonce),
+        ciphertext_hex: hex_encode(&ct),
+        tag_hex: hex_encode(&tag),
+        created_at_ms,
+    })
+}
+
+pub fn seal_relay_envelope(
+    pair_root_key: &[u8; 32],
+    sender_device_id: &str,
+    recipient_peer_id: &str,
+    msg: &FireBondMessage,
+) -> Result<RelayEnvelope, String> {
+    let mut nonce = [0u8; 12];
+    random_bytes(&mut nonce)?;
+    let mut id_rnd = [0u8; 12];
+    random_bytes(&mut id_rnd)?;
+    let envelope_id = format!("fb-env-{}", hex_encode(&id_rnd));
+    let created_at_ms = chrono::Utc::now().timestamp_millis();
+    seal_relay_envelope_with_nonce(
+        pair_root_key,
+        sender_device_id,
+        recipient_peer_id,
+        msg,
+        nonce,
+        &envelope_id,
+        created_at_ms,
+    )
+}
+
+pub fn open_relay_envelope(
+    pair_root_key: &[u8; 32],
+    local_device_id: &str,
+    env: &RelayEnvelope,
+) -> Result<FireBondMessage, String> {
+    if env.version != PROTOCOL_VERSION {
+        return Err(format!("Unsupported RelayEnvelope version {}", env.version));
+    }
+    let (expected_mailbox_id, _) = derive_relay_mailbox(pair_root_key, local_device_id);
+    if !ct_eq(expected_mailbox_id.as_bytes(), env.mailbox_id.as_bytes()) {
+        return Err("RelayEnvelope mailbox_id mismatch for local device".to_string());
+    }
+    let nonce: [u8; 12] = hex_decode(&env.nonce_hex)?
+        .try_into()
+        .map_err(|_| "Invalid relay nonce length".to_string())?;
+    let tag: [u8; 16] = hex_decode(&env.tag_hex)?
+        .try_into()
+        .map_err(|_| "Invalid relay tag length".to_string())?;
+    let ct = hex_decode(&env.ciphertext_hex)?;
+    let aad = relay_envelope_aad(&env.mailbox_id, &env.sender_tag, &env.envelope_id);
+
+    let mut env_key = derive_relay_aead_key(pair_root_key, &env.mailbox_id);
+    let opened = chacha20_poly1305_open(&env_key, &nonce, &aad, &ct, &tag);
+    zeroize_bytes(&mut env_key);
+    let plain = opened.map_err(|_| "RelayEnvelope AEAD verification failed".to_string())?;
+    serde_json::from_slice(&plain).map_err(|e| format!("decode relay payload failed: {e}"))
+}
+
+/// Deterministic cross-platform KAT vectors so Android Kotlin and Cloudflare TypeScript
+/// verify byte-for-byte parity with BlazeOS Rust primitives.
+pub fn build_interop_kat_vectors() -> serde_json::Value {
+    let a_priv: [u8; 32] =
+        hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let b_priv: [u8; 32] =
+        hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let a_pub = crate::crypto::x25519(&a_priv, &crate::crypto::X25519_BASEPOINT);
+    let b_pub = crate::crypto::x25519(&b_priv, &crate::crypto::X25519_BASEPOINT);
+    let dh = x25519_diffie_hellman(&a_priv, &b_pub).unwrap();
+    let token = hex_decode("00112233445566778899aabbccddeeff").unwrap();
+
+    let (pub_lo, pub_hi) = if a_pub <= b_pub {
+        (a_pub, b_pub)
+    } else {
+        (b_pub, a_pub)
+    };
+    let mut transcript = Vec::with_capacity(64 + token.len());
+    transcript.extend_from_slice(&pub_lo);
+    transcript.extend_from_slice(&pub_hi);
+    transcript.extend_from_slice(&token);
+
+    let prk = hkdf_extract(&token, &dh);
+    let mut pair_root_key = [0u8; 32];
+    hkdf_expand(&prk, b"firebond-pair-root-v1", &mut pair_root_key);
+    let sas = derive_sas_code(&pair_root_key, &transcript);
+
+    let (mailbox_id, mailbox_secret_hex) = derive_relay_mailbox(&pair_root_key, "fb-phone-kat");
+    let sender_tag = derive_sender_tag(&pair_root_key, "fb-pc-kat");
+    let digest_msg = FireBondMessage::AiDigest {
+        digest_id: "digest-kat-1".to_string(),
+        character: "Stolas".to_string(),
+        title: "Hourly Summary".to_string(),
+        summary: "2 unread emails, 1 meeting at 14:00".to_string(),
+        items: vec![AiDigestItem {
+            source: "gmail".to_string(),
+            title: "Build finished".to_string(),
+            detail: "BlazeOS ISO E2E passed".to_string(),
+            timestamp: "2026-12-13T10:00:00Z".to_string(),
+            priority: "normal".to_string(),
+        }],
+        generated_at_rfc3339: "2026-12-13T10:00:00Z".to_string(),
+        unread: true,
+    };
+    let env = seal_relay_envelope_with_nonce(
+        &pair_root_key,
+        "fb-pc-kat",
+        "fb-phone-kat",
+        &digest_msg,
+        [0x2au8; 12],
+        "fb-env-kat-1",
+        1_765_000_000_000,
+    )
+    .unwrap();
+
+    let epoch = 1_765_000_000u64 / BEACON_EPOCH_SECS;
+    let beacon_nonce = [0x11u8; 16];
+    let beacon_tag = beacon_tag_for_epoch(&pair_root_key, epoch, &beacon_nonce);
+
+    let sample_text = "BlazeOS FireBond encrypted continuity stream!\n".repeat(4);
+    let (lz_mode, lz_wire) = compress_chunk_adaptive(sample_text.as_bytes());
+
+    serde_json::json!({
+        "a_priv_hex": hex_encode(&a_priv),
+        "a_pub_hex": hex_encode(&a_pub),
+        "b_priv_hex": hex_encode(&b_priv),
+        "b_pub_hex": hex_encode(&b_pub),
+        "token_hex": hex_encode(&token),
+        "shared_dh_hex": hex_encode(&dh),
+        "pair_root_key_hex": hex_encode(&pair_root_key),
+        "sas_code": sas,
+        "recipient_peer_id": "fb-phone-kat",
+        "sender_device_id": "fb-pc-kat",
+        "mailbox_id": mailbox_id,
+        "mailbox_secret_hex": mailbox_secret_hex,
+        "sender_tag": sender_tag,
+        "relay_envelope": env,
+        "beacon_epoch": epoch,
+        "beacon_nonce_hex": hex_encode(&beacon_nonce),
+        "beacon_tag_hex": hex_encode(&beacon_tag),
+        "lz_mode": lz_mode as u8,
+        "lz_input": sample_text,
+        "lz_wire_hex": hex_encode(&lz_wire),
+    })
 }
 
 /// Strictly sanitizes a remote filename against path traversal (`../`, absolute paths, NULs).
@@ -1663,6 +1940,7 @@ mod tests {
                 pair_root_key_hex: hex_encode(&[0x42u8; 32]),
                 paired_at: String::new(),
                 revoked: false,
+                ..Default::default()
             },
         );
         assert!(handshake_initiator(cli_sock, &forged_stranger, &pc_store.local_device_id)
@@ -1787,5 +2065,51 @@ mod tests {
             .unwrap();
         assert!(recv_task4.await.unwrap().is_err());
         assert!(!dest_dir.join("dos.bin.fbpart").exists());
+    }
+
+    #[test]
+    fn zero_knowledge_relay_envelope_seals_opens_and_rejects_tampering() {
+        let mut root_key = [0u8; 32];
+        random_bytes(&mut root_key).unwrap();
+        let digest = FireBondMessage::AiDigest {
+            digest_id: "digest-99".to_string(),
+            character: "Stolas".to_string(),
+            title: "Hourly Report".to_string(),
+            summary: "1 meeting and 3 priority emails".to_string(),
+            items: vec![AiDigestItem {
+                source: "gmail".to_string(),
+                title: "Release review".to_string(),
+                detail: "Ready for merge".to_string(),
+                timestamp: "2026-12-13T11:00:00Z".to_string(),
+                priority: "high".to_string(),
+            }],
+            generated_at_rfc3339: "2026-12-13T11:00:00Z".to_string(),
+            unread: true,
+        };
+        let env = seal_relay_envelope(&root_key, "fb-pc-1", "fb-phone-1", &digest).unwrap();
+        assert!(!env.ciphertext_hex.contains("Release review"));
+        assert!(!env.ciphertext_hex.contains("Stolas"));
+
+        let opened = open_relay_envelope(&root_key, "fb-phone-1", &env).unwrap();
+        match opened {
+            FireBondMessage::AiDigest { digest_id, items, .. } => {
+                assert_eq!(digest_id, "digest-99");
+                assert_eq!(items.len(), 1);
+            }
+            other => panic!("Unexpected decoded message: {:?}", other),
+        }
+
+        // Wrong recipient identity must fail mailbox verification
+        assert!(open_relay_envelope(&root_key, "fb-other-phone", &env).is_err());
+
+        // Single-bit tag tamper must fail AEAD
+        let mut tampered = env.clone();
+        let first = if tampered.tag_hex.starts_with('0') { '1' } else { '0' };
+        tampered.tag_hex = format!("{}{}", first, &tampered.tag_hex[1..]);
+        assert!(open_relay_envelope(&root_key, "fb-phone-1", &tampered).is_err());
+
+        let kat = build_interop_kat_vectors();
+        assert_eq!(kat["sas_code"].as_str().unwrap().len(), 6);
+        assert_eq!(kat["mailbox_id"].as_str().unwrap().len(), 32);
     }
 }

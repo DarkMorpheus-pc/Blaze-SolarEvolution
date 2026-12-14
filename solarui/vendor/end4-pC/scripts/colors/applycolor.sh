@@ -9,6 +9,11 @@ CACHE_DIR="$XDG_CACHE_HOME/quickshell"
 STATE_DIR="$XDG_STATE_HOME/quickshell"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+THEME_LOCK_FILE="$XDG_CONFIG_HOME/solarui/theme-lock"
+if [ "${SOLARUI_THEME_LOCK:-0}" = "1" ] || { [ -f "$THEME_LOCK_FILE" ] && [ "$(tr -d '[:space:]' < "$THEME_LOCK_FILE" 2>/dev/null)" = "1" ]; }; then
+  exit 0
+fi
+
 term_alpha=100 #Set this to < 100 make all your terminals transparent
 # sleep 0 # idk i wanted some delay or colors dont get applied properly
 if [ ! -d "$STATE_DIR"/user/generated ]; then

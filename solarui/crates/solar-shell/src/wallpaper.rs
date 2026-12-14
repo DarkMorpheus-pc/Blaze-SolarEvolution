@@ -7,8 +7,14 @@ use tracing::{info, warn};
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/home/liveuser"))
+        .or_else(|| {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", solar_common::current_uid())))
 }
 
 fn stamp_path() -> PathBuf {
@@ -333,10 +339,155 @@ fn sync_caelestia_wallpaper_files(home: &Path, clean_path: &str) {
     }
 }
 
-fn sync_end4_wallpaper_json(home: &Path, clean_path: &str) {
-    let cfg_path = home.join(".config/illogical-impulse/config.json");
+fn is_ii_p3drovfx_default_wallpaper(path: &str) -> bool {
+    let trimmed = path.trim();
+    trimmed.is_empty() || trimmed.ends_with("/assets/images/default_wallpaper.png")
+}
+
+/// Synchronizes a wallpaper path into `~/.config/ii-p3drovfx/config.json`, creating
+/// a clean schema v35 config if absent (0600, refusing symlinks and non-regular files)
+/// and preserving all existing user settings while updating `background.wallpaperPath`
+/// (and clearing stale default / per-monitor path overrides) so switching into
+/// `ii-p3drovfx` never flashes its bundled default wallpaper.
+///
+/// On read errors other than `NotFound` or on malformed JSON, returns without
+/// overwriting the file so existing user settings are never clobbered.
+pub(crate) fn sync_ii_p3drovfx_wallpaper_json_file(cfg_path: &Path, clean_path: &str) -> Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(cfg_path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            warn!(
+                "Refusing to modify symlink or non-regular file while syncing ii-p3drovfx wallpaper config: {:?}",
+                cfg_path
+            );
+            return Ok(());
+        }
+    }
+    if let Some(parent) = cfg_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut val = {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(cfg_path)
+        {
+            Ok(mut f) => {
+                let mut raw = String::new();
+                f.read_to_string(&mut raw)?;
+                if raw.trim().is_empty() {
+                    serde_json::json!({ "configVersion": 35 })
+                } else {
+                    match serde_json::from_str::<serde_json::Value>(&raw) {
+                        Ok(v) if v.is_object() => v,
+                        Ok(_) => {
+                            warn!(
+                                "Skipping ii-p3drovfx wallpaper sync because {:?} root is not a JSON object",
+                                cfg_path
+                            );
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            warn!(
+                                "Skipping ii-p3drovfx wallpaper sync to avoid clobbering malformed JSON at {:?}: {e}",
+                                cfg_path
+                            );
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::json!({ "configVersion": 35 })
+            }
+            Err(e) => {
+                warn!(
+                    "Skipping ii-p3drovfx wallpaper sync because {:?} could not be read safely: {e}",
+                    cfg_path
+                );
+                return Ok(());
+            }
+        }
+    };
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("configVersion".to_string())
+            .or_insert_with(|| serde_json::json!(35));
+        let bg = obj
+            .entry("background".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !bg.is_object() {
+            *bg = serde_json::json!({});
+        }
+        if let Some(bgo) = bg.as_object_mut() {
+            bgo.insert(
+                "wallpaperPath".to_string(),
+                serde_json::Value::String(clean_path.to_string()),
+            );
+            let separate_light = bgo
+                .get("useSeparateLightModeWallpaper")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let cur_light = bgo
+                .get("lightModeWallpaperPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !separate_light || is_ii_p3drovfx_default_wallpaper(cur_light) {
+                bgo.insert(
+                    "lightModeWallpaperPath".to_string(),
+                    serde_json::Value::String(clean_path.to_string()),
+                );
+            }
+            let separate_lock = bgo
+                .get("useSeparateLockscreenWallpaper")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let cur_lock = bgo
+                .get("lockscreenWallpaperPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !separate_lock || is_ii_p3drovfx_default_wallpaper(cur_lock) {
+                bgo.insert(
+                    "lockscreenWallpaperPath".to_string(),
+                    serde_json::Value::String(clean_path.to_string()),
+                );
+            }
+            if let Some(monitors) = bgo
+                .get_mut("monitorWallpapers")
+                .and_then(|v| v.as_array_mut())
+            {
+                for entry in monitors.iter_mut() {
+                    if let Some(map) = entry.as_object_mut() {
+                        if let Some(p) = map.get("path").and_then(|v| v.as_str()) {
+                            if !p.trim().is_empty() && p != clean_path {
+                                map.insert(
+                                    "path".to_string(),
+                                    serde_json::Value::String(String::new()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let out = serde_json::to_string_pretty(&val)?;
+    // atomic_write uses tempfile::NamedTempFile (mode 0600 atomically) and renames into place.
+    solar_common::persistence::atomic_write(cfg_path, out.as_bytes())?;
+    Ok(())
+}
+
+fn sync_illogical_wallpaper_json(home: &Path, rel_cfg_path: &str, clean_path: &str) {
+    let cfg_path = home.join(rel_cfg_path);
     if !cfg_path.exists() {
         return;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&cfg_path) {
+        if meta.file_type().is_symlink() {
+            return;
+        }
     }
     if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
         if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -355,6 +506,99 @@ fn sync_end4_wallpaper_json(home: &Path, clean_path: &str) {
                 }
             }
         }
+    }
+}
+
+fn sync_end4_wallpaper_json(home: &Path, clean_path: &str) {
+    sync_illogical_wallpaper_json(home, ".config/illogical-impulse/config.json", clean_path);
+    let ii_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"))
+        .join("ii-p3drovfx");
+    if ii_dir.is_dir() {
+        let _ = sync_ii_p3drovfx_wallpaper_json_file(&ii_dir.join("config.json"), clean_path);
+    }
+}
+
+/// Resolves the canonical desktop wallpaper to display for `target` without
+/// leaking We10X's built-in wallpapers into other shells.
+pub fn effective_wallpaper_for_engine(target: ShellEngine) -> String {
+    let cfg = SolarConfig::load();
+    if target == ShellEngine::We10x {
+        if !cfg.shell.we10x_wallpaper.trim().is_empty()
+            && Path::new(&cfg.shell.we10x_wallpaper).is_file()
+        {
+            return cfg.shell.we10x_wallpaper;
+        }
+        if !cfg.display.wallpaper.trim().is_empty() && Path::new(&cfg.display.wallpaper).is_file() {
+            return cfg.display.wallpaper;
+        }
+        return if cfg.shell.we10x_theme_mode.eq_ignore_ascii_case("light") {
+            crate::we10x_profile::WE10X_WALLPAPER_LIGHT.to_string()
+        } else {
+            crate::we10x_profile::WE10X_WALLPAPER_DARK.to_string()
+        };
+    }
+
+    if !cfg.display.wallpaper.trim().is_empty()
+        && !is_builtin_we10x_wallpaper(&cfg.display.wallpaper)
+        && Path::new(&cfg.display.wallpaper).is_file()
+    {
+        return cfg.display.wallpaper;
+    }
+
+    if let Some(noctalia_wp) = read_noctalia_wallpaper_toml(&home_dir()) {
+        if !is_builtin_we10x_wallpaper(&noctalia_wp) && Path::new(&noctalia_wp).is_file() {
+            return noctalia_wp;
+        }
+    }
+
+    for fallback in [
+        "/usr/share/backgrounds/blazeos/default.png",
+        "/usr/share/backgrounds/blazeos/Wallpaperdefault.jpg",
+    ] {
+        if Path::new(fallback).is_file() {
+            return fallback.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Pre-synchronizes `target`'s on-disk wallpaper configuration before the shell
+/// starts so hot-swapping between shells preserves the user's chosen wallpaper
+/// seamlessly (especially `ii-p3drovfx`, which otherwise falls back to its own
+/// bundled `default_wallpaper.png`).
+pub fn sync_wallpaper_config_for_engine(target: ShellEngine) {
+    let eff = effective_wallpaper_for_engine(target);
+    let Some(clean_path) = normalize_wallpaper_path(&eff) else {
+        return;
+    };
+    let home = home_dir();
+    match target {
+        ShellEngine::IiP3drovfx => {
+            let cfg_base = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"));
+            if let Err(e) = sync_ii_p3drovfx_wallpaper_json_file(
+                &cfg_base.join("ii-p3drovfx/config.json"),
+                &clean_path,
+            ) {
+                warn!("Could not pre-sync ii-p3drovfx wallpaper config: {e:#}");
+            }
+        }
+        ShellEngine::End4Pc => {
+            sync_illogical_wallpaper_json(&home, ".config/illogical-impulse/config.json", &clean_path);
+        }
+        ShellEngine::Caelestia => {
+            sync_caelestia_wallpaper_files(&home, &clean_path);
+        }
+        ShellEngine::Noctalia => {
+            update_noctalia_wallpaper_toml(&home.join(".local/state/noctalia/settings.toml"), &clean_path);
+            update_noctalia_wallpaper_toml(&home.join(".config/noctalia/settings.toml"), &clean_path);
+        }
+        ShellEngine::We10x => {}
     }
 }
 
@@ -462,7 +706,7 @@ fn apply_wallpaper_everywhere_inner(
         }
     }
 
-    // 4. Update end4-pC state & live shell (if active)
+    // 4. Update end4-pC / ii-p3drovfx state & live shell (if active)
     sync_end4_wallpaper_json(&home, &clean_path);
     if cfg.shell.engine == ShellEngine::End4Pc {
         for sw in [
@@ -479,6 +723,48 @@ fn apply_wallpaper_everywhere_inner(
                 }
                 break;
             }
+        }
+    } else if cfg.shell.engine == ShellEngine::IiP3drovfx {
+        let qs_bin = solar_common::resolve_quickshell_binary();
+        let ii_dir = [
+            std::env::var("SOLARUI_II_P3DROVFX_DIR").ok(),
+            Some("/usr/share/quickshell/ii-p3drovfx".to_string()),
+            Some("/etc/xdg/quickshell/ii-p3drovfx".to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|d| Path::new(d).join("shell.qml").is_file())
+        .unwrap_or_else(|| "/usr/share/quickshell/ii-p3drovfx".to_string());
+        let eff_app = cfg.effective_appearance();
+        let _ = Command::new(qs_bin)
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("QT_PLUGIN_PATH")
+            .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
+            .env_remove("QML2_IMPORT_PATH")
+            .env_remove("QML_IMPORT_PATH")
+            .env("XDG_RUNTIME_DIR", &rt_dir)
+            .env(
+                "SOLARUI_THEME_LOCK",
+                if eff_app.theme_lock_external_shells {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
+            .args([
+                "--path",
+                &ii_dir,
+                "ipc",
+                "call",
+                "wallpapers",
+                "apply",
+                &clean_path,
+            ])
+            .status();
+        let has_custom_icon = !eff_app.icon_theme_override.trim().is_empty()
+            && !eff_app.icon_theme_override.trim().eq_ignore_ascii_case("auto");
+        if eff_app.sync_system_gtk || has_custom_icon {
+            crate::appearance_sync::sync_system_appearance_headless(&cfg);
         }
     }
 
@@ -761,5 +1047,69 @@ path = "/usr/share/backgrounds/blazeos/Wallpaper2s.jpg"
         assert!(!is_builtin_we10x_wallpaper(
             "/usr/share/backgrounds/blazeos/default.png"
         ));
+    }
+
+    #[test]
+    fn sync_ii_p3drovfx_wallpaper_json_creates_and_updates_without_clobbering_settings() {
+        let td = tempfile::tempdir().unwrap();
+        let cfg = td.path().join("ii-p3drovfx/config.json");
+        let wp1 = "/usr/share/backgrounds/blazeos/wallpaperplant.jpeg";
+
+        // 1. Fresh creation includes configVersion=35 and wallpaperPath
+        sync_ii_p3drovfx_wallpaper_json_file(&cfg, wp1).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(parsed["configVersion"].as_i64(), Some(35));
+        assert_eq!(parsed["background"]["wallpaperPath"].as_str(), Some(wp1));
+        assert_eq!(
+            parsed["background"]["lightModeWallpaperPath"].as_str(),
+            Some(wp1)
+        );
+
+        // 2. Existing config with unrelated user settings + stale per-monitor override
+        let wp2 = "/usr/share/backgrounds/blazeos/galaxy.png";
+        let existing = serde_json::json!({
+            "configVersion": 35,
+            "appearance": { "transparency": { "enable": true } },
+            "background": {
+                "wallpaperPath": "/usr/share/quickshell/ii-p3drovfx/assets/images/default_wallpaper.png",
+                "useSeparateLightModeWallpaper": false,
+                "lightModeWallpaperPath": "",
+                "monitorWallpapers": [
+                    { "monitor": "eDP-1", "path": "/usr/share/quickshell/ii-p3drovfx/assets/images/default_wallpaper.png" }
+                ]
+            }
+        });
+        std::fs::write(&cfg, serde_json::to_string_pretty(&existing).unwrap()).unwrap();
+        sync_ii_p3drovfx_wallpaper_json_file(&cfg, wp2).unwrap();
+        let updated: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(updated["appearance"]["transparency"]["enable"], serde_json::json!(true));
+        assert_eq!(updated["background"]["wallpaperPath"].as_str(), Some(wp2));
+        assert_eq!(
+            updated["background"]["lightModeWallpaperPath"].as_str(),
+            Some(wp2)
+        );
+        assert_eq!(
+            updated["background"]["monitorWallpapers"][0]["path"].as_str(),
+            Some("")
+        );
+
+        // 3. Symlink is refused safely
+        let target = td.path().join("outside.json");
+        std::fs::write(&target, b"{\"untouched\":true}").unwrap();
+        let link = td.path().join("link-config.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        sync_ii_p3drovfx_wallpaper_json_file(&link, wp2).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"untouched\":true}");
+
+        // 4. Malformed JSON is NEVER clobbered
+        let malformed = td.path().join("malformed.json");
+        std::fs::write(&malformed, b"{ \"appearance\": { broken").unwrap();
+        sync_ii_p3drovfx_wallpaper_json_file(&malformed, wp2).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&malformed).unwrap(),
+            "{ \"appearance\": { broken"
+        );
     }
 }

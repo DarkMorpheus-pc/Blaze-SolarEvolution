@@ -57,18 +57,11 @@ Singleton {
     property string generatedLockMaterialThemePath: FileUtils.trimFileProtocol(`${Directories.state}/user/generated/colors-lock.json`)
     property string eqScriptPath: FileUtils.trimFileProtocol(`${Directories.scriptPath}/eq/equalizer.sh`)
     property string eqStateDir: FileUtils.trimFileProtocol(`${Directories.state}/user/eq`)
-    // Cleanup on init
+    // Cleanup on init (batched into a single shell command)
     Component.onCompleted: {
-        Quickshell.execDetached(["mkdir", "-p", `${userPresetsPath}`])
-        Quickshell.execDetached(["mkdir", "-p", `${shellConfig}`])
-        Quickshell.execDetached(["mkdir", "-p", `${favicons}`])
-        Quickshell.execDetached(["bash", "-c", `rm -rf '${coverArt}'; mkdir -p '${coverArt}'`])
-        Quickshell.execDetached(["bash", "-c", `rm -rf '${booruPreviews}'; mkdir -p '${booruPreviews}'`])
-        Quickshell.execDetached(["bash", "-c", `rm -rf '${latexOutput}'; mkdir -p '${latexOutput}'`])
-        Quickshell.execDetached(["bash", "-c", `rm -rf '${cliphistDecode}'; mkdir -p '${cliphistDecode}'`])
-        Quickshell.execDetached(["mkdir", "-p", `${aiChats}`])
-        Quickshell.execDetached(["mkdir", "-p", `${userActions}`])
-        Quickshell.execDetached(["mkdir", "-p", `${eqStateDir}`])
-        Quickshell.execDetached(["rm", "-rf", `${tempImages}`])
+        const q = s => "'" + String(s ?? "").replace(/'/g, "'\\''") + "'"
+        const mkDirs = [userPresetsPath, shellConfig, favicons, coverArt, booruPreviews, latexOutput, cliphistDecode, aiChats, userActions, eqStateDir].filter(Boolean).map(q).join(" ")
+        const rmDirs = [coverArt, booruPreviews, latexOutput, cliphistDecode, tempImages].filter(Boolean).map(q).join(" ")
+        Quickshell.execDetached(["bash", "-c", `rm -rf ${rmDirs} && mkdir -p ${mkDirs}`])
     }
 }

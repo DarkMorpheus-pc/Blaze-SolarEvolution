@@ -14,10 +14,12 @@ Singleton {
     property int taskbarOpacityPct: 95
     property string customWallpaper: ""
     property bool showDesktopIcons: true
+    property bool clock24h: true
+    property bool showSeconds: false
     property bool isLiveIso: false
     property bool trashHasItems: false
-    property string username: "blaze"
-    property string homeDir: "/home/liveuser"
+    property string username: Quickshell.env("USER") || "blaze"
+    property string homeDir: Quickshell.env("HOME") || "/tmp"
 
     // Desktop icon scale: 0.85 (Küçük), 1.0 (Orta), 1.25 (Büyük)
     property real desktopIconScale: 1.0
@@ -289,6 +291,42 @@ Singleton {
             })
         }
         pinnedApps = next
+        var ids = []
+        for (var k = 0; k < next.length; k++) {
+            if (next[k] && next[k].id) ids.push(next[k].id)
+        }
+        Quickshell.execDetached(["solar-shell", "we10x-config", "set-pinned-apps", ids.join(",")])
+    }
+
+    function applyPinnedAppIds(ids) {
+        if (!Array.isArray(ids) || ids.length === 0) return
+        var builtins = {
+            "org.gnome.Nautilus": { id: "org.gnome.Nautilus", matchIds: ["org.gnome.nautilus", "nautilus"], name: "Dosya Gezgini", icon: "system-file-manager", cmd: ["nautilus"] },
+            "firehub": { id: "firehub", matchIds: ["firehub"], name: "FireHub Mağaza", icon: "system-software-install", cmd: ["firehub"] },
+            "browser": { id: "browser", matchIds: ["google-chrome", "google-chrome-stable", "firefox", "org.mozilla.firefox", "chromium"], name: "Web Tarayıcı", icon: "web-browser", cmd: ["sh", "-c", "command -v google-chrome-stable >/dev/null && exec google-chrome-stable || command -v firefox >/dev/null && exec firefox || exec xdg-open https://www.google.com"] },
+            "kitty": { id: "kitty", matchIds: ["kitty", "alacritty", "org.alacritty", "foot"], name: "Terminal", icon: "utilities-terminal", cmd: ["sh", "-c", "command -v kitty >/dev/null && exec kitty || exec alacritty"] },
+            "solar-settings": { id: "solar-settings", matchIds: ["solar-settings"], name: "SolarUI Ayarları", icon: "preferences-system", cmd: ["solar-shell", "settings"] }
+        }
+        var next = []
+        for (var i = 0; i < ids.length; i++) {
+            var id = String(ids[i] || "").trim()
+            if (!id) continue
+            if (builtins[id]) {
+                next.push(builtins[id])
+            } else {
+                var entry = DesktopEntries.heuristicLookup(id)
+                next.push({
+                    id: id,
+                    matchIds: [id.toLowerCase()],
+                    name: (entry && entry.name) ? entry.name : id,
+                    icon: (entry && entry.icon) ? entry.icon : id,
+                    cmd: (entry && entry.command && entry.command.length > 0) ? entry.command : [id]
+                })
+            }
+        }
+        if (next.length > 0) {
+            pinnedApps = next
+        }
     }
 
     function evaluateMath(raw) {
@@ -326,6 +364,9 @@ Singleton {
                     if (typeof parsed.taskbar_opacity_pct === "number") state.taskbarOpacityPct = parsed.taskbar_opacity_pct
                     if (typeof parsed.wallpaper === "string") state.customWallpaper = parsed.wallpaper
                     if (typeof parsed.desktop_icons === "boolean") state.showDesktopIcons = parsed.desktop_icons
+                    if (typeof parsed.clock_24h === "boolean") state.clock24h = parsed.clock_24h
+                    if (typeof parsed.show_seconds === "boolean") state.showSeconds = parsed.show_seconds
+                    if (Array.isArray(parsed.pinned_apps)) state.applyPinnedAppIds(parsed.pinned_apps)
                     if (typeof parsed.is_live === "boolean") state.isLiveIso = parsed.is_live
                     if (typeof parsed.trash_has_items === "boolean") state.trashHasItems = parsed.trash_has_items
                     if (parsed.username) state.username = parsed.username

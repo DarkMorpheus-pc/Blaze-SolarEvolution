@@ -101,3 +101,17 @@ rpmbuild/
 packaging/out/
 repo/
 *.asc.secret
+
+# ============================================================
+# FireBond Cloudflare Worker Relay & Android APK local outputs
+# ============================================================
+firebond-relay/node_modules/
+firebond-relay/.wrangler/
+firebond-relay/.dist-test/
+firebond-android/local.properties
+firebond-android/.gradle/
+firebond-android/**/build/
+firebond-android/.idea/
+solarui/.cargo/
+solarui/.config/
+solarui/.local/

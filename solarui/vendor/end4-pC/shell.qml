@@ -15,6 +15,7 @@ import Quickshell.Io
 
 ShellRoot {
     id: root
+    settings.watchFiles: false
 
     ReloadPopup {}
 
@@ -44,8 +45,10 @@ ShellRoot {
     Component.onCompleted: {
         MaterialThemeLoader.reapplyTheme()
         Hyprsunset.load()
-        FirstRunExperience.load()
-        if (WM.compositor === "hyprland") ConflictKiller.load()
+        if (WM.compositor === "hyprland") {
+            FirstRunExperience.load()
+            ConflictKiller.load()
+        }
         Cliphist.refresh()
         Wallpapers.load()
         Football.load()

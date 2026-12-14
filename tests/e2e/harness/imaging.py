@@ -299,3 +299,64 @@ def is_firehub_rendered(
         and chroma_ok
     ), stats
 
+
+DEFAULT_BLAZE_INSTALLER_UI_REGIONS: dict[str, tuple[int, int, int, int]] = {
+    "outer_sidebar": (135, 145, 255, 690),
+    "left_sidebar": (135, 145, 330, 690),
+    "top_bar": (140, 82, 1130, 134),
+    "center_form": (385, 165, 1105, 670),
+}
+
+
+def is_blaze_installer_rendered(
+    image_path: Path,
+    regions: dict[str, tuple[int, int, int, int]] | None = None,
+) -> tuple[bool, dict[str, RegionStats]]:
+    """Verify rendered native Rust+GTK4 `blaze-installer` Living Flow floating window.
+
+    Rejects blank #292929 canvases, blank + solar-welcome overlap frames,
+    desktop/wallpaper frames, and undersized (e.g. 720x400) frames.
+    """
+    target_regions = regions or DEFAULT_BLAZE_INSTALLER_UI_REGIONS
+    if not _regions_within_image(image_path, target_regions):
+        return False, {}
+
+    stats = analyze_ui_regions(
+        image_path,
+        regions=target_regions,
+        canvas_rgb=(21, 22, 26),
+        tolerance=14,
+    )
+    outer = stats["outer_sidebar"]
+    sidebar = stats["left_sidebar"]
+    top_bar = stats["top_bar"]
+    center = stats["center_form"]
+
+    outer_ok = (
+        outer.std_luma >= 4.0
+        and 0.02 <= outer.non_canvas_ratio <= 0.50
+        and outer.mean_luma <= 65.0
+    )
+    sidebar_ok = (
+        sidebar.std_luma >= 4.5
+        and 0.02 <= sidebar.non_canvas_ratio <= 0.50
+        and sidebar.mean_luma <= 65.0
+    )
+    top_ok = (
+        top_bar.std_luma >= 20.0
+        and top_bar.mean_luma <= 85.0
+        and _region_chroma_spread(top_bar) >= 10.0
+    )
+    center_ok = (
+        center.std_luma >= 4.5
+        and 0.02 <= center.non_canvas_ratio <= 0.50
+        and center.mean_luma <= 65.0
+    )
+    return (
+        outer_ok
+        and sidebar_ok
+        and top_ok
+        and center_ok
+        and _region_chroma_spread(sidebar) >= 11.0
+    ), stats
+

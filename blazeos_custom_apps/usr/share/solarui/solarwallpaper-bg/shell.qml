@@ -18,6 +18,10 @@ ShellRoot {
     property bool qtMultimediaFailed: false
     property string videoPath: ""
     property string posterPath: ""
+    property string ringManifestPath: ""
+    property int frameFps: 24
+    property var ringFrames: []
+    property int ringIdx: 0
     property int renderWidth: 1920
     property int renderHeight: 1080
     property string currentFramePath: ""
@@ -52,17 +56,24 @@ ShellRoot {
             if (raw.length === 0) return
             try {
                 const st = JSON.parse(raw)
+                const prevPoster = root.posterPath
                 if (st.backend && !root.qtMultimediaFailed) {
                     root.backend = st.backend
                 }
                 root.isPaused = !!st.paused
                 if (st.video_path) root.videoPath = st.video_path
                 if (st.poster_path) root.posterPath = st.poster_path
+                if (st.fps > 0) root.frameFps = st.fps
                 if (st.width > 0) root.renderWidth = st.width
                 if (st.height > 0) root.renderHeight = st.height
-                if (!root.currentFramePath && root.posterPath) {
+                root.ringManifestPath = st.ring_manifest_path ? String(st.ring_manifest_path) : ""
+                if (!root.ringManifestPath) {
+                    root.ringFrames = []
+                    root.ringIdx = 0
+                }
+                if (root.posterPath && (!root.currentFramePath || root.posterPath !== prevPoster)) {
                     root.currentFramePath = root.posterPath
-                    root.currentFrameSeq = "0"
+                    root.currentFrameSeq = "poster:" + root.posterPath
                 }
             } catch (e) {
             }
@@ -70,11 +81,49 @@ ShellRoot {
     }
 
     FileView {
-        id: framePointer
-        path: root.runtimeDir + "/swp_frame.txt"
-        watchChanges: true
+        id: ringManifestView
+        path: root.ringManifestPath
+        watchChanges: root.ringManifestPath.length > 0
         onFileChanged: reload()
         onLoaded: {
+            const raw = text().trim()
+            if (raw.length === 0) return
+            try {
+                const ring = JSON.parse(raw)
+                if (ring.fps > 0) root.frameFps = ring.fps
+                if (Array.isArray(ring.frames) && ring.frames.length > 0) {
+                    root.ringFrames = ring.frames
+                    root.ringIdx = 0
+                    root.currentFramePath = ring.frames[0]
+                    root.currentFrameSeq = "ring-0"
+                }
+            } catch (e) {
+            }
+        }
+    }
+
+    Timer {
+        id: ringTimer
+        interval: Math.max(33, Math.round(1000 / Math.max(1, root.frameFps)))
+        repeat: true
+        running: (root.backend === "frame_ring" || root.qtMultimediaFailed)
+            && !root.isPaused
+            && root.ringFrames.length > 1
+        onTriggered: {
+            if (root.ringFrames.length === 0) return
+            root.ringIdx = (root.ringIdx + 1) % root.ringFrames.length
+            root.currentFramePath = root.ringFrames[root.ringIdx]
+            root.currentFrameSeq = "ring-" + root.ringIdx
+        }
+    }
+
+    FileView {
+        id: framePointer
+        path: root.runtimeDir + "/swp_frame.txt"
+        watchChanges: root.ringFrames.length === 0
+        onFileChanged: reload()
+        onLoaded: {
+            if (root.ringFrames.length > 0) return
             const raw = text().trim()
             if (raw.length === 0) return
             const sep = raw.indexOf("|")
@@ -95,6 +144,8 @@ ShellRoot {
             anchors.fill: parent
 
             property bool showSlotA: true
+            property bool mediaSyncQueued: false
+            property string activeVideoSource: ""
             property var dynamicVideoItem: null
             property var dynamicPlayer: null
             readonly property bool wantQtMultimedia: root.backend === "qtmultimedia"
@@ -111,7 +162,7 @@ ShellRoot {
                 mipmap: false
                 sourceSize: Qt.size(root.renderWidth, root.renderHeight)
                 z: surface.showSlotA ? 2 : 1
-                visible: !surface.dynamicVideoItem
+                visible: true
             }
 
             Image {
@@ -124,7 +175,7 @@ ShellRoot {
                 mipmap: false
                 sourceSize: Qt.size(root.renderWidth, root.renderHeight)
                 z: surface.showSlotA ? 1 : 2
-                visible: !surface.dynamicVideoItem
+                visible: true
             }
 
             Item {
@@ -132,10 +183,11 @@ ShellRoot {
                 anchors.fill: parent
                 z: 3
                 visible: !!surface.dynamicVideoItem
+                opacity: (!!surface.dynamicVideoItem && !!surface.dynamicVideoItem.videoReady) ? 1.0 : 0.0
             }
 
             function loadNextFrame() {
-                if (surface.wantQtMultimedia || !root.currentFramePath) return
+                if (!root.currentFramePath) return
                 const url = "file://" + root.currentFramePath
                 if (surface.showSlotA) {
                     imgB.source = url
@@ -159,6 +211,7 @@ ShellRoot {
             }
 
             function destroyQtMultimedia() {
+                surface.activeVideoSource = ""
                 if (surface.dynamicVideoItem) {
                     try { surface.dynamicVideoItem.destroy() } catch (e) {}
                     surface.dynamicVideoItem = null
@@ -169,12 +222,31 @@ ShellRoot {
                 }
             }
 
+            function scheduleMediaSync() {
+                if (surface.mediaSyncQueued) return
+                surface.mediaSyncQueued = true
+                Qt.callLater(function() {
+                    surface.mediaSyncQueued = false
+                    surface.ensureQtMultimedia()
+                })
+            }
+
             function ensureQtMultimedia() {
                 if (!surface.wantQtMultimedia) {
                     destroyQtMultimedia()
                     return
                 }
                 if (surface.dynamicPlayer) {
+                    if (surface.activeVideoSource !== root.videoPath) {
+                        surface.activeVideoSource = root.videoPath
+                        try {
+                            surface.dynamicPlayer.source = "file://" + root.videoPath
+                        } catch (e) {
+                            destroyQtMultimedia()
+                            root.signalQtMultimediaFallback()
+                            return
+                        }
+                    }
                     syncMediaState()
                     return
                 }
@@ -187,6 +259,7 @@ ShellRoot {
                         '  anchors.fill: parent\n' +
                         '  fillMode: VideoOutput.PreserveAspectCrop\n' +
                         '  property alias player: mp\n' +
+                        '  readonly property bool videoReady: mp.hasVideo && (mp.playbackState === MediaPlayer.PlayingState || mp.mediaStatus === MediaPlayer.BufferedMedia || mp.mediaStatus === MediaPlayer.LoadedMedia)\n' +
                         '  MediaPlayer {\n' +
                         '    id: mp\n' +
                         '    videoOutput: vo\n' +
@@ -202,6 +275,7 @@ ShellRoot {
                         destroyQtMultimedia()
                         root.signalQtMultimediaFallback()
                     })
+                    surface.activeVideoSource = root.videoPath
                     surface.dynamicPlayer.source = "file://" + root.videoPath
                     syncMediaState()
                 } catch (e) {
@@ -215,7 +289,7 @@ ShellRoot {
                 if (initPath) {
                     imgA.source = "file://" + initPath
                 }
-                ensureQtMultimedia()
+                scheduleMediaSync()
             }
 
             Component.onDestruction: destroyQtMultimedia()
@@ -223,13 +297,10 @@ ShellRoot {
             Connections {
                 target: root
                 function onCurrentFrameSeqChanged() { surface.loadNextFrame() }
-                function onBackendChanged() { surface.ensureQtMultimedia() }
-                function onVideoPathChanged() {
-                    surface.destroyQtMultimedia()
-                    surface.ensureQtMultimedia()
-                }
+                function onBackendChanged() { surface.scheduleMediaSync() }
+                function onVideoPathChanged() { surface.scheduleMediaSync() }
                 function onIsPausedChanged() { surface.syncMediaState() }
-                function onQtMultimediaFailedChanged() { surface.ensureQtMultimedia() }
+                function onQtMultimediaFailedChanged() { surface.scheduleMediaSync() }
             }
 
             Connections {

@@ -18,9 +18,9 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
 fi
 
 systemctl --user import-environment WAYLAND_DISPLAY NIRI_SOCKET \
-    XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE 2>/dev/null || :
+    XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID 2>/dev/null || :
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY NIRI_SOCKET \
-    XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE 2>/dev/null || :
+    XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID 2>/dev/null || :
 
 # pkexec needs a graphical authentication agent in a Wayland session.  The
 # agent is deliberately started after the compositor socket and DBus
@@ -33,10 +33,16 @@ fi
 systemctl --user reset-failed xdg-desktop-portal-gtk.service xdg-desktop-portal-gnome.service 2>/dev/null || :
 systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gnome.service xdg-desktop-portal-gtk.service 2>/dev/null || :
 
-# Play gentle BlazeOS startup chime once per graphical session (controlled by SolarUI Settings)
+# Start Blaze Freeze-Guard watchdog cleanly inside the user session
+systemctl --user start blaze-freeze-guard.service 2>/dev/null || :
+
+# Play gentle BlazeOS startup chime once per graphical session (skip on Freeze-Guard revival)
 if [ -x /usr/bin/solar-shell ]; then
     /usr/bin/solar-shell sync-wallpaper >/dev/null 2>&1 &
-    /usr/bin/solar-shell play-startup-chime >/dev/null 2>&1 &
+    _fg_pending="${XDG_STATE_HOME:-$HOME/.local/state}/blazeos/freeze-recovery-pending.json"
+    if [ ! -f "$_fg_pending" ] || ! grep -q '"notice_pending": true' "$_fg_pending" 2>/dev/null; then
+        /usr/bin/solar-shell play-startup-chime >/dev/null 2>&1 &
+    fi
     /usr/bin/solar-shell solar-wallpaper session-start >/dev/null 2>&1 &
     if ! pgrep -u "$(id -u)" -f 'solar-shell magic-pointer-daemon' >/dev/null 2>&1; then
         /usr/bin/solar-shell magic-pointer-daemon >/dev/null 2>&1 &

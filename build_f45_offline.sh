@@ -132,18 +132,18 @@ for spec in \
     QT_SHELL_RPMS+=("$rpm_path")
 done
 rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "${QT_SHELL_RPMS[@]}"
-# Keep the ABI-matched Fedora executable only for end4-pC. Caelestia and
-# Noctalia retain the bundled runtime and its matching compiled plugins.
-mv -f "$ROOTFS/usr/bin/quickshell" "$ROOTFS/usr/bin/quickshell-fedora"
-cp -a --no-preserve=ownership "'"${BLAZEOS_ROOT:-$(pwd)}"'/blazeos_custom_apps/usr/bin/quickshell" "$ROOTFS/usr/bin/quickshell"
-chmod 755 "$ROOTFS/usr/bin/quickshell" "$ROOTFS/usr/bin/quickshell-fedora"
-rm -f "$ROOTFS/usr/lib64/libQt6ShaderTools.so.6.12.0"
-# Fail the build if the Fedora plugin or executable can see a mismatched ABI.
-readelf -V "$ROOTFS/usr/bin/quickshell-fedora" >"$ROOTFS/tmp/quickshell-fedora.versions"
+# Keep Fedora RPM native /usr/bin/quickshell intact so future dnf5 Qt6 upgrades
+# update it atomically without leaving an untracked stale /usr/bin/quickshell-fedora binary.
+rm -f "$ROOTFS/usr/bin/quickshell-fedora" "$ROOTFS/usr/lib64/libQt6ShaderTools.so.6.12.0"
+chmod 755 "$ROOTFS/usr/bin/quickshell"
+# Fail the build if the Fedora plugin or executable can see a mismatched ABI,
+# or if /usr/bin/qs does not resolve cleanly to the Fedora ELF executable.
+test -L "$ROOTFS/usr/bin/qs" || { echo "FATAL: /usr/bin/qs must be RPM symlink to /usr/bin/quickshell" >&2; exit 1; }
+readelf -V "$ROOTFS/usr/bin/quickshell" >"$ROOTFS/tmp/quickshell.versions"
 readelf -V "$ROOTFS/usr/lib64/qt6/qml/Qt5Compat/GraphicalEffects/libqtgraphicaleffectsplugin.so" >"$ROOTFS/tmp/qt5compat.versions"
-grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/quickshell-fedora.versions"
+grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/quickshell.versions"
 grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/qt5compat.versions"
-rm -f "$ROOTFS/tmp/quickshell-fedora.versions" "$ROOTFS/tmp/qt5compat.versions"
+rm -f "$ROOTFS/tmp/quickshell.versions" "$ROOTFS/tmp/qt5compat.versions"
 
 echo "  -> Installing pinned end4-pC runtime tools..."
 END4_RPMS=()
@@ -296,5 +296,5 @@ fi
 
 echo "=== OFFLINE BUILD COMPLETE! ==="
 ls -lh "$OUT_ISO"
-sha256sum "$OUT_ISO" > "${OUT_ISO}.sha256"
+(cd "$(dirname "$OUT_ISO")" && sha256sum "$(basename "$OUT_ISO")") > "${OUT_ISO}.sha256"
 echo "SHA-256: $(cut -d' ' -f1 "${OUT_ISO}.sha256")"

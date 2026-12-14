@@ -173,7 +173,7 @@ class Tier5ShellAndSystemAdversarialTests(unittest.TestCase):
             bindir = t / "bin"
             bindir.mkdir()
             calls = t / "calls.log"
-            _make_stub(bindir, "notify-send", f'echo "notify $@" >> "{calls}"\n')
+            _make_stub(bindir, "solar-shell", f'echo "solar-shell $@" >> "{calls}"\n')
             _make_stub(bindir, "pgrep", "exit 1\n")
             _make_stub(bindir, "swaylock", f'echo "swaylock $@" >> "{calls}"\n')
             _make_stub(bindir, "loginctl", f'echo "loginctl $@" >> "{calls}"\n')
@@ -184,27 +184,63 @@ class Tier5ShellAndSystemAdversarialTests(unittest.TestCase):
                 src.replace("/proc/cmdline", str(live_cmd))
                 .replace("/run/initramfs/live", str(t / "no_live"))
                 .replace("/run/live/medium", str(t / "no_med"))
+                .replace("/usr/bin/quickshell-fedora", str(t / "no_quickshell_fedora"))
+                .replace("/usr/bin/quickshell", str(t / "no_quickshell"))
+                .replace("/usr/bin/qs", str(t / "no_qs"))
             )
+            # 1. Live ISO silently exits 0 without invoking any locker
             r_live = subprocess.run(
                 ["bash", "-c", patched],
                 env={"PATH": f"{bindir}:/usr/bin:/bin"},
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(r_live.returncode, 0)
-            self.assertIn("notify", calls.read_text(encoding="utf-8"))
-            self.assertNotIn("swaylock", calls.read_text(encoding="utf-8"))
+            self.assertEqual(r_live.returncode, 0, r_live.stderr)
+            self.assertFalse(calls.exists())
 
-            calls.unlink()
+            # 2. Installed system dispatches unified solar-shell lock
             live_cmd.write_text("quiet root=UUID=abc\n", encoding="utf-8")
-            r_sway = subprocess.run(
+            r_solar = subprocess.run(
                 ["bash", "-c", patched],
                 env={"PATH": f"{bindir}:/usr/bin:/bin"},
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(r_sway.returncode, 0)
-            self.assertIn("swaylock -f -c 1a1b26", calls.read_text(encoding="utf-8"))
+            self.assertEqual(r_solar.returncode, 0, r_solar.stderr)
+            self.assertIn("solar-shell lock", calls.read_text(encoding="utf-8"))
+
+            # 3. Without solar-shell, falls back to swaylock -f (isolated PATH hides host solar-shell)
+            isolated_bin = t / "isolated_bin"
+            isolated_bin.mkdir()
+            for core_cmd in ("grep",):
+                real = shutil.which(core_cmd)
+                if real:
+                    (isolated_bin / core_cmd).symlink_to(real)
+            _make_stub(isolated_bin, "pgrep", "exit 1\n")
+            _make_stub(isolated_bin, "swaylock", f'echo "swaylock $@" >> "{calls}"\n')
+            _make_stub(isolated_bin, "loginctl", f'echo "loginctl $@" >> "{calls}"\n')
+
+            calls.unlink()
+            r_sway = subprocess.run(
+                ["/usr/bin/bash", "-c", patched],
+                env={"PATH": str(isolated_bin), "USER": "testuser"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_sway.returncode, 0, r_sway.stderr)
+            self.assertIn("swaylock -f", calls.read_text(encoding="utf-8"))
+
+            # 4. Without swaylock, falls back to loginctl lock-session
+            calls.unlink()
+            (isolated_bin / "swaylock").unlink()
+            r_loginctl = subprocess.run(
+                ["/usr/bin/bash", "-c", patched],
+                env={"PATH": str(isolated_bin), "USER": "testuser"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_loginctl.returncode, 0, r_loginctl.stderr)
+            self.assertIn("loginctl lock-session", calls.read_text(encoding="utf-8"))
 
     def test_solar_session_wrapper_fallback_on_failure(self):
         src = (OVERLAY_DIR / "usr/bin/solar-session-wrapper").read_text(encoding="utf-8")

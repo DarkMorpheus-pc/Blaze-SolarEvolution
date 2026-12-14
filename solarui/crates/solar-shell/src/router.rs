@@ -4,13 +4,15 @@ use tracing::{info, warn};
 use crate::actions::ShellAction;
 use crate::engine::{ShellEngine, SolarShellConfig, SurfaceProvider};
 use crate::providers::{
-    CaelestiaProvider, End4PcProvider, NoctaliaProvider, ShellProvider, We10xProvider,
+    CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider, ShellProvider,
+    We10xProvider,
 };
 
 pub struct SolarSurfaceRouter {
     noctalia: NoctaliaProvider,
     caelestia: CaelestiaProvider,
     end4_pc: End4PcProvider,
+    ii_p3drovfx: IiP3drovfxProvider,
     we10x: We10xProvider,
 }
 
@@ -20,6 +22,7 @@ impl Default for SolarSurfaceRouter {
             noctalia: NoctaliaProvider::new(),
             caelestia: CaelestiaProvider::new(),
             end4_pc: End4PcProvider::new(),
+            ii_p3drovfx: IiP3drovfxProvider::new(),
             we10x: We10xProvider::new(),
         }
     }
@@ -36,6 +39,7 @@ impl SolarSurfaceRouter {
             ShellEngine::Noctalia => SurfaceProvider::Noctalia,
             ShellEngine::Caelestia => SurfaceProvider::Caelestia,
             ShellEngine::End4Pc => SurfaceProvider::End4Pc,
+            ShellEngine::IiP3drovfx => SurfaceProvider::IiP3drovfx,
             ShellEngine::We10x => SurfaceProvider::We10x,
         }
     }
@@ -70,6 +74,7 @@ impl SolarSurfaceRouter {
                 }
             }
             SurfaceProvider::End4Pc => self.end4_pc.dispatch(action).await,
+            SurfaceProvider::IiP3drovfx => self.ii_p3drovfx.dispatch(action).await,
             SurfaceProvider::We10x => self.we10x.dispatch(action).await,
             SurfaceProvider::SolarUI => {
                 match action {
@@ -138,6 +143,18 @@ mod tests {
         assert_eq!(router.provider_for(ShellAction::Launcher, &cfg), SurfaceProvider::End4Pc);
         assert_eq!(router.provider_for(ShellAction::Settings, &cfg), SurfaceProvider::End4Pc);
         assert_eq!(router.provider_for(ShellAction::Session, &cfg), SurfaceProvider::End4Pc);
+    }
+
+    #[test]
+    fn test_router_ii_p3drovfx_mode() {
+        let router = SolarSurfaceRouter::new();
+        let cfg = SolarShellConfig {
+            engine: ShellEngine::IiP3drovfx,
+            ..Default::default()
+        };
+        assert_eq!(router.provider_for(ShellAction::Launcher, &cfg), SurfaceProvider::IiP3drovfx);
+        assert_eq!(router.provider_for(ShellAction::Settings, &cfg), SurfaceProvider::IiP3drovfx);
+        assert_eq!(router.provider_for(ShellAction::Session, &cfg), SurfaceProvider::IiP3drovfx);
     }
 
     #[test]

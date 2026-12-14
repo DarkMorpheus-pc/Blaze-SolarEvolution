@@ -1,5 +1,5 @@
 Name:           blaze-release
-Version:        5.07.1
+Version:        5.10.1
 Release:        1%{?dist}
 Summary:        Blaze repository definition, GPG key and OS identity guard
 License:        GPL-3.0-or-later
@@ -18,7 +18,7 @@ Recommends:     blaze-scap-compat
 %description
 Installs the Blaze package repository definition, the public GPG signing key,
 DNF5 releasever=45 pinning and excludepkgs protections, kernel-install hooks,
-and the Blaze SolarEvolution 5.07.1 identity guard so system updates preserve
+and the Blaze SolarEvolution 5.10.1 identity guard so system updates preserve
 BlazeOS branding across release files, GRUB entries, Anaconda, and logos.
 
 %prep
@@ -115,6 +115,21 @@ fi
 %config(noreplace) /etc/blazeos/update-channel.conf
 
 %changelog
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.10.1-1
+- Bump Blaze SolarEvolution OS release identity to 5.10.1 (+0.01 major feature release: Pixel Lock/SDDM Clock Styles, Portadora AUR Bridge & Rootless CIL, Blaze Freeze-Guard)
+
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.09.4-1
+- Bump Blaze SolarEvolution OS release identity to 5.09.4 (+0.00.1 fix and optimization release)
+
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.09.3-1
+- Bump Blaze SolarEvolution OS release identity to 5.09.3 (+0.00.1 hotfix release)
+
+* Sun Dec 13 2026 Blaze Release <release@blazeos.com.tr> - 5.09.2-1
+- Bump Blaze SolarEvolution OS series to 5.09.2 (+0.00.1 hotfix release: Qt 6.12 Quickshell ABI resilience, watchdog circuit-breaker, and solarui-shells dependency enforcement)
+
+* Sun Dec 13 2026 Blaze Release <release@blazeos.com.tr> - 5.09.1-1
+- Bump Blaze SolarEvolution OS series to 5.09.1 (+0.01 feature release: FireBond Continuity Apps & Relay, Multi-Shell Integration, Periodic AI Digest & Proactive Greeting) across release identity files, update-channel defaults, and BLS title guard
+
 * Sat Dec 12 2026 Blaze Release <release@blazeos.com.tr> - 5.07.1-1
 - Bump Blaze SolarEvolution OS series to 5.07.1 (+0.01 feature release: Blaze Agent Hub) across release identity files, update-channel defaults, and BLS title guard
 

@@ -243,6 +243,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-freeze-guard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "libc",
+ "niri-ipc",
+ "regex",
+ "serde",
+ "serde_json",
+ "solar-common",
+ "solar-niri",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "blaze-generations"
 version = "0.1.0"
 dependencies = [
@@ -279,6 +300,21 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "walkdir",
+]
+
+[[package]]
+name = "blaze-portadora"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "solar-common",
+ "tempfile",
  "walkdir",
 ]
 
@@ -1607,6 +1643,8 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-trait",
+ "blaze-firebond",
+ "blaze-portadora",
  "cairo-rs",
  "chrono",
  "freedesktop-desktop-entry",
@@ -1627,6 +1665,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir",
+ "zbus",
 ]
 
 [[package]]

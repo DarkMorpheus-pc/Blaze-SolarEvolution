@@ -231,7 +231,7 @@ pub fn build_we10x_niri_kdl_with_options(
     let mp_sc = SolarConfig::load().magic_pointer.shortcut;
     let we10x_reserved = [
         "Mod+D", "Mod+Left", "Mod+Right", "Mod+Up", "Mod+Down", "Alt+Tab", "Mod+Tab", "Alt+F4",
-        "Mod+Q", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete", "Mod+A", "Mod+S", "Mod+E", "Mod+I",
+        "Mod+Q", "Mod+Ctrl+Q", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete", "Mod+A", "Mod+S", "Mod+E", "Mod+I",
         "Mod+R", "Mod+Space", "Mod+Alt+Space", "Mod+L", "Mod+G", "Mod+Shift+Z", "Mod+Shift+T", "Mod+H", "Mod+F1", "Mod+Alt+R", "Mod+Return",
         "Ctrl+Alt+T", "Mod+B", "Mod+1", "Mod+2", "Mod+3", "Mod+4", "Mod+Ctrl+Left",
         "Mod+Ctrl+Right", "Print", "Mod+Shift+S", "Alt+Print", "Mod+Shift+E",
@@ -494,9 +494,10 @@ binds {{
     Mod+Up            {{ spawn "solar-shell" "aero-snap" "up"; }}
     Mod+Down          {{ spawn "solar-shell" "aero-snap" "down"; }}
     Alt+Tab           {{ spawn "solar-shell" "route" "window-switcher"; }}
-    Mod+Tab           {{ spawn "solar-shell" "route" "overview"; }}
-    Alt+F4            {{ close-window; }}
-    Mod+Q             {{ close-window; }}
+    Mod+Tab           allow-inhibiting=false {{ spawn "solar-shell" "route" "overview"; }}
+    Alt+F4            allow-inhibiting=false {{ close-window; }}
+    Mod+Q             allow-inhibiting=false {{ close-window; }}
+    Mod+Ctrl+Q        allow-inhibiting=false {{ kill-window; }}
     Ctrl+Shift+Escape {{ spawn "blaze-system-monitor"; }}
     Ctrl+Alt+Delete   {{ spawn "solar-shell" "route" "session"; }}
 
@@ -541,7 +542,7 @@ binds {{
     Mod+Shift+S       {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \"$(slurp)\" \"$IMG\" && wl-copy < \"$IMG\" && swappy -f \"$IMG\"; rm -f \"$IMG\""; }}
     Alt+Print         {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \"$IMG\" && wl-copy < \"$IMG\" && swappy -f \"$IMG\"; rm -f \"$IMG\""; }}
 
-    Mod+Shift+E       {{ quit; }}
+    Mod+Shift+E allow-inhibiting=false {{ quit; }}
 }}
 
 {env_block}"##,
@@ -877,8 +878,10 @@ pub fn leave_we10x_profile_in_paths(
     let gtk3_css_path = home.join(".config/gtk-3.0/gtk.css");
     let gtk4_css_path = home.join(".config/gtk-4.0/gtk.css");
 
+    let mut did_restore = false;
     let current_niri = std::fs::read_to_string(niri_cfg_path).unwrap_or_default();
     if let Some(ref snap) = snap_opt {
+        did_restore = true;
         if !snap.niri_kdl.trim().is_empty() {
             if let Some(parent) = niri_cfg_path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -975,6 +978,7 @@ pub fn leave_we10x_profile_in_paths(
         }
         let _ = std::fs::remove_file(snap_path);
     } else if current_niri.contains(WE10X_PROFILE_MARKER) {
+        did_restore = true;
         if let Ok(sys_kdl) = std::fs::read_to_string(fallback_system_niri) {
             let _ = solar_common::persistence::atomic_write(niri_cfg_path, sys_kdl.as_bytes());
         }
@@ -1002,7 +1006,7 @@ pub fn leave_we10x_profile_in_paths(
         }
     }
 
-    if apply_system_side_effects {
+    if apply_system_side_effects && did_restore {
         reload_niri_config();
     }
     Ok(())
@@ -1107,17 +1111,45 @@ pub async fn unminimize_all_windows_with_client(client: &NiriClient) -> Result<u
 
 /// Leaves the We10X profile: unminimizes every parked window and restores previous SolarUI config & theme.
 pub async fn leave_we10x_profile() -> Result<()> {
-    if let Ok(client) = NiriClient::new() {
-        match unminimize_all_windows_with_client(&client).await {
-            Ok(n) if n > 0 => info!("Restored {n} minimized window(s) from background workspace"),
-            Ok(_) => {}
-            Err(e) => warn!("Could not unminimize windows while leaving We10X: {e}"),
-        }
-    }
-
     let home = home_dir();
     let niri_path = user_niri_kdl_path();
     let snap = snapshot_path();
+    let pending_unmin = home.join(".local/state/solarui/we10x-unminimize-pending");
+    let has_we10x_marker = std::fs::read_to_string(&niri_path)
+        .map(|s| s.contains(WE10X_PROFILE_MARKER))
+        .unwrap_or(false);
+    let has_minimized = !solar_common::MinimizedStore::load().is_empty();
+    if !snap.exists() && !has_we10x_marker && !has_minimized && !pending_unmin.exists() {
+        return Ok(());
+    }
+
+    let unmin_ok = match NiriClient::new() {
+        Ok(client) => match unminimize_all_windows_with_client(&client).await {
+            Ok(n) => {
+                if n > 0 {
+                    info!("Restored {n} minimized window(s) from background workspace");
+                }
+                true
+            }
+            Err(e) => {
+                warn!("Could not unminimize windows while leaving We10X: {e}");
+                false
+            }
+        },
+        Err(e) => {
+            warn!("Could not connect to Niri while leaving We10X: {e}");
+            false
+        }
+    };
+    if unmin_ok {
+        let _ = std::fs::remove_file(&pending_unmin);
+    } else if snap.exists() || has_we10x_marker {
+        if let Some(parent) = pending_unmin.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = solar_common::persistence::atomic_write(&pending_unmin, b"1\n");
+    }
+
     leave_we10x_profile_in_paths(
         &home,
         &niri_path,

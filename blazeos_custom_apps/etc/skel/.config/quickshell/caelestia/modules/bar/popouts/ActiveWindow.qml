@@ -12,7 +12,11 @@ Item {
 
     required property PopoutState popouts
 
-    implicitWidth: Hypr.activeToplevel ? child.implicitWidth : -Tokens.padding.extraLargeIncreased
+    readonly property bool hasActive: NiriService.isNiri ? Boolean(NiriService.activeWindow) : Boolean(Hypr.activeToplevel)
+    readonly property string activeTitle: NiriService.isNiri ? (NiriService.activeWindow?.title ?? "") : (Hypr.activeToplevel?.title ?? "")
+    readonly property string activeClass: NiriService.isNiri ? (NiriService.activeWindow?.app_id ?? "") : (Hypr.activeToplevel?.lastIpcObject.class ?? "")
+
+    implicitWidth: root.hasActive ? child.implicitWidth : -Tokens.padding.extraLargeIncreased
     implicitHeight: child.implicitHeight
 
     Column {
@@ -34,7 +38,7 @@ Item {
                 asynchronous: true
                 Layout.alignment: Qt.AlignVCenter
                 implicitSize: details.implicitHeight
-                source: Icons.getAppIcon(Hypr.activeToplevel?.lastIpcObject.class ?? "", "image-missing")
+                source: Icons.getAppIcon(root.activeClass, "image-missing")
             }
 
             ColumnLayout {
@@ -45,14 +49,14 @@ Item {
 
                 StyledText {
                     Layout.fillWidth: true
-                    text: Hypr.activeToplevel?.title ?? ""
+                    text: root.activeTitle
                     font: Tokens.font.body.medium
                     elide: Text.ElideRight
                 }
 
                 StyledText {
                     Layout.fillWidth: true
-                    text: Hypr.activeToplevel?.lastIpcObject.class ?? ""
+                    text: root.activeClass
                     color: Colours.palette.m3onSurfaceVariant
                     elide: Text.ElideRight
                 }

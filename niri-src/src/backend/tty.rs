@@ -3,11 +3,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::iter::zip;
 use std::num::NonZeroU64;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, mem};
 
 use anyhow::{anyhow, bail, ensure, Context};
@@ -32,6 +32,7 @@ use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface}
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::multigpu::gbm::GbmGlesBackend;
 use smithay::backend::renderer::multigpu::{GpuManager, MultiFrame, MultiRenderer};
+use smithay::backend::renderer::sync::{Interrupted, SyncPoint};
 use smithay::backend::renderer::{DebugFlags, ImportDma, ImportEgl, RendererSuper};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
@@ -53,6 +54,7 @@ use smithay::reexports::wayland_protocols;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{DeviceFd, Transform};
 use smithay::wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal};
+use smithay::wayland::drm_syncobj::{supports_syncobj_eventfd, DrmSyncobjState};
 use smithay::wayland::drm_lease::{
     DrmLease, DrmLeaseBuilder, DrmLeaseRequest, DrmLeaseState, LeaseRejected,
 };
@@ -773,6 +775,7 @@ impl Tty {
             self.session.open(path, open_flags)
         }?;
         let device_fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let syncobj_device_fd = device_fd.clone();
 
         let (drm, drm_notifier) = {
             let _span = tracy_client::span!("DrmDevice::new");
@@ -874,6 +877,19 @@ impl Tty {
                     &default_feedback,
                 );
             assert!(self.dmabuf_global.replace(dmabuf_global).is_none());
+
+            // Advertise wp_linux_drm_syncobj_manager_v1 (Explicit Sync) when kernel supports syncobj eventfd.
+            if supports_syncobj_eventfd(&syncobj_device_fd) {
+                if let Some(syncobj_state) = niri.drm_syncobj_state.as_mut() {
+                    syncobj_state.update_device(syncobj_device_fd.clone());
+                } else {
+                    niri.drm_syncobj_state = Some(DrmSyncobjState::new::<State>(
+                        &niri.display_handle,
+                        syncobj_device_fd.clone(),
+                    ));
+                }
+                debug!("initialized wp_linux_drm_syncobj_manager_v1 explicit sync");
+            }
 
             // Update the dmabuf feedbacks for all surfaces.
             for (node, device) in self.devices.iter_mut() {
@@ -1213,6 +1229,24 @@ impl Tty {
                     }
                 } else {
                     error!("dmabuf global was already missing");
+                }
+
+                if let Some(syncobj_state) = niri.drm_syncobj_state.take() {
+                    let syncobj_global = syncobj_state.into_global();
+                    niri.display_handle
+                        .disable_global::<State>(syncobj_global.clone());
+                    let mut syncobj_global = Some(syncobj_global);
+                    niri.event_loop
+                        .insert_source(
+                            Timer::from_duration(Duration::from_secs(10)),
+                            move |_, _, state| {
+                                if let Some(g) = syncobj_global.take() {
+                                    state.niri.display_handle.remove_global::<State>(g);
+                                }
+                                TimeoutAction::Drop
+                            },
+                        )
+                        .unwrap();
                 }
             }
 
@@ -1869,6 +1903,7 @@ impl Tty {
 
         let mut rv = RenderResult::Skipped;
 
+        let multi_gpu = self.devices.len() > 1;
         let tty_state: &TtyOutputState = output.user_data().get().unwrap();
         let Some(device) = self.devices.get_mut(&tty_state.node) else {
             error!("missing output device");
@@ -1929,7 +1964,7 @@ impl Tty {
             if debug.enable_overlay_planes {
                 flags.insert(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT);
             }
-            if debug.disable_direct_scanout {
+            if debug.disable_direct_scanout || multi_gpu {
                 flags.remove(primary_scanout_flag);
                 flags.remove(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT);
             }
@@ -1959,8 +1994,14 @@ impl Tty {
                 if needs_sync {
                     if let PrimaryPlaneElement::Swapchain(element) = res.primary_element {
                         let _span = tracy_client::span!("wait for completion");
-                        if let Err(err) = element.sync.wait() {
-                            warn!("error waiting for frame completion: {err:?}");
+                        match wait_sync_point_bounded(&element.sync, Duration::from_millis(150)) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                warn!("frame sync point timed out after 150ms; continuing to keep compositor/VT responsive");
+                            }
+                            Err(err) => {
+                                warn!("error waiting for frame completion: {err:?}");
+                            }
                         }
                     }
                 }
@@ -3533,6 +3574,59 @@ unsafe fn init_libinput_plugin_system(libinput: &Libinput) {
     let _ = libinput;
 }
 
+/// Polls a fence/sync fd for readability up to `timeout`, handling `EINTR`.
+/// Returns `Ok(true)` if signaled/ready, `Ok(false)` on timeout.
+pub(crate) fn wait_fd_bounded(fd: RawFd, timeout: Duration) -> io::Result<bool> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(i32::MAX as u128) as libc::c_int;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+        if rc > 0 {
+            return Ok(true);
+        }
+        if rc == 0 {
+            return Ok(false);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+/// Waits for `sync` up to `timeout` without hanging the single-threaded compositor loop
+/// if a GPU driver fence stalls on hybrid Vulkan/XWayland frames.
+pub(crate) fn wait_sync_point_bounded(
+    sync: &SyncPoint,
+    timeout: Duration,
+) -> Result<bool, Interrupted> {
+    if sync.is_reached() {
+        return Ok(true);
+    }
+    if let Some(fd) = sync.export() {
+        match wait_fd_bounded(fd.as_raw_fd(), timeout) {
+            Ok(signaled) => return Ok(signaled),
+            Err(err) => {
+                warn!("sync fd poll failed ({err}); falling back to blocking wait");
+            }
+        }
+    }
+    sync.wait()?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use insta::assert_debug_snapshot;
@@ -3678,5 +3772,30 @@ mod tests {
             ),
         }
         "#);
+    }
+
+    #[test]
+    fn test_wait_fd_bounded_and_sync_point() {
+        assert!(super::wait_sync_point_bounded(
+            &super::SyncPoint::signaled(),
+            super::Duration::from_millis(20),
+        )
+        .unwrap());
+
+        let mut fds = [-1i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // Nothing written -> times out cleanly instead of hanging.
+        assert!(!super::wait_fd_bounded(fds[0], super::Duration::from_millis(15)).unwrap());
+        // Write 1 byte -> returns ready immediately.
+        let b: u8 = 1;
+        assert_eq!(
+            unsafe { libc::write(fds[1], &b as *const u8 as *const libc::c_void, 1) },
+            1
+        );
+        assert!(super::wait_fd_bounded(fds[0], super::Duration::from_millis(50)).unwrap());
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
     }
 }

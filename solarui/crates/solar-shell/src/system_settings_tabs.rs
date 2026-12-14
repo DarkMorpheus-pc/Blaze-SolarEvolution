@@ -2038,6 +2038,8 @@ pub fn build_datetime_tab(fluid_cloud: FluidCloud) -> GtkBox {
                 let _ = Command::new("gsettings")
                     .args(["set", "org.gnome.desktop.interface", "clock-format", mode])
                     .status();
+                let cfg = solar_common::SolarConfig::load();
+                let _ = solar_common::lock_clock::write_lock_clock_state(&cfg, Some(active));
             });
             cl.pulse(
                 if active {

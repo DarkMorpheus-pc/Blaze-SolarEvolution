@@ -183,6 +183,42 @@ pub const CURATED_MCP_CATALOG: &[CuratedMcpTemplate] = &[
         token_hint_en: "Cloudflare OAuth 2.1 or Scoped API Token",
         default_scopes: &[],
     },
+    CuratedMcpTemplate {
+        id: "gmail",
+        display_name: "Gmail (Salt-Okunur / Read-Only)",
+        url: "https://gmail.googleapis.com/gmail/v1",
+        description_tr: "Periyodik AI Özet için salt-okunur Gmail gelen kutusu bağlayıcısı (yerel kasada yalnızca OAuth erişimi saklanır; HTML kazıma veya çerez okuma yok).",
+        description_en: "Read-only Gmail inbox connector for periodic AI Digest (stores OAuth token in local encrypted vault only; zero scraping or cookie reading).",
+        supports_oauth: true,
+        supports_token: true,
+        token_hint_tr: "Google OAuth 2.0 Salt-Okunur Belirteci (gmail.readonly)",
+        token_hint_en: "Google OAuth 2.0 Read-Only Token (gmail.readonly)",
+        default_scopes: &["https://www.googleapis.com/auth/gmail.readonly"],
+    },
+    CuratedMcpTemplate {
+        id: "gcal_caldav",
+        display_name: "Takvim / Google Calendar & CalDAV (.ics)",
+        url: "https://www.googleapis.com/calendar/v3",
+        description_tr: "Periyodik AI Özet için salt-okunur Google Calendar / CalDAV / özel .ics akışı bağlayıcısı.",
+        description_en: "Read-only Google Calendar / CalDAV / private .ics feed connector for periodic AI Digest.",
+        supports_oauth: true,
+        supports_token: true,
+        token_hint_tr: "Google Calendar OAuth Belirteci (calendar.readonly) veya Ayarlarda .ics bağlantısı",
+        token_hint_en: "Google Calendar OAuth Token (calendar.readonly) or .ics URL in Settings",
+        default_scopes: &["https://www.googleapis.com/auth/calendar.readonly"],
+    },
+    CuratedMcpTemplate {
+        id: "linkedin",
+        display_name: "LinkedIn Bildirimleri (Salt-Okunur / Read-Only)",
+        url: "https://api.linkedin.com/v2",
+        description_tr: "LinkedIn bildirim özetleri için salt-okunur bağlayıcı (resmi API belirteci veya Gmail from:linkedin.com filtresi; tarayıcı çerezi/HTML kazıma KESİNLİKLE yok).",
+        description_en: "Read-only LinkedIn notification digest connector (official OAuth token or Gmail from:linkedin.com filter; NO browser cookie theft or HTML scraping).",
+        supports_oauth: true,
+        supports_token: true,
+        token_hint_tr: "LinkedIn OAuth 2.0 Belirteci veya Gmail bildirim filtresi",
+        token_hint_en: "LinkedIn OAuth 2.0 Token or Gmail notification filter",
+        default_scopes: &["r_liteprofile"],
+    },
 ];
 
 pub fn curated_template_to_config(tpl: &CuratedMcpTemplate) -> McpServerConfig {
@@ -709,7 +745,7 @@ fn http_mcp_session_request(
             "capabilities": {},
             "clientInfo": {
                 "name": "Blaze AI Motion",
-                "version": "5.07.1"
+                "version": "5.09.3"
             }
         }
     })
@@ -886,7 +922,7 @@ fn stdio_mcp_session_request(
                 "params": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": { "name": "Blaze AI Motion", "version": "5.07.1" }
+                    "clientInfo": { "name": "Blaze AI Motion", "version": "5.09.3" }
                 }
             }),
         )?;

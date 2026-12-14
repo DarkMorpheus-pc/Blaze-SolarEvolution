@@ -1,6 +1,7 @@
 use crate::engine::ShellEngine;
 use crate::providers::{
-    CaelestiaProvider, End4PcProvider, NoctaliaProvider, ShellProvider, We10xProvider,
+    CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider, ShellProvider,
+    We10xProvider,
 };
 use crate::supervisor::{ActualEngine, SolarShellSupervisor};
 use anyhow::{bail, Context, Result};
@@ -12,6 +13,7 @@ pub struct SolarShellSwitcher {
     noctalia: Box<dyn ShellProvider>,
     full_caelestia: Box<dyn ShellProvider>,
     end4_pc: Box<dyn ShellProvider>,
+    ii_p3drovfx: Box<dyn ShellProvider>,
     we10x: Box<dyn ShellProvider>,
     profile_sync_enabled: bool,
 }
@@ -23,6 +25,7 @@ impl Default for SolarShellSwitcher {
             noctalia: Box::new(NoctaliaProvider::new()),
             full_caelestia: Box::new(CaelestiaProvider::for_full()),
             end4_pc: Box::new(End4PcProvider::new()),
+            ii_p3drovfx: Box::new(IiP3drovfxProvider::new()),
             we10x: Box::new(We10xProvider::new()),
             profile_sync_enabled: true,
         }
@@ -43,23 +46,26 @@ impl SolarShellSwitcher {
     }
 
     async fn actual(&self) -> ActualEngine {
-        let (n, c_full, e, w) = tokio::join!(
+        let (n, c_full, e, ii, w) = tokio::join!(
             self.noctalia.health_check(),
             self.full_caelestia.health_check(),
             self.end4_pc.health_check(),
+            self.ii_p3drovfx.health_check(),
             self.we10x.health_check(),
         );
         match (
             n.unwrap_or(false),
             c_full.unwrap_or(false),
             e.unwrap_or(false),
+            ii.unwrap_or(false),
             w.unwrap_or(false),
         ) {
-            (true, false, false, false) => ActualEngine::Noctalia,
-            (false, true, false, false) => ActualEngine::Caelestia,
-            (false, false, true, false) => ActualEngine::End4Pc,
-            (false, false, false, true) => ActualEngine::We10x,
-            (false, false, false, false) => ActualEngine::None,
+            (true, false, false, false, false) => ActualEngine::Noctalia,
+            (false, true, false, false, false) => ActualEngine::Caelestia,
+            (false, false, true, false, false) => ActualEngine::End4Pc,
+            (false, false, false, true, false) => ActualEngine::IiP3drovfx,
+            (false, false, false, false, true) => ActualEngine::We10x,
+            (false, false, false, false, false) => ActualEngine::None,
             _ => ActualEngine::Conflict,
         }
     }
@@ -118,7 +124,19 @@ impl SolarShellSwitcher {
         let target = requested.unwrap_or(desired.desired_engine);
         let previous = self.actual().await;
 
-        self.preflight_check(target).await?;
+        if let Err(preflight_err) = self.preflight_check(target).await {
+            if requested.is_none()
+                && matches!(previous, ActualEngine::None | ActualEngine::Failed(_))
+                && target != ShellEngine::Noctalia
+            {
+                tracing::warn!(
+                    "Autostart/watchdog preflight for {:?} failed ({preflight_err:#}); starting safe fallback Noctalia so desktop is never left blank.",
+                    target
+                );
+                let _ = self.rollback_or_safe_default(&previous).await;
+            }
+            return Err(preflight_err);
+        }
 
         desired.desired_engine = target;
         self.supervisor
@@ -149,6 +167,7 @@ impl SolarShellSwitcher {
             ShellEngine::Noctalia => &self.noctalia,
             ShellEngine::Caelestia => &self.full_caelestia,
             ShellEngine::End4Pc => &self.end4_pc,
+            ShellEngine::IiP3drovfx => &self.ii_p3drovfx,
             ShellEngine::We10x => &self.we10x,
         };
         anyhow::ensure!(
@@ -190,39 +209,86 @@ impl SolarShellSwitcher {
     async fn transition(&self, target: ShellEngine) -> Result<()> {
         match target {
             ShellEngine::Noctalia => {
-                self.full_caelestia.stop().await?;
-                self.end4_pc.stop().await?;
-                self.we10x.stop().await?;
+                let (r1, r2, r3, r4) = tokio::join!(
+                    self.full_caelestia.stop(),
+                    self.end4_pc.stop(),
+                    self.ii_p3drovfx.stop(),
+                    self.we10x.stop(),
+                );
+                r1?;
+                r2?;
+                r3?;
+                r4?;
                 if self.profile_sync_enabled {
                     let _ = crate::we10x_profile::leave_we10x_profile().await;
+                    crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::Noctalia);
                 }
                 self.noctalia.start().await?;
             }
             ShellEngine::Caelestia => {
-                let auto_scale = crate::settings_gui::detect_screen_resolution_and_auto_scale();
-                crate::settings_gui::apply_display_scale_dynamically(auto_scale);
-
-                self.noctalia.stop().await?;
-                self.end4_pc.stop().await?;
-                self.we10x.stop().await?;
+                let (r1, r2, r3, r4) = tokio::join!(
+                    self.noctalia.stop(),
+                    self.end4_pc.stop(),
+                    self.ii_p3drovfx.stop(),
+                    self.we10x.stop(),
+                );
+                r1?;
+                r2?;
+                r3?;
+                r4?;
                 if self.profile_sync_enabled {
+                    let auto_scale = crate::settings_gui::detect_screen_resolution_and_auto_scale();
+                    crate::settings_gui::apply_display_scale_if_needed(auto_scale);
                     let _ = crate::we10x_profile::leave_we10x_profile().await;
+                    crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::Caelestia);
                 }
                 self.full_caelestia.start().await?;
             }
             ShellEngine::End4Pc => {
-                self.noctalia.stop().await?;
-                self.full_caelestia.stop().await?;
-                self.we10x.stop().await?;
+                let (r1, r2, r3, r4) = tokio::join!(
+                    self.noctalia.stop(),
+                    self.full_caelestia.stop(),
+                    self.ii_p3drovfx.stop(),
+                    self.we10x.stop(),
+                );
+                r1?;
+                r2?;
+                r3?;
+                r4?;
                 if self.profile_sync_enabled {
                     let _ = crate::we10x_profile::leave_we10x_profile().await;
+                    crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::End4Pc);
                 }
                 self.end4_pc.start().await?;
             }
+            ShellEngine::IiP3drovfx => {
+                let (r1, r2, r3, r4) = tokio::join!(
+                    self.noctalia.stop(),
+                    self.full_caelestia.stop(),
+                    self.end4_pc.stop(),
+                    self.we10x.stop(),
+                );
+                r1?;
+                r2?;
+                r3?;
+                r4?;
+                if self.profile_sync_enabled {
+                    let _ = crate::we10x_profile::leave_we10x_profile().await;
+                    crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::IiP3drovfx);
+                }
+                self.ii_p3drovfx.start().await?;
+            }
             ShellEngine::We10x => {
-                self.noctalia.stop().await?;
-                self.full_caelestia.stop().await?;
-                self.end4_pc.stop().await?;
+                let (r1, r2, r3, r4) = tokio::join!(
+                    self.noctalia.stop(),
+                    self.full_caelestia.stop(),
+                    self.end4_pc.stop(),
+                    self.ii_p3drovfx.stop(),
+                );
+                r1?;
+                r2?;
+                r3?;
+                r4?;
                 if self.profile_sync_enabled {
                     crate::we10x_profile::enter_we10x_profile().await?;
                 }
@@ -243,6 +309,7 @@ impl SolarShellSwitcher {
             ActualEngine::Noctalia => ShellEngine::Noctalia,
             ActualEngine::Caelestia => ShellEngine::Caelestia,
             ActualEngine::End4Pc => ShellEngine::End4Pc,
+            ActualEngine::IiP3drovfx => ShellEngine::IiP3drovfx,
             ActualEngine::We10x => ShellEngine::We10x,
             ActualEngine::Conflict => {
                 bail!("Multiple full shells are active; no safe rollback target")
@@ -263,6 +330,7 @@ mod tests {
     };
     struct Fake {
         alive: Arc<AtomicBool>,
+        installed: bool,
         fail_start: bool,
         fail_stop: bool,
         lie_about_start: bool,
@@ -273,7 +341,7 @@ mod tests {
             "test shell"
         }
         async fn is_installed(&self) -> bool {
-            true
+            self.installed
         }
         async fn start(&self) -> Result<()> {
             anyhow::ensure!(!self.fail_start, "start failed");
@@ -298,29 +366,41 @@ mod tests {
         let ns = Arc::new(AtomicBool::new(n));
         let cs = Arc::new(AtomicBool::new(c));
         let es = Arc::new(AtomicBool::new(false));
+        let iis = Arc::new(AtomicBool::new(false));
         let ws = Arc::new(AtomicBool::new(false));
         SolarShellSwitcher {
             supervisor: SolarShellSupervisor::new(),
             noctalia: Box::new(Fake {
                 alive: ns,
+                installed: true,
                 fail_start: fail_n,
                 fail_stop: false,
                 lie_about_start: false,
             }),
             full_caelestia: Box::new(Fake {
                 alive: cs,
+                installed: true,
                 fail_start: fail_c,
                 fail_stop: false,
                 lie_about_start: false,
             }),
             end4_pc: Box::new(Fake {
                 alive: es,
+                installed: true,
+                fail_start: false,
+                fail_stop: false,
+                lie_about_start: false,
+            }),
+            ii_p3drovfx: Box::new(Fake {
+                alive: iis,
+                installed: true,
                 fail_start: false,
                 fail_stop: false,
                 lie_about_start: false,
             }),
             we10x: Box::new(Fake {
                 alive: ws,
+                installed: true,
                 fail_start: false,
                 fail_stop: false,
                 lie_about_start: false,
@@ -333,6 +413,7 @@ mod tests {
         let mut switcher = fixture(false, true, false, false);
         switcher.noctalia = Box::new(Fake {
             alive: Arc::new(AtomicBool::new(false)),
+            installed: true,
             fail_start: false,
             fail_stop: false,
             lie_about_start: true,
@@ -377,12 +458,42 @@ mod tests {
         let mut switcher = fixture(true, false, false, false);
         switcher.end4_pc = Box::new(Fake {
             alive: Arc::new(AtomicBool::new(false)),
+            installed: true,
             fail_start: false,
             fail_stop: false,
             lie_about_start: false,
         });
         switcher.transition(ShellEngine::End4Pc).await.unwrap();
         assert_eq!(switcher.actual().await, ActualEngine::End4Pc);
+    }
+
+    #[tokio::test]
+    async fn ii_p3drovfx_transition_has_single_shell_ownership() {
+        let mut switcher = fixture(true, false, false, false);
+        switcher.ii_p3drovfx = Box::new(Fake {
+            alive: Arc::new(AtomicBool::new(false)),
+            installed: true,
+            fail_start: false,
+            fail_stop: false,
+            lie_about_start: false,
+        });
+        switcher.transition(ShellEngine::IiP3drovfx).await.unwrap();
+        assert_eq!(switcher.actual().await, ActualEngine::IiP3drovfx);
+
+        // Failed ii-p3drovfx start restores Noctalia cleanly
+        switcher.transition(ShellEngine::Noctalia).await.unwrap();
+        switcher.ii_p3drovfx = Box::new(Fake {
+            alive: Arc::new(AtomicBool::new(false)),
+            installed: true,
+            fail_start: true,
+            fail_stop: false,
+            lie_about_start: false,
+        });
+        assert!(switcher
+            .transition_with_rollback(ShellEngine::IiP3drovfx, &ActualEngine::Noctalia)
+            .await
+            .is_err());
+        assert_eq!(switcher.actual().await, ActualEngine::Noctalia);
     }
 
     #[tokio::test]
@@ -398,6 +509,7 @@ mod tests {
         // Failed We10x start rolls back to Noctalia cleanly
         switcher.we10x = Box::new(Fake {
             alive: Arc::new(AtomicBool::new(false)),
+            installed: true,
             fail_start: true,
             fail_stop: false,
             lie_about_start: false,
@@ -407,5 +519,54 @@ mod tests {
             .await
             .is_err());
         assert_eq!(switcher.actual().await, ActualEngine::Noctalia);
+    }
+
+    #[tokio::test]
+    async fn preflight_failure_starts_noctalia_on_autostart_reconcile_but_not_on_explicit_switch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prev_cfg = std::env::var_os("XDG_CONFIG_HOME");
+        let prev_rt = std::env::var_os("XDG_RUNTIME_DIR");
+        std::env::set_var("XDG_CONFIG_HOME", tmp.path().join("cfg"));
+        std::env::set_var("XDG_RUNTIME_DIR", tmp.path().join("rt"));
+        std::fs::create_dir_all(tmp.path().join("cfg/solarui")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("rt/solar")).unwrap();
+        std::fs::write(
+            tmp.path().join("cfg/solarui/config.toml"),
+            "[shell]\nengine = \"end4-pc\"\n",
+        )
+        .unwrap();
+
+        // 1. Explicit switch to uninstalled shell returns Err without silently starting Noctalia
+        let mut explicit_sw = fixture(false, false, false, false);
+        explicit_sw.end4_pc = Box::new(Fake {
+            alive: Arc::new(AtomicBool::new(false)),
+            installed: false,
+            fail_start: false,
+            fail_stop: false,
+            lie_about_start: false,
+        });
+        assert!(explicit_sw.switch(Some(ShellEngine::End4Pc)).await.is_err());
+        assert_eq!(explicit_sw.actual().await, ActualEngine::None);
+
+        // 2. Autostart/watchdog reconcile with no running shell starts safe Noctalia fallback
+        let mut reconcile_sw = fixture(false, false, false, false);
+        reconcile_sw.end4_pc = Box::new(Fake {
+            alive: Arc::new(AtomicBool::new(false)),
+            installed: false,
+            fail_start: false,
+            fail_stop: false,
+            lie_about_start: false,
+        });
+        assert!(reconcile_sw.reconcile().await.is_err());
+        assert_eq!(reconcile_sw.actual().await, ActualEngine::Noctalia);
+
+        match prev_cfg {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        match prev_rt {
+            Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
     }
 }

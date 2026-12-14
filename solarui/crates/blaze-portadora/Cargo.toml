@@ -1,0 +1,25 @@
+[package]
+name = "blaze-portadora"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Portadora AUR Bridge and Rootless Compatibility Isolation Layer for Blaze SolarEvolution (Fedora 45)"
+
+[[bin]]
+name = "portadora"
+path = "src/main.rs"
+
+[dependencies]
+solar-common = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }
+regex = { workspace = true }
+walkdir = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

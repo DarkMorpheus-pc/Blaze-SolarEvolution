@@ -6,7 +6,8 @@ use tracing::{info, warn};
 
 use crate::engine::ShellEngine;
 use crate::providers::{
-    CaelestiaProvider, End4PcProvider, NoctaliaProvider, ShellProvider, We10xProvider,
+    CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider, ShellProvider,
+    We10xProvider,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum ActualEngine {
     Noctalia,
     Caelestia,
     End4Pc,
+    IiP3drovfx,
     We10x,
     Conflict,
     None,
@@ -47,6 +49,7 @@ impl ActualEngine {
             ActualEngine::Noctalia => "noctalia",
             ActualEngine::Caelestia => "caelestia",
             ActualEngine::End4Pc => "end4-pc",
+            ActualEngine::IiP3drovfx => "ii-p3drovfx",
             ActualEngine::We10x => "we10x",
             ActualEngine::Conflict => "conflict",
             ActualEngine::None => "none",
@@ -60,6 +63,7 @@ pub struct SolarShellSupervisor {
     noctalia: NoctaliaProvider,
     caelestia: CaelestiaProvider,
     end4_pc: End4PcProvider,
+    ii_p3drovfx: IiP3drovfxProvider,
     we10x: We10xProvider,
 }
 
@@ -71,8 +75,143 @@ impl Default for SolarShellSupervisor {
             noctalia: NoctaliaProvider::new(),
             caelestia: CaelestiaProvider::new(),
             end4_pc: End4PcProvider::new(),
+            ii_p3drovfx: IiP3drovfxProvider::new(),
             we10x: We10xProvider::new(),
         }
+    }
+}
+
+pub(crate) const WATCHDOG_MAX_FAILURES_PER_ENGINE: usize = 2;
+pub(crate) const WATCHDOG_CRASH_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+pub(crate) const WATCHDOG_STABILITY_SOAK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Sliding-window circuit breaker preventing the watchdog from repeatedly killing
+/// a healthy fallback shell (e.g. Noctalia) when the configured desired engine
+/// fails at startup OR starts briefly and crashes shortly after (crash-loop).
+#[derive(Debug, Default)]
+pub(crate) struct WatchdogCircuitBreaker {
+    failed_engine: Option<ShellEngine>,
+    failure_timestamps: Vec<std::time::Instant>,
+    stable_since: Option<(ShellEngine, std::time::Instant)>,
+    tripped_engine: Option<ShellEngine>,
+    notified_engine: Option<ShellEngine>,
+}
+
+impl WatchdogCircuitBreaker {
+    pub fn reset(&mut self) {
+        self.failed_engine = None;
+        self.failure_timestamps.clear();
+        self.stable_since = None;
+        self.tripped_engine = None;
+        self.notified_engine = None;
+    }
+
+    pub fn is_tripped_for(&self, desired: ShellEngine) -> bool {
+        self.tripped_engine == Some(desired)
+    }
+
+    /// Returns `true` when watchdog reconciliation should be skipped because
+    /// `desired` has repeatedly failed/crashed within `WATCHDOG_CRASH_WINDOW`
+    /// and a single healthy non-conflicting fallback shell is running.
+    /// Automatically resets if the user switches `desired` to another engine
+    /// OR if `actual` has manually reconciled with `desired` after a trip.
+    pub fn should_skip_reconcile(&mut self, desired: ShellEngine, actual: &ActualEngine) -> bool {
+        let Some(tripped) = self.tripped_engine else {
+            return false;
+        };
+        if tripped != desired || SolarShellSupervisor::is_reconciled(desired, actual) {
+            self.reset();
+            return false;
+        }
+        matches!(
+            actual,
+            ActualEngine::Noctalia
+                | ActualEngine::Caelestia
+                | ActualEngine::End4Pc
+                | ActualEngine::IiP3drovfx
+                | ActualEngine::We10x
+        )
+    }
+
+    /// Marks `desired` as currently healthy/reconciled. Does NOT immediately
+    /// wipe recent crash history on a transient 1-second startup success; only
+    /// resets the breaker once `desired` stays continuously reconciled for at
+    /// least `WATCHDOG_STABILITY_SOAK`.
+    pub fn record_reconciled(&mut self, desired: ShellEngine) {
+        self.record_reconciled_at(desired, std::time::Instant::now());
+    }
+
+    pub fn record_reconciled_at(&mut self, desired: ShellEngine, now: std::time::Instant) {
+        if self.failed_engine.is_some_and(|e| e != desired) {
+            self.reset();
+        }
+        match self.stable_since {
+            Some((engine, since)) if engine == desired => {
+                if now.saturating_duration_since(since) >= WATCHDOG_STABILITY_SOAK {
+                    self.reset();
+                    self.stable_since = Some((desired, since));
+                }
+            }
+            _ => {
+                self.stable_since = Some((desired, now));
+            }
+        }
+    }
+
+    /// Records a startup failure or post-start crash for `desired` within
+    /// `WATCHDOG_CRASH_WINDOW`. Returns `true` exactly once when the breaker
+    /// newly trips so the caller can emit a single desktop notification.
+    /// Never trips the fallback-to-Noctalia breaker when `desired` is Noctalia itself.
+    pub fn record_failure(&mut self, desired: ShellEngine) -> bool {
+        self.record_failure_at(desired, std::time::Instant::now())
+    }
+
+    pub fn record_failure_at(&mut self, desired: ShellEngine, now: std::time::Instant) -> bool {
+        if desired == ShellEngine::Noctalia {
+            return false;
+        }
+        self.stable_since = None;
+        if self.failed_engine != Some(desired) {
+            self.failed_engine = Some(desired);
+            self.failure_timestamps.clear();
+            self.tripped_engine = None;
+            self.notified_engine = None;
+        }
+        self.failure_timestamps
+            .retain(|ts| now.saturating_duration_since(*ts) <= WATCHDOG_CRASH_WINDOW);
+        self.failure_timestamps.push(now);
+        if self.failure_timestamps.len() >= WATCHDOG_MAX_FAILURES_PER_ENGINE {
+            self.tripped_engine = Some(desired);
+            if self.notified_engine != Some(desired) {
+                self.notified_engine = Some(desired);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_transition_lock_contention(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.to_string().contains("Another shell transition is in progress"))
+}
+
+fn send_watchdog_fallback_notification(failed_engine: ShellEngine) {
+    let summary = "SolarUI Kabuk Koruması";
+    let body = format!(
+        "{} kabuğu art arda çöktü veya başlatılamadı; masaüstünü korumak için Noctalia açık tutuldu. Ayrıntılar için ~/.local/share/solarui/shell-supervisor.log dosyasına bakın.",
+        failed_engine.as_str()
+    );
+    if let Ok(mut child) = tokio::process::Command::new("notify-send")
+        .args(["-a", "SolarUI", "-u", "normal", "--", summary, &body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
     }
 }
 
@@ -99,6 +238,7 @@ impl SolarShellSupervisor {
             ShellEngine::Noctalia => solar_common::SurfaceProvider::Noctalia,
             ShellEngine::Caelestia => solar_common::SurfaceProvider::Caelestia,
             ShellEngine::End4Pc => solar_common::SurfaceProvider::End4Pc,
+            ShellEngine::IiP3drovfx => solar_common::SurfaceProvider::IiP3drovfx,
             ShellEngine::We10x => solar_common::SurfaceProvider::We10x,
         };
         SolarConfig::update(|cfg| {
@@ -302,23 +442,26 @@ impl SolarShellSupervisor {
             (ShellEngine::Noctalia, ActualEngine::Noctalia)
                 | (ShellEngine::Caelestia, ActualEngine::Caelestia)
                 | (ShellEngine::End4Pc, ActualEngine::End4Pc)
+                | (ShellEngine::IiP3drovfx, ActualEngine::IiP3drovfx)
                 | (ShellEngine::We10x, ActualEngine::We10x)
         )
     }
 
     pub async fn detect_actual_engine_fast(&self) -> ActualEngine {
-        let (n_alive, c_alive, e_alive, w_alive) = tokio::join!(
+        let (n_alive, c_alive, e_alive, ii_alive, w_alive) = tokio::join!(
             self.noctalia.process_alive(),
             self.full_caelestia_or_caelestia_alive(),
             self.end4_pc.process_alive(),
+            self.ii_p3drovfx.process_alive(),
             self.we10x.process_alive(),
         );
-        match (n_alive, c_alive, e_alive, w_alive) {
-            (true, false, false, false) => ActualEngine::Noctalia,
-            (false, true, false, false) => ActualEngine::Caelestia,
-            (false, false, true, false) => ActualEngine::End4Pc,
-            (false, false, false, true) => ActualEngine::We10x,
-            (false, false, false, false) => ActualEngine::None,
+        match (n_alive, c_alive, e_alive, ii_alive, w_alive) {
+            (true, false, false, false, false) => ActualEngine::Noctalia,
+            (false, true, false, false, false) => ActualEngine::Caelestia,
+            (false, false, true, false, false) => ActualEngine::End4Pc,
+            (false, false, false, true, false) => ActualEngine::IiP3drovfx,
+            (false, false, false, false, true) => ActualEngine::We10x,
+            (false, false, false, false, false) => ActualEngine::None,
             _ => ActualEngine::Conflict,
         }
     }
@@ -328,23 +471,26 @@ impl SolarShellSupervisor {
     }
 
     pub async fn detect_actual_engine(&self) -> ActualEngine {
-        let (n_res, c_res, e_res, w_res) = tokio::join!(
+        let (n_res, c_res, e_res, ii_res, w_res) = tokio::join!(
             self.noctalia.health_check(),
             self.caelestia.health_check(),
             self.end4_pc.health_check(),
+            self.ii_p3drovfx.health_check(),
             self.we10x.health_check(),
         );
         let n_alive = n_res.unwrap_or(false);
         let c_alive = c_res.unwrap_or(false);
         let e_alive = e_res.unwrap_or(false);
+        let ii_alive = ii_res.unwrap_or(false);
         let w_alive = w_res.unwrap_or(false);
 
-        match (n_alive, c_alive, e_alive, w_alive) {
-            (true, false, false, false) => ActualEngine::Noctalia,
-            (false, true, false, false) => ActualEngine::Caelestia,
-            (false, false, true, false) => ActualEngine::End4Pc,
-            (false, false, false, true) => ActualEngine::We10x,
-            (false, false, false, false) => ActualEngine::None,
+        match (n_alive, c_alive, e_alive, ii_alive, w_alive) {
+            (true, false, false, false, false) => ActualEngine::Noctalia,
+            (false, true, false, false, false) => ActualEngine::Caelestia,
+            (false, false, true, false, false) => ActualEngine::End4Pc,
+            (false, false, false, true, false) => ActualEngine::IiP3drovfx,
+            (false, false, false, false, true) => ActualEngine::We10x,
+            (false, false, false, false, false) => ActualEngine::None,
             _ => ActualEngine::Conflict,
         }
     }
@@ -391,6 +537,8 @@ impl SolarShellSupervisor {
             info!("SolarShell watchdog started");
             let mut delay = 3;
             let mut tick_count: u64 = 0;
+            let mut breaker = WatchdogCircuitBreaker::default();
+            let mut last_reconciled_engine: Option<ShellEngine> = None;
             loop {
                 // Delay after completion: do not replay missed ticks in a restart storm.
                 tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
@@ -431,10 +579,103 @@ impl SolarShellSupervisor {
                     continue;
                 }
 
+                let lock_path = solar_common::get_solar_runtime_dir().join("shell-transition.lock");
+
+                if let Ok(desired) = self.load_desired_state() {
+                    let actual_fast = self.detect_actual_engine_fast().await;
+                    if breaker.should_skip_reconcile(desired.desired_engine, &actual_fast) {
+                        last_reconciled_engine = None;
+                        delay = 5;
+                        continue;
+                    }
+
+                    // Detect post-start crash: desired shell was alive and suddenly vanished.
+                    // Counting this in the sliding crash window stops flapping even when a
+                    // broken shell briefly answers health_check before segfaulting seconds later.
+                    if last_reconciled_engine == Some(desired.desired_engine)
+                        && matches!(actual_fast, ActualEngine::None | ActualEngine::Failed(_))
+                    {
+                        last_reconciled_engine = None;
+                        warn!(
+                            "Watchdog detected unexpected exit of {:?}; recording crash incident.",
+                            desired.desired_engine
+                        );
+                        if breaker.record_failure(desired.desired_engine) {
+                            warn!(
+                                "Watchdog circuit breaker tripped for {:?} after {} crashes within {}s; restoring safe Noctalia fallback.",
+                                desired.desired_engine,
+                                WATCHDOG_MAX_FAILURES_PER_ENGINE,
+                                WATCHDOG_CRASH_WINDOW.as_secs()
+                            );
+                            send_watchdog_fallback_notification(desired.desired_engine);
+                        }
+                    }
+
+                    if breaker.is_tripped_for(desired.desired_engine)
+                        && matches!(actual_fast, ActualEngine::None | ActualEngine::Failed(_))
+                    {
+                        match solar_common::persistence::try_lock(&lock_path) {
+                            Ok(_transition_lock) => {
+                                // Re-check after acquiring lock so we never race an explicit switch.
+                                let actual_locked = self.detect_actual_engine_fast().await;
+                                if matches!(actual_locked, ActualEngine::None | ActualEngine::Failed(_)) {
+                                    warn!(
+                                        "Watchdog breaker tripped for {:?} and no shell is running; restoring safe Noctalia fallback.",
+                                        desired.desired_engine
+                                    );
+                                    // Always leave We10X profile first so minimized windows on
+                                    // the "background" workspace and Niri/GTK overrides are
+                                    // cleanly restored before fallback Noctalia starts.
+                                    let _ = crate::we10x_profile::leave_we10x_profile().await;
+                                    crate::wallpaper::sync_wallpaper_config_for_engine(
+                                        ShellEngine::Noctalia,
+                                    );
+                                    match NoctaliaProvider::new().start().await {
+                                        Ok(()) => delay = 5,
+                                        Err(e) => {
+                                            tracing::error!("Watchdog Noctalia fallback start failed: {e:#}");
+                                            delay = (delay * 2).min(60);
+                                        }
+                                    }
+                                } else {
+                                    delay = 5;
+                                }
+                            }
+                            Err(_) => {
+                                tracing::debug!("Shell transition lock busy; skipping tripped-breaker fallback tick.");
+                                delay = 3;
+                            }
+                        }
+                        continue;
+                    }
+                }
+
                 match self.reconcile_watchdog_tick(tick_count % 10 == 0).await {
-                    Ok(()) => delay = 3,
+                    Ok(()) => {
+                        if let Ok(desired) = self.load_desired_state() {
+                            breaker.record_reconciled(desired.desired_engine);
+                            last_reconciled_engine = Some(desired.desired_engine);
+                        }
+                        delay = 3;
+                    }
+                    Err(e) if is_transition_lock_contention(&e) => {
+                        tracing::debug!("Skipping watchdog tick while explicit shell transition holds lock.");
+                        delay = 3;
+                    }
                     Err(e) => {
+                        last_reconciled_engine = None;
                         tracing::error!("Watchdog reconciliation failed: {e:#}");
+                        if let Ok(desired) = self.load_desired_state() {
+                            if breaker.record_failure(desired.desired_engine) {
+                                warn!(
+                                    "Watchdog circuit breaker tripped for {:?} after {} failures within {}s; keeping fallback shell active.",
+                                    desired.desired_engine,
+                                    WATCHDOG_MAX_FAILURES_PER_ENGINE,
+                                    WATCHDOG_CRASH_WINDOW.as_secs()
+                                );
+                                send_watchdog_fallback_notification(desired.desired_engine);
+                            }
+                        }
                         delay = (delay * 2).min(60);
                     }
                 }
@@ -460,6 +701,10 @@ mod tests {
         assert!(SolarShellSupervisor::is_reconciled(
             ShellEngine::End4Pc,
             &ActualEngine::End4Pc
+        ));
+        assert!(SolarShellSupervisor::is_reconciled(
+            ShellEngine::IiP3drovfx,
+            &ActualEngine::IiP3drovfx
         ));
         assert!(SolarShellSupervisor::is_reconciled(
             ShellEngine::We10x,
@@ -508,5 +753,91 @@ binds {
 }
 "#;
         assert!(SolarShellSupervisor::migrate_live_companion_binds(custom).is_none());
+    }
+
+    #[test]
+    fn watchdog_circuit_breaker_stops_flapping_and_resets_on_user_change() {
+        let mut breaker = WatchdogCircuitBreaker::default();
+        // First failure does not trip yet
+        assert!(!breaker.record_failure(ShellEngine::End4Pc));
+        assert!(!breaker.should_skip_reconcile(ShellEngine::End4Pc, &ActualEngine::Noctalia));
+
+        // Second failure trips breaker and notifies exactly once
+        assert!(breaker.record_failure(ShellEngine::End4Pc));
+        assert!(breaker.is_tripped_for(ShellEngine::End4Pc));
+        assert!(breaker.should_skip_reconcile(ShellEngine::End4Pc, &ActualEngine::Noctalia));
+        // Repeated failures while tripped do not re-spam notifications
+        assert!(!breaker.record_failure(ShellEngine::End4Pc));
+
+        // If no shell is running at all, never skip recovery
+        assert!(!breaker.should_skip_reconcile(ShellEngine::End4Pc, &ActualEngine::None));
+
+        // Duplicate conflicting shells must NOT be skipped; reconcile must clean up conflicts
+        assert!(!breaker.should_skip_reconcile(ShellEngine::End4Pc, &ActualEngine::Conflict));
+
+        // If user fixes End4Pc and switches back so actual matches desired, breaker resets
+        assert!(!breaker.should_skip_reconcile(ShellEngine::End4Pc, &ActualEngine::End4Pc));
+        assert!(!breaker.is_tripped_for(ShellEngine::End4Pc));
+
+        // Trip again, then switching desired engine resets the breaker immediately
+        assert!(!breaker.record_failure(ShellEngine::End4Pc));
+        assert!(breaker.record_failure(ShellEngine::End4Pc));
+        assert!(breaker.is_tripped_for(ShellEngine::End4Pc));
+        assert!(!breaker.should_skip_reconcile(ShellEngine::We10x, &ActualEngine::Noctalia));
+        assert!(!breaker.is_tripped_for(ShellEngine::End4Pc));
+
+        // Noctalia itself never trips the fallback-to-Noctalia breaker
+        assert!(!breaker.record_failure(ShellEngine::Noctalia));
+        assert!(!breaker.record_failure(ShellEngine::Noctalia));
+        assert!(!breaker.is_tripped_for(ShellEngine::Noctalia));
+    }
+
+    #[test]
+    fn watchdog_circuit_breaker_trips_on_delayed_crash_loop_and_requires_soak_to_reset() {
+        let mut breaker = WatchdogCircuitBreaker::default();
+        let t0 = std::time::Instant::now();
+
+        // Crash #1 at t=0
+        assert!(!breaker.record_failure_at(ShellEngine::IiP3drovfx, t0));
+        assert!(!breaker.is_tripped_for(ShellEngine::IiP3drovfx));
+
+        // Transiently looks healthy for 5s — MUST NOT wipe failure history!
+        let t5 = t0 + std::time::Duration::from_secs(5);
+        breaker.record_reconciled_at(ShellEngine::IiP3drovfx, t5);
+        let t15 = t0 + std::time::Duration::from_secs(15);
+        breaker.record_reconciled_at(ShellEngine::IiP3drovfx, t15);
+
+        // Crash #2 at t=20s (still within 120s window) -> MUST trip immediately!
+        let t20 = t0 + std::time::Duration::from_secs(20);
+        assert!(breaker.record_failure_at(ShellEngine::IiP3drovfx, t20));
+        assert!(breaker.is_tripped_for(ShellEngine::IiP3drovfx));
+        assert!(breaker.should_skip_reconcile(ShellEngine::IiP3drovfx, &ActualEngine::Noctalia));
+
+        // Fresh breaker: 1 crash followed by >=30s continuous soak clears history so
+        // a later isolated crash inside 120s does NOT trip the breaker.
+        let mut soak_breaker = WatchdogCircuitBreaker::default();
+        assert!(!soak_breaker.record_failure_at(ShellEngine::IiP3drovfx, t0));
+        soak_breaker.record_reconciled_at(ShellEngine::IiP3drovfx, t5);
+        let t40 = t5 + std::time::Duration::from_secs(35);
+        soak_breaker.record_reconciled_at(ShellEngine::IiP3drovfx, t40);
+        assert!(!soak_breaker.record_failure_at(
+            ShellEngine::IiP3drovfx,
+            t40 + std::time::Duration::from_secs(1)
+        ));
+        assert!(!soak_breaker.is_tripped_for(ShellEngine::IiP3drovfx));
+
+        // Crash window expiry (> 120s): an old crash outside WATCHDOG_CRASH_WINDOW
+        // must be pruned so a single later crash does NOT trip the breaker.
+        let mut expiry_breaker = WatchdogCircuitBreaker::default();
+        assert!(!expiry_breaker.record_failure_at(ShellEngine::IiP3drovfx, t0));
+        let t125 = t0 + WATCHDOG_CRASH_WINDOW + std::time::Duration::from_secs(5);
+        assert!(!expiry_breaker.record_failure_at(ShellEngine::IiP3drovfx, t125));
+        assert!(!expiry_breaker.is_tripped_for(ShellEngine::IiP3drovfx));
+        // A second crash right after t125 (within the fresh 120s window) DOES trip.
+        assert!(expiry_breaker.record_failure_at(
+            ShellEngine::IiP3drovfx,
+            t125 + std::time::Duration::from_secs(10)
+        ));
+        assert!(expiry_breaker.is_tripped_for(ShellEngine::IiP3drovfx));
     }
 }

@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -39,7 +40,7 @@ const PLAYER_H: i32 = 1080;
 const PLAYER_FPS: u32 = 24;
 const HW_LOOP_W: i32 = 1920;
 const HW_LOOP_H: i32 = 1080;
-const HW_LOOP_FPS: u32 = 16;
+const HW_LOOP_FPS: u32 = 24;
 const SW_LOOP_W: i32 = 1280;
 const SW_LOOP_H: i32 = 720;
 const SW_LOOP_FPS: u32 = 8;
@@ -58,16 +59,10 @@ extern "C" fn handle_loop_termination_signal(_sig: libc::c_int) {
     }
 }
 
-/// Resolves Fedora 45's native Quickshell binary (avoiding legacy F44 /usr/bin/quickshell.bin).
+/// Resolves a verified Qt6-ABI-compatible Quickshell binary via `solar-common`
+/// (preferring RPM-managed `/usr/bin/quickshell` over stale `/usr/bin/quickshell-fedora`).
 pub fn find_quickshell_binary() -> PathBuf {
-    [
-        PathBuf::from("/usr/bin/quickshell-fedora"),
-        PathBuf::from("/usr/bin/qs"),
-        PathBuf::from("/usr/bin/quickshell"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-    .unwrap_or_else(|| PathBuf::from("/usr/bin/quickshell-fedora"))
+    solar_common::resolve_quickshell_binary()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,25 +204,36 @@ fn run_ffmpeg(args: &[&str]) -> Result<()> {
 
 /// Prepares (or reuses cached) SolarWallpaper pack:
 ///   - `frame_first.jpg` (paused SDDM Frame 0)
-///   - `frame_last.jpg`  (resting desktop wallpaper)
-///   - `forward.webm`    (normalized <= 6s, <= 1280x720, 30 FPS VP8)
-///   - `reverse.webm`    (pre-reversed smooth Desktop -> SDDM clip)
-pub fn prepare_video_pack_in(video_path: &Path, cache_base: &Path) -> Result<SolarWallpaperPack> {
+///   - `frame_last.jpg`  (resting desktop wallpaper in Transition mode)
+///   - `forward.webm`    (normalized <= 6s or built-in 1080p VP9 clip)
+///   - `reverse.webm`    (pre-reversed Desktop -> SDDM clip; skipped in `Loop` mode until needed)
+pub fn prepare_video_pack_in_mode(
+    video_path: &Path,
+    cache_base: &Path,
+    need_reverse: bool,
+) -> Result<SolarWallpaperPack> {
     if !is_supported_video_path(video_path) {
         bail!("Unsupported or missing video file: {}", video_path.display());
     }
     let key = pack_cache_key(video_path);
     let pack_dir = cache_base.join(&key);
     let manifest_path = pack_dir.join("manifest.json");
+    let manifest_tmp = pack_dir.join("manifest.json.tmp");
 
+    let mut cached_pack: Option<SolarWallpaperPack> = None;
     if let Ok(raw) = fs::read_to_string(&manifest_path) {
         if let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) {
-            if Path::new(&pack.first_frame).is_file()
-                && Path::new(&pack.last_frame).is_file()
-                && Path::new(&pack.forward_video).is_file()
+            let has_core = Path::new(&pack.first_frame).is_file()
+                && Path::new(&pack.forward_video).is_file();
+            let has_rev = !pack.reverse_video.is_empty()
                 && Path::new(&pack.reverse_video).is_file()
-            {
+                && !pack.last_frame.is_empty()
+                && Path::new(&pack.last_frame).is_file();
+            if has_core && (!need_reverse || has_rev) {
                 return Ok(pack);
+            }
+            if has_core {
+                cached_pack = Some(pack);
             }
         }
     }
@@ -235,43 +241,101 @@ pub fn prepare_video_pack_in(video_path: &Path, cache_base: &Path) -> Result<Sol
     fs::create_dir_all(&pack_dir)?;
     let src = video_path.to_string_lossy().into_owned();
     let forward_p = pack_dir.join("forward.webm");
+    let forward_tmp = pack_dir.join("tmp.forward.webm");
     let reverse_p = pack_dir.join("reverse.webm");
+    let reverse_tmp = pack_dir.join("tmp.reverse.webm");
     let first_p = pack_dir.join("frame_first.jpg");
+    let first_tmp = pack_dir.join("tmp.frame_first.jpg");
     let last_p = pack_dir.join("frame_last.jpg");
+    let last_tmp = pack_dir.join("tmp.frame_last.jpg");
 
     let forward_s = forward_p.to_string_lossy().into_owned();
+    let forward_tmp_s = forward_tmp.to_string_lossy().into_owned();
     let reverse_s = reverse_p.to_string_lossy().into_owned();
+    let reverse_tmp_s = reverse_tmp.to_string_lossy().into_owned();
     let first_s = first_p.to_string_lossy().into_owned();
+    let first_tmp_s = first_tmp.to_string_lossy().into_owned();
     let last_s = last_p.to_string_lossy().into_owned();
+    let last_tmp_s = last_tmp.to_string_lossy().into_owned();
 
-    // 1. Preserve built-in 1080p WebM clips with zero generational loss; otherwise normalize
-    //    to crisp 1920x1080 <= 6.0s 30 FPS VP9.
-    let is_builtin_webm = video_path.starts_with(BUILTIN_SOLARWALLPAPERS_DIR)
-        && video_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("webm"))
-            .unwrap_or(false);
+    // 1. Reuse already-cached forward.webm + frame_first.jpg when upgrading Loop -> Transition
+    let reuse_forward = cached_pack.is_some() && forward_p.is_file() && first_p.is_file();
+    if !reuse_forward {
+        let is_builtin_webm = video_path.starts_with(BUILTIN_SOLARWALLPAPERS_DIR)
+            && video_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("webm"))
+                .unwrap_or(false);
 
-    if is_builtin_webm {
-        fs::copy(video_path, &forward_p)?;
-    } else {
-        let vf_scale = format!(
-            "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},fps={}",
-            PLAYER_W, PLAYER_H, PLAYER_W, PLAYER_H, PLAYER_FPS
-        );
+        if is_builtin_webm {
+            fs::copy(video_path, &forward_tmp)?;
+            fs::rename(&forward_tmp, &forward_p)?;
+        } else {
+            let vf_scale = format!(
+                "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},fps={}",
+                PLAYER_W, PLAYER_H, PLAYER_W, PLAYER_H, PLAYER_FPS
+            );
+            run_ffmpeg(&[
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &src,
+                "-t",
+                "6",
+                "-an",
+                "-vf",
+                &vf_scale,
+                "-c:v",
+                "libvpx-vp9",
+                "-crf",
+                "20",
+                "-b:v",
+                "0",
+                "-row-mt",
+                "1",
+                "-deadline",
+                "good",
+                "-cpu-used",
+                "4",
+                "-pix_fmt",
+                "yuv420p",
+                &forward_tmp_s,
+            ])?;
+            fs::rename(&forward_tmp, &forward_p)?;
+        }
+
+        // 2. Extract exact Frame 0 -> SDDM paused backdrop (crisp JPEG q:v 2)
         run_ffmpeg(&[
             "-y",
             "-hide_banner",
             "-loglevel",
             "error",
             "-i",
-            &src,
-            "-t",
-            "6",
+            &forward_s,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "2",
+            &first_tmp_s,
+        ])?;
+        fs::rename(&first_tmp, &first_p)?;
+    }
+
+    let (final_reverse_s, final_last_s) = if need_reverse {
+        // 3. Generate pre-reversed clip lazily for smooth Desktop -> SDDM rewind
+        run_ffmpeg(&[
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &forward_s,
             "-an",
             "-vf",
-            &vf_scale,
+            "reverse",
             "-c:v",
             "libvpx-vp9",
             "-crf",
@@ -286,94 +350,91 @@ pub fn prepare_video_pack_in(video_path: &Path, cache_base: &Path) -> Result<Sol
             "4",
             "-pix_fmt",
             "yuv420p",
-            &forward_s,
+            &reverse_tmp_s,
         ])?;
-    }
+        fs::rename(&reverse_tmp, &reverse_p)?;
 
-    // 2. Extract exact Frame 0 -> SDDM paused backdrop (crisp JPEG q:v 2)
-    run_ffmpeg(&[
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        &forward_s,
-        "-frames:v",
-        "1",
-        "-q:v",
-        "2",
-        &first_s,
-    ])?;
-
-    // 3. Generate pre-reversed clip for silky Desktop -> SDDM rewind
-    run_ffmpeg(&[
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        &forward_s,
-        "-an",
-        "-vf",
-        "reverse",
-        "-c:v",
-        "libvpx-vp9",
-        "-crf",
-        "20",
-        "-b:v",
-        "0",
-        "-row-mt",
-        "1",
-        "-deadline",
-        "good",
-        "-cpu-used",
-        "4",
-        "-pix_fmt",
-        "yuv420p",
-        &reverse_s,
-    ])?;
-
-    // 4. Extract Frame 0 of reverse.webm == exact final frame of forward.webm!
-    run_ffmpeg(&[
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        &reverse_s,
-        "-frames:v",
-        "1",
-        "-q:v",
-        "2",
-        &last_s,
-    ])?;
+        // 4. Extract Frame 0 of reverse.webm == exact final frame of forward.webm!
+        run_ffmpeg(&[
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &reverse_s,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "2",
+            &last_tmp_s,
+        ])?;
+        fs::rename(&last_tmp, &last_p)?;
+        (reverse_s, last_s)
+    } else {
+        let rev = if reverse_p.is_file() {
+            reverse_s
+        } else {
+            String::new()
+        };
+        let last = if last_p.is_file() {
+            last_s
+        } else {
+            first_s.clone()
+        };
+        (rev, last)
+    };
 
     let pack = SolarWallpaperPack {
         source_video: src,
         forward_video: forward_s,
-        reverse_video: reverse_s,
+        reverse_video: final_reverse_s,
         first_frame: first_s,
-        last_frame: last_s,
+        last_frame: final_last_s,
     };
-    fs::write(&manifest_path, serde_json::to_string_pretty(&pack)?)?;
+    if let Err(e) = write_atomic_file(
+        &manifest_path,
+        &manifest_tmp,
+        serde_json::to_string_pretty(&pack)?.as_bytes(),
+    ) {
+        tracing::warn!(
+            "Failed to persist wallpaper manifest at {}: {e}",
+            manifest_path.display()
+        );
+    }
     Ok(pack)
 }
 
-pub fn prepare_video_pack(video_path: &Path) -> Result<SolarWallpaperPack> {
-    prepare_video_pack_in(video_path, &cache_root_dir())
+pub fn prepare_video_pack_in(video_path: &Path, cache_base: &Path) -> Result<SolarWallpaperPack> {
+    prepare_video_pack_in_mode(video_path, cache_base, true)
 }
 
-pub fn load_active_pack() -> Option<SolarWallpaperPack> {
-    let cfg = SolarConfig::load().solar_wallpaper;
+pub fn prepare_video_pack_for_mode(
+    video_path: &Path,
+    need_reverse: bool,
+) -> Result<SolarWallpaperPack> {
+    prepare_video_pack_in_mode(video_path, &cache_root_dir(), need_reverse)
+}
+
+pub fn prepare_video_pack(video_path: &Path) -> Result<SolarWallpaperPack> {
+    prepare_video_pack_in_mode(video_path, &cache_root_dir(), true)
+}
+
+pub fn load_active_pack_from_cfg(
+    cfg: &SolarWallpaperConfig,
+    cache_base: &Path,
+) -> Option<SolarWallpaperPack> {
+    let need_reverse = cfg.mode == SolarWallpaperMode::Transition;
     if !cfg.cache_dir.trim().is_empty() {
         let m = Path::new(&cfg.cache_dir).join("manifest.json");
         if let Ok(raw) = fs::read_to_string(m) {
             if let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) {
-                if Path::new(&pack.forward_video).is_file()
-                    && Path::new(&pack.reverse_video).is_file()
-                    && Path::new(&pack.first_frame).is_file()
-                    && Path::new(&pack.last_frame).is_file()
-                {
+                let core_ok = Path::new(&pack.forward_video).is_file()
+                    && Path::new(&pack.first_frame).is_file();
+                let rev_ok = !need_reverse
+                    || (!pack.reverse_video.is_empty()
+                        && Path::new(&pack.reverse_video).is_file()
+                        && Path::new(&pack.last_frame).is_file());
+                if core_ok && rev_ok {
                     return Some(pack);
                 }
             }
@@ -381,9 +442,14 @@ pub fn load_active_pack() -> Option<SolarWallpaperPack> {
     }
     let vp = Path::new(&cfg.video_path);
     if is_supported_video_path(vp) {
-        return prepare_video_pack(vp).ok();
+        return prepare_video_pack_in_mode(vp, cache_base, need_reverse).ok();
     }
     None
+}
+
+pub fn load_active_pack() -> Option<SolarWallpaperPack> {
+    let cfg = SolarConfig::load().solar_wallpaper;
+    load_active_pack_from_cfg(&cfg, &cache_root_dir())
 }
 
 fn proc_is_zombie(pid: i32) -> bool {
@@ -523,11 +589,30 @@ fn spawn_detached_loop_daemon(delay_ms: u64) {
     let _ = cmd.spawn();
 }
 
+pub fn acquire_apply_lock(lock_path: &Path) -> Result<fs::File> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error()).context("flock swp_apply.lock failed");
+    }
+    Ok(f)
+}
+
 /// Applies SolarWallpaper mode cleanly across config, desktop shells, and loop daemon.
 pub fn apply_solar_wallpaper_mode(
     mode: SolarWallpaperMode,
     video_path: Option<&str>,
 ) -> Result<SolarWallpaperConfig> {
+    let lock_path = solar_common::get_solar_runtime_dir().join("swp_apply.lock");
+    let _apply_guard = acquire_apply_lock(&lock_path)?;
+
     stop_loop_daemon();
 
     let mut cfg = SolarConfig::load();
@@ -545,7 +630,7 @@ pub fn apply_solar_wallpaper_mode(
         }
         SolarWallpaperMode::Transition => {
             let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
-            let pack = prepare_video_pack(&vp)?;
+            let pack = prepare_video_pack_for_mode(&vp, true)?;
             if let Some(parent) = Path::new(&pack.forward_video).parent() {
                 cfg.solar_wallpaper.cache_dir = parent.to_string_lossy().into_owned();
             }
@@ -556,7 +641,7 @@ pub fn apply_solar_wallpaper_mode(
         }
         SolarWallpaperMode::Loop => {
             let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
-            let pack = prepare_video_pack(&vp)?;
+            let pack = prepare_video_pack_for_mode(&vp, false)?;
             if let Some(parent) = Path::new(&pack.forward_video).parent() {
                 cfg.solar_wallpaper.cache_dir = parent.to_string_lossy().into_owned();
             }
@@ -622,7 +707,20 @@ fn is_fullscreen_or_gamezone() -> bool {
 /// Reverse: Desktop->SDDM/Lock). Streams decoded RGB24 frames via `ffmpeg` stdout
 /// -> `gdk::MemoryTexture`, freezes cleanly on final frame, never loops!
 pub fn run_transition_player(direction: TransitionDirection, action: PostTransitionAction) {
-    let Some(pack) = load_active_pack() else {
+    let mut pack_opt = load_active_pack();
+    if direction == TransitionDirection::Reverse {
+        let missing_rev = pack_opt
+            .as_ref()
+            .map(|p| p.reverse_video.is_empty() || !Path::new(&p.reverse_video).is_file())
+            .unwrap_or(true);
+        if missing_rev {
+            let vp = PathBuf::from(&SolarConfig::load().solar_wallpaper.video_path);
+            if is_supported_video_path(&vp) {
+                pack_opt = prepare_video_pack_for_mode(&vp, true).ok();
+            }
+        }
+    }
+    let Some(pack) = pack_opt else {
         execute_post_action(action);
         return;
     };
@@ -770,7 +868,7 @@ fn execute_post_action(action: PostTransitionAction) {
                 .status();
         }
         PostTransitionAction::Lock => {
-            let _ = Command::new("loginctl").arg("lock-session").status();
+            let _ = Command::new("solar-lock").status();
         }
     }
 }
@@ -779,25 +877,30 @@ fn spawn_quickshell_bg_surface() -> Option<std::process::Child> {
     if !Path::new(SOLARWALLPAPER_BG_QML).is_dir() {
         return None;
     }
-    let qs_bin = find_quickshell_binary();
+    let qs_bin = solar_common::resolve_quickshell_binary_checked()?;
     let uid = solar_common::current_uid();
     let rt_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", uid));
 
     let mut cmd = Command::new(&qs_bin);
     let active_engine = SolarConfig::load().shell.engine;
-    // On fresh ISO systems, end4-pC's Background.qml natively hides its static wallpaper
-    // when swp_current.txt is active (keeping its desktop clock visible on top of Backdrop!).
+    // On fresh ISO systems, end4-pC / ii-p3drovfx natively hide their static wallpaper
+    // when swp_current.txt is active (keeping their desktop clock visible on top of Backdrop!).
     // On older dnf-upgrade systems without the QML hook, spawn the WlrLayer.Bottom companion.
     let end4_has_hook = fs::read_to_string("/usr/share/quickshell/end4-pC/modules/ii/background/Background.qml")
         .map(|s| s.contains("solarLoopActive"))
         .unwrap_or(false);
+    let ii_has_hook = fs::read_to_string("/usr/share/quickshell/ii-p3drovfx/modules/ii/background/BackgroundRoot.qml")
+        .map(|s| s.contains("solarLoopActive"))
+        .unwrap_or(false);
     let need_bottom_layer =
-        if active_engine == solar_common::config::ShellEngine::End4Pc && !end4_has_hook {
+        if (active_engine == solar_common::config::ShellEngine::End4Pc && !end4_has_hook)
+            || (active_engine == solar_common::config::ShellEngine::IiP3drovfx && !ii_has_hook)
+        {
             "1"
         } else {
             "0"
         };
-    // Clean legacy Qt/Caelestia override paths so Fedora 45's native quickshell-fedora loads cleanly
+    // Clean legacy Qt/Caelestia override paths so Fedora's native Quickshell loads cleanly
     cmd.env_remove("LD_LIBRARY_PATH")
         .env_remove("QT_PLUGIN_PATH")
         .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
@@ -836,7 +939,7 @@ pub enum GpuDecodeTier {
 impl GpuDecodeTier {
     pub fn spec(&self) -> (i32, i32, u32, u8, usize, u64, usize, bool) {
         match self {
-            Self::HardwareGpu { .. } => (HW_LOOP_W, HW_LOOP_H, HW_LOOP_FPS, 3, 2, 15, 240, true),
+            Self::HardwareGpu { .. } => (HW_LOOP_W, HW_LOOP_H, HW_LOOP_FPS, 2, 2, 16, 360, true),
             Self::SoftwareAdaptive => (SW_LOOP_W, SW_LOOP_H, SW_LOOP_FPS, 5, 1, 16, 128, false),
         }
     }
@@ -876,6 +979,8 @@ pub struct WallpaperRuntimeState {
     pub fps: u32,
     pub width: i32,
     pub height: i32,
+    #[serde(default)]
+    pub ring_manifest_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -884,6 +989,8 @@ struct CachedFrameRing {
     height: i32,
     fps: u32,
     frames: Vec<String>,
+    #[serde(default)]
+    ready_path: String,
 }
 
 /// Checks whether Qt6 Multimedia QML module is installed on the system without
@@ -985,9 +1092,13 @@ fn ensure_cached_frame_ring(
     let ring_dir = pack_dir.join(format!("frames_{}x{}_{}fps", w, h, fps));
     let ready_path = ring_dir.join("ready.json");
 
+    let ready_s = ready_path.to_string_lossy().into_owned();
     if let Ok(raw) = fs::read_to_string(&ready_path) {
-        if let Ok(ring) = serde_json::from_str::<CachedFrameRing>(&raw) {
+        if let Ok(mut ring) = serde_json::from_str::<CachedFrameRing>(&raw) {
             if !ring.frames.is_empty() && ring.frames.iter().all(|f| Path::new(f).is_file()) {
+                if ring.ready_path.is_empty() {
+                    ring.ready_path = ready_s;
+                }
                 return Ok(ring);
             }
         }
@@ -1068,11 +1179,13 @@ fn ensure_cached_frame_ring(
         frames.push(fallback.to_string_lossy().into_owned());
     }
 
+    let ready_s = ready_path.to_string_lossy().into_owned();
     let ring = CachedFrameRing {
         width: w,
         height: h,
         fps,
         frames,
+        ready_path: ready_s,
     };
     let ready_tmp = ring_dir.join("ready.json.tmp");
     fs::write(&ready_tmp, serde_json::to_vec(&ring)?)?;
@@ -1220,6 +1333,13 @@ pub fn evaluate_system_pause_signals(
             }
             if let Some(comm) = read_trimmed_lower(&entry.path().join("comm")) {
                 if matches!(comm.as_str(), "swaylock" | "gtklock" | "hyprlock" | "waylock") {
+                    return Some(WallpaperPauseReason::ScreenLocked);
+                }
+                if (comm.contains("qs") || comm.contains("quickshell"))
+                    && fs::read(entry.path().join("cmdline"))
+                        .map(|bytes| String::from_utf8_lossy(&bytes).contains("blaze-lock"))
+                        .unwrap_or(false)
+                {
                     return Some(WallpaperPauseReason::ScreenLocked);
                 }
             }
@@ -1509,10 +1629,10 @@ fn spawn_niri_occlusion_watcher(shared: Arc<(Mutex<LoopControlState>, Condvar)>)
     });
 }
 
-fn write_atomic_file(target: &Path, tmp: &Path, contents: &[u8]) {
-    if fs::write(tmp, contents).is_ok() {
-        let _ = fs::rename(tmp, target);
-    }
+fn write_atomic_file(target: &Path, tmp: &Path, contents: &[u8]) -> Result<()> {
+    fs::write(tmp, contents)?;
+    fs::rename(tmp, target)?;
+    Ok(())
 }
 
 /// Runs the continuous live video wallpaper daemon behind all desktop windows
@@ -1575,30 +1695,34 @@ pub fn run_loop_daemon() -> Result<()> {
 
     let ptr_path = loop_current_pointer_path();
     let ptr_tmp = rt.join("swp_current.txt.tmp");
-    write_atomic_file(
+    if let Err(e) = write_atomic_file(
         &ptr_path,
         &ptr_tmp,
         format!("active|{}\n", pack.first_frame).as_bytes(),
-    );
+    ) {
+        tracing::warn!("Failed to write current wallpaper pointer {}: {e}", ptr_path.display());
+    }
 
     let frame_ptr_path = loop_frame_pointer_path();
     let frame_ptr_tmp = rt.join("swp_frame.txt.tmp");
     let state_path = loop_state_path();
     let state_tmp = rt.join("swp_state.json.tmp");
     let fallback_marker = loop_backend_fallback_path();
+    let _ = fs::remove_file(&fallback_marker);
 
-    let mut frame_seq: u64 = 1;
-    let mut frame_idx: usize = 0;
+    let frame_seq: u64 = 1;
     let initial_frame = cached_ring
         .as_ref()
         .and_then(|r| r.frames.first())
         .map(|s| s.as_str())
         .unwrap_or(&pack.first_frame);
-    write_atomic_file(
+    if let Err(e) = write_atomic_file(
         &frame_ptr_path,
         &frame_ptr_tmp,
         format!("{}|{}\n", frame_seq, initial_frame).as_bytes(),
-    );
+    ) {
+        tracing::warn!("Failed to write frame pointer {}: {e}", frame_ptr_path.display());
+    }
 
     let initial_cfg = SolarConfig::load().solar_wallpaper;
     let initial_niri = evaluate_niri_pause_reason(
@@ -1624,7 +1748,13 @@ pub fn run_loop_daemon() -> Result<()> {
         Condvar::new(),
     ));
 
-    let write_state_snapshot = |backend: &str, paused: bool, reason: Option<WallpaperPauseReason>, fps: u32, w: i32, h: i32| {
+    let write_state_snapshot = |backend: &str,
+                                paused: bool,
+                                reason: Option<WallpaperPauseReason>,
+                                fps: u32,
+                                w: i32,
+                                h: i32,
+                                ring_manifest_path: Option<String>| {
         let st = WallpaperRuntimeState {
             backend: backend.to_string(),
             paused,
@@ -1634,15 +1764,25 @@ pub fn run_loop_daemon() -> Result<()> {
             fps,
             width: w,
             height: h,
+            ring_manifest_path,
         };
         if let Ok(bytes) = serde_json::to_vec(&st) {
-            write_atomic_file(&state_path, &state_tmp, &bytes);
+            if let Err(e) = write_atomic_file(&state_path, &state_tmp, &bytes) {
+                tracing::warn!("Failed to write wallpaper runtime state {}: {e}", state_path.display());
+            }
         }
     };
 
     let active_w = cached_ring.as_ref().map(|r| r.width).unwrap_or(tier_w);
     let active_h = cached_ring.as_ref().map(|r| r.height).unwrap_or(tier_h);
     let active_fps = cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps);
+    let active_ring_path = if use_qtmultimedia {
+        None
+    } else {
+        cached_ring
+            .as_ref()
+            .and_then(|r| (!r.ready_path.is_empty()).then(|| r.ready_path.clone()))
+    };
     write_state_snapshot(
         if use_qtmultimedia { "qtmultimedia" } else { "frame_ring" },
         initial_pause.is_some(),
@@ -1650,6 +1790,7 @@ pub fn run_loop_daemon() -> Result<()> {
         active_fps,
         active_w,
         active_h,
+        active_ring_path,
     );
 
     // Spawn native Fedora 45 Quickshell WlrLayer.Background surface
@@ -1757,6 +1898,13 @@ pub fn run_loop_daemon() -> Result<()> {
             let w = cached_ring.as_ref().map(|r| r.width).unwrap_or(tier_w);
             let h = cached_ring.as_ref().map(|r| r.height).unwrap_or(tier_h);
             let fps = cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps);
+            let ring_path = if use_qtmultimedia {
+                None
+            } else {
+                cached_ring
+                    .as_ref()
+                    .and_then(|r| (!r.ready_path.is_empty()).then(|| r.ready_path.clone()))
+            };
             write_state_snapshot(
                 if use_qtmultimedia { "qtmultimedia" } else { "frame_ring" },
                 paused,
@@ -1764,29 +1912,17 @@ pub fn run_loop_daemon() -> Result<()> {
                 fps,
                 w,
                 h,
+                ring_path,
             );
             last_written_state = current_tuple;
         }
 
+        // QML drives both QtMultimedia playback and ready.json frame_ring locally on its own Timer,
+        // so the Rust controller sleeps event-driven with zero filesystem churn.
         let wait_dur = if paused {
             Duration::from_secs(10)
-        } else if use_qtmultimedia {
-            Duration::from_secs(5)
-        } else if let Some(ref ring) = cached_ring {
-            if !ring.frames.is_empty() {
-                frame_idx = (frame_idx + 1) % ring.frames.len();
-                frame_seq = frame_seq.wrapping_add(1);
-                write_atomic_file(
-                    &frame_ptr_path,
-                    &frame_ptr_tmp,
-                    format!("{}|{}\n", frame_seq, ring.frames[frame_idx]).as_bytes(),
-                );
-                Duration::from_micros(1_000_000 / (ring.fps.max(1) as u64))
-            } else {
-                Duration::from_secs(1)
-            }
         } else {
-            Duration::from_secs(1)
+            Duration::from_secs(5)
         };
 
         let (lock, cvar) = &*shared;
@@ -2106,5 +2242,79 @@ pause_on_fullscreen = true
         assert!(!rt.join("solarwallpaper-qs.pid").exists());
         assert!(!rt.join("swp_current.txt").exists());
         assert!(!rt.join("swp_state.json").exists());
+    }
+
+    #[test]
+    fn hardware_tier_spec_and_runtime_state_include_crisp_1080p_and_ring_manifest() {
+        let gpu = GpuDecodeTier::HardwareGpu {
+            driver: "nvidia".into(),
+            render_node: Some(PathBuf::from("/dev/dri/renderD129")),
+        };
+        assert_eq!(gpu.spec(), (1920, 1080, 24, 2, 2, 16, 360, true));
+
+        let st = WallpaperRuntimeState {
+            backend: "frame_ring".into(),
+            paused: false,
+            pause_reason: None,
+            video_path: "/tmp/forward.webm".into(),
+            poster_path: "/tmp/first.jpg".into(),
+            fps: 24,
+            width: 1920,
+            height: 1080,
+            ring_manifest_path: Some("/tmp/frames_1920x1080_24fps/ready.json".into()),
+        };
+        let json = serde_json::to_string(&st).unwrap();
+        let parsed: WallpaperRuntimeState = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, st);
+    }
+
+    #[test]
+    fn loop_mode_pack_loader_accepts_lazy_pack_without_reverse_video() {
+        let td = tempfile::tempdir().unwrap();
+        let pack_dir = td.path().join("pack");
+        fs::create_dir_all(&pack_dir).unwrap();
+        let fwd = pack_dir.join("forward.webm");
+        let first = pack_dir.join("frame_first.jpg");
+        fs::write(&fwd, b"webm").unwrap();
+        fs::write(&first, b"jpg").unwrap();
+
+        let pack = SolarWallpaperPack {
+            source_video: "/nonexistent/source.webm".into(),
+            forward_video: fwd.to_string_lossy().into_owned(),
+            reverse_video: String::new(),
+            first_frame: first.to_string_lossy().into_owned(),
+            last_frame: first.to_string_lossy().into_owned(),
+        };
+        fs::write(
+            pack_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&pack).unwrap(),
+        )
+        .unwrap();
+
+        let loop_cfg = SolarWallpaperConfig {
+            mode: SolarWallpaperMode::Loop,
+            video_path: "/nonexistent/source.webm".into(),
+            cache_dir: pack_dir.to_string_lossy().into_owned(),
+            pause_on_fullscreen: true,
+            sync_sddm_first_frame: false,
+        };
+        assert!(load_active_pack_from_cfg(&loop_cfg, td.path()).is_some());
+
+        let trans_cfg = SolarWallpaperConfig {
+            mode: SolarWallpaperMode::Transition,
+            ..loop_cfg
+        };
+        assert!(load_active_pack_from_cfg(&trans_cfg, td.path()).is_none());
+    }
+
+    #[test]
+    fn apply_lock_creates_lock_file_and_acquires_exclusive_flock() {
+        let td = tempfile::tempdir().unwrap();
+        let lock_path = td.path().join("nested/swp_apply.lock");
+        let guard = acquire_apply_lock(&lock_path).unwrap();
+        assert!(lock_path.is_file());
+        drop(guard);
+        let guard2 = acquire_apply_lock(&lock_path).unwrap();
+        drop(guard2);
     }
 }

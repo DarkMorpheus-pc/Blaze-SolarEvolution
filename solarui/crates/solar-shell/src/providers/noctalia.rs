@@ -109,8 +109,15 @@ impl NoctaliaProvider {
         }
         cmd.env("XDG_CURRENT_DESKTOP", "SolarUI");
         cmd.env("XDG_SESSION_DESKTOP", "SolarUI");
-        super::apply_cursor_env(&mut cmd);
+        super::apply_common_shell_env(&mut cmd, None);
         cmd
+    }
+
+    pub async fn lock_session(&self) -> Result<()> {
+        self.cmd()
+            .args(["msg", "session", "lock"])
+            .checked_status()
+            .await
     }
 }
 
@@ -146,20 +153,42 @@ impl ShellProvider for NoctaliaProvider {
         let mut cmd = self.cmd();
         cmd.arg("--daemon");
 
+        let started = std::time::Instant::now();
         let mut child = cmd.spawn()?;
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
+        // Noctalia --daemon blocks the parent until the background daemon signals readiness
+        // over its internal pipe; awaiting it cleanly avoids spawning dozens of redundant
+        // `noctalia msg status` subprocesses during startup.
+        match tokio::time::timeout(Duration::from_millis(2500), child.wait()).await {
+            Ok(Ok(status)) if status.success() => {
+                if self.health_check().await.unwrap_or(false) {
+                    info!(
+                        "Noctalia v5 basariyla baslatildi ve dogrulandi ({}ms).",
+                        started.elapsed().as_millis()
+                    );
+                    return Ok(());
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+            }
+        }
 
         let mut tried_software_gl = false;
-        // Baslatilmasini dogrula (Reconciliation / Guard - aninda tepki icin 20ms yoklama)
-        for i in 1..=500 {
-            sleep(Duration::from_millis(20)).await;
+        let deadline = started + Duration::from_secs(10);
+        let mut ticks: u32 = 0;
+        while std::time::Instant::now() < deadline {
+            ticks += 1;
             if self.health_check().await.unwrap_or(false) {
-                info!("Noctalia v5 basariyla baslatildi ve dogrulandi ({}ms).", i * 20);
+                info!(
+                    "Noctalia v5 basariyla baslatildi ve dogrulandi ({}ms).",
+                    started.elapsed().as_millis()
+                );
                 return Ok(());
             }
-            if !tried_software_gl && i >= 12 && self.get_pids().await.is_empty() {
+            if !tried_software_gl && ticks >= 4 && self.get_pids().await.is_empty() {
                 tried_software_gl = true;
                 warn!(
                     "Noctalia v5 donanim EGL baslatmasinda erken sonlandi; eski GPU uyumlulugu icin LIBGL_ALWAYS_SOFTWARE=1 ile yeniden deneniyor..."
@@ -169,11 +198,14 @@ impl ShellProvider for NoctaliaProvider {
                 sw_cmd.env("GALLIUM_DRIVER", "llvmpipe");
                 sw_cmd.arg("--daemon");
                 if let Ok(mut sw_child) = sw_cmd.spawn() {
+                    let _ = tokio::time::timeout(Duration::from_millis(2000), sw_child.wait()).await;
                     tokio::spawn(async move {
                         let _ = sw_child.wait().await;
                     });
                 }
+                continue;
             }
+            sleep(Duration::from_millis(60)).await;
         }
 
         bail!("Noctalia v5 baslatilamadi veya zaman asimina ugradi!");
@@ -187,31 +219,31 @@ impl ShellProvider for NoctaliaProvider {
 
         info!("Noctalia v5 sonlandiriliyor (PID'ler: {:?})...", pids);
 
-        // 1. Asama: SIGTERM gonder
-        let _ = tokio::process::Command::new("pkill")
-            .args(["-u", &solar_common::current_uid().to_string()])
-            .args(["-15", "-x", "noctalia"])
-            .checked_status()
-            .await;
+        // 1. Asama: Dogrudan SIGTERM gonder (pkill alt sureci olmadan)
+        let tracked = super::signal_pid_tree(&pids, "-TERM").await;
 
-        // 2. Asama: Kapanmasini dogrula (en fazla 1.5 saniye)
-        for _ in 0..15 {
-            sleep(Duration::from_millis(100)).await;
+        // 2. Asama: Kapanmasini dogrula (en fazla 1.5 saniye, 25ms yoklama)
+        for _ in 0..60 {
             if self.get_pids().await.is_empty() {
+                let leftovers: Vec<i32> = tracked
+                    .iter()
+                    .copied()
+                    .filter(|pid| !pids.contains(pid))
+                    .collect();
+                super::kill_pids_direct(&leftovers, libc::SIGTERM);
                 info!("Noctalia v5 basariyla ve temiz bir sekilde kapandi.");
                 return Ok(());
             }
+            sleep(Duration::from_millis(25)).await;
         }
 
         // 3. Asama: Hala kapanmadiysa SIGKILL ile zorla kapat
         warn!("Noctalia v5 SIGTERM'e yanit vermedi, SIGKILL uygulaniyor...");
-        let _ = tokio::process::Command::new("pkill")
-            .args(["-u", &solar_common::current_uid().to_string()])
-            .args(["-9", "-x", "noctalia"])
-            .checked_status()
-            .await;
+        let remaining = self.get_pids().await;
+        let _ = super::signal_pid_tree(&remaining, "-KILL").await;
+        super::kill_pids_direct(&tracked, libc::SIGKILL);
 
-        sleep(Duration::from_millis(150)).await;
+        sleep(Duration::from_millis(120)).await;
         if self.get_pids().await.is_empty() {
             info!("Noctalia v5 zorlanarak temizlendi.");
             Ok(())

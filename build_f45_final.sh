@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.07.1-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.10.1-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -21,15 +21,18 @@ if (( $(stat -c %s "$PATCHED_INITRD") % 4 != 0 )); then
     exit 1
 fi
 if [ "${SKIP_CARGO_BUILD:-0}" != "1" ]; then
-    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/build" cargo build --manifest-path "$SOLARUI_SRC/Cargo.toml" --locked --offline --release -p solar-shell -p solar-session -p solar-core -p blaze-firebond -p blaze-boot-state -p blaze-recovery -p blaze-akrep-daemon -p blaze-akrep-privd -p blaze-akrep-ui
-    strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,solar-session,solar-core,blaze-firebond,blaze-bootctl,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
+    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/build" cargo build --manifest-path "$SOLARUI_SRC/Cargo.toml" --locked --offline --release -p solar-shell -p solar-session -p solar-core -p blaze-firebond -p blaze-portadora -p blaze-freeze-guard -p blaze-boot-state -p blaze-recovery -p blaze-akrep-daemon -p blaze-akrep-privd -p blaze-akrep-ui
+    strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,solar-session,solar-core,blaze-firebond,portadora,blaze-freeze-guard,blaze-bootctl,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-shell"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-settings"
     ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-ai-motion"
+    ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-firebond-gui"
     ln -sfn solar-shell "$OVERLAY/usr/bin/solar-omnibar"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-session" "$OVERLAY/usr/bin/solar-session"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-core" "$OVERLAY/usr/bin/solar-core"
     install -m 0755 "$SOLARUI_SRC/target/release/blaze-firebond" "$OVERLAY/usr/bin/blaze-firebond"
+    install -m 0755 "$SOLARUI_SRC/target/release/portadora" "$OVERLAY/usr/bin/portadora"
+    install -m 0755 "$SOLARUI_SRC/target/release/blaze-freeze-guard" "$OVERLAY/usr/bin/blaze-freeze-guard"
     install -m 0755 "$SOLARUI_SRC/target/release/blaze-bootctl" "$OVERLAY/usr/bin/blaze-bootctl"
     install -m 0755 "$SOLARUI_SRC/target/release/blaze-recovery" "$OVERLAY/usr/bin/blaze-recovery"
     install -m 0755 "$SOLARUI_SRC/target/release/blaze-sentinel" "$OVERLAY/usr/bin/blaze-sentinel"
@@ -52,13 +55,13 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.07.1"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.07.1' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.10.1"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.10.1' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.07.1"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.10.1"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.07.1 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.10.1 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
@@ -163,13 +166,19 @@ if grep -Eq '^\s*enabled\s*=\s*1' "$ROOTFS_SRC"/usr/share/dnf5/repos.d/*testing*
     echo "Refusing to build: updates-testing repository is enabled in base rootfs" >&2
     exit 1
 fi
+if ! rpm --root "$ROOTFS_SRC" -q qt6-qtmultimedia >/dev/null 2>&1; then
+    echo "Refusing to build: qt6-qtmultimedia is missing from base rootfs ($ROOTFS_SRC)" >&2
+    exit 1
+fi
 
 echo "=== [1/5] Building Squashfs with full SELinux labels in tmpfs ==="
 UNSHARE_FLAGS="-rm --map-auto -p -f"
 if [ "$(id -u)" -eq 0 ]; then
     UNSHARE_FLAGS="-m -p -f"
 fi
-unshare $UNSHARE_FLAGS bash -c '
+INNER_SCRIPT="$(mktemp "$WORK/.unshare_build.XXXXXX.sh")"
+trap 'rm -f "$INNER_SCRIPT"' EXIT
+printf '%s\n' '
 set -euo pipefail
 MNT="/tmp/f45_build_mnt"
 mkdir -p "$MNT"
@@ -250,17 +259,15 @@ for bls_f in "$ROOTFS/boot/loader/entries/"*.conf; do
     fi
 done
 
-echo "  -> Installing pinned end4-pC shell source..."
-rm -rf "$ROOTFS/usr/share/quickshell/end4-pC"
-mkdir -p "$ROOTFS/usr/share/quickshell"
-cp -a --no-preserve=ownership "'"${BLAZEOS_ROOT:-$(pwd)}"'/solarui/vendor/end4-pC" "$ROOTFS/usr/share/quickshell/end4-pC"
-find "$ROOTFS/usr/share/quickshell/end4-pC" -type d -exec chmod 755 {} +
-find "$ROOTFS/usr/share/quickshell/end4-pC" -type f -exec chmod 644 {} +
-find "$ROOTFS/usr/share/quickshell/end4-pC/scripts" -type f \( -name "*.sh" -o -name "*.py" \) -exec chmod 755 {} +
-mkdir -p "$ROOTFS/usr/share/doc/solarui" "$ROOTFS/usr/share/licenses/solarui/end4-pC"
-cp "$ROOTFS/usr/share/quickshell/end4-pC/UPSTREAM.md" "$ROOTFS/usr/share/doc/solarui/end4-pC-UPSTREAM"
-cp "$ROOTFS/usr/share/quickshell/end4-pC/BLAZEOS-CHANGES.md" "$ROOTFS/usr/share/doc/solarui/end4-pC-BLAZEOS-CHANGES"
-cp "$ROOTFS/usr/share/quickshell/end4-pC/LICENSE" "$ROOTFS/usr/share/licenses/solarui/end4-pC/LICENSE"
+echo "  -> Recording end4-pC, ii-p3drovfx & ii-icon-pack docs & licenses (preserving solarui-shells RPM files & modes)..."
+mkdir -p "$ROOTFS/usr/share/doc/solarui" "$ROOTFS/usr/share/licenses/solarui/end4-pC" "$ROOTFS/usr/share/licenses/solarui/ii-p3drovfx" "$ROOTFS/usr/share/licenses/solarui/ii-icon-pack"
+cp -f "$ROOTFS/usr/share/quickshell/end4-pC/UPSTREAM.md" "$ROOTFS/usr/share/doc/solarui/end4-pC-UPSTREAM"
+cp -f "$ROOTFS/usr/share/quickshell/end4-pC/BLAZEOS-CHANGES.md" "$ROOTFS/usr/share/doc/solarui/end4-pC-BLAZEOS-CHANGES"
+cp -f "$ROOTFS/usr/share/quickshell/end4-pC/LICENSE" "$ROOTFS/usr/share/licenses/solarui/end4-pC/LICENSE"
+cp -f "$ROOTFS/usr/share/quickshell/ii-p3drovfx/UPSTREAM.md" "$ROOTFS/usr/share/doc/solarui/ii-p3drovfx-UPSTREAM"
+cp -f "$ROOTFS/usr/share/quickshell/ii-p3drovfx/BLAZEOS-CHANGES.md" "$ROOTFS/usr/share/doc/solarui/ii-p3drovfx-BLAZEOS-CHANGES"
+cp -f "$ROOTFS/usr/share/quickshell/ii-p3drovfx/LICENSE" "$ROOTFS/usr/share/licenses/solarui/ii-p3drovfx/LICENSE"
+cp -f "$ROOTFS/usr/share/ii-icon-pack/LICENSE" "$ROOTFS/usr/share/licenses/solarui/ii-icon-pack/LICENSE"
 
 echo "  -> Recording We10X (Tanıdık Klasik Düzen) docs, licenses & icon cache (preserving solarui RPM files)..."
 mkdir -p "$ROOTFS/usr/share/doc/solarui" "$ROOTFS/usr/share/licenses/solarui/we10x"
@@ -283,6 +290,9 @@ for spec in \
   "qt6-qtwayland-6.11.2-1.fc45.x86_64.rpm:ea7f133edfaa61c94c01882571b986ed6211acfa5c466cbc474a77491bbc3a17" \
   "qt6-qtwayland-adwaita-decoration-6.11.2-1.fc45.x86_64.rpm:f4d2d15f5d1684490a23a7bd61853470aa063369682bcf678d8d7921e54f48c9" \
   "qt6-qt5compat-6.11.2-1.fc45.x86_64.rpm:36677b8a807c93e12b0fb1ee9036f925bede904938ad7d7e8d9bb241b945e068" \
+  "qt6-qtquicktimeline-6.11.2-1.fc45.x86_64.rpm:9bef5165ac604725b482ca4985dfb623dac4e4a26af0ab83630ad7c9af806859" \
+  "qt6-qtquick3d-6.11.2-1.fc45.x86_64.rpm:f332616ba1c1654db5992a60eb81f7b6237065884f6adee37edb42d0b098e13e" \
+  "qt6-qtmultimedia-6.11.2-2.fc45.x86_64.rpm:efb5f325ef9f59be83ce779c8196895f3adee9cf1328724b6c86e7253dd45c5f" \
   "jemalloc-5.3.0-14.fc44.x86_64.rpm:3159390bdbcf46c3269fd499855e95421f92b3b6a155b68d5b641fb6cc7f7a88" \
   "quickshell-0.2.1_git20260209.dacfa9d-5.fc45.x86_64.rpm:3f926860e9495029953a47b193428b98ccb2b339428ee18c37a4450edb0e3536"; do
     file="${spec%%:*}"; hash="${spec#*:}"
@@ -291,18 +301,20 @@ for spec in \
     QT_SHELL_RPMS+=("$rpm_path")
 done
 rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "${QT_SHELL_RPMS[@]}"
-# Keep the ABI-matched Fedora executable only for end4-pC. Caelestia and
-# Noctalia retain the bundled runtime and its matching compiled plugins.
-mv -f "$ROOTFS/usr/bin/quickshell" "$ROOTFS/usr/bin/quickshell-fedora"
-cp -a --no-preserve=ownership "'"${BLAZEOS_ROOT:-$(pwd)}"'/blazeos_custom_apps/usr/bin/quickshell" "$ROOTFS/usr/bin/quickshell"
-chmod 755 "$ROOTFS/usr/bin/quickshell" "$ROOTFS/usr/bin/quickshell-fedora"
-rm -f "$ROOTFS/usr/lib64/libQt6ShaderTools.so.6.12.0"
-# Fail the build if the Fedora plugin or executable can see a mismatched ABI.
-readelf -V "$ROOTFS/usr/bin/quickshell-fedora" >"$ROOTFS/tmp/quickshell-fedora.versions"
+# Keep Fedora RPM native /usr/bin/quickshell intact so future dnf5 Qt6 upgrades
+# update it atomically without leaving an untracked stale /usr/bin/quickshell-fedora binary.
+rm -f "$ROOTFS/usr/bin/quickshell-fedora" "$ROOTFS/usr/lib64/libQt6ShaderTools.so.6.12.0"
+chmod 755 "$ROOTFS/usr/bin/quickshell"
+# Fail the build if the Fedora plugin or executable can see a mismatched ABI,
+# or if /usr/bin/qs does not resolve cleanly to the Fedora ELF executable.
+test -L "$ROOTFS/usr/bin/qs" || { echo "FATAL: /usr/bin/qs must be RPM symlink to /usr/bin/quickshell" >&2; exit 1; }
+readelf -V "$ROOTFS/usr/bin/quickshell" >"$ROOTFS/tmp/quickshell.versions"
 readelf -V "$ROOTFS/usr/lib64/qt6/qml/Qt5Compat/GraphicalEffects/libqtgraphicaleffectsplugin.so" >"$ROOTFS/tmp/qt5compat.versions"
-grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/quickshell-fedora.versions"
+readelf -V "$ROOTFS/usr/lib64/qt6/qml/QtMultimedia/libquickmultimediaplugin.so" >"$ROOTFS/tmp/qtmultimedia.versions"
+grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/quickshell.versions"
 grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/qt5compat.versions"
-rm -f "$ROOTFS/tmp/quickshell-fedora.versions" "$ROOTFS/tmp/qt5compat.versions"
+grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/qtmultimedia.versions"
+rm -f "$ROOTFS/tmp/quickshell.versions" "$ROOTFS/tmp/qt5compat.versions" "$ROOTFS/tmp/qtmultimedia.versions"
 
 echo "  -> Installing pinned end4-pC runtime tools..."
 END4_RPMS=()
@@ -819,13 +831,20 @@ setfattr -n security.selinux -v "system_u:object_r:lib_t:s0" "$ROOTFS/usr/lib/so
 find "$ROOTFS/usr/lib64/quickshell" -exec setfattr -n security.selinux -v "system_u:object_r:lib_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/caelestia" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/quickshell/end4-pC" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/quickshell/ii-p3drovfx" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/ii-icon-pack" "$ROOTFS/usr/share/icons/ii-icon-pack" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/quickshell/we10x" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/quickshell/blaze-live" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+find "$ROOTFS/usr/share/quickshell/blaze-lock" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/quickshell/blaze-firebond" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/quickshell/blaze-subtitle" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
+setfattr -h -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/solar-lock" 2>/dev/null || true
 setfattr -h -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/blaze-ai-motion" 2>/dev/null || true
+setfattr -h -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/blaze-firebond-gui" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/applications/blaze-ai-motion.desktop" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/applications/blaze-firebond.desktop" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/icons/hicolor/scalable/apps/blaze-ai-motion.svg" 2>/dev/null || true
+setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/icons/hicolor/scalable/apps/blaze-firebond.svg" 2>/dev/null || true
 find "$ROOTFS/usr/share/icons/We10X" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 find "$ROOTFS/usr/share/backgrounds/blazeos/we10x" -exec setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" {} + 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:lib_t:s0" "$ROOTFS/usr/lib64/plymouth/script.so" 2>/dev/null || true
@@ -862,10 +881,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.07.1"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.10.1"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.07.1 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.10.1 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"
@@ -900,7 +919,10 @@ echo "  -> Unmounting tmpfs..."
 umount "$MNT"
 rmdir "$MNT"
 echo "  -> Squashfs build done!"
-'
+' > "$INNER_SCRIPT"
+chmod 700 "$INNER_SCRIPT"
+unshare $UNSHARE_FLAGS bash "$INNER_SCRIPT"
+rm -f "$INNER_SCRIPT"
 
 echo "=== [2/5] Verifying new squashfs.img xattrs ==="
 unsquashfs -s "$NEW_SQUASHFS" | grep -i xattr

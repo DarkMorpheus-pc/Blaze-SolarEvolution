@@ -95,6 +95,12 @@ pinned_apps = [
     "firefox",
 ]
 
+[performance]
+profile = "legacy"
+blur = false
+animations = true
+shadows = false
+
 [display]
 scale = 1.0
 text_scale = 1.0
@@ -155,6 +161,8 @@ echo "standard" > /tmp/anaconda_usage_profile 2>/dev/null || :
 chmod 666 /tmp/anaconda_usage_profile 2>/dev/null || :
 echo "no" > /tmp/anaconda_remove_solarui 2>/dev/null || :
 chmod 666 /tmp/anaconda_remove_solarui 2>/dev/null || :
+echo "full" > /tmp/anaconda_bere_vault_mode 2>/dev/null || :
+chmod 666 /tmp/anaconda_bere_vault_mode 2>/dev/null || :
 # Ensure networking is active and auto-connect any available ethernet NIC in the background without blocking boot
 (
     systemctl start systemd-resolved.service 2>/dev/null || :
@@ -166,28 +174,7 @@ chmod 666 /tmp/anaconda_remove_solarui 2>/dev/null || :
     done
 ) &
 
-# Background sync loop: continuously sync Anaconda choices to target rootfs during install
-(
-    while true; do
-        sleep 2
-        for target in /mnt/sysroot /mnt/sysimage; do
-            if [ -d "$target/etc" ]; then
-                [ -f /tmp/anaconda_desktop_choice ] && cp -f /tmp/anaconda_desktop_choice "$target/etc/blazeos-desktop-choice" 2>/dev/null || :
-                [ -f /tmp/anaconda_bootloader_choice ] && cp -f /tmp/anaconda_bootloader_choice "$target/etc/blazeos-bootloader-choice" 2>/dev/null || :
-                [ -f /tmp/anaconda_desktop_profile ] && cp -f /tmp/anaconda_desktop_profile "$target/etc/blazeos-desktop-profile" 2>/dev/null || :
-                [ -f /tmp/anaconda_usage_profile ] && cp -f /tmp/anaconda_usage_profile "$target/etc/blazeos-usage-profile" 2>/dev/null || :
-                [ -f /tmp/anaconda_remove_solarui ] && cp -f /tmp/anaconda_remove_solarui "$target/etc/blazeos-remove-solarui" 2>/dev/null || :
-                # Image payloads may preserve the mock builder's EFI stub. Keep
-                # enforcing the portable redirect through Anaconda finalization
-                # so an immediate reboot cannot land at a bare grub prompt.
-                if [ -d "$target/boot/efi/EFI/fedora" ] && [ -f /usr/share/blazeos/grub-efi-stub.cfg ]; then
-                    install -m 0600 /usr/share/blazeos/grub-efi-stub.cfg \
-                        "$target/boot/efi/EFI/fedora/grub.cfg" 2>/dev/null || :
-                fi
-            fi
-        done
-    done
-) &
+# Choices & EFI stubs are persisted cleanly by BlazeFinalizeInstallationTask at install finish.
 
 # If booted from BERE with "Dogrudan Kurulum Sihirbazi" (blaze.autoinstaller=1), auto-launch Anaconda!
 if grep -q 'blaze\.autoinstaller=1' /proc/cmdline 2>/dev/null; then
@@ -202,8 +189,18 @@ fi
 # Guard explicitly with rd.live.image / /run/initramfs/live so invoking this script
 # outside a live boot never mutates installed system files.
 if grep -qE 'rd\.live\.image|root=live:' /proc/cmdline 2>/dev/null || [ -d /run/initramfs/live ]; then
+TOTAL_RAM_MIB="$(awk '/^MemTotal:/ { printf "%d", int($2/1024) }' /proc/meminfo 2>/dev/null || echo 4096)"
+[ -n "$TOTAL_RAM_MIB" ] || TOTAL_RAM_MIB=4096
+
+# Live ISO avoids aggressive ZRAM swapping at vm.swappiness=150; keep responsive 60
+sysctl -w vm.swappiness=60 >/dev/null 2>&1 || :
+
+# Only apply strict low-RAM Firefox/JS/cgroup caps on systems with <= 5 GiB RAM (<= 5120 MiB).
 if [ -d /usr/lib64/firefox/browser/defaults/preferences ]; then
-    cat > /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js << 'FFPREF'
+    FF_PREF_FILE="/usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js"
+    : > "$FF_PREF_FILE"
+    if [ "${TOTAL_RAM_MIB:-4096}" -le 5120 ]; then
+        cat >> "$FF_PREF_FILE" << 'FFPREF'
 pref("fission.autostart", false);
 pref("dom.ipc.processCount", 1);
 pref("dom.ipc.processCount.webIsolated", 1);
@@ -244,39 +241,20 @@ pref("browser.newtabpage.enabled", false);
 pref("browser.startup.homepage.abouthome_cache.enabled", false);
 pref("javascript.options.mem.max", 98304);
 FFPREF
+    fi
     if systemd-detect-virt -q 2>/dev/null || [ ! -e /dev/dri/renderD128 ]; then
-        cat >> /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js << 'FFVM'
+        cat >> "$FF_PREF_FILE" << 'FFVM'
 pref("gfx.webrender.software", true);
 pref("layers.acceleration.disabled", true);
 FFVM
     fi
-    chmod 0644 /usr/lib64/firefox/browser/defaults/preferences/zz-blaze-live-installer.js 2>/dev/null || :
+    chmod 0644 "$FF_PREF_FILE" 2>/dev/null || :
 fi
 
-# Constrain Live ISO installer RAM growth (4 GiB live budget) via soft ZRAM-backed
-# cgroup v2 MemoryHigh scopes without slowing initial boot/startup CPU PSI.
-if [ -f /usr/libexec/anaconda/webui-desktop ] || [ -f /usr/bin/liveinst ]; then
+# Constrain Live ISO Anaconda backend RAM growth ONLY on <= 5 GiB low-RAM systems; real 6+ GiB hardware runs unthrottled.
+if [ "${TOTAL_RAM_MIB:-4096}" -le 5120 ] && [ -f /usr/bin/liveinst ]; then
     python3 - << 'PY_LIVE_SCOPES' 2>/dev/null || :
 from pathlib import Path
-
-webui = Path("/usr/libexec/anaconda/webui-desktop")
-if webui.is_file():
-    src = webui.read_text(encoding="utf-8")
-    changed = False
-    if "MOZ_CRASHREPORTER_DISABLE=1" not in src:
-        old_env = 'BROWSER_ENV=(MOZ_APP_TITLE="" MOZ_APP_REMOTINGNAME="liveinst" MOZ_GTK_TITLEBAR_DECORATION=client)'
-        new_env = 'BROWSER_ENV=(MOZ_APP_TITLE="" MOZ_APP_REMOTINGNAME="liveinst" MOZ_CRASHREPORTER_DISABLE=1 MOZ_GTK_TITLEBAR_DECORATION=client)'
-        if old_env in src:
-            src = src.replace(old_env, new_env, 1)
-            changed = True
-    if "blaze-webui-firefox" not in src:
-        old_run = 'pkexec --user "$INSTALLER_USER" env XDG_CURRENT_DESKTOP=GNOME'
-        new_run = '9>&- systemd-run --system --scope --quiet --unit="blaze-webui-firefox-$$" -p MemoryHigh=525M runuser -u "$INSTALLER_USER" -- env XDG_CURRENT_DESKTOP=GNOME'
-        if old_run in src:
-            src = src.replace(old_run, new_run, 1)
-            changed = True
-    if changed:
-        webui.write_text(src, encoding="utf-8")
 
 liveinst = Path("/usr/bin/liveinst")
 if liveinst.is_file():

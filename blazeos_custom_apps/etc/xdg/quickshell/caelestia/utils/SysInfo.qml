@@ -17,9 +17,9 @@ Singleton {
     property bool isDefaultLogo: true
 
     property string uptime
-    readonly property string user: Quickshell.env("USER")
+    readonly property string user: Quickshell.env("USER") || "user"
     readonly property string wm: "SolarUI Desktop Engine"
-    readonly property string shell: Quickshell.env("SHELL").split("/").pop()
+    readonly property string shell: (Quickshell.env("SHELL") || "/bin/bash").split("/").pop()
 
     property string kernel
     property string hostname
@@ -64,12 +64,14 @@ Singleton {
             root.osId = fd("ID");
             root.osIdLike = fd("ID_LIKE").split(" ");
 
-            const logo = Quickshell.iconPath(fd("LOGO"), true);
+            const logoName = fd("LOGO");
+            const logo = (logoName && Quickshell.hasThemeIcon(logoName)) ? Quickshell.iconPath(logoName) : "";
             if (GlobalConfig.general.logo === "caelestia") {
                 root.osLogo = Qt.resolvedUrl(`${Quickshell.shellDir}/assets/logo.svg`);
                 root.isDefaultLogo = true;
             } else if (GlobalConfig.general.logo) {
-                root.osLogo = Quickshell.iconPath(GlobalConfig.general.logo, true) || "file://" + Paths.absolutePath(GlobalConfig.general.logo);
+                const customLogo = GlobalConfig.general.logo;
+                root.osLogo = Quickshell.hasThemeIcon(customLogo) ? Quickshell.iconPath(customLogo) : "file://" + Paths.absolutePath(customLogo);
                 root.isDefaultLogo = false;
             } else if (logo) {
                 root.osLogo = logo;
@@ -134,11 +136,11 @@ Singleton {
 
             let str = "";
             if (days > 0)
-                str += `${days} day${days === 1 ? "" : "s"}`;
+                str += `${days} ${days === 1 ? qsTr("day") : qsTr("days")}`;
             if (hours > 0)
-                str += `${str ? ", " : ""}${hours} hour${hours === 1 ? "" : "s"}`;
+                str += `${str ? ", " : ""}${hours} ${hours === 1 ? qsTr("hour") : qsTr("hours")}`;
             if (minutes > 0 || !str)
-                str += `${str ? ", " : ""}${minutes} minute${minutes === 1 ? "" : "s"}`;
+                str += `${str ? ", " : ""}${minutes} ${minutes === 1 ? qsTr("minute") : qsTr("minutes")}`;
             root.uptime = str;
         }
     }

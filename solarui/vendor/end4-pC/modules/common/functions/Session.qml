@@ -7,8 +7,9 @@ Singleton {
     id: root
 
     function closeAllWindows() {
-        HyprlandData.windowList.map(w => w.pid).forEach(pid => {
-            Quickshell.execDetached(["kill", pid]);
+        const list = (WM.compositor === "niri" ? WM.windowList : HyprlandData.windowList) ?? [];
+        list.map(w => w.pid).filter(pid => Number(pid) > 0).forEach(pid => {
+            Quickshell.execDetached(["kill", String(pid)]);
         });
     }
 
@@ -18,7 +19,7 @@ Singleton {
 
     function lock() {
         if (WM.compositor === "niri") {
-            Quickshell.execDetached(["qs", "-c", "end4-pC", "ipc", "call", "lock", "activate"]);
+            Quickshell.execDetached(["solar-lock"]);
         } else {
             Quickshell.execDetached(["loginctl", "lock-session"]);
         }

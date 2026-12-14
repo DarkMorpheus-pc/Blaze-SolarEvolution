@@ -747,7 +747,7 @@ pub fn resolve_live_edge_aurora_palette(cfg: &SolarConfig) -> EdgeAuroraPalette 
             let active_shell_json = match cfg.shell.engine {
                 solar_common::ShellEngine::Noctalia => hp.join(".config/noctalia/colors.json"),
                 solar_common::ShellEngine::Caelestia => hp.join(".local/state/caelestia/scheme.json"),
-                solar_common::ShellEngine::End4Pc => {
+                solar_common::ShellEngine::End4Pc | solar_common::ShellEngine::IiP3drovfx => {
                     hp.join(".local/state/quickshell/user/generated/colors.json")
                 }
                 solar_common::ShellEngine::We10x => unreachable!(),
@@ -804,7 +804,7 @@ where
     socks.into_iter().next()
 }
 
-/// Builds a `Command` targeting Fedora 45's native `/usr/bin/quickshell-fedora`
+/// Builds a `Command` targeting Fedora's ABI-verified Quickshell binary
 /// (via `solar_wallpaper::find_quickshell_binary()`) with legacy F44 Qt6/Caelestia
 /// `LD_LIBRARY_PATH` / `QT_PLUGIN_PATH` / `QML*_IMPORT_PATH` overrides stripped so
 /// both fresh ISOs and upgraded BlazeOS systems never crash on `Qt_6_PRIVATE_API`.
@@ -2517,10 +2517,12 @@ async fn run_live_daemon() -> Result<()> {
                             cmd_val.get("x").and_then(|v| v.as_f64()),
                             cmd_val.get("y").and_then(|v| v.as_f64()),
                         ) {
-                            let mut st = state.lock().unwrap();
-                            st.avatar_x = x.clamp(0.05, 0.95);
-                            st.avatar_y = y.clamp(0.05, 0.95);
-                            st.user_dragged_avatar = true;
+                            if let Some((cx, cy)) = sanitize_drag_coords(x, y) {
+                                let mut st = state.lock().unwrap();
+                                st.avatar_x = cx;
+                                st.avatar_y = cy;
+                                st.user_dragged_avatar = true;
+                            }
                         }
                     }
                     "bubble_state" => {
@@ -5516,4 +5518,21 @@ mod tests {
         let off = ((7 * w + 7) * 3) as usize;
         assert_eq!(&rgb[off..off + 3], &[18, 22, 30]);
     }
+
+    #[test]
+    fn sanitize_drag_coords_rejects_non_finite_and_out_of_range() {
+        assert_eq!(sanitize_drag_coords(f64::NAN, 0.5), None);
+        assert_eq!(sanitize_drag_coords(0.5, f64::INFINITY), None);
+        assert_eq!(sanitize_drag_coords(-0.6, 0.5), None);
+        assert_eq!(sanitize_drag_coords(0.5, 1.6), None);
+        assert_eq!(sanitize_drag_coords(0.01, 0.99), Some((0.05, 0.95)));
+        assert_eq!(sanitize_drag_coords(0.86, 0.78), Some((0.86, 0.78)));
+    }
+}
+
+pub fn sanitize_drag_coords(x: f64, y: f64) -> Option<(f64, f64)> {
+    if !x.is_finite() || !y.is_finite() || x < -0.5 || x > 1.5 || y < -0.5 || y > 1.5 {
+        return None;
+    }
+    Some((x.clamp(0.05, 0.95), y.clamp(0.05, 0.95)))
 }

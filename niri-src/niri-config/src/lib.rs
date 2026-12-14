@@ -2657,4 +2657,21 @@ mod tests {
         let high = do_parse("mod-space-hold-ms 5000");
         assert_eq!(high.effective_mod_space_hold_ms(), 1500);
     }
+
+    #[test]
+    fn parse_kill_window_and_allow_inhibiting_false() {
+        let parsed = do_parse(
+            r##"
+            binds {
+                Mod+Q allow-inhibiting=false { close-window; }
+                Mod+Ctrl+Q allow-inhibiting=false { kill-window; }
+            }
+            "##,
+        );
+        assert_eq!(parsed.binds.0.len(), 2);
+        assert_eq!(parsed.binds.0[0].action, Action::CloseWindow);
+        assert!(!parsed.binds.0[0].allow_inhibiting);
+        assert_eq!(parsed.binds.0[1].action, Action::KillWindow);
+        assert!(!parsed.binds.0[1].allow_inhibiting);
+    }
 }

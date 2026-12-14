@@ -118,17 +118,7 @@ impl Default for End4PcProvider {
             &solar_common::get_solar_runtime_dir(),
         );
 
-        let qs_bin = [
-            // end4-pC imports Qt5Compat.GraphicalEffects. The Fedora build is
-            // kept beside BlazeOS' bundled Quickshell so its private Qt ABI
-            // always matches Fedora's Qt QML modules.
-            PathBuf::from("/usr/bin/quickshell-fedora"),
-            PathBuf::from("/usr/bin/qs"),
-            PathBuf::from("/usr/bin/quickshell"),
-        ]
-        .into_iter()
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("qs"));
+        let qs_bin = solar_common::resolve_quickshell_binary();
 
         Self { qs_bin, config_dir }
     }
@@ -139,8 +129,12 @@ impl End4PcProvider {
         Self::default()
     }
 
+    fn resolved_qs_bin(&self) -> PathBuf {
+        solar_common::resolve_quickshell_binary_checked().unwrap_or_else(|| self.qs_bin.clone())
+    }
+
     fn cmd(&self) -> tokio::process::Command {
-        let mut cmd = tokio::process::Command::new(&self.qs_bin);
+        let mut cmd = tokio::process::Command::new(self.resolved_qs_bin());
         // Clean any Caelestia custom Quickshell/Qt library or QML import paths so end4-pC uses Fedora Qt6 ABI cleanly
         cmd.env_remove("LD_LIBRARY_PATH")
             .env_remove("QT_PLUGIN_PATH")
@@ -161,14 +155,15 @@ impl End4PcProvider {
         if let Ok(sock) = solar_niri::find_niri_socket() {
             cmd.env("NIRI_SOCKET", sock);
         }
-        super::apply_cursor_env(&mut cmd);
+        cmd.env("QML_DISK_CACHE", "aot,qmlc-write,qmlc-read");
+        super::apply_common_shell_env(&mut cmd, None);
         cmd
     }
 
     async fn get_pids(&self) -> Vec<i32> {
         let needle = self.config_dir.to_string_lossy();
-        super::find_uid_process_pids(|_, text| {
-            (text.contains("qs") || text.contains("quickshell"))
+        super::find_uid_process_pids(|comm, text| {
+            super::is_quickshell_comm(comm)
                 && text.contains(needle.as_ref())
                 && !text.contains(" ipc ")
         })
@@ -202,6 +197,20 @@ impl End4PcProvider {
             ShellAction::Settings => ("settings", "toggle"),
         }
     }
+
+    pub async fn lock_session(&self) -> Result<()> {
+        self.ipc_checked("lock", "activate").await
+    }
+
+    pub async fn is_locked(&self) -> bool {
+        let Ok(out) = self.ipc("lock", "isLocked").await else {
+            return false;
+        };
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .eq_ignore_ascii_case("true")
+    }
 }
 
 #[async_trait]
@@ -212,7 +221,7 @@ impl ShellProvider for End4PcProvider {
 
     async fn is_installed(&self) -> bool {
         self.config_dir.join("shell.qml").is_file()
-            && (self.qs_bin.is_file() || self.qs_bin == Path::new("qs"))
+            && solar_common::resolve_quickshell_binary_checked().is_some()
     }
 
     async fn start(&self) -> Result<()> {
@@ -224,22 +233,34 @@ impl ShellProvider for End4PcProvider {
         }
         anyhow::ensure!(
             self.is_installed().await,
-            "end4-pC or Quickshell is not installed"
+            "end4-pC or a Qt6-ABI-compatible Quickshell binary is not installed"
         );
 
-        info!("Starting end4-pC from {:?}", self.config_dir);
-        self.cmd()
+        super::sync_external_shell_languages(solar_common::SolarConfig::load().ui_language);
+        info!(
+            "Starting end4-pC from {:?} using {:?}",
+            self.config_dir,
+            self.resolved_qs_bin()
+        );
+        let child = self
+            .cmd()
             .arg("--daemonize")
             .spawn()
             .context("Cannot start end4-pC")?;
 
-        // First launch creates configuration and shader caches. Software
-        // rendering and slower disks can need well over five seconds.
-        for _ in 0..300 {
-            sleep(Duration::from_millis(100)).await;
-            if self.health_check().await.unwrap_or(false) {
-                return Ok(());
-            }
+        // First launch creates configuration and shader caches, while broken ABI
+        // or early crashes fail fast instead of stalling for 30s on a blank screen.
+        let outcome = super::wait_for_quickshell_daemon_ready(
+            child,
+            Duration::from_secs(30),
+            Duration::from_millis(160),
+            10,
+            || async { self.health_check().await.unwrap_or(false) },
+            || async { !self.get_pids().await.is_empty() },
+        )
+        .await;
+        if outcome == super::DaemonReadyOutcome::Ready {
+            return Ok(());
         }
         let diagnostics = self
             .cmd()
@@ -264,30 +285,32 @@ impl ShellProvider for End4PcProvider {
             .rev()
             .collect::<Vec<_>>()
             .join("\n");
-        bail!("end4-pC did not become IPC-ready within 30 seconds\n{tail}")
+        bail!("end4-pC failed to start ({outcome:?})\n{tail}")
     }
 
     async fn stop(&self) -> Result<()> {
         let pids = self.get_pids().await;
-        for pid in &pids {
-            let _ = tokio::process::Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status()
-                .await;
+        if pids.is_empty() {
+            return Ok(());
         }
-        for _ in 0..20 {
+        let tracked = super::signal_pid_tree(&pids, "-TERM").await;
+        for _ in 0..80 {
             if self.get_pids().await.is_empty() {
+                let leftovers: Vec<i32> = tracked
+                    .iter()
+                    .copied()
+                    .filter(|pid| !pids.contains(pid))
+                    .collect();
+                super::kill_pids_direct(&leftovers, libc::SIGTERM);
                 return Ok(());
             }
-            sleep(Duration::from_millis(100)).await;
+            sleep(Duration::from_millis(25)).await;
         }
         warn!("end4-pC ignored SIGTERM; terminating owned PIDs");
-        for pid in self.get_pids().await {
-            let _ = tokio::process::Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status()
-                .await;
-        }
+        let remaining = self.get_pids().await;
+        let _ = super::signal_pid_tree(&remaining, "-KILL").await;
+        super::kill_pids_direct(&tracked, libc::SIGKILL);
+        sleep(Duration::from_millis(120)).await;
         anyhow::ensure!(
             self.get_pids().await.is_empty(),
             "end4-pC processes could not be stopped"
@@ -300,7 +323,8 @@ impl ShellProvider for End4PcProvider {
     }
 
     async fn health_check(&self) -> Result<bool> {
-        if self.get_pids().await.is_empty() {
+        let pids = self.get_pids().await;
+        if pids.is_empty() || !super::has_quickshell_ipc_socket(&pids) {
             return Ok(false);
         }
         let output = match self.ipc("solarui", "ping").await {

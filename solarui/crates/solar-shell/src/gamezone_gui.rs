@@ -1098,6 +1098,7 @@ fn shell_display_name(engine: crate::engine::ShellEngine) -> &'static str {
         crate::engine::ShellEngine::Noctalia => "Noctalia",
         crate::engine::ShellEngine::Caelestia => "Caelestia",
         crate::engine::ShellEngine::End4Pc => "end4-pC",
+        crate::engine::ShellEngine::IiP3drovfx => "ii-p3drovfx",
         crate::engine::ShellEngine::We10x => "We10X",
     }
 }
@@ -3398,13 +3399,17 @@ fn build_gamezone_ui(main_loop: glib::MainLoop) {
             let next_eng = match cur {
                 crate::engine::ShellEngine::Noctalia => crate::engine::ShellEngine::Caelestia,
                 crate::engine::ShellEngine::Caelestia => crate::engine::ShellEngine::End4Pc,
-                crate::engine::ShellEngine::End4Pc => crate::engine::ShellEngine::We10x,
+                crate::engine::ShellEngine::End4Pc => crate::engine::ShellEngine::IiP3drovfx,
+                crate::engine::ShellEngine::IiP3drovfx => crate::engine::ShellEngine::We10x,
                 crate::engine::ShellEngine::We10x => crate::engine::ShellEngine::Noctalia,
             };
             let next_prov = match next_eng {
                 crate::engine::ShellEngine::Noctalia => crate::engine::SurfaceProvider::Noctalia,
                 crate::engine::ShellEngine::Caelestia => crate::engine::SurfaceProvider::Caelestia,
                 crate::engine::ShellEngine::End4Pc => crate::engine::SurfaceProvider::End4Pc,
+                crate::engine::ShellEngine::IiP3drovfx => {
+                    crate::engine::SurfaceProvider::IiP3drovfx
+                }
                 crate::engine::ShellEngine::We10x => crate::engine::SurfaceProvider::We10x,
             };
             let _ = solar_common::SolarConfig::update(|c| {

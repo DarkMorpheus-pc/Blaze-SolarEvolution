@@ -14,7 +14,9 @@ Item {
     property color colour: Colours.palette.m3primary
 
     readonly property string windowTitle: {
-        const title = Hypr.activeToplevel?.title;
+        const title = NiriService.isNiri
+            ? (NiriService.activeWindow?.title || NiriService.activeWindow?.app_id || "")
+            : (Hypr.activeToplevel?.title || "");
         if (!title)
             return qsTr("Desktop");
         if (Config.bar.activeWindow.compact) {
@@ -70,7 +72,10 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
 
         animate: true
-        text: Icons.getAppCategoryIcon(Hypr.activeToplevel?.lastIpcObject.class, "desktop_windows")
+        text: Icons.getAppCategoryIcon(
+            NiriService.isNiri ? (NiriService.activeWindow?.app_id ?? "") : (Hypr.activeToplevel?.lastIpcObject.class ?? ""),
+            "desktop_windows"
+        )
         color: root.colour
     }
 

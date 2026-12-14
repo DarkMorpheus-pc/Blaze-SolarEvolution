@@ -2151,3 +2151,472 @@ msgstr "%1 GiB/s"
 
 msgid "%1 TiB/s"
 msgstr "%1 TiB/s"
+
+# BlazeOS SolarUI Complete Turkish Patch (marked C++ strings + Niri + Units)
+
+msgid "Audio input changed"
+msgstr "Ses girişi değiştirildi"
+
+msgid "Audio output changed"
+msgstr "Ses çıkışı değiştirildi"
+
+msgid "Connected to %1"
+msgstr "%1 bağlantısı kuruldu"
+
+msgid "Could not connect to %1"
+msgstr "%1 bağlantısı kurulamadı"
+
+msgid "Could not start %1. Is it installed?"
+msgstr "%1 başlatılamadı. Kurulu olduğundan emin misiniz?"
+
+msgid "Disabled Hyprland animations, blur, gaps and shadows"
+msgstr "Hyprland animasyonları, bulanıklık, boşluklar ve gölgeler devre dışı bırakıldı"
+
+msgid "SolarUI performance optimizations active"
+msgstr "SolarUI performans optimizasyonları etkin"
+
+msgid "Disconnected from %1"
+msgstr "%1 bağlantısı kesildi"
+
+msgid "Do not disturb disabled"
+msgstr "Rahatsız etme modu kapatıldı"
+
+msgid "Do not disturb enabled"
+msgstr "Rahatsız etme modu etkinleştirildi"
+
+msgid "Enhanced Open"
+msgstr "Gelişmiş Açık (OWE)"
+
+msgid "Enterprise"
+msgstr "Kurumsal"
+
+msgid "Expressive Material 3 shell with Dynamic Island, panels, and lock screen."
+msgstr "Dinamik Ada, paneller ve kilit ekranlı dışavurumcu Material 3 kabuğu."
+
+msgid "Familiar classic Windows 10 taskbar, Start menu, desktop icons, and Aero Snap."
+msgstr "Tanıdık klasik görev çubuğu, Başlat menüsü, masaüstü simgeleri ve pencere yaslama."
+
+msgid "Game mode disabled"
+msgstr "Oyun modu devre dışı"
+
+msgid "Game mode enabled"
+msgstr "Oyun modu etkin"
+
+msgid "Hyprland settings restored"
+msgstr "Hyprland ayarları geri yüklendi"
+
+msgid "SolarUI settings restored"
+msgstr "SolarUI ayarları geri yüklendi"
+
+msgid "Material 3 Expressive Quickshell desktop shell with rich animations and panels."
+msgstr "Zengin animasyonlu ve panelli Material 3 Expressive Quickshell masaüstü kabuğu."
+
+msgid "Now Playing"
+msgstr "Şimdi Çalıyor"
+
+msgid "Now using: %1"
+msgstr "Etkin aygıt: %1"
+
+msgid "Popup notifications are now disabled"
+msgstr "Açılır bildirimler artık devre dışı"
+
+msgid "Popup notifications are now enabled"
+msgstr "Açılır bildirimler artık etkin"
+
+msgid "Unknown Application"
+msgstr "Bilinmeyen Uygulama"
+
+msgid "Unknown City"
+msgstr "Bilinmeyen Şehir"
+
+msgid "Unknown Device"
+msgstr "Bilinmeyen Aygıt"
+
+msgid "VPN authentication required"
+msgstr "VPN kimlik doğrulaması gerekli"
+
+msgid "VPN connected"
+msgstr "VPN bağlandı"
+
+msgid "VPN connection failed"
+msgstr "VPN bağlantısı başarısız"
+
+msgid "VPN disconnected"
+msgstr "VPN bağlantısı kesildi"
+
+msgid "VPN disconnection failed"
+msgstr "VPN bağlantısı kesilemedi"
+
+msgid "VPN error"
+msgstr "VPN hatası"
+
+msgid "We10X (Classic Familiar Layout)"
+msgstr "We10X (Tanıdık Klasik Düzen)"
+
+msgid "end4-pC (Material 3 Expressive)"
+msgstr "end4-pC (Material 3 Expressive)"
+
+msgid "ii-p3drovfx (Material 3 + Island)"
+msgstr "ii-p3drovfx (Material 3 + Ada)"
+
+msgid "day"
+msgstr "gün"
+
+msgid "days"
+msgstr "gün"
+
+msgid "hour"
+msgstr "saat"
+
+msgid "hours"
+msgstr "saat"
+
+msgid "minute"
+msgstr "dakika"
+
+msgid "minutes"
+msgstr "dakika"
+
+msgid "now"
+msgstr "şimdi"
+
+msgid "up %1"
+msgstr "%1 açık"
+
+msgid "%1 - %2"
+msgstr "%1 - %2"
+
+msgid "%1: %2"
+msgstr "%1: %2"
+
+msgctxt "temperature"
+msgid "%1 K"
+msgstr "%1 K"
+
+msgctxt "temperature"
+msgid "%1°"
+msgstr "%1°"
+
+msgctxt "temperature"
+msgid "%1°C"
+msgstr "%1°C"
+
+msgctxt "temperature"
+msgid "%1°F"
+msgstr "%1°F"
+
+msgctxt "used / total amount"
+msgid "%1 / %2"
+msgstr "%1 / %2"
+
+msgid "Caps lock disabled"
+msgstr "Caps Lock kapalı"
+
+msgid "Caps lock enabled"
+msgstr "Caps Lock açık"
+
+msgid "Caps lock is currently disabled"
+msgstr "Caps Lock şu anda kapalı"
+
+msgid "Caps lock is currently enabled"
+msgstr "Caps Lock şu anda açık"
+
+msgid "Change the current colour scheme"
+msgstr "Etkin renk şemasını değiştir"
+
+msgid "Change the current scheme variant"
+msgstr "Etkin şema varyantını değiştir"
+
+msgid "Change the current wallpaper"
+msgstr "Etkin duvar kağıdını değiştir"
+
+msgid "Change the scheme to dark mode"
+msgstr "Temayı koyu moda geçir"
+
+msgid "Change the scheme to light mode"
+msgstr "Temayı açık moda geçir"
+
+msgid "Config loaded"
+msgstr "Yapılandırma yüklendi"
+
+msgid "Config loaded successfully!"
+msgstr "Yapılandırma başarıyla yüklendi!"
+
+msgid "Configure the shell"
+msgstr "Kabuk ayarlarını yapılandır"
+
+msgid "Could not convert %1 to %2"
+msgstr "%1 değeri %2 türüne dönüştürülemedi"
+
+msgid "Do simple maths equations (powered by Qalc)"
+msgstr "Basit matematik hesaplamaları yap (Qalc destekli)"
+
+msgid "Enable hibernation to use this feature."
+msgstr "Bu özelliği kullanmak için hazırda bekletmeyi etkinleştirin."
+
+msgid "Expected a boolean, got a number"
+msgstr "Mantıksal değer (boolean) bekleniyordu, sayı geldi"
+
+msgid "Expected a boolean, got a string"
+msgstr "Mantıksal değer (boolean) bekleniyordu, metin geldi"
+
+msgid "Expected a boolean, got an array"
+msgstr "Mantıksal değer (boolean) bekleniyordu, dizi geldi"
+
+msgid "Expected a boolean, got an object"
+msgstr "Mantıksal değer (boolean) bekleniyordu, nesne geldi"
+
+msgid "Expected a boolean, got nothing"
+msgstr "Mantıksal değer (boolean) bekleniyordu, boş değer geldi"
+
+msgid "Expected a boolean, got null"
+msgstr "Mantıksal değer (boolean) bekleniyordu, null geldi"
+
+msgid "Expected a number, got a boolean"
+msgstr "Sayı bekleniyordu, mantıksal değer geldi"
+
+msgid "Expected a number, got a string"
+msgstr "Sayı bekleniyordu, metin geldi"
+
+msgid "Expected a number, got an array"
+msgstr "Sayı bekleniyordu, dizi geldi"
+
+msgid "Expected a number, got an object"
+msgstr "Sayı bekleniyordu, nesne geldi"
+
+msgid "Expected a number, got nothing"
+msgstr "Sayı bekleniyordu, boş değer geldi"
+
+msgid "Expected a number, got null"
+msgstr "Sayı bekleniyordu, null geldi"
+
+msgid "Expected a string, got a boolean"
+msgstr "Metin bekleniyordu, mantıksal değer geldi"
+
+msgid "Expected a string, got a number"
+msgstr "Metin bekleniyordu, sayı geldi"
+
+msgid "Expected a string, got an array"
+msgstr "Metin bekleniyordu, dizi geldi"
+
+msgid "Expected a string, got an object"
+msgstr "Metin bekleniyordu, nesne geldi"
+
+msgid "Expected a string, got nothing"
+msgstr "Metin bekleniyordu, boş değer geldi"
+
+msgid "Expected a string, got null"
+msgstr "Metin bekleniyordu, null geldi"
+
+msgid "Expected an array, got a boolean"
+msgstr "Dizi bekleniyordu, mantıksal değer geldi"
+
+msgid "Expected an array, got a number"
+msgstr "Dizi bekleniyordu, sayı geldi"
+
+msgid "Expected an array, got a string"
+msgstr "Dizi bekleniyordu, metin geldi"
+
+msgid "Expected an array, got an object"
+msgstr "Dizi bekleniyordu, nesne geldi"
+
+msgid "Expected an array, got nothing"
+msgstr "Dizi bekleniyordu, boş değer geldi"
+
+msgid "Expected an array, got null"
+msgstr "Dizi bekleniyordu, null geldi"
+
+msgid "Expected an integer, got a boolean"
+msgstr "Tam sayı bekleniyordu, mantıksal değer geldi"
+
+msgid "Expected an integer, got a number"
+msgstr "Tam sayı bekleniyordu, ondalıklı sayı geldi"
+
+msgid "Expected an integer, got a string"
+msgstr "Tam sayı bekleniyordu, metin geldi"
+
+msgid "Expected an integer, got an array"
+msgstr "Tam sayı bekleniyordu, dizi geldi"
+
+msgid "Expected an integer, got an object"
+msgstr "Tam sayı bekleniyordu, nesne geldi"
+
+msgid "Expected an integer, got nothing"
+msgstr "Tam sayı bekleniyordu, boş değer geldi"
+
+msgid "Expected an integer, got null"
+msgstr "Tam sayı bekleniyordu, null geldi"
+
+msgid "Expected an integer, got the real %1"
+msgstr "Tam sayı bekleniyordu, %1 ondalık sayısı geldi"
+
+msgid "Expected an object, got a boolean"
+msgstr "Nesne bekleniyordu, mantıksal değer geldi"
+
+msgid "Expected an object, got a number"
+msgstr "Nesne bekleniyordu, sayı geldi"
+
+msgid "Expected an object, got a string"
+msgstr "Nesne bekleniyordu, metin geldi"
+
+msgid "Expected an object, got an array"
+msgstr "Nesne bekleniyordu, dizi geldi"
+
+msgid "Expected an object, got nothing"
+msgstr "Nesne bekleniyordu, boş değer geldi"
+
+msgid "Expected an object, got null"
+msgstr "Nesne bekleniyordu, null geldi"
+
+msgid "Failed to create parent directory"
+msgstr "Üst dizin oluşturulamadı"
+
+msgid "Failed to open: %1"
+msgstr "Açılamadı: %1"
+
+msgid "Failed to parse config"
+msgstr "Yapılandırma ayrıştırılamadı"
+
+msgid "Failed to parse config for %1"
+msgstr "%1 için yapılandırma ayrıştırılamadı"
+
+msgid "Failed to parse token config"
+msgstr "Tema belirteç yapılandırması ayrıştırılamadı"
+
+msgid "Failed to parse token config for %1"
+msgstr "%1 için tema belirteç yapılandırması ayrıştırılamadı"
+
+msgid "Failed to parse: %1"
+msgstr "Ayrıştırılamadı: %1"
+
+msgid "Failed to save config"
+msgstr "Yapılandırma kaydedilemedi"
+
+msgid "Failed to save config for %1"
+msgstr "%1 için yapılandırma kaydedilemedi"
+
+msgid "Failed to write: %1"
+msgstr "Yazılamadı: %1"
+
+msgid "Global properties should not be defined in overlay files"
+msgstr "Genel özellikler katman (overlay) dosyalarında tanımlanmamalıdır"
+
+msgid "Hibernate failed"
+msgstr "Hazırda bekletme başarısız"
+
+msgid "Integer %1 is out of range, expected between %2 and %3"
+msgstr "%1 tam sayısı aralık dışında (%2 ile %3 arasında olmalı)"
+
+msgid "Invalid enum value %1. Expected one of %2"
+msgstr "Geçersiz değer %1. Şunlardan biri olmalı: %2"
+
+msgid "Keyboard layout changed"
+msgstr "Klavye düzeni değiştirildi"
+
+msgid "Layout changed to: %1"
+msgstr "Klavye düzeni: %1"
+
+msgid "Lock the current session"
+msgstr "Etkin oturumu kilitle"
+
+msgid "Log out of the current session"
+msgstr "Etkin oturumdan çıkış yap"
+
+msgid "Num lock disabled"
+msgstr "Num Lock kapalı"
+
+msgid "Num lock enabled"
+msgstr "Num Lock açık"
+
+msgid "Num lock is currently disabled"
+msgstr "Num Lock şu anda kapalı"
+
+msgid "Num lock is currently enabled"
+msgstr "Num Lock şu anda açık"
+
+msgid "Reboot the system"
+msgstr "Sistemi yeniden başlat"
+
+msgid "Shutdown the system"
+msgstr "Sistemi kapat"
+
+msgid "Suspend then hibernate"
+msgstr "Askıya al ve hazırda beklet"
+
+msgid "Switch to a random wallpaper"
+msgstr "Rastgele bir duvar kağıdına geç"
+
+msgid "Unknown option %1"
+msgstr "Bilinmeyen seçenek: %1"
+
+msgid "Value has the wrong type"
+msgstr "Değer türü geçersiz"
+
+msgid "error: %1"
+msgstr "hata: %1"
+
+msgid "warning: %1"
+msgstr "uyarı: %1"
+
+msgctxt "launcher action"
+msgid "Calculator"
+msgstr "Hesap Makinesi"
+
+msgctxt "launcher action"
+msgid "Dark"
+msgstr "Koyu Tema"
+
+msgctxt "launcher action"
+msgid "Light"
+msgstr "Açık Tema"
+
+msgctxt "launcher action"
+msgid "Lock"
+msgstr "Kilitle"
+
+msgctxt "launcher action"
+msgid "Logout"
+msgstr "Oturumu Kapat"
+
+msgctxt "launcher action"
+msgid "Random"
+msgstr "Rastgele Duvar Kağıdı"
+
+msgctxt "launcher action"
+msgid "Reboot"
+msgstr "Yeniden Başlat"
+
+msgctxt "launcher action"
+msgid "Scheme"
+msgstr "Renk Şeması"
+
+msgctxt "launcher action"
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgctxt "launcher action"
+msgid "Shutdown"
+msgstr "Bilgisayarı Kapat"
+
+msgctxt "launcher action"
+msgid "Sleep"
+msgstr "Uyku"
+
+msgctxt "launcher action"
+msgid "Variant"
+msgstr "Tema Varyantı"
+
+msgctxt "launcher action"
+msgid "Wallpaper"
+msgstr "Duvar Kağıdı"
+
+msgid "Config loaded with %n issue."
+msgid_plural "Config loaded with %n issues."
+msgstr[0] "Yapılandırma %n sorunla yüklendi."
+msgstr[1] "Yapılandırma %n sorunla yüklendi."
+
+msgid "Performance power profile and Do Not Disturb active"
+msgstr "Performans güç profili ve Rahatsız Etme modu etkin"
+
+msgid "Balanced power profile and notifications restored"
+msgstr "Dengeli güç profili ve bildirimler geri yüklendi"

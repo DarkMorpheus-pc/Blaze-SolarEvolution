@@ -122,10 +122,19 @@ StyledRect {
             }
 
             StyledText {
-                text: {
-                    const fmt = NetworkUsage.formatBytesRate(NetworkUsage.downloadSpeed ?? 0);
-                    return fmt ? `${fmt.value.toFixed(1)} ${fmt.unit}` : "0.0 B/s";
+                function _fmtRate(bytes: real): string {
+                    const b = Math.max(0, Number(bytes) || 0);
+                    if (typeof NetworkUsage.formatBytesRate === "function") {
+                        const fmt = NetworkUsage.formatBytesRate(b);
+                        if (fmt) return `${fmt.value.toFixed(1)} ${fmt.unit}`;
+                    }
+                    const units = ["B/s", "KB/s", "MB/s", "GB/s"];
+                    let val = b;
+                    let idx = 0;
+                    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
+                    return `${val.toFixed(1)} ${units[idx]}`;
                 }
+                text: _fmtRate(NetworkUsage.downloadSpeed ?? 0)
                 font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
                 color: Colours.palette.m3tertiary
             }
@@ -153,10 +162,19 @@ StyledRect {
             }
 
             StyledText {
-                text: {
-                    const fmt = NetworkUsage.formatBytesRate(NetworkUsage.uploadSpeed ?? 0);
-                    return fmt ? `${fmt.value.toFixed(1)} ${fmt.unit}` : "0.0 B/s";
+                function _fmtRate(bytes: real): string {
+                    const b = Math.max(0, Number(bytes) || 0);
+                    if (typeof NetworkUsage.formatBytesRate === "function") {
+                        const fmt = NetworkUsage.formatBytesRate(b);
+                        if (fmt) return `${fmt.value.toFixed(1)} ${fmt.unit}`;
+                    }
+                    const units = ["B/s", "KB/s", "MB/s", "GB/s"];
+                    let val = b;
+                    let idx = 0;
+                    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
+                    return `${val.toFixed(1)} ${units[idx]}`;
                 }
+                text: _fmtRate(NetworkUsage.uploadSpeed ?? 0)
                 font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
                 color: Colours.palette.m3secondary
             }
@@ -184,11 +202,19 @@ StyledRect {
             }
 
             StyledText {
-                text: {
-                    const down = NetworkUsage.formatBytes(NetworkUsage.downloadTotal ?? 0);
-                    const up = NetworkUsage.formatBytes(NetworkUsage.uploadTotal ?? 0);
-                    return (down && up) ? `↓${down.value.toFixed(1)}${down.unit} ↑${up.value.toFixed(1)}${up.unit}` : "↓0.0B ↑0.0B";
+                function _fmtBytes(bytes: real): string {
+                    const b = Math.max(0, Number(bytes) || 0);
+                    if (typeof NetworkUsage.formatBytes === "function") {
+                        const fmt = NetworkUsage.formatBytes(b);
+                        if (fmt) return `${fmt.value.toFixed(1)}${fmt.unit}`;
+                    }
+                    const units = ["B", "KB", "MB", "GB", "TB"];
+                    let val = b;
+                    let idx = 0;
+                    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
+                    return `${val.toFixed(1)}${units[idx]}`;
                 }
+                text: `↓${_fmtBytes(NetworkUsage.downloadTotal ?? 0)} ↑${_fmtBytes(NetworkUsage.uploadTotal ?? 0)}`
                 font: Tokens.font.body.small
                 color: Colours.palette.m3onSurfaceVariant
             }

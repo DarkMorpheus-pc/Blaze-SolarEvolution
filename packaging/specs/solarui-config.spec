@@ -4,14 +4,15 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.07.1
+Version:        5.10.1
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
 BuildArch:      noarch
-Requires:       solarui
+Requires:       solarui = %{version}-%{release}
+Requires:       solarui-shells = %{version}-%{release}
 Requires:       blaze-tools
 Requires:       blaze-icon-theme
 Recommends:     adw-gtk3-theme
@@ -117,6 +118,8 @@ PY
 /usr/lib/systemd/user/blazeos-update-notifier.service
 /usr/lib/systemd/user/blazeos-update-notifier.timer
 /usr/lib/systemd/user/timers.target.wants/blazeos-update-notifier.timer
+/usr/lib/systemd/user/blaze-freeze-guard.service
+/usr/lib/systemd/user/graphical-session.target.wants/blaze-freeze-guard.service
 /usr/lib/systemd/user/niri.service.d
 /usr/lib/systemd/user/pipewire.service.d
 /usr/lib/systemd/user/wireplumber.service.d
@@ -144,6 +147,7 @@ PY
 /usr/share/backgrounds/blazeos/wallpaperyellow.jpeg
 /usr/share/backgrounds/blazeos/solarwallpapers
 /usr/share/blazeos/ascii-logo.txt
+/usr/share/blazeos/clock-styles
 /usr/share/blazeos/defaults/mimeapps.list
 /usr/share/blazeos/defaults/plymouthd.conf
 /usr/share/blazeos/defaults/sddm-10-blaze-theme.conf
@@ -287,6 +291,23 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.10.1-1
+- Align solarui-config with Blaze SolarEvolution 5.10.1 release series
+- Ship shared pure-Qt6 Pixel clock style engine (/usr/share/blazeos/clock-styles/BlazeClockFace.qml), SIL OFL 1.1 CherryBombOne and DynaPuff fonts, hardened single-pkexec blazeos-sddm-customize options/font support, and Pixie SDDM clock integration
+- Ship blaze-freeze-guard.service user watchdog unit enabled under graphical-session.target.wants
+
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.09.4-1
+- Align solarui-config with Blaze SolarEvolution 5.09.4 release series and update Caelestia skeleton QMLs (Tr.trMarked toast/launcher localization, Niri activeWindow, workspace focus, keyboard layout switcher, real Niri GameMode, opaque lockscreen, and hasThemeIcon guards)
+
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.09.3-1
+- Align solarui-config with Blaze SolarEvolution 5.09.3 hotfix release series (locks matching solarui and solarui-shells 5.09.3)
+
+* Sun Dec 13 2026 Blaze Release <release@blazeos.com.tr> - 5.09.2-1
+- Require solarui-shells = %%{version}-%%{release} so upgrades always install ii-p3drovfx, updated end4-pC, and ii-icon-pack cleanly alongside solarui
+
+* Sun Dec 13 2026 Blaze Release <release@blazeos.com.tr> - 5.09.1-1
+- Bump solarui-config to 5.09.1-1 (+0.01 feature release)
+
 * Sat Dec 12 2026 Blaze Release <release@blazeos.com.tr> - 5.07.1-1
 - Bump solarui-config to 5.07.1-1 (+0.01 feature release)
 

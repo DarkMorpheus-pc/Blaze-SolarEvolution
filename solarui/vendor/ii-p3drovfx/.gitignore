@@ -1,0 +1,11 @@
+.env
+GEMINI.md
+AGENTS.md
+.agent
+.backup_custom
+.ii-vynx-synced
+
+# Script de sync local
+scripts/sync_to_vynx.sh
+
+DOCK_UTILITY_WIDGETS_PLAN.md

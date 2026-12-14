@@ -407,6 +407,310 @@ fn resolve_gtk3_theme_name(home: &Path, prefer_dark: bool) -> &'static str {
     }
 }
 
+fn upsert_kde_ini_section_key(raw: &str, target_section: &str, updates: &[(&str, &str)]) -> String {
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    let mut current_sec = String::new();
+    let mut current_lines: Vec<String> = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            sections.push((current_sec, current_lines));
+            current_sec = trimmed[1..trimmed.len() - 1].trim().to_string();
+            current_lines = Vec::new();
+        } else {
+            current_lines.push(line.to_string());
+        }
+    }
+    sections.push((current_sec, current_lines));
+
+    let mut found = false;
+    for (sec, lines) in &mut sections {
+        if sec == target_section {
+            found = true;
+            for (k, v) in updates {
+                let prefix = format!("{k}=");
+                if let Some(pos) = lines.iter().position(|l| l.trim_start().starts_with(&prefix)) {
+                    lines[pos] = format!("{k}={v}");
+                } else {
+                    lines.push(format!("{k}={v}"));
+                }
+            }
+        }
+    }
+    if !found {
+        let mut lines = Vec::new();
+        for (k, v) in updates {
+            lines.push(format!("{k}={v}"));
+        }
+        sections.push((target_section.to_string(), lines));
+    }
+
+    let mut out = String::new();
+    for (sec, lines) in sections {
+        if sec.is_empty() {
+            for l in lines {
+                if !l.trim().is_empty() {
+                    out.push_str(&l);
+                    out.push('\n');
+                }
+            }
+        } else {
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push('\n');
+            }
+            out.push('[');
+            out.push_str(&sec);
+            out.push_str("]\n");
+            for l in lines {
+                if !l.trim().is_empty() {
+                    out.push_str(&l);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn upsert_kdeglobals_icon_theme(home: &Path, icon_theme: &str) {
+    let path = home.join(".config/kdeglobals");
+    if let Some(p) = path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let updated = upsert_kde_ini_section_key(&existing, "Icons", &[("Theme", icon_theme)]);
+    let _ = solar_common::persistence::atomic_write(&path, updated.as_bytes());
+}
+
+pub fn upsert_kcminputrc_cursor(home: &Path, cursor_theme: &str, cursor_size: u16) {
+    let path = home.join(".config/kcminputrc");
+    if let Some(p) = path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let size_str = cursor_size.clamp(16, 64).to_string();
+    let updated = upsert_kde_ini_section_key(
+        &existing,
+        "Mouse",
+        &[("cursorTheme", cursor_theme), ("cursorSize", &size_str)],
+    );
+    let _ = solar_common::persistence::atomic_write(&path, updated.as_bytes());
+}
+
+fn write_default_cursor_index_theme(home: &Path, cursor_theme: &str) {
+    let path = home.join(".icons/default/index.theme");
+    if let Some(p) = path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let content = format!("[Icon Theme]\nName=Default\nInherits={cursor_theme}\n");
+    let _ = solar_common::persistence::atomic_write(&path, content.as_bytes());
+}
+
+fn write_theme_lock_file(home: &Path, locked: bool) {
+    let path = home.join(".config/solarui/theme-lock");
+    if let Some(p) = path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let body = if locked { "1\n" } else { "0\n" };
+    let _ = solar_common::persistence::atomic_write(&path, body.as_bytes());
+}
+
+fn update_kdl_brace_delta(line: &str) -> i32 {
+    let mut delta: i32 = 0;
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !in_quotes && ch == '/' && chars.peek() == Some(&'/') {
+            break;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes {
+            if ch == '{' {
+                delta += 1;
+            } else if ch == '}' {
+                delta -= 1;
+            }
+        }
+    }
+    delta
+}
+
+fn format_cursor_block(existing: Option<&[String]>, theme: &str, size: u16) -> Vec<String> {
+    let clean_theme: String = theme.chars().filter(|c| *c != '"' && *c != '\n' && *c != '\r').collect();
+    let mut result = vec!["cursor {".to_string()];
+    let mut wrote_theme = false;
+    let mut wrote_size = false;
+    if let Some(lines) = existing {
+        for line in lines.iter().skip(1) {
+            let trimmed = line.trim();
+            if trimmed == "}" {
+                continue;
+            }
+            if trimmed.starts_with("xcursor-theme") {
+                result.push(format!("    xcursor-theme \"{clean_theme}\""));
+                wrote_theme = true;
+            } else if trimmed.starts_with("xcursor-size") {
+                result.push(format!("    xcursor-size {size}"));
+                wrote_size = true;
+            } else if !trimmed.is_empty() {
+                result.push(line.to_string());
+            }
+        }
+    }
+    if !wrote_theme {
+        result.push(format!("    xcursor-theme \"{clean_theme}\""));
+    }
+    if !wrote_size {
+        result.push(format!("    xcursor-size {size}"));
+    }
+    result.push("}".to_string());
+    result
+}
+
+fn format_animations_block(existing: Option<&[String]>, animation_speed: f32) -> Vec<String> {
+    let mut children: Vec<String> = Vec::new();
+    if let Some(lines) = existing {
+        let mut inner_depth: i32 = 1;
+        for line in lines.iter().skip(1) {
+            let trimmed = line.trim();
+            let delta = if trimmed.starts_with("//") {
+                0
+            } else {
+                update_kdl_brace_delta(line)
+            };
+            if inner_depth == 1 && trimmed == "}" {
+                break;
+            }
+            if inner_depth == 1 && (trimmed == "off" || trimmed.starts_with("off ") || trimmed.starts_with("slowdown ")) {
+                inner_depth = (inner_depth + delta).max(1);
+                continue;
+            }
+            children.push(line.to_string());
+            inner_depth = (inner_depth + delta).max(1);
+        }
+    }
+    let mut result = vec!["animations {".to_string()];
+    if animation_speed <= 0.01 {
+        result.push("    off".to_string());
+    } else {
+        let slowdown = (1.0_f64 / (animation_speed as f64)).clamp(0.25, 4.0);
+        result.push(format!("    slowdown {slowdown:.2}"));
+    }
+    result.extend(children);
+    result.push("}".to_string());
+    result
+}
+
+fn transform_top_level_kdl_block<F>(kdl: &str, block_name: &str, mut transform: F) -> String
+where
+    F: FnMut(Option<&[String]>) -> Vec<String>,
+{
+    let mut out: Vec<String> = Vec::new();
+    let mut depth: i32 = 0;
+    let mut capturing = false;
+    let mut captured: Vec<String> = Vec::new();
+    let mut replaced = false;
+    let prefix_space = format!("{block_name} ");
+    let prefix_brace = format!("{block_name}{{");
+
+    for line in kdl.lines() {
+        let trimmed = line.trim();
+        let delta = if trimmed.starts_with("//") {
+            0
+        } else {
+            update_kdl_brace_delta(line)
+        };
+
+        if !capturing
+            && depth == 0
+            && !replaced
+            && !trimmed.starts_with("//")
+            && (trimmed.starts_with(&prefix_space) || trimmed.starts_with(&prefix_brace))
+            && trimmed.contains('{')
+        {
+            capturing = true;
+            captured.push(line.to_string());
+            depth += delta;
+            if depth <= 0 {
+                depth = 0;
+                capturing = false;
+                replaced = true;
+                out.extend(transform(Some(&captured)));
+                captured.clear();
+            }
+            continue;
+        }
+
+        if capturing {
+            captured.push(line.to_string());
+            depth += delta;
+            if depth <= 0 {
+                depth = 0;
+                capturing = false;
+                replaced = true;
+                out.extend(transform(Some(&captured)));
+                captured.clear();
+            }
+            continue;
+        }
+
+        depth = (depth + delta).max(0);
+        out.push(line.to_string());
+    }
+
+    if capturing {
+        // Unclosed block fallback: preserve what was read
+        out.extend(captured);
+    } else if !replaced {
+        if !out.is_empty() && !out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.push(String::new());
+        }
+        out.extend(transform(None));
+    }
+
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out.join("\n"))
+    }
+}
+
+/// Updates top-level `cursor { ... }` and `animations { ... }` blocks in-place so Niri
+/// never sees duplicate top-level `cursor` or `animations` nodes.
+pub fn apply_managed_cursor_and_anim_niri_kdl(
+    kdl: &str,
+    cursor_theme: &str,
+    cursor_size: u16,
+    animation_speed: f32,
+) -> String {
+    let clamped_size = cursor_size.clamp(16, 64);
+    let step1 = transform_top_level_kdl_block(kdl, "cursor", |existing| {
+        format_cursor_block(existing, cursor_theme, clamped_size)
+    });
+    transform_top_level_kdl_block(&step1, "animations", |existing| {
+        format_animations_block(existing, animation_speed)
+    })
+}
+
+fn effective_cursor_theme_and_size(cfg: &SolarConfig) -> (String, u16) {
+    let app = cfg.effective_appearance();
+    let size = if app.cursor_size > 0 {
+        app.cursor_size.clamp(16, 64)
+    } else {
+        32
+    };
+    let theme = if !app.cursor_theme.trim().is_empty()
+        && !app.cursor_theme.trim().eq_ignore_ascii_case("auto")
+    {
+        app.cursor_theme.trim().to_string()
+    } else {
+        "Moga-Cursor".to_string()
+    };
+    (theme, size)
+}
+
 fn sync_gtk_files_in_home(home: &Path, cfg: &SolarConfig) -> (String, &'static str) {
     let app = cfg.effective_appearance();
     let tokens = resolve_theme_tokens(&app);
@@ -415,6 +719,8 @@ fn sync_gtk_files_in_home(home: &Path, cfg: &SolarConfig) -> (String, &'static s
     let icon_theme =
         resolve_system_icon_theme_name(&app, |name| is_icon_theme_installed_in_home(home, name));
     let gtk3_theme = resolve_gtk3_theme_name(home, prefer_dark);
+    let (cursor_theme, cursor_size) = effective_cursor_theme_and_size(cfg);
+    let cursor_size_str = cursor_size.to_string();
 
     let gtk4_block = app
         .sync_system_gtk
@@ -482,7 +788,11 @@ fn sync_gtk_files_in_home(home: &Path, cfg: &SolarConfig) -> (String, &'static s
     let has_custom_icon = !app.icon_theme_override.trim().is_empty()
         && !app.icon_theme_override.trim().eq_ignore_ascii_case("auto");
 
-    let mut updates4: Vec<(&str, &str)> = vec![("gtk-application-prefer-dark-theme", dark_flag)];
+    let mut updates4: Vec<(&str, &str)> = vec![
+        ("gtk-application-prefer-dark-theme", dark_flag),
+        ("gtk-cursor-theme-name", cursor_theme.as_str()),
+        ("gtk-cursor-theme-size", cursor_size_str.as_str()),
+    ];
     if app.sync_system_gtk || has_custom_icon {
         updates4.push(("gtk-icon-theme-name", icon_theme.as_str()));
     }
@@ -527,9 +837,16 @@ fn sync_gtk_files_in_home(home: &Path, cfg: &SolarConfig) -> (String, &'static s
 fn sync_niri_kdl_in_home(home: &Path, cfg: &SolarConfig) {
     let solar_kdl = home.join(".config/solarui/niri.kdl");
     let niri_kdl = home.join(".config/niri/config.kdl");
+    let (cursor_theme, cursor_size) = effective_cursor_theme_and_size(cfg);
+    let anim_speed = cfg.effective_appearance().animation_speed;
+
+    let transform_kdl = |raw: &str, cfg_ref: &SolarConfig| -> String {
+        let with_blur = apply_managed_blur_block(raw, cfg_ref);
+        apply_managed_cursor_and_anim_niri_kdl(&with_blur, &cursor_theme, cursor_size, anim_speed)
+    };
 
     if let Ok(content) = fs::read_to_string(&solar_kdl) {
-        let updated = apply_managed_blur_block(&content, cfg);
+        let updated = transform_kdl(&content, cfg);
         let _ = solar_common::persistence::atomic_write(&solar_kdl, updated.as_bytes());
         let is_symlink = fs::symlink_metadata(&niri_kdl)
             .map(|m| m.file_type().is_symlink())
@@ -538,11 +855,11 @@ fn sync_niri_kdl_in_home(home: &Path, cfg: &SolarConfig) {
             let _ = solar_common::persistence::atomic_write(&niri_kdl, updated.as_bytes());
         }
     } else if let Ok(content) = fs::read_to_string(&niri_kdl) {
-        let updated = apply_managed_blur_block(&content, cfg);
+        let updated = transform_kdl(&content, cfg);
         let _ = solar_common::persistence::atomic_write(&niri_kdl, updated.as_bytes());
     }
 
-    // Keep We10X pre-snapshot synchronized so leaving We10X preserves the user's blur choice
+    // Keep We10X pre-snapshot synchronized so leaving We10X preserves the user's blur/cursor/anim choice
     let snap_file = home.join(".local/state/solarui/pre-we10x-snapshot.json");
     if snap_file.is_file() {
         if let Ok(bytes) = fs::read(&snap_file) {
@@ -552,7 +869,7 @@ fn sync_niri_kdl_in_home(home: &Path, cfg: &SolarConfig) {
                 if !snap.niri_kdl.trim().is_empty() {
                     let mut non_we10x_cfg = cfg.clone();
                     non_we10x_cfg.shell.engine = ShellEngine::Noctalia;
-                    snap.niri_kdl = apply_managed_blur_block(&snap.niri_kdl, &non_we10x_cfg);
+                    snap.niri_kdl = transform_kdl(&snap.niri_kdl, &non_we10x_cfg);
                     if let Ok(out_bytes) = serde_json::to_vec_pretty(&snap) {
                         let _ = solar_common::persistence::atomic_write(&snap_file, &out_bytes);
                     }
@@ -563,17 +880,30 @@ fn sync_niri_kdl_in_home(home: &Path, cfg: &SolarConfig) {
 }
 
 /// Core testable synchronizer operating on an arbitrary `home` directory.
-/// When `run_external_cmds` is true, also updates `gsettings` (skipped under We10X to preserve
-/// We10X's independent theme mode and icon set).
+/// When `run_external_cmds` is true, also updates `gsettings`, `niri`, and KDE signals
+/// (color-scheme/gtk-theme/icon gsettings are skipped under We10X to preserve We10X's defaults).
 pub fn sync_system_appearance_in_home(home: &Path, cfg: &SolarConfig, run_external_cmds: bool) {
     let app = cfg.effective_appearance();
     let tokens = resolve_theme_tokens(&app);
+    let (cursor_theme, cursor_size) = effective_cursor_theme_and_size(cfg);
 
     sync_niri_kdl_in_home(home, cfg);
     let (icon_theme, gtk3_theme) = sync_gtk_files_in_home(home, cfg);
+    upsert_kdeglobals_icon_theme(home, &icon_theme);
+    upsert_kcminputrc_cursor(home, &cursor_theme, cursor_size);
+    write_default_cursor_index_theme(home, &cursor_theme);
+    write_theme_lock_file(home, app.theme_lock_external_shells);
     crate::noctalia_config::sanitize_noctalia_settings_in_home(home);
 
-    if !run_external_cmds || cfg.shell.engine == ShellEngine::We10x {
+    if !run_external_cmds {
+        return;
+    }
+
+    let _ = Command::new("niri")
+        .args(["msg", "action", "load-config-file"])
+        .status();
+
+    if cfg.shell.engine == ShellEngine::We10x {
         return;
     }
 
@@ -598,6 +928,22 @@ pub fn sync_system_appearance_in_home(home: &Path, cfg: &SolarConfig, run_extern
             ])
             .status();
     }
+    let _ = Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "cursor-theme",
+            &cursor_theme,
+        ])
+        .status();
+    let _ = Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "cursor-size",
+            &cursor_size.to_string(),
+        ])
+        .status();
     if app.sync_system_gtk {
         let _ = Command::new("gsettings")
             .args([
@@ -608,6 +954,63 @@ pub fn sync_system_appearance_in_home(home: &Path, cfg: &SolarConfig, run_extern
             ])
             .status();
     }
+    let _ = Command::new("dbus-send")
+        .args([
+            "--session",
+            "--type=signal",
+            "/KGlobalSettings",
+            "org.kde.KGlobalSettings.notifyChange",
+            "int32:4",
+            "int32:0",
+        ])
+        .status();
+}
+
+/// Reloads or restarts the active desktop shell asynchronously after icon/cursor/theme-lock
+/// changes so Quickshell's process-level `QS_ICON_THEME` / `XCURSOR_THEME` updates immediately.
+pub fn reload_active_quickshell_for_icon_change(cfg: &SolarConfig) {
+    let engine = cfg.shell.engine;
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        rt.block_on(async move {
+            use crate::providers::{
+                CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider,
+                ShellProvider, We10xProvider,
+            };
+            match engine {
+                ShellEngine::Noctalia => {
+                    let p = NoctaliaProvider::new();
+                    let _ = p.stop().await;
+                    let _ = p.start().await;
+                }
+                ShellEngine::Caelestia => {
+                    let p = CaelestiaProvider::for_full();
+                    let _ = p.stop().await;
+                    let _ = p.start().await;
+                }
+                ShellEngine::End4Pc => {
+                    let p = End4PcProvider::new();
+                    let _ = p.stop().await;
+                    let _ = p.start().await;
+                }
+                ShellEngine::IiP3drovfx => {
+                    let p = IiP3drovfxProvider::new();
+                    let _ = p.stop().await;
+                    let _ = p.start().await;
+                }
+                ShellEngine::We10x => {
+                    let p = We10xProvider::new();
+                    let _ = p.stop().await;
+                    let _ = p.start().await;
+                }
+            }
+        });
+    });
 }
 
 /// Headless entry point for `solar-shell sync-appearance` and background hooks (no GTK display required).
@@ -733,11 +1136,14 @@ mod tests {
 
     #[test]
     fn custom_niri_binary_validates_generated_frosted_glass_kdl() {
-        let shipped_niri = Path::new("/ws/blazeos_custom_apps/usr/bin/niri");
-        let base_kdl_path = Path::new("/ws/blazeos_custom_apps/etc/solarui/niri.kdl");
-        if !shipped_niri.is_file() || !base_kdl_path.is_file() {
-            return;
-        }
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .unwrap();
+        let shipped_niri = repo_root.join("blazeos_custom_apps/usr/bin/niri");
+        let base_kdl_path = repo_root.join("blazeos_custom_apps/etc/solarui/niri.kdl");
+        assert!(shipped_niri.is_file(), "missing niri binary at {:?}", shipped_niri);
+        assert!(base_kdl_path.is_file(), "missing niri.kdl at {:?}", base_kdl_path);
         let raw = fs::read_to_string(base_kdl_path).unwrap();
         let mut cfg = SolarConfig::default();
         let mut app = BlazeAppearanceConfig::default();
@@ -747,7 +1153,7 @@ mod tests {
         let rendered = apply_managed_blur_block(&raw, &cfg);
         let tmp = std::env::temp_dir().join(format!("blaze_blur_kdl_test_{}.kdl", std::process::id()));
         fs::write(&tmp, &rendered).unwrap();
-        let out = Command::new(shipped_niri)
+        let out = Command::new(&shipped_niri)
             .args(["validate", "-c", tmp.to_str().unwrap()])
             .output()
             .unwrap();
@@ -819,11 +1225,14 @@ mod tests {
 
     #[test]
     fn custom_niri_binary_validates_generated_kdl_across_all_modes() {
-        let shipped_niri = Path::new("/ws/blazeos_custom_apps/usr/bin/niri");
-        let base_kdl_path = Path::new("/ws/blazeos_custom_apps/etc/solarui/niri.kdl");
-        if !shipped_niri.is_file() || !base_kdl_path.is_file() {
-            return;
-        }
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .unwrap();
+        let shipped_niri = repo_root.join("blazeos_custom_apps/usr/bin/niri");
+        let base_kdl_path = repo_root.join("blazeos_custom_apps/etc/solarui/niri.kdl");
+        assert!(shipped_niri.is_file(), "missing niri binary at {:?}", shipped_niri);
+        assert!(base_kdl_path.is_file(), "missing niri.kdl at {:?}", base_kdl_path);
         let raw = fs::read_to_string(base_kdl_path).unwrap();
         let scenarios: Vec<(&str, SolarConfig)> = vec![
             ("frosted_dark", {
@@ -864,7 +1273,7 @@ mod tests {
                 std::process::id()
             ));
             fs::write(&tmp, &rendered).unwrap();
-            let out = Command::new(shipped_niri)
+            let out = Command::new(&shipped_niri)
                 .args(["validate", "-c", tmp.to_str().unwrap()])
                 .output()
                 .unwrap();
@@ -1019,5 +1428,82 @@ mod tests {
                 app_id
             );
         }
+    }
+
+    #[test]
+    fn cursor_and_animations_update_in_place_and_pass_niri_validate() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .unwrap();
+        let stock_kdl_path = repo_root.join("blazeos_custom_apps/etc/skel/.config/niri/config.kdl");
+        let raw_kdl = fs::read_to_string(&stock_kdl_path).unwrap();
+
+        let fast_kdl = apply_managed_cursor_and_anim_niri_kdl(&raw_kdl, "Bibata-Modern-Ice", 40, 2.0);
+        assert_eq!(fast_kdl.matches("\ncursor {").count(), 1);
+        assert_eq!(fast_kdl.matches("\nanimations {").count(), 1);
+        assert!(fast_kdl.contains("xcursor-theme \"Bibata-Modern-Ice\""));
+        assert!(fast_kdl.contains("xcursor-size 40"));
+        assert!(fast_kdl.contains("slowdown 0.50"));
+        assert!(fast_kdl.contains("workspace-switch {"));
+
+        let off_kdl = apply_managed_cursor_and_anim_niri_kdl(&fast_kdl, "Moga-Cursor", 32, 0.0);
+        assert!(off_kdl.contains("    off\n"));
+        assert!(!off_kdl.contains("slowdown 0.50"));
+
+        let niri_bin = repo_root.join("blazeos_custom_apps/usr/bin/niri");
+        if niri_bin.is_file() {
+            let tmp = tempfile::tempdir().unwrap();
+            for (name, content) in [("fast.kdl", &fast_kdl), ("off.kdl", &off_kdl)] {
+                let p = tmp.path().join(name);
+                fs::write(&p, content).unwrap();
+                let out = Command::new(&niri_bin)
+                    .args(["validate", "-c"])
+                    .arg(&p)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "niri validate failed for {name}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sync_writes_kde_cursor_theme_lock_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let ii_dir = home.join(".local/share/icons/ii-icon-pack");
+        fs::create_dir_all(&ii_dir).unwrap();
+        fs::write(
+            ii_dir.join("index.theme"),
+            "[Icon Theme]\nName=ii-icon-pack\nDirectories=apps/scalable\n",
+        )
+        .unwrap();
+        let mut cfg = SolarConfig::default();
+        cfg.appearance.configured = true;
+        cfg.appearance.icon_theme_override = "ii-icon-pack".to_string();
+        cfg.appearance.cursor_theme = "Moga-Cursor".to_string();
+        cfg.appearance.cursor_size = 40;
+        cfg.appearance.theme_lock_external_shells = true;
+
+        sync_system_appearance_in_home(home, &cfg, false);
+
+        let kdeglobals = fs::read_to_string(home.join(".config/kdeglobals")).unwrap();
+        assert!(kdeglobals.contains("[Icons]"));
+        assert!(kdeglobals.contains("Theme=ii-icon-pack"));
+
+        let kcminputrc = fs::read_to_string(home.join(".config/kcminputrc")).unwrap();
+        assert!(kcminputrc.contains("[Mouse]"));
+        assert!(kcminputrc.contains("cursorTheme=Moga-Cursor"));
+        assert!(kcminputrc.contains("cursorSize=40"));
+
+        let default_cur = fs::read_to_string(home.join(".icons/default/index.theme")).unwrap();
+        assert!(default_cur.contains("Inherits=Moga-Cursor"));
+
+        let lock_file = fs::read_to_string(home.join(".config/solarui/theme-lock")).unwrap();
+        assert_eq!(lock_file.trim(), "1");
     }
 }

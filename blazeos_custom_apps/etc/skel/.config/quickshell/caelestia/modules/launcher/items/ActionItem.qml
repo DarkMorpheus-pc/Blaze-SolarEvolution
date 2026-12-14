@@ -1,5 +1,6 @@
 import QtQuick
 import Caelestia.Config
+import Caelestia.I18n
 import qs.components
 import qs.services
 
@@ -45,14 +46,14 @@ Item {
             StyledText {
                 id: name
 
-                text: root.modelData?.name ?? ""
+                text: Tr.trMarked(root.modelData?.name ?? "")
                 font: Tokens.font.body.medium
             }
 
             StyledText {
                 id: desc
 
-                text: root.modelData?.desc ?? ""
+                text: Tr.trMarked(root.modelData?.desc ?? "")
                 font: Tokens.font.body.small
                 color: Colours.palette.m3outline
 

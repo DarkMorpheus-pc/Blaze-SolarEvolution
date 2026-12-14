@@ -3,6 +3,7 @@ Description=BlazeOS Akrep Security Center Telemetry Daemon (Read-Only)
 Documentation=https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 After=dbus.service firewalld.service
 Wants=dbus.service
+ConditionKernelCommandLine=!rd.live.image
 
 [Service]
 Type=dbus

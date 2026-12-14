@@ -26,6 +26,7 @@ from tests.e2e.harness.imaging import (
     convert_ppm_to_png,
     frame_diff_ratio,
     is_anaconda_webui_rendered,
+    is_blaze_installer_rendered,
     is_firehub_rendered,
     is_non_black_content,
 )
@@ -1481,6 +1482,82 @@ class HarnessUnitTests(unittest.TestCase):
                 [lib32], ext_root=ext_root, expected_arch=(ELFCLASS32, EM_386)
             )
             self.assertEqual(libs_32, {"libonly32.so"})
+
+    @staticmethod
+    def _make_synthetic_rendered_blaze_installer(path: Path) -> Path:
+        im = Image.new("RGB", (1280, 800), (18, 24, 34))
+        draw = ImageDraw.Draw(im)
+        # Centered 1050x656 floating native dark GTK4 blaze-installer window (2px cyan Niri focus border)
+        draw.rectangle((115, 72, 1165, 728), fill=(15, 15, 17), outline=(56, 189, 248), width=3)
+        # Dark header bar + cyan step badge
+        draw.rectangle((118, 75, 1162, 136), fill=(15, 15, 17))
+        draw.rectangle((148, 92, 340, 114), fill=(215, 222, 232))
+        draw.rectangle((800, 88, 1020, 118), fill=(36, 130, 185))
+        # Left Navigation Sidebar (115..347) with active cyan step + inactive items
+        draw.rectangle((115, 136, 347, 728), fill=(25, 25, 28))
+        draw.rectangle((132, 170, 326, 206), fill=(56, 189, 248))
+        for y in (224, 274, 324, 374):
+            draw.rectangle((132, y, 326, y + 32), fill=(25, 25, 28))
+            draw.rectangle((148, y + 10, 295, y + 22), fill=(185, 192, 205))
+        # Main Right Card Form Widgets (inside 385..1105, 165..670)
+        draw.rectangle((380, 160, 1125, 580), fill=(15, 15, 17))
+        draw.rectangle((380, 220, 1125, 560), fill=(22, 22, 25), outline=(45, 48, 56))
+        for y in (245, 315, 385, 455):
+            draw.rectangle((405, y + 6, 560, y + 22), fill=(210, 216, 224))
+            draw.rectangle((585, y, 1105, y + 34), fill=(28, 28, 32), outline=(52, 56, 66))
+        draw.rectangle((950, 600, 1125, 646), fill=(56, 189, 248))
+        im.save(path, format="PNG")
+        return path
+
+    def test_phase2_blaze_installer_oracle_and_native_backend_gate(self):
+        from tests.e2e.harness.qga import GuestExecResult
+        from tests.e2e.test_tier4_qemu_e2e import Tier4QemuE2ETests
+
+        self.assertTrue(
+            Tier4QemuE2ETests._has_installer_ui_proc(
+                ["2001 /usr/bin/blaze-installer --liveinst"]
+            )
+        )
+        self.assertFalse(
+            Tier4QemuE2ETests._has_installer_ui_proc(
+                ["2002 /usr/bin/bash /usr/libexec/anaconda/webui-desktop -t live"]
+            )
+        )
+
+        tc = Tier4QemuE2ETests("test_live_boot_legacy_bios")
+        vm = mock.MagicMock()
+        vm.qga.guest_exec.return_value = GuestExecResult(
+            exitcode=0,
+            stdout="2005 /usr/bin/blaze-installer --liveinst\n",
+            stderr="",
+        )
+        vm.qga.run_shell.return_value = GuestExecResult(
+            exitcode=0, stdout="NATIVE_DBUS_OK\n", stderr=""
+        )
+        procs = tc._wait_for_anaconda_backend_ready(vm, "bios", timeout=2.0)
+        self.assertEqual(len(procs), 1)
+        shell_cmd = vm.qga.run_shell.call_args.args[0]
+        self.assertIn("/run/anaconda/bus.address", shell_cmd)
+        self.assertNotIn("cockpit", shell_cmd)
+
+        with tempfile.TemporaryDirectory(prefix="blaze_native_ui_") as tmp:
+            p = Path(tmp)
+            pure_blank = p / "pure_blank.png"
+            Image.new("RGB", (1280, 800), (41, 41, 41)).save(pure_blank, format="PNG")
+            blank_welcome = self._make_synthetic_blank_plus_welcome(p / "blank_welcome.png")
+            desktop_flat = self._make_synthetic_desktop_frame(p / "desktop_flat.png")
+            desktop_textured = self._make_synthetic_textured_desktop_frame(p / "desktop_textured.png")
+            native_ui = self._make_synthetic_rendered_blaze_installer(p / "native_ui.png")
+            small_720 = p / "small_720.png"
+            Image.new("RGB", (720, 400), (20, 24, 30)).save(small_720, format="PNG")
+
+            for bad in (pure_blank, blank_welcome, desktop_flat, desktop_textured, small_720):
+                self.assertFalse(
+                    is_blaze_installer_rendered(bad)[0],
+                    f"Negative decoy {bad.name} must fail is_blaze_installer_rendered",
+                )
+            ok, stats = is_blaze_installer_rendered(native_ui)
+            self.assertTrue(ok, f"Rendered native installer must pass oracle: {stats}")
 
 
 if __name__ == "__main__":

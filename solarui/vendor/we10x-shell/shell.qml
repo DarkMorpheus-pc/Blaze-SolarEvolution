@@ -10,6 +10,7 @@ import "modules"
 
 ShellRoot {
     id: root
+    settings.watchFiles: false
 
     NotificationServer {
         id: notifServer

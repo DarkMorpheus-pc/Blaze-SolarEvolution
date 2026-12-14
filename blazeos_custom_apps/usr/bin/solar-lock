@@ -1,26 +1,53 @@
-#!/bin/bash
-# SolarUI Unified Session Locker
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Do not lock live ISO environment
-if grep -qE 'rd\.live\.image|root=live:' /proc/cmdline 2>/dev/null || [ -d /run/initramfs/live ] || [ -f /run/live/medium ]; then
-    notify-send -u low -a "SolarUI" "Canlı Oturum" "Canlı kurulum ortamında ekran kilitleme devre dışıdır." 2>/dev/null || :
+# Never lock the screen in a Live ISO session (liveuser has no password).
+if grep -qE '(^|[[:space:]])(rd\.live\.image|root=live:)' /proc/cmdline 2>/dev/null \
+   || [ -d /run/initramfs/live ] \
+   || [ -d /run/live/medium ]; then
     exit 0
 fi
 
-# 1. If Noctalia is active, use Noctalia native lockscreen
-if pgrep -u "$(id -u)" -x noctalia >/dev/null 2>&1; then
-    if timeout 5s noctalia msg session lock; then
-        exit 0
-    fi
-    echo "Noctalia lock request failed; trying standalone locker." >&2
+# Primary unified dispatcher: tries active native shell lock (with 1.5s confirmation)
+# and guarantees unified /usr/share/quickshell/blaze-lock fallback.
+if command -v solar-shell >/dev/null 2>&1; then
+    exec solar-shell lock "$@"
 fi
 
-# 2. If swaylock / gtklock / waylock is installed, use that
-if command -v swaylock >/dev/null 2>&1; then
-    exec swaylock -f -c 1a1b26
+if [ -f /usr/share/quickshell/blaze-lock/shell.qml ]; then
+    QS_BIN=""
+    # Pass 1: prefer verified native ELF binary (skips legacy wrapper scripts)
+    for candidate in /usr/bin/quickshell /usr/bin/qs /usr/bin/quickshell-fedora; do
+        if [ -x "$candidate" ] \
+           && [ "$(head -c 4 "$candidate" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] \
+           && timeout 2s env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH "$candidate" --version >/dev/null 2>&1; then
+            QS_BIN="$candidate"
+            break
+        fi
+    done
+    # Pass 2: wrapper script fallback if no native ELF matched
+    if [ -z "$QS_BIN" ]; then
+        for candidate in /usr/bin/quickshell /usr/bin/qs /usr/bin/quickshell-fedora; do
+            if [ -x "$candidate" ] \
+               && timeout 2s env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH "$candidate" --version >/dev/null 2>&1; then
+                QS_BIN="$candidate"
+                break
+            fi
+        done
+    fi
+    if [ -n "$QS_BIN" ]; then
+        exec env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH \
+            QT_QPA_PLATFORM=wayland QS_NO_RELOAD_POPUP=1 \
+            "$QS_BIN" --no-duplicate --path /usr/share/quickshell/blaze-lock
+    fi
+fi
+
+if command -v noctalia >/dev/null 2>&1 && pgrep -u "$USER" -x noctalia >/dev/null 2>&1; then
+    exec noctalia msg session lock
+elif command -v swaylock >/dev/null 2>&1; then
+    exec swaylock -f
 elif command -v gtklock >/dev/null 2>&1; then
     exec gtklock
 fi
 
-# 3. Fallback to loginctl lock-session
 exec loginctl lock-session

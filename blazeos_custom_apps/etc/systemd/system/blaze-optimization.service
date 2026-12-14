@@ -2,6 +2,7 @@
 Description=Blaze OS High-Performance System Optimization
 After=local-fs.target systemd-sysctl.service
 Before=display-manager.service
+ConditionKernelCommandLine=!rd.live.image
 
 [Service]
 Type=oneshot

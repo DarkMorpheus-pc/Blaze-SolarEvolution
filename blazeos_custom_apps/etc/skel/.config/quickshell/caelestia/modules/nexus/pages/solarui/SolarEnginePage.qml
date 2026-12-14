@@ -83,7 +83,17 @@ PageBase {
                 }
             }
             RowButton {
-                text: qsTr("We10X (Tanıdık Klasik Düzen)")
+                text: qsTr("ii-p3drovfx (Material 3 + Island)")
+                subtext: qsTr("Expressive Material 3 shell with Dynamic Island, panels, and lock screen.")
+                icon: "widgets"
+                trailingIcon: root.currentEngine === "ii-p3drovfx" ? "check_circle" : ""
+                onClicked: {
+                    Quickshell.execDetached(["solar-shell", "switch", "ii-p3drovfx"]);
+                    engineStatus.running = true;
+                }
+            }
+            RowButton {
+                text: qsTr("We10X (Classic Familiar Layout)")
                 subtext: qsTr("Familiar classic Windows 10 taskbar, Start menu, desktop icons, and Aero Snap.")
                 icon: "grid_view"
                 trailingIcon: root.currentEngine === "we10x" ? "check_circle" : ""

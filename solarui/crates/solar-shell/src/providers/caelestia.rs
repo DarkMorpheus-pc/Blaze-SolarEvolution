@@ -14,26 +14,12 @@ pub fn resolve_caelestia_icon_theme(
     solar_common::resolve_system_icon_theme_name(cfg, is_installed)
 }
 
-fn is_icon_theme_installed_system(name: &str) -> bool {
-    let mut dirs = vec![
-        PathBuf::from("/usr/share/icons"),
-        PathBuf::from("/usr/local/share/icons"),
-    ];
-    if let Ok(home) = std::env::var("HOME") {
-        let hp = PathBuf::from(home);
-        dirs.push(hp.join(".local/share/icons"));
-        dirs.push(hp.join(".icons"));
-    }
-    dirs.into_iter()
-        .any(|base| base.join(name).join("index.theme").is_file())
-}
-
-/// Native Fedora Qt 6.11.2 Quickshell provider for Caelestia Shell.
+/// Native Fedora Qt6 Quickshell provider for Caelestia Shell.
 ///
-/// Launches `/usr/bin/quickshell-fedora` directly with `/usr/lib64` first in
-/// `LD_LIBRARY_PATH` and `/usr/lib64/qt6/qml` first in `QML2_IMPORT_PATH` so
-/// Fedora's Qt 6.11.2 ABI and our native `M3Shapes` QML module always win over
-/// legacy bundled Arch/Qt 6.12 binaries, while keeping Caelestia's helper libs
+/// Launches Fedora's ABI-verified Quickshell binary (`solar_common::resolve_quickshell_binary`)
+/// directly with `/usr/lib64` first in `LD_LIBRARY_PATH` and `/usr/lib64/qt6/qml` first in
+/// `QML2_IMPORT_PATH` so Fedora's Qt6 ABI and our native `M3Shapes` QML module always win over
+/// legacy bundled libs, while keeping Caelestia's helper libs
 /// (`/usr/lib64/quickshell/qml/Caelestia/lib` and `/usr/lib64/quickshell`) at
 /// the tail of the search path.
 pub struct CaelestiaProvider {
@@ -70,14 +56,11 @@ impl CaelestiaProvider {
     }
 
     fn discover_qs_bin() -> PathBuf {
-        [
-            PathBuf::from("/usr/bin/quickshell-fedora"),
-            PathBuf::from("/usr/bin/qs"),
-            PathBuf::from("/usr/bin/quickshell"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("/usr/bin/quickshell-fedora"))
+        solar_common::resolve_quickshell_binary()
+    }
+
+    fn resolved_qs_bin(&self) -> PathBuf {
+        solar_common::resolve_quickshell_binary_checked().unwrap_or_else(|| self.qs_bin.clone())
     }
 
     fn discover_config_dir() -> PathBuf {
@@ -123,21 +106,80 @@ impl CaelestiaProvider {
         Ok(())
     }
 
+    fn sync_updated_user_files(skel_dir: &Path, user_dir: &Path) {
+        const SYNC_STAMP: &str = ".blaze-sync-5101-r1";
+        const UPDATED_REL_FILES: &[&str] = &[
+            "shell.qml",
+            "modules/background/Background.qml",
+            "modules/lock/Lock.qml",
+            "modules/lock/LockSurface.qml",
+            "modules/lock/center/Clock.qml",
+            "modules/utilities/toasts/ToastItem.qml",
+            "modules/launcher/items/ActionItem.qml",
+            "modules/launcher/items/CalcItem.qml",
+            "modules/BatteryMonitor.qml",
+            "modules/bar/components/ActiveWindow.qml",
+            "modules/bar/components/StatusIcons.qml",
+            "modules/bar/popouts/ActiveWindow.qml",
+            "modules/bar/popouts/kblayout/KbLayoutModel.qml",
+            "modules/dashboard/performance/NetworkCard.qml",
+            "modules/dashboard/dash/User.qml",
+            "modules/nexus/pages/solarui/SolarEnginePage.qml",
+            "services/NiriService.qml",
+            "services/Brightness.qml",
+            "services/Hypr.qml",
+            "services/Weather.qml",
+            "services/GameMode.qml",
+            "utils/SysInfo.qml",
+            "utils/Icons.qml",
+        ];
+        let stamp_path = user_dir.join(SYNC_STAMP);
+        if stamp_path.is_file() {
+            return;
+        }
+        let mut all_ok = true;
+        for rel in UPDATED_REL_FILES {
+            let src = skel_dir.join(rel);
+            let dst = user_dir.join(rel);
+            if !src.is_file() {
+                continue;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&dst) {
+                if meta.file_type().is_symlink() {
+                    warn!("Refusing to overwrite symlinked Caelestia file {rel}");
+                    all_ok = false;
+                    continue;
+                }
+            }
+            if let Some(parent) = dst.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::read(&src) {
+                Ok(bytes) => {
+                    if let Err(e) = solar_common::persistence::atomic_write(&dst, &bytes) {
+                        warn!("Caelestia user file atomic sync failed for {rel}: {e}");
+                        all_ok = false;
+                    }
+                }
+                Err(e) => {
+                    warn!("Caelestia skel read failed for {rel}: {e}");
+                    all_ok = false;
+                }
+            }
+        }
+        if all_ok {
+            let _ = solar_common::persistence::atomic_write(&stamp_path, b"5.10.1-r1\n");
+        }
+    }
+
     fn ensure_user_config_seeded(&self) -> PathBuf {
         let user_dir = PathBuf::from(Self::user_home()).join(".config/quickshell/caelestia");
         let skel_dir = PathBuf::from("/etc/skel/.config/quickshell/caelestia");
         if user_dir.join("shell.qml").is_file() {
-            // Non-destructively upgrade Background.qml for existing dnf-upgrade users so
-            // SolarWallpaper Continuous Loop shines cleanly behind Caelestia's desktop clock.
-            let user_bg = user_dir.join("modules/background/Background.qml");
-            let skel_bg = skel_dir.join("modules/background/Background.qml");
-            if skel_bg.is_file() {
-                let needs_sync = std::fs::read_to_string(&user_bg)
-                    .map(|s| !s.contains("solarLoopActive"))
-                    .unwrap_or(true);
-                if needs_sync {
-                    let _ = std::fs::copy(&skel_bg, &user_bg);
-                }
+            // Non-destructively upgrade Caelestia QML files for existing dnf-upgrade users
+            // so Niri parity fixes, opaque lockscreen, and Tr.trMarked Turkish i18n take effect.
+            if skel_dir.join("shell.qml").is_file() {
+                Self::sync_updated_user_files(&skel_dir, &user_dir);
             }
             return user_dir;
         }
@@ -149,6 +191,10 @@ impl CaelestiaProvider {
                 return skel_dir;
             }
             if user_dir.join("shell.qml").is_file() {
+                let _ = solar_common::persistence::atomic_write(
+                    &user_dir.join(".blaze-sync-5101-r1"),
+                    b"5.10.1-r1\n",
+                );
                 return user_dir;
             }
         }
@@ -156,7 +202,7 @@ impl CaelestiaProvider {
     }
 
     fn base_cmd(&self) -> tokio::process::Command {
-        let mut cmd = tokio::process::Command::new(&self.qs_bin);
+        let mut cmd = tokio::process::Command::new(self.resolved_qs_bin());
         cmd.env_remove("QT_PLUGIN_PATH")
             .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
             .env("QT_QPA_PLATFORMTHEME", "")
@@ -168,7 +214,7 @@ impl CaelestiaProvider {
             .env("XDG_CURRENT_DESKTOP", "SolarUI:Niri")
             .env("XDG_SESSION_DESKTOP", "SolarUI:Niri");
 
-        // Keep Fedora /usr/lib64 first so Qt 6.11.2 libraries win cleanly, while
+        // Keep Fedora /usr/lib64 first so native Fedora Qt6 libraries win cleanly, while
         // keeping Caelestia's compiled helper libs and auxiliary runtime libs
         // (libsensors, libaubio, libcava) discoverable at the tail.
         let mut ld_parts = vec![
@@ -189,16 +235,8 @@ impl CaelestiaProvider {
         }
         cmd.env("LD_LIBRARY_PATH", ld_parts.join(":"));
 
-        let icon_theme = std::env::var("QS_ICON_THEME")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| {
-                let app = solar_common::SolarConfig::load().effective_appearance();
-                resolve_caelestia_icon_theme(&app, is_icon_theme_installed_system)
-            });
-        cmd.env("QS_ICON_THEME", icon_theme);
-
-        super::apply_cursor_env(&mut cmd);
+        super::apply_common_shell_env(&mut cmd, None);
+        cmd.env("QML_DISK_CACHE", "aot,qmlc-write,qmlc-read");
 
         if let Ok(d) = std::env::var("WAYLAND_DISPLAY") {
             cmd.env("WAYLAND_DISPLAY", d);
@@ -260,6 +298,19 @@ impl CaelestiaProvider {
             .await
     }
 
+    pub async fn lock_session(&self) -> Result<()> {
+        self.ipc_checked(&["lock", "lock"]).await
+    }
+
+    pub async fn is_locked(&self) -> bool {
+        let Ok(out) = self.ipc(&["lock", "isLocked"]).await else {
+            return false;
+        };
+        let body = String::from_utf8_lossy(&out.stdout);
+        let trimmed = body.trim();
+        out.status.success() && (trimmed.eq_ignore_ascii_case("true") || trimmed == "1")
+    }
+
     pub async fn is_bar_open(&self) -> Result<bool> {
         let output = self.ipc(&["drawers", "isOpen", "bar"]).await?;
         anyhow::ensure!(
@@ -301,8 +352,8 @@ impl CaelestiaProvider {
     }
 
     async fn get_pids(&self) -> Vec<i32> {
-        super::find_uid_process_pids(|_, text| {
-            (text.contains("qs") || text.contains("quickshell"))
+        super::find_uid_process_pids(|comm, text| {
+            super::is_quickshell_comm(comm)
                 && text.contains("caelestia")
                 && !text.contains(" ipc ")
                 && !text.contains(" log")
@@ -320,7 +371,7 @@ impl ShellProvider for CaelestiaProvider {
 
     async fn is_installed(&self) -> bool {
         let dir = self.active_config_dir();
-        (self.qs_bin.is_file() || self.qs_bin == Path::new("quickshell-fedora"))
+        solar_common::resolve_quickshell_binary_checked().is_some()
             && dir.join("shell.qml").is_file()
     }
 
@@ -336,37 +387,64 @@ impl ShellProvider for CaelestiaProvider {
         }
 
         let config_dir = self.ensure_user_config_seeded();
+        super::sync_external_shell_languages(solar_common::SolarConfig::load().ui_language);
+        let resolved_bin = solar_common::resolve_quickshell_binary_checked();
         anyhow::ensure!(
-            self.qs_bin.is_file() && config_dir.join("shell.qml").is_file(),
-            "Caelestia kurulu değil veya shell.qml bulunamadı: {:?} / {:?}",
-            self.qs_bin,
+            resolved_bin.is_some() && config_dir.join("shell.qml").is_file(),
+            "Caelestia kurulu değil, Qt6 ABI uyumlu quickshell bulunamadı veya shell.qml eksik: {:?} / {:?}",
+            resolved_bin,
             config_dir
         );
 
         info!(
             "Caelestia Shell (Fedora Qt6) başlatılıyor: {:?} --path {:?} (FullMode: {})",
-            self.qs_bin, config_dir, self.is_full_mode
+            resolved_bin, config_dir, self.is_full_mode
         );
 
         let mut cmd = self.cmd_for_dir(&config_dir);
         cmd.args(["--no-duplicate", "--daemonize"]);
 
-        let mut child = cmd.spawn().context("Cannot start Caelestia shell")?;
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-
-        // Verify real IPC readiness (fail fast if process exits prematurely)
-        for tick in 0..200 {
-            sleep(Duration::from_millis(100)).await;
-            if self.is_bar_open().await.is_ok() {
-                info!("Caelestia Shell başarıyla aktifleşti ({}ms).", (tick + 1) * 100);
+        let child = cmd.spawn().context("Cannot start Caelestia shell")?;
+        let observed_bar_open = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
+        let observed_for_ready = observed_bar_open.clone();
+        let outcome = super::wait_for_quickshell_daemon_ready(
+            child,
+            Duration::from_secs(20),
+            Duration::from_millis(120),
+            12,
+            move || {
+                let observed = observed_for_ready.clone();
+                async move {
+                    let pids = self.get_pids().await;
+                    if pids.is_empty() || !super::has_quickshell_ipc_socket(&pids) {
+                        return false;
+                    }
+                    match self.is_bar_open().await {
+                        Ok(is_open) => {
+                            if let Ok(mut guard) = observed.lock() {
+                                *guard = Some(is_open);
+                            }
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                }
+            },
+            || async { !self.get_pids().await.is_empty() },
+        )
+        .await;
+        if outcome == super::DaemonReadyOutcome::Ready {
+            info!("Caelestia Shell başarıyla aktifleşti.");
+            let already_matches = observed_bar_open
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .map(|cur| cur == self.is_full_mode)
+                .unwrap_or(false);
+            if !already_matches {
                 self.ensure_bar_state(self.is_full_mode).await?;
-                return Ok(());
             }
-            if tick >= 20 && self.get_pids().await.is_empty() {
-                break;
-            }
+            return Ok(());
         }
 
         let diagnostics = self
@@ -393,7 +471,7 @@ impl ShellProvider for CaelestiaProvider {
             .rev()
             .collect::<Vec<_>>()
             .join("\n");
-        bail!("Caelestia Shell başlatılamadı veya IPC hazır olmadı!\n{tail}");
+        bail!("Caelestia Shell başlatılamadı veya IPC hazır olmadı ({outcome:?})!\n{tail}");
     }
 
     async fn stop(&self) -> Result<()> {
@@ -404,30 +482,28 @@ impl ShellProvider for CaelestiaProvider {
 
         info!("Caelestia Shell sonlandırılıyor (PID'ler: {:?})...", pids);
 
-        for pid in &pids {
-            let _ = tokio::process::Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status()
-                .await;
-        }
+        let tracked = super::signal_pid_tree(&pids, "-TERM").await;
 
-        for _ in 0..20 {
+        for _ in 0..80 {
             if self.get_pids().await.is_empty() {
+                let leftovers: Vec<i32> = tracked
+                    .iter()
+                    .copied()
+                    .filter(|pid| !pids.contains(pid))
+                    .collect();
+                super::kill_pids_direct(&leftovers, libc::SIGTERM);
                 info!("Caelestia Shell başarıyla sonlandırıldı.");
                 return Ok(());
             }
-            sleep(Duration::from_millis(100)).await;
+            sleep(Duration::from_millis(25)).await;
         }
 
         warn!("Caelestia Shell SIGTERM'e yanıt vermedi, SIGKILL uygulanıyor...");
-        for pid in self.get_pids().await {
-            let _ = tokio::process::Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status()
-                .await;
-        }
+        let remaining = self.get_pids().await;
+        let _ = super::signal_pid_tree(&remaining, "-KILL").await;
+        super::kill_pids_direct(&tracked, libc::SIGKILL);
 
-        sleep(Duration::from_millis(150)).await;
+        sleep(Duration::from_millis(120)).await;
         if self.get_pids().await.is_empty() {
             info!("Caelestia Shell zorlanarak temizlendi.");
             Ok(())
@@ -441,7 +517,8 @@ impl ShellProvider for CaelestiaProvider {
     }
 
     async fn health_check(&self) -> Result<bool> {
-        if self.get_pids().await.is_empty() {
+        let pids = self.get_pids().await;
+        if pids.is_empty() || !super::has_quickshell_ipc_socket(&pids) {
             return Ok(false);
         }
         Ok(self.is_bar_open().await.is_ok())
@@ -543,6 +620,65 @@ mod tests {
         assert_eq!(
             resolve_caelestia_icon_theme(&cfg, |n| n == "Papirus-Dark" || n == "Adwaita"),
             "Papirus-Dark"
+        );
+    }
+
+    #[test]
+    fn sync_updated_user_files_upgrades_existing_user_dir_once_and_stamps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skel = tmp.path().join("skel");
+        let user = tmp.path().join("user");
+        std::fs::create_dir_all(skel.join("modules/utilities/toasts")).unwrap();
+        std::fs::create_dir_all(skel.join("modules/lock/center")).unwrap();
+        std::fs::create_dir_all(skel.join("services")).unwrap();
+        std::fs::create_dir_all(user.join("modules/utilities/toasts")).unwrap();
+        std::fs::create_dir_all(user.join("modules/lock/center")).unwrap();
+        std::fs::create_dir_all(user.join("services")).unwrap();
+        std::fs::write(skel.join("shell.qml"), "// new shell 5101\n").unwrap();
+        std::fs::write(
+            skel.join("modules/utilities/toasts/ToastItem.qml"),
+            "// Tr.trMarked\n",
+        )
+        .unwrap();
+        std::fs::write(
+            skel.join("modules/lock/center/Clock.qml"),
+            "// BlazeClockFace 5101\n",
+        )
+        .unwrap();
+        std::fs::write(skel.join("services/NiriService.qml"), "// activeWindow\n").unwrap();
+        std::fs::write(user.join("shell.qml"), "// old shell\n").unwrap();
+        std::fs::write(
+            user.join("modules/utilities/toasts/ToastItem.qml"),
+            "// old toast\n",
+        )
+        .unwrap();
+        std::fs::write(user.join("modules/lock/center/Clock.qml"), "// old clock\n").unwrap();
+
+        CaelestiaProvider::sync_updated_user_files(&skel, &user);
+        assert!(user.join(".blaze-sync-5101-r1").is_file());
+        assert_eq!(
+            std::fs::read_to_string(user.join("modules/utilities/toasts/ToastItem.qml")).unwrap(),
+            "// Tr.trMarked\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(user.join("modules/lock/center/Clock.qml")).unwrap(),
+            "// BlazeClockFace 5101\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(user.join("services/NiriService.qml")).unwrap(),
+            "// activeWindow\n"
+        );
+
+        // User customizations after stamp are preserved (second sync is a no-op)
+        std::fs::write(
+            user.join("modules/utilities/toasts/ToastItem.qml"),
+            "// custom\n",
+        )
+        .unwrap();
+        CaelestiaProvider::sync_updated_user_files(&skel, &user);
+        assert_eq!(
+            std::fs::read_to_string(user.join("modules/utilities/toasts/ToastItem.qml")).unwrap(),
+            "// custom\n"
         );
     }
 }

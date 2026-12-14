@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.07.1
+Version:        5.10.1
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -11,10 +11,13 @@ URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
 ExclusiveArch:  x86_64
 Requires:       gtk4
-Recommends:     qt6-qtmultimedia
+Requires:       qt6-qtmultimedia
+Recommends:     bubblewrap
+Recommends:     podman
+Recommends:     libnotify
 
 %description
-Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/We10X), Blaze AI Motion Agent Hub (Persephone/Stolas/Koz engineering roster, SysDoctor OS diagnostics, Universal MCP & OAuth 2.1 PKCE Hub, External Coding Agents Bridge, Multi-Agent Swarm orchestrator), real-time CPU game subtitle translator, omnibar, and settings GUI.
+Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/ii-p3drovfx/We10X), Pixel lock/SDDM clock styles, Portadora AUR Bridge & Rootless CIL, Blaze Freeze-Guard watchdog, Blaze AI Motion Agent Hub, real-time CPU game subtitle translator, omnibar, and settings GUI.
 
 %prep
 %setup -q -c
@@ -41,11 +44,20 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-style-center
 /usr/bin/blaze-system-monitor
 /usr/bin/blaze-firebond
+/usr/bin/blaze-firebond-gui
+/usr/bin/blaze-installer
+/usr/bin/portadora
+/usr/bin/blaze-freeze-guard
 /usr/libexec/blaze-subtitle-worker
 /usr/share/applications/blaze-ai-motion.desktop
+/usr/share/applications/blaze-firebond.desktop
+/usr/share/applications/blaze-portadora.desktop
 /usr/share/icons/hicolor/scalable/apps/blaze-ai-motion.svg
+/usr/share/icons/hicolor/scalable/apps/blaze-firebond.svg
+/usr/share/icons/hicolor/scalable/apps/blaze-portadora.svg
 /usr/share/solarui
 /usr/share/quickshell/blaze-live
+/usr/share/quickshell/blaze-lock
 /usr/share/quickshell/blaze-firebond
 /usr/share/quickshell/blaze-subtitle
 /usr/share/quickshell/we10x
@@ -53,7 +65,48 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/backgrounds/blazeos/we10x
 /usr/lib64/qt6/qml/M3Shapes
 
+%posttrans
+# Remove stale untracked /usr/bin/quickshell-fedora copied by older ISO builds when
+# Fedora RPM-owned ELF /usr/bin/quickshell works cleanly and the unowned regular file
+# fails the bounded Qt6 ABI probe.
+if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [ -x /usr/bin/quickshell ]; then
+    if [ "$(head -c 4 /usr/bin/quickshell 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] \
+       && rpm -qf /usr/bin/quickshell >/dev/null 2>&1 \
+       && ! rpm -qf /usr/bin/quickshell-fedora >/dev/null 2>&1; then
+        if timeout 2s env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH /usr/bin/quickshell --version >/dev/null 2>&1 \
+           && ! timeout 2s env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH /usr/bin/quickshell-fedora --version >/dev/null 2>&1; then
+            rm -f /usr/bin/quickshell-fedora || :
+        fi
+    fi
+fi
+
 %changelog
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.10.1-1
+- Ship Blaze SolarEvolution 5.10.1 (+0.01 feature release)
+- Add 6 Pixel-inspired SDDM and Lock Screen clock styles (Classic, Dynamic 2x2, Small, Number Overlap die-cut, Inflate Cherry Bomb One, Puff DynaPuff) with 100%% SIL OFL 1.1 fonts, optional managed custom local font loader, Cairo visual picker in SolarUI Settings, and Option A Noctalia blaze-lock delegation
+- Add Portadora AUR Bridge & Rootless Compatibility Isolation Layer (/usr/bin/portadora, solar-shell portadora GTK4 GUI, blaze-portadora.desktop) with pure-Rust USTAR/PAX safe snapshot extraction, deterministic PKGBUILD security veto engine, Portability Score (0-100), Arch-to-Fedora 45 dependency DB, pure-Rust ELF64 runtime discovery, Fedora 45 RPM .spec export, rootless bwrap/Arch-OCI isolation under ~/.local/share/portadora, and opt-in KVKK-gated local Ollama AI advisor
+- Add Blaze Freeze-Guard (/usr/bin/blaze-freeze-guard) independent game and compositor hard-freeze watchdog with Stage 1 surgical Wine/Proton/Steam game termination (5s), Stage 2 in-session Niri compositor revival inside solar-session (9s, storm-guarded 2/10m, stale socket and helper cleanup, live Niri socket liveness probe, zero root-rollback interaction), post-recovery desktop notification, and SolarUI Settings System Health controls
+
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.09.4-1
+- Optimize multi-shell startup and hot-swap latency across all 5 shells (cross-process Quickshell ABI cache, parallel provider stop, direct libc::kill, ipc.sock readiness gate, We10X fast-leave, ii-p3drovfx states.json pre-seed and fingerprinted local-QML bytecode cache)
+- Synchronize SolarUI UI language preference into ii-p3drovfx, Caelestia, and end4-pC configs and upgrade existing user Caelestia QML trees atomically
+
+* Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.09.3-1
+- Hotfix Blaze SolarEvolution 5.09.3 (+0.00.1 fix release)
+- Migrate legacy ii-p3drovfx states.json nested object maps before Quickshell startup to eliminate Qt 6.12 JsonAdapter SIGSEGV
+- Synchronize user wallpaper into ii-p3drovfx and all shell configs prior to hot-swap so shell switches keep the chosen wallpaper
+- Harden WatchdogCircuitBreaker with 120s sliding crash window, 30s stability soak, and persistent ~/.local/share/solarui/shell-supervisor.log
+
+* Sun Dec 13 2026 Blaze Release <release@blazeos.com.tr> - 5.09.2-1
+- Hotfix Blaze SolarEvolution 5.09.2 (+0.00.1 fix release)
+- Add Qt6-ABI-safe Quickshell binary resolver (solar_common::resolve_quickshell_binary) preferring Fedora RPM-managed /usr/bin/quickshell over stale /usr/bin/quickshell-fedora across all shells (Caelestia, end4-pC, ii-p3drovfx, We10X) and overlays, plus automatic cleanup of ABI-broken untracked /usr/bin/quickshell-fedora in posttrans
+- Add fail-fast daemon launch detection across Quickshell providers (100ms-2s instead of 30s blank screen on crash) and WatchdogCircuitBreaker in SolarShellSupervisor + safe Noctalia preflight fallback in SolarShellSwitcher to eliminate infinite Noctalia flapping loops
+
+* Sun Dec 13 2026 Blaze Release <release@blazeos.com.tr> - 5.09.1-1
+- Ship Blaze SolarEvolution 5.09.1 (+0.01 feature release)
+- Add dedicated Blaze FireBond GTK4 desktop app (/usr/bin/blaze-firebond-gui, desktop launcher, SVG icon) with pure-Rust QR pairing, ColorOS 17 + Blaze AI Motion Fluid Glass UI, and Tailscale/WireGuard + Zero-Knowledge Relay failover
+- Add read-only Gmail, Calendar (.ics/CalDAV), and LinkedIn curated MCP templates, periodic KVKK-gated AI Digest engine (desktop + encrypted FireBond phone delivery), and context-aware Proactive Startup Greeting with 1-click Mute and Open Chat actions
+
 * Sat Dec 12 2026 Blaze Release <release@blazeos.com.tr> - 5.07.1-1
 - Ship Blaze SolarEvolution 5.07.1 (+0.01 feature release: Blaze AI Motion Universal Coding & System Agent Hub)
 - Add OS-native Blaze SysDoctor diagnostics engine (10 read-only probes, secret redaction, solar-shell sysdebug CLI) and Persephone/Stolas/Koz engineering roster roles in StudioViewId::Agents

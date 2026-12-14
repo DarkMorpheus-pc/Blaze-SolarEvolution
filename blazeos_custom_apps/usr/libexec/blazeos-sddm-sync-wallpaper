@@ -23,12 +23,12 @@ def main() -> int:
     if len(sys.argv) != 2 or not sys.argv[1].strip():
         print("Usage: blazeos-sddm-sync-wallpaper <IMAGE_PATH>", file=sys.stderr)
         return 2
-    img = Path(sys.argv[1]).resolve()
-    if not img.is_file():
-        print(f"blazeos-sddm-sync-wallpaper: image not found: {img}", file=sys.stderr)
+    raw_img = sys.argv[1]
+    if "\x00" in raw_img or not os.path.isabs(raw_img) or ".." in Path(raw_img).parts:
+        print("blazeos-sddm-sync-wallpaper: invalid image path", file=sys.stderr)
         return 1
     proc = subprocess.run(
-        [str(HELPER), "--set-background", str(img)],
+        [str(HELPER), "--set-background", raw_img],
         check=False,
     )
     return proc.returncode

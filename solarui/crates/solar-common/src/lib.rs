@@ -1,14 +1,18 @@
 pub mod commands;
 pub mod config;
 pub mod events;
+pub mod freeze_guard;
 pub mod hardware;
 pub mod i18n;
 pub mod ipc;
 pub mod layered;
+pub mod lock_clock;
 pub mod minimized;
 pub mod paths;
 pub mod persistence;
+pub mod quickshell;
 pub mod session_health;
+pub mod sha256;
 pub mod theme;
 
 pub use commands::*;
@@ -19,6 +23,7 @@ pub use i18n::*;
 pub use layered::*;
 pub use minimized::*;
 pub use paths::*;
+pub use quickshell::*;
 pub use theme::*;
 
 #[cfg(test)]

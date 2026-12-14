@@ -490,6 +490,91 @@ pub fn get_credentials_for_client(dh: &DisplayHandle, client: &Client) -> Option
     client.get_credentials(dh).ok()
 }
 
+/// Returns `true` if `comm` is a critical compositor, session, or XWayland bridge
+/// daemon that must never be force-killed by a user `kill-window` shortcut.
+pub fn is_protected_process_comm(comm: &str) -> bool {
+    let norm = comm.trim().to_ascii_lowercase();
+    norm.starts_with("quickshell")
+        || matches!(
+            norm.as_str(),
+            "xwayland-satellite"
+                | "xwayland-satell"
+                | "niri"
+                | "systemd"
+                | "sddm"
+                | "dbus-daemon"
+                | "dbus-broker"
+                | "solar-session"
+        )
+}
+
+fn read_proc_start_time(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rfind(") ")?.saturating_add(2);
+    let fields: Vec<&str> = stat.get(after_comm..)?.split_whitespace().collect();
+    // Field index 19 after comm is starttime (field 22 overall).
+    fields.get(19)?.parse::<u64>().ok()
+}
+
+fn proc_is_zombie_state(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    let Some(after_comm) = stat.rfind(") ").map(|i| i + 2) else {
+        return false;
+    };
+    stat.get(after_comm..)
+        .and_then(|s| s.chars().next())
+        .is_some_and(|c| c == 'Z' || c == 'X')
+}
+
+/// Force-terminates a client process (`SIGTERM`, escalating to `SIGKILL` after 1.5 s
+/// only if the exact same PID+starttime is still alive), while protecting critical
+/// infrastructure daemons like `xwayland-satellite`.
+pub fn force_terminate_window_pid(pid: i32) -> bool {
+    if pid <= 1 || pid == std::process::id() as i32 {
+        warn!("refusing force-kill for invalid or compositor PID {pid}");
+        return false;
+    }
+
+    if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        if is_protected_process_comm(&comm) {
+            warn!(
+                "refusing force-kill for protected process '{}' (PID {pid}); polite close sent",
+                comm.trim()
+            );
+            return false;
+        }
+    }
+
+    let orig_start = read_proc_start_time(pid);
+    let rc = unsafe { libc::kill(pid, libc::SIGTERM) };
+    if rc != 0 {
+        return false;
+    }
+
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        if proc_is_zombie_state(pid) {
+            return;
+        }
+        if let Some(expected_start) = orig_start {
+            if read_proc_start_time(pid) != Some(expected_start) {
+                return;
+            }
+        }
+        let alive = unsafe { libc::kill(pid, 0) == 0 };
+        if alive {
+            warn!("PID {pid} ignored SIGTERM after 1500ms; sending SIGKILL");
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    });
+
+    true
+}
+
 pub fn ensure_min_max_size(mut x: i32, min_size: i32, max_size: i32) -> i32 {
     if max_size > 0 {
         x = min(x, max_size);
@@ -633,5 +718,23 @@ mod tests {
         check((0, 0, 10, 20), (20, 30, 40, 5), (0, 15));
         check((0, 0, 10, 20), (20, 30, 4, 50), (6, 0));
         check((0, 0, 10, 20), (20, 30, 40, 50), (0, 0));
+    }
+
+    #[test]
+    fn kill_window_pid_guard_protects_infrastructure_and_invalid_pids() {
+        assert!(is_protected_process_comm("xwayland-satellite\n"));
+        assert!(is_protected_process_comm("xwayland-satell"));
+        assert!(is_protected_process_comm("niri"));
+        assert!(is_protected_process_comm("systemd"));
+        assert!(is_protected_process_comm("quickshell"));
+        assert!(is_protected_process_comm("quickshell-fedo"));
+        assert!(is_protected_process_comm("quickshell-custom"));
+        assert!(!is_protected_process_comm("BeamNG.drive.x64"));
+        assert!(!is_protected_process_comm("wine64-preloader"));
+
+        assert!(!force_terminate_window_pid(0));
+        assert!(!force_terminate_window_pid(1));
+        assert!(!force_terminate_window_pid(-42));
+        assert!(!force_terminate_window_pid(std::process::id() as i32));
     }
 }

@@ -3,6 +3,7 @@ Description=BlazeOS Akrep Privileged Security Transaction Daemon
 Documentation=https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 After=dbus.service polkit.service
 Wants=dbus.service polkit.service
+ConditionKernelCommandLine=!rd.live.image
 
 [Service]
 Type=dbus

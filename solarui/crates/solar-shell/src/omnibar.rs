@@ -10510,6 +10510,7 @@ fn generate_omnibar_items_with_cfg(
         solar_common::ShellEngine::Noctalia => "solar-shell switch caelestia",
         solar_common::ShellEngine::Caelestia
         | solar_common::ShellEngine::End4Pc
+        | solar_common::ShellEngine::IiP3drovfx
         | solar_common::ShellEngine::We10x => "solar-shell switch noctalia",
     };
     let toggle_shell_desc = match cfg.shell.engine {
@@ -10525,6 +10526,10 @@ fn generate_omnibar_items_with_cfg(
             "Etkin: end4-pC · Noctalia kabuğuna geç",
             "Active: end4-pC · Switch to Noctalia shell",
         ),
+        solar_common::ShellEngine::IiP3drovfx => t(
+            "Etkin: ii-p3drovfx · Noctalia kabuğuna geç",
+            "Active: ii-p3drovfx · Switch to Noctalia shell",
+        ),
         solar_common::ShellEngine::We10x => t(
             "Etkin: We10X · Noctalia kabuğuna geç",
             "Active: We10X · Switch to Noctalia shell",
@@ -10533,7 +10538,8 @@ fn generate_omnibar_items_with_cfg(
 
     let sys_commands = [
         ("game", t("Blaze GameZone", "Blaze GameZone"), t("Tam ekran oyun kabuğunu aç", "Open fullscreen gaming shell"), "solar-shell gamezone", "input-gaming-symbolic"),
-        ("store", t("FireHub yazılım mağazası", "FireHub Software Store"), t("Portadora ve Flathub uygulamalarını aç", "Browse Portadora and Flathub apps"), "firehub", "system-software-install-symbolic"),
+        ("portadora", t("Portadora AUR Köprüsü", "Portadora AUR Bridge"), t("AUR paketlerini güvenli izolasyonla denetle ve kur", "Audit and install AUR packages in rootless isolation"), "solar-shell portadora", "system-software-install-symbolic"),
+        ("store", t("FireHub yazılım mağazası", "FireHub Software Store"), t("Flathub ve sistem uygulamalarını aç", "Browse Flathub and system apps"), "firehub", "system-software-install-symbolic"),
         ("welcome", t("SolarUI kısayol rehberi", "SolarUI Shortcut Guide"), t("Masaüstü ve pencere kısayollarını aç", "View desktop and window shortcuts"), "solar-shell welcome", "preferences-desktop-keyboard-shortcuts-symbolic"),
         ("oobe", t("BlazeOS kurulum asistanı", "BlazeOS Setup Assistant"), t("Dil, bölge, kullanıcı ve masaüstü ilk kurulumu", "Language, region, user, and initial desktop setup"), "/usr/bin/blaze-setup", "system-software-install-symbolic"),
         ("setup", t("İlk kurulum asistanı", "First-Time Setup Assistant"), t("Sistem ayarlarını ve kullanıcı tercihlerini yapılandır", "Configure system settings and user preferences"), "/usr/bin/blaze-setup", "system-software-install-symbolic"),

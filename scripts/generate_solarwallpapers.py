@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crisp Full HD (1920x1080 @ 30fps VP9) animated SolarWallpaper clips.
+"""Generate crisp Full HD (1920x1080 @ 24fps VP9) animated SolarWallpaper clips.
 
 Uses an embedded C99 + OpenMP volumetric per-pixel shader renderer compiled on
 demand via gcc and piped directly into ffmpeg (VP9 CRF 18) for banding-free,
@@ -224,16 +224,16 @@ static inline vec3 eval_solar_eclipse(float u, float v, float phase) {
     float limb_h = pdist - pr;
 
     /* Sun nestled right behind the crest of the planetary limb */
-    float sun_x = 0.025f * st;
-    float sun_y = -0.412f + 0.006f * ct;
+    float sun_x = 0.065f * st;
+    float sun_y = -0.410f + 0.012f * ct;
     float sdx = x - sun_x;
     float sdy = y - sun_y;
     float sdist = sqrtf(sdx * sdx + sdy * sdy);
     float sang = atan2f(sdy, sdx);
 
     /* Deep space cosmic nebula backdrop */
-    float neb1 = fbm2(x * 1.15f + 0.06f * ct, y * 1.15f - 0.04f * st, 5);
-    float neb2 = fbm2(x * 2.35f - 0.08f * st + 4.1f, y * 2.35f + 0.05f * ct - 2.3f, 4);
+    float neb1 = fbm2(x * 1.15f + 0.14f * ct, y * 1.15f - 0.10f * st, 5);
+    float neb2 = fbm2(x * 2.35f - 0.16f * st + 4.1f, y * 2.35f + 0.12f * ct - 2.3f, 4);
     float band = expf(-powf((y - 0.25f - 0.22f * x), 2.0f) * 3.8f);
     vec3 bg = v3(0.005f, 0.009f, 0.022f);
     bg = v3_add(bg, v3_mul(v3(0.022f, 0.045f, 0.095f), neb1 * band * 0.85f));
@@ -254,11 +254,11 @@ static inline vec3 eval_solar_eclipse(float u, float v, float phase) {
     /* Volumetric solar corona & plasma streamers (above the planet limb) */
     float above_mask = smoothstep(-0.006f, 0.007f, limb_h);
 
-    /* Smooth periodic polar streamer fBm (calm slow cosmic drift, zero wrap seam!) */
+    /* Smooth periodic polar streamer fBm (vivid slow cosmic drift, zero wrap seam!) */
     float ca = cosf(sang);
     float sa = sinf(sang);
-    float rays1 = fbm2(ca * 3.4f + 0.28f * ct, sa * 3.4f + 0.28f * st + sdist * 1.35f, 5);
-    float rays2 = fbm2(ca * 8.0f - 0.34f * st, sa * 8.0f + 0.34f * ct + sdist * 2.15f, 4);
+    float rays1 = fbm2(ca * 3.4f + 0.58f * ct, sa * 3.4f + 0.58f * st + sdist * 1.35f, 5);
+    float rays2 = fbm2(ca * 8.0f - 0.72f * st, sa * 8.0f + 0.72f * ct + sdist * 2.15f, 4);
     float streamer = powf(clampf(rays1 * 0.65f + rays2 * 0.45f, 0.0f, 1.0f), 1.55f);
     float upper_fan = smoothstep(-0.25f, 0.45f, sa);
 
@@ -266,7 +266,7 @@ static inline vec3 eval_solar_eclipse(float u, float v, float phase) {
     float core_glow = 0.0028f / (sdist * sdist + 0.00055f);
     float inner_corona = expf(-sdist * 5.2f) * (0.72f + 0.55f * streamer);
     float outer_corona = expf(-sdist * 2.15f) * (0.30f + 0.70f * streamer * upper_fan);
-    float pulse = 0.97f + 0.04f * sinf(ang_t + 0.6f);
+    float pulse = 0.93f + 0.09f * sinf(ang_t + 0.6f);
 
     vec3 corona_col = v3(0.0f, 0.0f, 0.0f);
     corona_col = v3_add(corona_col, v3_mul(v3(1.45f, 1.28f, 0.95f), core_glow * 0.55f * pulse));
@@ -308,8 +308,8 @@ static inline vec3 eval_solar_eclipse(float u, float v, float phase) {
         float depth_in = clampf(-limb_h, 0.0f, 1.0f);
 
         /* Subtle spherical cloud wisps softly rim-lit along the sunlit limb */
-        float sph_x = pdx * 2.2f + 0.04f * st;
-        float sph_y = (pdy - pr) * 4.8f - 0.02f * ct;
+        float sph_x = pdx * 2.2f + 0.09f * st;
+        float sph_y = (pdy - pr) * 4.8f - 0.04f * ct;
         float clouds = fbm2(sph_x * 2.1f, sph_y * 2.1f, 5);
         float cloud_detail = fbm2(sph_x * 5.2f + 3.0f, sph_y * 5.2f - 1.5f, 3);
         float rim_scatter = expf(-depth_in * 42.0f);
@@ -620,9 +620,13 @@ def render_clip(shader_bin: Path, scene: str, stem: str) -> None:
         "-c:v",
         "libvpx-vp9",
         "-crf",
-        "20",
+        "18",
         "-b:v",
         "0",
+        "-g",
+        "48",
+        "-keyint_min",
+        "24",
         "-deadline",
         "good",
         "-cpu-used",
@@ -680,10 +684,13 @@ def render_clip(shader_bin: Path, scene: str, stem: str) -> None:
 
 
 def main() -> int:
+    targets = set(sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="swp-shader-") as tmp:
         shader_bin = compile_shader_binary(Path(tmp))
-        render_clip(shader_bin, "eclipse", "solar_eclipse")
-        render_clip(shader_bin, "aurora", "alpine_aurora")
+        if not targets or "eclipse" in targets:
+            render_clip(shader_bin, "eclipse", "solar_eclipse")
+        if not targets or "aurora" in targets:
+            render_clip(shader_bin, "aurora", "alpine_aurora")
     return 0
 
 

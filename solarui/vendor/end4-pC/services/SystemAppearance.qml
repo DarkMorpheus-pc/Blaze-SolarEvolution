@@ -20,7 +20,15 @@ Singleton {
     readonly property string iconResolverPath: FileUtils.trimFileProtocol(`${Directories.scriptPath}/icon-resolve.py`)
 
     function defaultIconPath(name, fallback) {
-        return fallback === undefined ? Quickshell.iconPath(name) : Quickshell.iconPath(name, fallback)
+        if (!name || String(name).length === 0)
+            return "";
+        const iconName = String(name);
+        if (fallback === true) {
+            if (iconName.startsWith("/") || iconName.startsWith("file:"))
+                return iconName.startsWith("file:") ? iconName : ("file://" + iconName);
+            return Quickshell.hasThemeIcon(iconName) ? Quickshell.iconPath(iconName) : "";
+        }
+        return fallback === undefined ? Quickshell.iconPath(iconName) : Quickshell.iconPath(iconName, fallback);
     }
 
     function iconPath(name, fallback) {

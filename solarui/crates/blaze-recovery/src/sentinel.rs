@@ -6,12 +6,11 @@
 use anyhow::Result;
 use blaze_sentinel_core::{
     check_mac_control, evaluate_security_posture, expected_canary_hash_path,
-    generate_random_canary_token, is_canary_intact, is_root_user, sha256_hex, PostureReport,
+    generate_random_canary_token, is_canary_intact, sha256_hex, PostureReport,
     SentinelEngine, ROOT_CANARY_PATH, SENTINEL_VERSION,
 };
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
@@ -156,6 +155,64 @@ fn parse_cli_args(args: &[String]) -> (bool, Vec<&str>) {
     (json_mode, positional)
 }
 
+/// Runs an isolated canary tamper simulation inside a freshly created unpredictable `0o700`
+/// temporary directory using `create_new(true)` + `O_NOFOLLOW` + `0o600`, so neither live
+/// `/var/lib/blaze/.blaze_canary` nor `/tmp` symlink/TOCTOU targets can ever be touched.
+fn run_isolated_attack_simulation(engine: &SentinelEngine) -> Vec<String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    #[cfg(target_os = "linux")]
+    const O_NOFOLLOW_FLAG: i32 = 0o400000;
+    #[cfg(not(target_os = "linux"))]
+    const O_NOFOLLOW_FLAG: i32 = 0;
+
+    let mut alerts = engine.scan_integrity(false);
+    let Ok(entropy) = generate_random_canary_token() else {
+        return alerts;
+    };
+    let suffix = &sha256_hex(entropy.as_bytes())[..24];
+    let sim_dir = std::env::temp_dir().join(format!(
+        "blaze-canary-sim-{}-{}",
+        std::process::id(),
+        suffix
+    ));
+    if fs::DirBuilder::new().mode(0o700).create(&sim_dir).is_err() {
+        return alerts;
+    }
+
+    let sim_canary = sim_dir.join(".blaze_canary");
+    let sim_hash = expected_canary_hash_path(&sim_canary);
+    if let Ok(tok) = generate_random_canary_token() {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true)
+            .create_new(true)
+            .custom_flags(O_NOFOLLOW_FLAG)
+            .mode(0o600);
+        if let Ok(mut f) = opts.open(&sim_canary) {
+            let _ = f.write_all(tok.as_bytes());
+        }
+        if let Ok(mut hf) = opts.open(&sim_hash) {
+            let _ = hf.write_all(sha256_hex(tok.as_bytes()).as_bytes());
+        }
+        if let Ok(mut tf) = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .custom_flags(O_NOFOLLOW_FLAG)
+            .open(&sim_canary)
+        {
+            let _ = tf.write_all(b"TAMPERED_BY_SIMULATION");
+        }
+        if !is_canary_intact(&sim_canary) {
+            alerts.push(format!(
+                "RANSOMWARE / BOZULMA UYARISI: Güvenlik canarisi tahrif edildi: {:?}",
+                sim_canary
+            ));
+        }
+    }
+    let _ = fs::remove_dir_all(&sim_dir);
+    alerts
+}
+
 fn should_auto_daemonize_on_empty_args() -> bool {
     std::env::var("INVOCATION_ID").is_ok()
         && std::os::unix::process::parent_id() == 1
@@ -235,31 +292,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "simulate-attack" | "--simulate-attack" => {
-            engine.init_canaries();
-            let sim_canary = if is_root_user() {
-                PathBuf::from(ROOT_CANARY_PATH)
-            } else {
-                let sc = std::env::temp_dir().join(format!(".blaze_canary_sim_{}", std::process::id()));
-                if let Ok(tok) = generate_random_canary_token() {
-                    let _ = fs::write(&sc, &tok);
-                    let _ = fs::write(expected_canary_hash_path(&sc), sha256_hex(tok.as_bytes()));
-                }
-                sc
-            };
-            let _ = fs::write(&sim_canary, "TAMPERED_BY_SIMULATION");
-            let mut alerts = engine.scan_integrity(false);
-            if !is_canary_intact(&sim_canary) {
-                alerts.push(format!(
-                    "RANSOMWARE / BOZULMA UYARISI: Güvenlik canarisi tahrif edildi: {:?}",
-                    sim_canary
-                ));
-            }
-            if is_root_user() {
-                engine.init_canaries();
-            } else {
-                let _ = fs::remove_file(&sim_canary);
-                let _ = fs::remove_file(expected_canary_hash_path(&sim_canary));
-            }
+            let alerts = run_isolated_attack_simulation(&engine);
             println!(
                 "[SIMULATION] Canary tamper detected successfully ({} alert(s)).",
                 alerts.len()
@@ -300,7 +333,7 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use blaze_sentinel_core::SentinelConfig;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn test_default_config_uses_root_only_canary() {
@@ -399,5 +432,36 @@ mod tests {
         let (json_a, pos_a) = parse_cli_args(&args_after);
         assert!(json_a);
         assert_eq!(pos_a, vec!["status"]);
+    }
+
+    #[test]
+    fn isolated_attack_simulation_preserves_existing_canary() {
+        let dir = std::env::temp_dir().join(format!("blaze_canary_keep_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let intact_canary = dir.join(".blaze_canary");
+        let intact_hash = expected_canary_hash_path(&intact_canary);
+        let tok = generate_random_canary_token().expect("urandom available");
+        fs::write(&intact_canary, &tok).unwrap();
+        fs::write(&intact_hash, sha256_hex(tok.as_bytes())).unwrap();
+
+        let engine = SentinelEngine::new();
+        let alerts = run_isolated_attack_simulation(&engine);
+        assert!(
+            alerts.iter().any(|a| a.contains("RANSOMWARE")),
+            "expected tamper alert from isolated simulation, got: {:?}",
+            alerts
+        );
+        assert!(is_canary_intact(&intact_canary));
+        let leaked = fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("blaze-canary-sim-{}-", std::process::id()))
+            });
+        assert!(!leaked, "simulation temp dir must be cleaned up");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

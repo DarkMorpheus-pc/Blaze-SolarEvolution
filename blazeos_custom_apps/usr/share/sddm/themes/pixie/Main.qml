@@ -325,12 +325,54 @@ Rectangle {
         onActivated: container.doLogin()
     }
 
+    // Active Pixel clock style & optional custom font path
+    readonly property string activeClockStyle: {
+        var raw = (config.clockStyle !== undefined && config.clockStyle !== null)
+            ? config.clockStyle.toString().trim().toLowerCase()
+            : "classic";
+        if (raw === "dynamic" || raw === "small" || raw === "overlap" || raw === "inflate" || raw === "puff")
+            return raw;
+        return "classic";
+    }
+    readonly property string activeCustomClockFont: (config.customClockFont !== undefined && config.customClockFont !== null)
+        ? config.customClockFont.toString().trim()
+        : ""
+    readonly property bool isSmallPixelClock: activeClockStyle === "small" && pixelClockLoader.status === Loader.Ready
+
+    property string clockHoursText: "00"
+    property string clockMinutesText: "00"
+    property string clockAmPmText: ""
+
+    function refreshPixelClockTime() {
+        var now = new Date();
+        var h = now.getHours();
+        var m = now.getMinutes();
+        var ampm = "";
+        if (config.use24HourClock !== "true") {
+            ampm = h >= 12 ? (container.isTurkish ? "ÖS" : "PM") : (container.isTurkish ? "ÖÖ" : "AM");
+            h = h % 12;
+            if (h === 0) h = 12;
+        }
+        container.clockHoursText = h < 10 ? ("0" + h) : ("" + h);
+        container.clockMinutesText = m < 10 ? ("0" + m) : ("" + m);
+        container.clockAmPmText = ampm;
+    }
+
+    Timer {
+        interval: 1000
+        running: true
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: container.refreshPixelClockTime()
+    }
+
     Text {
         id: dateText
         text: mainClock.dateStr
         color: container.extractedAccent
         font.pixelSize: 22
         font.family: activeFontRegular
+        visible: !(container.isSmallPixelClock && !loginState.visible)
         anchors {
             top: parent.top
             left: parent.left
@@ -354,6 +396,52 @@ Rectangle {
             backgroundSource: config.background
             baseAccent: container.extractedAccent
             fontFamily: container.activeFontRegular
+            visible: container.activeClockStyle === "classic" || pixelClockLoader.status !== Loader.Ready
+            opacity: container.uiReady ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 300 } }
+        }
+
+        Loader {
+            id: pixelClockLoader
+            active: container.activeClockStyle !== "classic"
+            source: "file:///usr/share/blazeos/clock-styles/BlazeClockFace.qml"
+            anchors.centerIn: container.activeClockStyle === "small" ? undefined : parent
+            anchors.top: container.activeClockStyle === "small" ? parent.top : undefined
+            anchors.left: container.activeClockStyle === "small" ? parent.left : undefined
+            anchors.topMargin: container.activeClockStyle === "small" ? 48 : 0
+            anchors.leftMargin: container.activeClockStyle === "small" ? 56 : 0
+            opacity: container.uiReady ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 300 } }
+            onLoaded: {
+                if (!item) return;
+                item.clockStyle = Qt.binding(function() { return container.activeClockStyle; });
+                item.hoursText = Qt.binding(function() { return container.clockHoursText; });
+                item.minutesText = Qt.binding(function() { return container.clockMinutesText; });
+                item.amPmText = Qt.binding(function() { return container.clockAmPmText; });
+                item.accentColor = Qt.binding(function() { return container.extractedAccent; });
+                item.customFontPath = Qt.binding(function() { return container.activeCustomClockFont; });
+                item.fallbackFontFamily = Qt.binding(function() { return container.activeFontBold; });
+                item.pixelScale = Qt.binding(function() {
+                    var base = Math.max(0.75, Math.min(1.25, container.height / 1080.0));
+                    return container.activeClockStyle === "small" ? base : base * 1.05;
+                });
+            }
+        }
+
+        // Date tucked directly under compact Small clock (matches Pixel Small layout)
+        Text {
+            id: smallModeDateText
+            visible: container.isSmallPixelClock
+            text: mainClock.dateStr
+            color: container.extractedAccent
+            font.pixelSize: 22
+            font.family: activeFontRegular
+            anchors {
+                top: pixelClockLoader.bottom
+                left: pixelClockLoader.left
+                topMargin: 8
+                leftMargin: 6
+            }
             opacity: container.uiReady ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 300 } }
         }

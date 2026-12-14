@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Blaze FireBond
+GenericName=Encrypted Continuity & File Bridge
+GenericName[tr]=Şifreli Süreklilik ve Dosya Köprüsü
+Comment=Encrypted AirDrop, FireSync, Screen Share & AI Digest Continuity with Android
+Comment[tr]=Android ile Şifreli Dosya Paylaşımı, FireSync, Ekran Paylaşımı ve AI Rapor Köprüsü
+Exec=/usr/bin/blaze-firebond-gui
+Icon=blaze-firebond
+Terminal=false
+Type=Application
+Categories=Network;Utility;GTK;
+Keywords=firebond;airdrop;sync;android;phone;relay;tailscale;blaze;
+StartupNotify=true
+StartupWMClass=blaze-firebond-gui
