@@ -4,9 +4,9 @@
 //! forces `AuditVerdict::Rejected` regardless of numeric Portability Score (0..=100).
 
 use crate::ir::{
-    validate_pkg_name, AuditVerdict, BuildSystem, ChecksumKind, DependencyResolution,
-    ElfBinaryReport, InstallStrategy, PackageIr, PortabilityBreakdown, PortabilityReport,
-    SecurityAudit, SecurityFinding, Severity, StageStatus,
+    validate_pkg_name, AppPermissionManifest, AuditVerdict, BuildSystem, ChecksumKind,
+    DependencyResolution, ElfBinaryReport, InstallStrategy, PackageIr, PortabilityBreakdown,
+    PortabilityReport, SecurityAudit, SecurityFinding, Severity, StageStatus,
 };
 use chrono::Utc;
 use regex::Regex;
@@ -210,7 +210,7 @@ pub fn run_security_audit(
         });
     }
 
-    // 1. .SRCINFO <-> PKGBUILD parity drift
+    // 1. .SRCINFO <-> PKGBUILD parity drift (confirmed mismatch -> Critical / Rejected)
     for drift in &ir.drift_notes {
         findings.push(SecurityFinding {
             code: "SRCINFO_PKGBUILD_DRIFT".to_string(),
@@ -219,6 +219,18 @@ pub fn run_security_audit(
             message: format!(".SRCINFO / PKGBUILD mismatch: {drift}"),
             line: None,
             evidence: Some(drift.clone()),
+        });
+    }
+
+    // 1b. Unsupported dynamic Bash expressions (separated cleanly -> High / NeedsReview, NOT false drift)
+    for dyn_note in &ir.dynamic_notes {
+        findings.push(SecurityFinding {
+            code: "DYNAMIC_PKGBUILD_EXPRESSION".to_string(),
+            severity: Severity::High,
+            category: "dynamic_expansion".to_string(),
+            message: format!("Unsupported dynamic PKGBUILD expression requires review: {dyn_note}"),
+            line: None,
+            evidence: Some(dyn_note.clone()),
         });
     }
 
@@ -354,34 +366,56 @@ pub fn run_security_audit(
         }
     }
 
-    // 4. .install lifecycle scriptlet audit
+    // 4. .install lifecycle scriptlet audit (covers base + all split-package scripts)
     if let Some(ref script_name) = ir.install_script {
+        let all_scripts_label = if ir.install_scripts.len() > 1 {
+            ir.install_scripts.join(", ")
+        } else {
+            script_name.clone()
+        };
         findings.push(SecurityFinding {
             code: "AUR_INSTALL_SCRIPTLET".to_string(),
             severity: Severity::High,
             category: "lifecycle_hook".to_string(),
             message: format!(
-                "Package ships Arch lifecycle hook '{script_name}' (never auto-executed on Fedora host)"
+                "Package ships Arch lifecycle hook '{all_scripts_label}' (never auto-executed on Fedora host)"
             ),
             line: None,
-            evidence: Some(script_name.clone()),
+            evidence: Some(all_scripts_label.clone()),
         });
         if let Some(body) = install_script_body {
             let compiled = compiled_static_rules();
             let mut seen_hook_hits: HashSet<(&'static str, usize)> = HashSet::new();
+            let mut active_script = script_name.as_str();
+            let mut line_scripts: Vec<(usize, &str)> = Vec::new();
+            for (idx, raw_line) in body.lines().enumerate() {
+                if let Some(rest) = raw_line.strip_prefix("# --- ") {
+                    if let Some(fname) = rest.strip_suffix(" ---") {
+                        active_script = fname;
+                    }
+                }
+                line_scripts.push((idx + 1, active_script));
+            }
+            let script_for_line = |ln: usize| -> &str {
+                line_scripts
+                    .get(ln.saturating_sub(1))
+                    .map(|(_, s)| *s)
+                    .unwrap_or(script_name.as_str())
+            };
             let (logical_lines, _) = collect_logical_lines_for_audit(body, None);
             for (line_no, logical_line, _) in logical_lines {
                 let trimmed = logical_line.trim();
                 if trimmed.is_empty() || trimmed.starts_with('#') {
                     continue;
                 }
+                let src_script = script_for_line(line_no);
                 for (rule, re) in compiled {
                     if re.is_match(trimmed) && seen_hook_hits.insert((rule.code, line_no)) {
                         findings.push(SecurityFinding {
                             code: format!("INSTALL_HOOK_{}", rule.code),
                             severity: Severity::Critical,
                             category: "lifecycle_hook".to_string(),
-                            message: format!("Dangerous command inside {script_name}: {}", rule.message),
+                            message: format!("Dangerous command inside {src_script}: {}", rule.message),
                             line: Some(line_no),
                             evidence: Some(trimmed.chars().take(140).collect()),
                         });
@@ -391,12 +425,13 @@ pub fn run_security_audit(
 
             for (line_no, evidence) in scan_multiline_obfuscation(body) {
                 if seen_hook_hits.insert(("EXEC_ANSI_C_HEX_OBFUSCATION", line_no)) {
+                    let src_script = script_for_line(line_no);
                     findings.push(SecurityFinding {
                         code: "INSTALL_HOOK_EXEC_ANSI_C_HEX_OBFUSCATION".to_string(),
                         severity: Severity::Critical,
                         category: "lifecycle_hook".to_string(),
                         message: format!(
-                            "Dangerous command inside {script_name}: Multiline hex/octal/unicode string obfuscation detected"
+                            "Dangerous command inside {src_script}: Multiline hex/octal/unicode string obfuscation detected"
                         ),
                         line: Some(line_no),
                         evidence: Some(evidence),
@@ -670,9 +705,13 @@ pub fn evaluate_portability(
         meta_status = StageStatus::Failed;
     }
 
-    // 2. Dependencies score (max 25)
-    let total_deps = dependencies.len();
-    let unmapped_deps = dependencies
+    // 2. Dependencies score (max 25) — evaluate required runtime & build deps (never penalize optional/check deps)
+    let required_deps: Vec<&DependencyResolution> = dependencies
+        .iter()
+        .filter(|d| d.role == "runtime" || d.role == "build")
+        .collect();
+    let total_deps = required_deps.len();
+    let unmapped_deps = required_deps
         .iter()
         .filter(|d| d.source == "unmapped")
         .count();
@@ -751,11 +790,17 @@ pub fn evaluate_portability(
         (AuditVerdict::NeedsReview, InstallStrategy::NativeIsolated)
     };
 
+    let compatibility_mode = recommended_strategy.compatibility_mode();
+    let recommended_profile =
+        AppPermissionManifest::infer_for_package(ir, false).application.profile;
+
     PortabilityReport {
         ir: ir.clone(),
         score: raw_score,
         verdict,
         recommended_strategy,
+        compatibility_mode,
+        recommended_profile,
         breakdown: PortabilityBreakdown {
             metadata: meta_status,
             dependencies: dep_status,

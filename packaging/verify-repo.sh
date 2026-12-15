@@ -84,20 +84,27 @@ REPO
   test -f /usr/share/akrep/profiles/public-network.toml
   echo "--- blaze.repo shipped by blaze-release:"
   cat /usr/share/dnf5/repos.d/blaze.repo
-  echo "--- 5.10.1 Pixel clock, Portadora & Freeze-Guard smoke checks:"
+  echo "--- 5.10.2 Pixel clock, Portadora & Freeze-Guard smoke checks:"
   test -f /usr/share/blazeos/clock-styles/BlazeClockFace.qml
   test -f /usr/share/fonts/blazeos/CherryBombOne.ttf
   test -f /usr/share/fonts/blazeos/DynaPuff.ttf
   test -f /usr/share/applications/blaze-portadora.desktop
   test -f /usr/lib/systemd/user/blaze-freeze-guard.service
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-freeze-guard.service
-  portadora --help >/dev/null 2>&1
-  portadora doctor --json >/dev/null || true
+  if portadora --help >/tmp/portadora-root.log 2>&1; then
+    echo "FATAL: portadora MUST reject root execution (ROOT_EXECUTION_BLOCKED)" >&2
+    exit 1
+  fi
+  grep -q "ROOT_EXECUTION_BLOCKED" /tmp/portadora-root.log
+  test ! -e /root/.local/share/portadora
+  rm -rf /tmp/portadora-verify-user && mkdir -p /tmp/portadora-verify-user && chmod 700 /tmp/portadora-verify-user && chown nobody:nobody /tmp/portadora-verify-user
+  python3 -c "import os, subprocess; os.setgid(65534); os.setuid(65534); env=dict(os.environ, HOME=\"/tmp/portadora-verify-user\"); subprocess.run([\"portadora\", \"--help\"], env=env, check=True, stdout=subprocess.DEVNULL); subprocess.run([\"portadora\", \"doctor\", \"--json\"], env=env, stdout=subprocess.DEVNULL)"
+  rm -rf /tmp/portadora-verify-user /tmp/portadora-root.log
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.10.1\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.10.1 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.10.2\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.10.2 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release

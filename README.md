@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.10.1
+# Blaze SolarEvolution 5.10.2
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,17 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.10.1
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.10.2
+
+Bu kararlik ve guvenlik sertlestirme surumu (`5.10.2`, `+0.00.1` Fedora 45 tabanli), **Portadora AUR Koprusu & Rootless CIL** cekirdegini canli 11 paketlik QEMU testlerinden elde edilen bulgularla sertlestirir:
+
+- **P0 Guvenlik Sertlestirmesi:** Ortak cekirdekte (CLI + GTK4 GUI) kosulsuz `ROOT_EXECUTION_BLOCKED` korumasi; sabit `64 KiB` bellekli akisli tar/deb cikarici (`1 GiB` siniri, `64:1` sikistirma orani, `16.384` girdi, `statvfs` alan kontrolu, asama bazli zaman asimi ve `dirfd` `O_NOFOLLOW` TOCTOU savunmasi); uygulama basina `permissions.toml` Tehdit Profilleri (`cli-strict`, `cli-net`, `gui-standard`) ve `--clearenv` sir izolasyonu + `bwrap --args <fd>` ile kontrollu tek seferlik sir enjeksiyonu (`--inject-secret KEY`).
+- **P1 Uyumluluk & Live ISO Guvenilirligi:** `eval` olmadan saf-Rust sinirli Bash kume acilimi (`${pkgbase}-{bin,appimage}`), genisletilmis Arch -> Fedora 45 bagimlilik veritabani (`libgcc`, `util-linux-libs`, `xdg-user-dirs`, `libayatana-*`, `dconf`, `dbus-glib` vb.), saf-Rust GNU `.deb` (`ar` + `data.tar.{gz,xz,zst}`) cikarici, katmanli Podman depolama secimi (kurulu sistemde SELinux Enforcing koruyan `native_overlay` / `fuse-overlayfs`; Live ISO'da UID kapsamli `0700` `/tmp` VFS yedegi) ve surum geri alma (`portadora rollback`).
+- **Durust Dogrulama ve Provenance (P2 Veri Modeli):** Iki modlu AUR mimarisi (`NativePort` / `ArchFidelity`), `RpmVerificationStage` (`SpecGenerated -> RpmBuilt -> RpmVerified -> RpmLifecycleTested`), `BuildFingerprint` temeli ve 3 katmanli regresyon laboratuvari (56 birim/entegrasyon testi + canli QEMU UEFI/BIOS dogrulamasi).
+
+---
+
+## Onceki Surum Notlari — Blaze SolarEvolution 5.10.1
 
 Bu buyuk ozellik surumu (`5.10.1`, Fedora 45 tabanli), kilit ve giris ekranlarina Pixel esintili saat motorunu, Fedora 45 icin rootless AUR koprusunu (**Portadora**) ve donan oyun/dizgici kurtarma gozcusu **Blaze Freeze-Guard** mimarisini getirir:
 
@@ -108,7 +118,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.10.1** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
+**Blaze SolarEvolution 5.10.2** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
 
 The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -141,7 +151,7 @@ The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offlin
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.10.1
+Blaze-SolarEvolution 5.10.2
 |-- build_f45_final.sh          # Online ISO build script (Squashfs + xorriso + SELinux)
 |-- build_f45_offline.sh        # Offline ISO build script
 |-- blazeos_custom_apps/        # Custom-developed system tools and desktop configurations
@@ -164,8 +174,8 @@ Blaze-SolarEvolution 5.10.1
 |-- solarui/                    # SolarUI Rust crates (solar-shell, session, common, portadora, freeze-guard)
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit & regression verification suite
-|-- Blaze-SolarEvolution-5.10.1-RC-x86_64.iso.sha256 # Official build checksum
-`-- README.md                   # Release documentation (5.10.1)
+|-- Blaze-SolarEvolution-5.10.2-RC-x86_64.iso.sha256 # Official build checksum
+`-- README.md                   # Release documentation (5.10.2)
 ```
 
 ---
@@ -214,7 +224,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.10.1-RC-x86_64.iso.sha256`.
+Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.10.2-RC-x86_64.iso.sha256`.
 
 ---
 

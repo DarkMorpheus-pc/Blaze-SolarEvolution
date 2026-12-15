@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
-Version:        5.10.1
+Version:        5.10.2
 Release:        1%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
@@ -65,6 +65,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.2-1
+- Align blaze-tools with Blaze SolarEvolution 5.10.2 release series
+
 * Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.10.1-1
 - Align blaze-tools with Blaze SolarEvolution 5.10.1, fix /etc/subuid and /etc/subgid synchronization for renamed primary users in blazeos-postinstall for rootless Portadora/podman, and start blaze-freeze-guard.service while suppressing startup chime on Freeze-Guard revivals in blazeos-wayland-session-ready
 

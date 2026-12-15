@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.10.1
+Version:        5.10.2
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -81,6 +81,13 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.2-1
+- Ship Blaze SolarEvolution 5.10.2 (+0.00.1 fix and Portadora hardening release)
+- Enforce unconditional ROOT_EXECUTION_BLOCKED rootless guard across Portadora CLI and GTK4 GUI
+- Replace in-memory tar decompression with 64 KiB streaming tar/deb extractor, dirfd TOCTOU defense, 1 GiB cap, 64:1 ratio cap, and pure-Rust GNU ar .deb support
+- Add per-app permissions.toml Threat Profiles (cli-strict, cli-net, gui-standard), --clearenv secret isolation, and bwrap --args <fd> controlled secret injection
+- Add bounded depth-1 Bash brace expansion, expanded Arch to Fedora 45 dependency mappings, tiered Podman Live ISO VFS storage fallback, honest RpmVerificationStage reporting, and version rollback
+
 * Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.10.1-1
 - Ship Blaze SolarEvolution 5.10.1 (+0.01 feature release)
 - Add 6 Pixel-inspired SDDM and Lock Screen clock styles (Classic, Dynamic 2x2, Small, Number Overlap die-cut, Inflate Cherry Bomb One, Puff DynaPuff) with 100%% SIL OFL 1.1 fonts, optional managed custom local font loader, Cairo visual picker in SolarUI Settings, and Option A Noctalia blaze-lock delegation

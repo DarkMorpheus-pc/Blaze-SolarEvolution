@@ -1,9 +1,11 @@
-//! Universal Package IR and core domain types for Portadora (Fedora 45 Edition).
+//! Universal Package IR, 8-Principle Security Contracts, Capability Threat Profiles,
+//! Honest RPM Verification Stages, and Build Fingerprint Foundations for Portadora (Fedora 45).
 //!
 //! Intentionally decoupled from target package formats so Fedora RPM, rootless CIL,
-//! and future downstream backends share a single auditable intermediate representation.
+//! and Arch Fidelity OCI backends share a single auditable intermediate representation.
 
 use serde::{Deserialize, Serialize};
+use solar_common::sha256::sha256_bytes;
 use std::collections::BTreeMap;
 
 /// Maximum length of a valid Arch/AUR package identifier.
@@ -11,6 +13,25 @@ pub const MAX_PKG_NAME_LEN: usize = 128;
 
 /// Maximum length of a validated Arch/AUR version component or full version string.
 pub const MAX_PKG_VERSION_LEN: usize = 64;
+
+/// Canonical error emitted whenever Portadora is invoked as root (`euid == 0`).
+pub const ROOT_EXECUTION_BLOCKED_MSG: &str =
+    "Portadora: ROOT_EXECUTION_BLOCKED — Portadora is designed to run rootless. Do not use sudo. Run: portadora <command>";
+
+/// Pure testable helper verifying an effective UID is non-root.
+pub fn check_euid_not_root(euid: u32) -> Result<(), String> {
+    if euid == 0 {
+        return Err(ROOT_EXECUTION_BLOCKED_MSG.to_string());
+    }
+    Ok(())
+}
+
+/// Hard root-execution guard enforced across both CLI (`/usr/bin/portadora`) and GTK4 GUI (`solar-shell portadora`).
+pub fn require_non_root() -> Result<(), String> {
+    // SAFETY: `libc::geteuid()` is a thread-safe, side-effect-free POSIX syscall wrapper.
+    let euid = unsafe { libc::geteuid() };
+    check_euid_not_root(euid)
+}
 
 /// Strict package-name validator (`^[a-z0-9@._+-]{1,128}$`, rejecting leading `-` or `.`,
 /// path separators, whitespace, and `..`).
@@ -76,6 +97,92 @@ pub fn validate_pkg_version(ver: &str) -> Result<&str, String> {
         ));
     }
     Ok(trimmed)
+}
+
+/// Environment variable names that can NEVER be injected via `--inject-secret`, because they
+/// hijack dynamic linking, shell startup, or Portadora's sandbox confinement.
+const FORBIDDEN_SECRET_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "LD_DEBUG",
+    "LD_DYNAMIC_WEAK",
+    "LD_ORIGIN_PATH",
+    "LD_PROFILE",
+    "PATH",
+    "HOME",
+    "USER",
+    "TMPDIR",
+    "IFS",
+    "ENV",
+    "BASH_ENV",
+    "PROMPT_COMMAND",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "GCONV_PATH",
+    "LOCPATH",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "PERL5OPT",
+    "PERL5LIB",
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "RUBYOPT",
+    "RUBYLIB",
+    "GTK_MODULES",
+    "QT_PLUGIN_PATH",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "SSL_CERT_FILE",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "OPENSSL_CONF",
+];
+
+/// Validates a user-specified environment variable name for controlled per-run secret injection.
+pub fn validate_secret_env_name(key: &str) -> Result<&str, String> {
+    let k = key.trim();
+    if k.is_empty() || k.len() > 128 {
+        return Err(format!("Invalid secret variable name length: '{key}'"));
+    }
+    let mut bytes = k.bytes();
+    let first = bytes.next().unwrap();
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return Err(format!("Secret variable name must start with [A-Za-z_]: '{k}'"));
+    }
+    if !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(format!(
+            "Secret variable name contains invalid characters: '{k}'"
+        ));
+    }
+    if FORBIDDEN_SECRET_ENV_KEYS
+        .iter()
+        .any(|&f| f.eq_ignore_ascii_case(k))
+        || k.to_ascii_uppercase().starts_with("LD_")
+    {
+        return Err(format!(
+            "Refused unsafe environment variable '{k}' for controlled secret injection"
+        ));
+    }
+    Ok(k)
+}
+
+/// Replaces any injected secret values (>= 4 chars) with `[REDACTED]` before logging or error display.
+pub fn redact_secret_values(input: &str, secret_values: &[&str]) -> String {
+    let mut out = input.to_string();
+    for val in secret_values {
+        if val.len() >= 4 {
+            out = out.replace(val, "[REDACTED]");
+        }
+    }
+    out
 }
 
 /// Sanitize metadata strings for safe `.desktop` / `.spec` / CLI presentation
@@ -174,6 +281,26 @@ impl BuildSystem {
     }
 }
 
+/// Two-Mode AUR Compatibility Architecture:
+/// - `NativePort`: Declarative recipes mapped to Fedora 45 deps + rootless `bwrap` CIL / RPM `.spec`.
+/// - `ArchFidelity`: Complex or Arch-ABI recipes built & executed inside a pinned rootless Arch OCI sandbox.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CompatibilityMode {
+    #[default]
+    NativePort,
+    ArchFidelity,
+}
+
+impl CompatibilityMode {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            CompatibilityMode::NativePort => "Native Port Mode (Fedora 45)",
+            CompatibilityMode::ArchFidelity => "Arch Fidelity Mode (İzole Arch OCI)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallStrategy {
@@ -188,6 +315,15 @@ impl InstallStrategy {
             InstallStrategy::NativeIsolated => "Native İzole (bwrap)",
             InstallStrategy::ArchOciSandbox => "Arch OCI Sandbox (podman)",
             InstallStrategy::Unsupported => "Desteklenmiyor",
+        }
+    }
+
+    pub fn compatibility_mode(self) -> CompatibilityMode {
+        match self {
+            InstallStrategy::NativeIsolated => CompatibilityMode::NativePort,
+            InstallStrategy::ArchOciSandbox | InstallStrategy::Unsupported => {
+                CompatibilityMode::ArchFidelity
+            }
         }
     }
 }
@@ -205,11 +341,383 @@ impl RequestedStrategy {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Ok(Self::Auto),
-            "native" | "native_isolated" => Ok(Self::Native),
-            "arch-oci" | "arch_oci" | "oci" => Ok(Self::ArchOci),
+            "native" | "native_isolated" | "native-port" => Ok(Self::Native),
+            "arch-oci" | "arch_oci" | "oci" | "arch-fidelity" => Ok(Self::ArchOci),
             other => Err(format!(
                 "Invalid strategy '{other}' (expected: auto, native, arch-oci)"
             )),
+        }
+    }
+}
+
+/// Honest RPM verification progression (Principle #7: NEVER report `SpecGenerated` as built/verified).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RpmVerificationStage {
+    #[default]
+    SpecGenerated,
+    RpmBuilt,
+    RpmVerified,
+    RpmLifecycleTested,
+}
+
+impl RpmVerificationStage {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            RpmVerificationStage::SpecGenerated => "Spec Üretildi (Derlenmedi)",
+            RpmVerificationStage::RpmBuilt => "RPM Derlendi (rpmbuild)",
+            RpmVerificationStage::RpmVerified => "RPM Doğrulandı (Mock + rpmlint)",
+            RpmVerificationStage::RpmLifecycleTested => "RPM Yaşam Döngüsü Doğrulandı",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RpmVerificationReport {
+    pub package: String,
+    pub stage: RpmVerificationStage,
+    pub spec_generated: bool,
+    pub rpm_built: bool,
+    pub rpm_verified: bool,
+    pub rpm_lifecycle_tested: bool,
+    pub spec_sha256: String,
+    pub notes: Vec<String>,
+}
+
+/// Explicit CPU optimization policy (NEVER auto-apply `-march=native`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizationProfile {
+    #[default]
+    Generic,
+    TargetOptimized,
+    LocalNative,
+}
+
+/// Content-addressed Build Fingerprint schema foundation (cache invalidates on any changed field).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct BuildFingerprint {
+    pub source_commit: Option<String>,
+    pub pkgbuild_sha256: String,
+    pub srcinfo_sha256: String,
+    pub source_checksums: BTreeMap<String, String>,
+    pub dependency_versions: BTreeMap<String, String>,
+    pub compiler_version: Option<String>,
+    pub toolchain_image_digest: Option<String>,
+    pub build_flags: Vec<String>,
+    pub patch_set: Vec<String>,
+    pub target_arch: String,
+    pub optimization_profile: OptimizationProfile,
+    pub fingerprint_sha256: String,
+}
+
+impl BuildFingerprint {
+    /// Computes deterministic SHA-256 fingerprint across all build/source provenance inputs.
+    pub fn recompute_digest(&mut self) {
+        let mut canonical = String::new();
+        canonical.push_str("commit=");
+        canonical.push_str(self.source_commit.as_deref().unwrap_or("none"));
+        canonical.push_str("\npkgbuild=");
+        canonical.push_str(&self.pkgbuild_sha256);
+        canonical.push_str("\nsrcinfo=");
+        canonical.push_str(&self.srcinfo_sha256);
+        canonical.push_str("\narch=");
+        canonical.push_str(&self.target_arch);
+        canonical.push_str("\nopt=");
+        canonical.push_str(match self.optimization_profile {
+            OptimizationProfile::Generic => "generic",
+            OptimizationProfile::TargetOptimized => "target_optimized",
+            OptimizationProfile::LocalNative => "local_native",
+        });
+        canonical.push_str("\ncompiler=");
+        canonical.push_str(self.compiler_version.as_deref().unwrap_or("none"));
+        canonical.push_str("\ntoolchain=");
+        canonical.push_str(self.toolchain_image_digest.as_deref().unwrap_or("none"));
+        for (k, v) in &self.source_checksums {
+            canonical.push_str(&format!("\nsrc:{k}={v}"));
+        }
+        for (k, v) in &self.dependency_versions {
+            canonical.push_str(&format!("\ndep:{k}={v}"));
+        }
+        for f in &self.build_flags {
+            canonical.push_str(&format!("\nflag:{f}"));
+        }
+        for p in &self.patch_set {
+            canonical.push_str(&format!("\npatch:{p}"));
+        }
+        self.fingerprint_sha256 = sha256_bytes(canonical.as_bytes());
+    }
+}
+
+/// Capability-based Threat Profile preset.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThreatProfilePreset {
+    #[default]
+    CliStrict,
+    CliNet,
+    GuiStandard,
+    Custom,
+}
+
+impl ThreatProfilePreset {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cli-strict" | "cli_strict" | "strict" => Ok(Self::CliStrict),
+            "cli-net" | "cli_net" => Ok(Self::CliNet),
+            "gui-standard" | "gui_standard" | "gui" => Ok(Self::GuiStandard),
+            "custom" => Ok(Self::Custom),
+            other => Err(format!(
+                "Invalid threat profile '{other}' (expected: cli-strict, cli-net, gui-standard)"
+            )),
+        }
+    }
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            ThreatProfilePreset::CliStrict => "cli-strict (Ağ/GPU/GUI Kapalı)",
+            ThreatProfilePreset::CliNet => "cli-net (Yalnızca Ağ, GPU/GUI Kapalı)",
+            ThreatProfilePreset::GuiStandard => "gui-standard (Wayland + Render GPU + PipeWire + Ağ)",
+            ThreatProfilePreset::Custom => "custom (Özel permissions.toml)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppMetaSection {
+    pub id: String,
+    #[serde(default)]
+    pub profile: ThreatProfilePreset,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppPermissionsSection {
+    #[serde(default)]
+    pub network: bool,
+    #[serde(default)]
+    pub gpu: bool,
+    #[serde(default)]
+    pub wayland: bool,
+    #[serde(default)]
+    pub pipewire: bool,
+    #[serde(default)]
+    pub x11: bool,
+    #[serde(default = "default_private_fs")]
+    pub filesystem: String,
+}
+
+fn default_private_fs() -> String {
+    "private".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppLimitsSection {
+    #[serde(default = "default_memory_mb")]
+    pub memory_mb: u32,
+    #[serde(default = "default_cpu_quota")]
+    pub cpu_quota: u32,
+    #[serde(default = "default_processes")]
+    pub processes: u32,
+}
+
+fn default_memory_mb() -> u32 {
+    1024
+}
+fn default_cpu_quota() -> u32 {
+    200
+}
+fn default_processes() -> u32 {
+    128
+}
+
+/// Per-application capability manifest stored at `~/.local/share/portadora/apps/<pkg>/permissions.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppPermissionManifest {
+    pub application: AppMetaSection,
+    pub permissions: AppPermissionsSection,
+    pub limits: AppLimitsSection,
+}
+
+impl AppPermissionManifest {
+    pub fn from_preset(pkgname: &str, preset: ThreatProfilePreset) -> Self {
+        let id = format!("portadora.{pkgname}");
+        match preset {
+            ThreatProfilePreset::CliStrict | ThreatProfilePreset::Custom => Self {
+                application: AppMetaSection { id, profile: preset },
+                permissions: AppPermissionsSection {
+                    network: false,
+                    gpu: false,
+                    wayland: false,
+                    pipewire: false,
+                    x11: false,
+                    filesystem: "private".to_string(),
+                },
+                limits: AppLimitsSection {
+                    memory_mb: 1024,
+                    cpu_quota: 200,
+                    processes: 128,
+                },
+            },
+            ThreatProfilePreset::CliNet => Self {
+                application: AppMetaSection { id, profile: preset },
+                permissions: AppPermissionsSection {
+                    network: true,
+                    gpu: false,
+                    wayland: false,
+                    pipewire: false,
+                    x11: false,
+                    filesystem: "private".to_string(),
+                },
+                limits: AppLimitsSection {
+                    memory_mb: 1536,
+                    cpu_quota: 200,
+                    processes: 192,
+                },
+            },
+            ThreatProfilePreset::GuiStandard => Self {
+                application: AppMetaSection { id, profile: preset },
+                permissions: AppPermissionsSection {
+                    network: true,
+                    gpu: true,
+                    wayland: true,
+                    pipewire: true,
+                    x11: false,
+                    filesystem: "private".to_string(),
+                },
+                limits: AppLimitsSection {
+                    memory_mb: 4096,
+                    cpu_quota: 400,
+                    processes: 512,
+                },
+            },
+        }
+    }
+
+    /// Deterministically infers the least-privilege threat profile for an AUR package.
+    pub fn infer_for_package(ir: &PackageIr, has_bundled_desktop: bool) -> Self {
+        let gui_markers = [
+            "gtk3",
+            "gtk4",
+            "libadwaita",
+            "qt5-base",
+            "qt6-base",
+            "electron",
+            "wayland",
+            "libx11",
+            "libxkbcommon",
+            "libxcomposite",
+            "libxdamage",
+            "webkit2gtk",
+            "webkit2gtk-4.1",
+            "sdl2",
+            "sdl3",
+            "mesa",
+            "vulkan-icd-loader",
+            "libappindicator-gtk3",
+            "libayatana-appindicator",
+            "at-spi2-atk",
+            "at-spi2-core",
+            "alsa-lib",
+            "nss",
+        ];
+        let is_gui = has_bundled_desktop
+            || ir.build_system == BuildSystem::AppImage
+            || ir.depends.iter().any(|d| {
+                let base = d
+                    .split(|c: char| matches!(c, '>' | '<' | '=' | ':'))
+                    .next()
+                    .unwrap_or(d)
+                    .trim()
+                    .to_ascii_lowercase();
+                gui_markers.contains(&base.as_str())
+            });
+        if is_gui {
+            return Self::from_preset(&ir.pkgname, ThreatProfilePreset::GuiStandard);
+        }
+
+        let lower_name = ir.pkgname.to_ascii_lowercase();
+        let net_name_hints = [
+            "act",
+            "lazydocker",
+            "docker",
+            "podman",
+            "gh",
+            "git",
+            "curl",
+            "http",
+            "ssh",
+            "yt-dlp",
+            "aria2",
+            "kubectl",
+            "helm",
+            "terraform",
+            "yay",
+            "paru",
+        ];
+        let net_dep_hints = ["curl", "openssl", "gnutls", "docker", "podman", "ca-certificates"];
+        let needs_net = net_name_hints
+            .iter()
+            .any(|h| lower_name == *h || lower_name.starts_with(&format!("{h}-")))
+            || ir.depends.iter().any(|d| {
+                let base = d
+                    .split(|c: char| matches!(c, '>' | '<' | '=' | ':'))
+                    .next()
+                    .unwrap_or(d)
+                    .trim()
+                    .to_ascii_lowercase();
+                net_dep_hints.contains(&base.as_str())
+            });
+        if needs_net {
+            Self::from_preset(&ir.pkgname, ThreatProfilePreset::CliNet)
+        } else {
+            Self::from_preset(&ir.pkgname, ThreatProfilePreset::CliStrict)
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.application.id.is_empty() || self.application.id.len() > 160 {
+            return Err("Invalid permissions.toml application.id".to_string());
+        }
+        if !matches!(self.permissions.filesystem.as_str(), "private" | "none") {
+            return Err(format!(
+                "Unsupported filesystem scope '{}' in permissions.toml (allowed: private, none)",
+                self.permissions.filesystem
+            ));
+        }
+        if self.limits.memory_mb < 64 || self.limits.memory_mb > 65536 {
+            return Err(format!(
+                "limits.memory_mb={} out of safe bounds (64..=65536)",
+                self.limits.memory_mb
+            ));
+        }
+        if self.limits.processes < 8 || self.limits.processes > 8192 {
+            return Err(format!(
+                "limits.processes={} out of safe bounds (8..=8192)",
+                self.limits.processes
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Tiered Podman storage driver selected for Arch Fidelity OCI execution.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PodmanStorageBackend {
+    /// Installed Btrfs/ext4 native kernel overlay (SELinux Enforcing preserved).
+    NativeOverlay,
+    /// Rootless `fuse-overlayfs` fallback when native rootless overlay is unavailable (SELinux preserved).
+    FuseOverlayFs,
+    /// Live ISO overlay-on-overlay bounded `/tmp` VFS fallback (temporary Live-only exception).
+    LiveIsoVfs,
+}
+
+impl PodmanStorageBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PodmanStorageBackend::NativeOverlay => "native_overlay",
+            PodmanStorageBackend::FuseOverlayFs => "fuse_overlayfs",
+            PodmanStorageBackend::LiveIsoVfs => "live_iso_vfs",
         }
     }
 }
@@ -229,12 +737,21 @@ pub struct PackageIr {
     pub arch: Vec<String>,
     pub depends: Vec<String>,
     pub makedepends: Vec<String>,
+    #[serde(default)]
+    pub checkdepends: Vec<String>,
     pub optdepends: Vec<String>,
     pub provides: Vec<String>,
     pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub replaces: Vec<String>,
+    #[serde(default)]
+    pub backup: Vec<String>,
     pub sources: Vec<SourceEntry>,
     pub validpgpkeys: Vec<String>,
     pub install_script: Option<String>,
+    /// All declared `.install` lifecycle hooks across base + split packages (every one is audited).
+    #[serde(default)]
+    pub install_scripts: Vec<String>,
     pub build_system: BuildSystem,
     pub has_prepare_fn: bool,
     pub has_build_fn: bool,
@@ -244,8 +761,13 @@ pub struct PackageIr {
     pub pkgbuild_present: bool,
     pub pkgbuild_sha256: String,
     pub srcinfo_sha256: String,
-    /// Raw drift issues detected between `.SRCINFO` and `PKGBUILD`.
+    #[serde(default)]
+    pub aur_git_commit: Option<String>,
+    /// Confirmed `.SRCINFO` <-> `PKGBUILD` mismatches (triggers Critical `SRCINFO_PKGBUILD_DRIFT`).
     pub drift_notes: Vec<String>,
+    /// Unsupported dynamic Bash expressions that cannot be statically expanded (triggers `NeedsReview`, NOT false drift).
+    #[serde(default)]
+    pub dynamic_notes: Vec<String>,
 }
 
 impl PackageIr {
@@ -330,9 +852,9 @@ pub struct SecurityAudit {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DependencyResolution {
     pub arch_name: String,
-    pub role: String, // "runtime" | "build"
+    pub role: String, // "runtime" | "build" | "check" | "optional"
     pub fedora_packages: Vec<String>,
-    pub source: String, // "curated_db" | "dnf5_repoquery" | "same_name" | "unmapped"
+    pub source: String, // "curated_db" | "dnf5_repoquery" | "heuristic" | "unmapped"
     pub installed_on_host: Option<bool>,
 }
 
@@ -408,6 +930,10 @@ pub struct PortabilityReport {
     pub score: u8,
     pub verdict: AuditVerdict,
     pub recommended_strategy: InstallStrategy,
+    #[serde(default)]
+    pub compatibility_mode: CompatibilityMode,
+    #[serde(default)]
+    pub recommended_profile: ThreatProfilePreset,
     pub breakdown: PortabilityBreakdown,
     pub security: SecurityAudit,
     pub dependencies: Vec<DependencyResolution>,
@@ -422,18 +948,40 @@ pub struct PortadoraRecord {
     pub pkgname: String,
     pub pkgbase: String,
     pub version: String,
+    #[serde(default)]
+    pub previous_version: Option<String>,
     pub strategy: InstallStrategy,
+    #[serde(default)]
+    pub compatibility_mode: CompatibilityMode,
+    #[serde(default)]
+    pub threat_profile: ThreatProfilePreset,
+    #[serde(default)]
+    pub permissions_manifest_path: Option<String>,
     pub install_root: String,
     pub current_link: String,
     pub data_dir: String,
     pub launchers: Vec<String>,
     pub desktop_files: Vec<String>,
     pub pkgbuild_sha256: String,
+    #[serde(default)]
+    pub srcinfo_sha256: String,
+    #[serde(default)]
+    pub aur_git_commit: Option<String>,
     pub source_hashes: BTreeMap<String, String>,
     pub portability_score: u8,
     pub verdict: AuditVerdict,
     pub installed_at: String,
     pub oci_image: Option<String>,
+    #[serde(default)]
+    pub oci_base_digest: Option<String>,
+    #[serde(default)]
+    pub oci_image_digest: Option<String>,
+    #[serde(default)]
+    pub oci_storage_backend: Option<String>,
+    #[serde(default)]
+    pub live_iso_selinux_exception: bool,
+    #[serde(default)]
+    pub build_fingerprint: Option<BuildFingerprint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -459,6 +1007,14 @@ pub struct AurSearchHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_guard_blocks_uid_zero_and_allows_unprivileged_user() {
+        let err = check_euid_not_root(0).unwrap_err();
+        assert!(err.contains("ROOT_EXECUTION_BLOCKED"), "err={err}");
+        assert!(err.contains("Do not use sudo"), "err={err}");
+        assert!(check_euid_not_root(1000).is_ok());
+    }
 
     #[test]
     fn validates_pkg_names_strictly() {
@@ -489,6 +1045,58 @@ mod tests {
         assert!(validate_pkg_version("1.0;rm -rf /").is_err());
         assert!(validate_pkg_version("1.0\0a").is_err());
         assert!(validate_pkg_version(" 1.0").is_err());
+    }
+
+    #[test]
+    fn secret_injection_name_validator_blocks_ld_and_sandbox_vars() {
+        assert!(validate_secret_env_name("GITHUB_TOKEN").is_ok());
+        assert!(validate_secret_env_name("MY_API_KEY_2").is_ok());
+        assert!(validate_secret_env_name("LD_PRELOAD").is_err());
+        assert!(validate_secret_env_name("LD_LIBRARY_PATH").is_err());
+        assert!(validate_secret_env_name("LD_CUSTOM").is_err());
+        assert!(validate_secret_env_name("PATH").is_err());
+        assert!(validate_secret_env_name("HOME").is_err());
+        assert!(validate_secret_env_name("DBUS_SESSION_BUS_ADDRESS").is_err());
+        assert!(validate_secret_env_name("1BAD").is_err());
+        assert!(validate_secret_env_name("FOO=BAR").is_err());
+
+        let redacted = redact_secret_values(
+            "failed auth using token_super_secret_123 in request",
+            &["token_super_secret_123"],
+        );
+        assert!(!redacted.contains("token_super_secret_123"));
+        assert!(redacted.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn permission_manifest_toml_roundtrip_and_validation() {
+        let strict = AppPermissionManifest::from_preset("gojq-bin", ThreatProfilePreset::CliStrict);
+        assert!(!strict.permissions.network);
+        assert!(!strict.permissions.gpu);
+        assert!(!strict.permissions.wayland);
+        let serialized = toml::to_string_pretty(&strict).unwrap();
+        assert!(serialized.contains("id = \"portadora.gojq-bin\""));
+        assert!(serialized.contains("network = false"));
+        let parsed: AppPermissionManifest = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed, strict);
+        assert!(parsed.validate().is_ok());
+    }
+
+    #[test]
+    fn build_fingerprint_changes_when_any_provenance_input_changes() {
+        let mut fp1 = BuildFingerprint {
+            source_commit: Some("abc123".to_string()),
+            pkgbuild_sha256: "deadbeef".to_string(),
+            srcinfo_sha256: "cafebabe".to_string(),
+            target_arch: "x86_64".to_string(),
+            optimization_profile: OptimizationProfile::Generic,
+            ..Default::default()
+        };
+        fp1.recompute_digest();
+        let mut fp2 = fp1.clone();
+        fp2.toolchain_image_digest = Some("sha256:1111".to_string());
+        fp2.recompute_digest();
+        assert_ne!(fp1.fingerprint_sha256, fp2.fingerprint_sha256);
     }
 
     #[test]

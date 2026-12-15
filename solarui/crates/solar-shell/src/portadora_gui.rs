@@ -7,12 +7,14 @@
 
 use blaze_portadora::aur::search_aur;
 use blaze_portadora::cil::{
-    load_registry, remove_installed_package, run_doctor, InstallOptions, PortadoraPaths,
+    load_registry, remove_installed_package, rollback_installed_package, run_doctor,
+    InstallOptions, PortadoraPaths,
 };
 use blaze_portadora::ir::{
-    AiMode, AuditVerdict, AurSearchHit, PortabilityReport, RequestedStrategy, Severity, StageStatus,
+    require_non_root, AiMode, AuditVerdict, AurSearchHit, InstallStrategy, PortabilityReport,
+    RequestedStrategy, Severity, StageStatus, ThreatProfilePreset,
 };
-use blaze_portadora::rpm_spec::generate_fedora_rpm_spec;
+use blaze_portadora::rpm_spec::generate_fedora_rpm_spec_with_report;
 use blaze_portadora::{audit_and_install_package, inspect_or_audit_package};
 use gtk4::gdk;
 use gtk4::glib;
@@ -23,7 +25,6 @@ use gtk4::{
     StackTransitionType, StringList,
 };
 use solar_common::{resolve_theme_tokens, t, SolarConfig};
-use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -137,7 +138,21 @@ fn selected_strategy(dd: &DropDown) -> RequestedStrategy {
     }
 }
 
+fn selected_profile(dd: &DropDown) -> Option<ThreatProfilePreset> {
+    match dd.selected() {
+        1 => Some(ThreatProfilePreset::CliStrict),
+        2 => Some(ThreatProfilePreset::CliNet),
+        3 => Some(ThreatProfilePreset::GuiStandard),
+        _ => None,
+    }
+}
+
 pub fn launch_portadora_window() {
+    if let Err(err) = require_non_root() {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+
     let app = Application::builder()
         .application_id("tr.com.blazeos.Portadora")
         .build();
@@ -245,6 +260,15 @@ pub fn launch_portadora_window() {
             ])),
             gtk4::Expression::NONE,
         );
+        let profile_dd = DropDown::new(
+            Some(StringList::new(&[
+                t("Profil: Otomatik", "Profile: Auto"),
+                "cli-strict",
+                "cli-net",
+                "gui-standard",
+            ])),
+            gtk4::Expression::NONE,
+        );
         let ai_dd = DropDown::new(
             Some(StringList::new(&[
                 t("AI: Kapalı", "AI: Off"),
@@ -258,6 +282,7 @@ pub fn launch_portadora_window() {
         search_bar.append(&search_btn);
         search_bar.append(&direct_audit_btn);
         search_bar.append(&strategy_dd);
+        search_bar.append(&profile_dd);
         search_bar.append(&ai_dd);
         discover_page.append(&search_bar);
 
@@ -356,8 +381,6 @@ pub fn launch_portadora_window() {
         root.append(&stack);
         win.set_child(Some(&root));
 
-        let current_report: Rc<RefCell<Option<PortabilityReport>>> = Rc::new(RefCell::new(None));
-
         // Helper: refresh installed view
         let populate_installed: Rc<dyn Fn()> = {
             let inst_list = inst_list.clone();
@@ -388,8 +411,9 @@ pub fn launch_portadora_window() {
                             )));
                             name_lbl.set_halign(Align::Start);
                             let sub_lbl = Label::new(Some(&format!(
-                                "{}  ·  {}",
+                                "{}  ·  {}  ·  {}",
                                 rec.strategy.label_tr(),
+                                rec.threat_profile.label_tr(),
                                 rec.install_root
                             )));
                             sub_lbl.add_css_class("portadora-subtitle");
@@ -405,14 +429,80 @@ pub fn launch_portadora_window() {
                                 let pkg_c = rec.pkgname.clone();
                                 run_btn.connect_clicked(move |_| {
                                     match Command::new(&launcher).spawn() {
-                                        Ok(_) => status_c.set_text(&format!(
-                                            "{} ({pkg_c})",
-                                            t("Başlatıldı", "Launched")
-                                        )),
+                                        Ok(mut child) => {
+                                            std::thread::spawn(move || {
+                                                let _ = child.wait();
+                                            });
+                                            status_c.set_text(&format!(
+                                                "{} ({pkg_c})",
+                                                t("Başlatıldı", "Launched")
+                                            ));
+                                        }
                                         Err(e) => status_c.set_text(&format!("Hata: {e}")),
                                     }
                                 });
                                 row.append(&run_btn);
+                            }
+
+                            if rec.strategy == InstallStrategy::NativeIsolated
+                                && rec.previous_version.is_some()
+                            {
+                                let rb_btn = Button::with_label(t("Geri Al", "Rollback"));
+                                let pkg_rb = rec.pkgname.clone();
+                                let status_c = status_label.clone();
+                                let name_w = name_lbl.downgrade();
+                                let sub_w = sub_lbl.downgrade();
+                                rb_btn.connect_clicked(move |btn| {
+                                    btn.set_sensitive(false);
+                                    status_c.set_text(&format!("Geri alınıyor: {pkg_rb}..."));
+                                    let pkg_bg = pkg_rb.clone();
+                                    let (tx, rx) = async_channel::bounded(1);
+                                    std::thread::spawn(move || {
+                                        let res = PortadoraPaths::from_env()
+                                            .and_then(|p| rollback_installed_package(&p, &pkg_bg))
+                                            .map_err(|e| format!("{e:#}"));
+                                        let _ = tx.send_blocking(res);
+                                    });
+                                    let btn_c = btn.clone();
+                                    let status_ui = status_c.clone();
+                                    let nw = name_w.clone();
+                                    let sw = sub_w.clone();
+                                    glib::spawn_future_local(async move {
+                                        if let Ok(res) = rx.recv().await {
+                                            match res {
+                                                Ok(updated) => {
+                                                    status_ui.set_text(&format!(
+                                                        "{}: {} -> {}",
+                                                        t("Geri alındı", "Rolled back"),
+                                                        updated.pkgname,
+                                                        updated.version
+                                                    ));
+                                                    if let Some(lbl) = nw.upgrade() {
+                                                        lbl.set_text(&format!(
+                                                            "{}  ({})  ·  {}/100",
+                                                            updated.pkgname,
+                                                            updated.version,
+                                                            updated.portability_score
+                                                        ));
+                                                    }
+                                                    if let Some(lbl) = sw.upgrade() {
+                                                        lbl.set_text(&format!(
+                                                            "{}  ·  {}  ·  {}",
+                                                            updated.strategy.label_tr(),
+                                                            updated.threat_profile.label_tr(),
+                                                            updated.install_root
+                                                        ));
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    status_ui.set_text(&format!("Geri alma hatası: {e}"));
+                                                }
+                                            }
+                                        }
+                                        btn_c.set_sensitive(true);
+                                    });
+                                });
+                                row.append(&rb_btn);
                             }
 
                             let rem_btn = Button::with_label(t("Kaldır", "Remove"));
@@ -527,11 +617,10 @@ pub fn launch_portadora_window() {
             let detail_box = detail_box.clone();
             let status_label = status_label.clone();
             let strategy_dd = strategy_dd.clone();
+            let profile_dd = profile_dd.clone();
             let ai_dd = ai_dd.clone();
-            let current_report = current_report.clone();
             let populate_installed = populate_installed.clone();
             Rc::new(move |rep: PortabilityReport| {
-                *current_report.borrow_mut() = Some(rep.clone());
                 clear_box(&detail_box);
 
                 let top = GtkBox::new(Orientation::Horizontal, 10);
@@ -580,7 +669,9 @@ pub fn launch_portadora_window() {
 
                 // Breakdown strip
                 let bd = Label::new(Some(&format!(
-                    "Metadata: {}  |  Deps: {}  |  Build: {}  |  Security: {}  |  ELF/ABI: {}",
+                    "Mod: {}  |  Profil: {}\nMetadata: {}  |  Deps: {}  |  Build: {}  |  Security: {}  |  ELF/ABI: {}",
+                    rep.compatibility_mode.label_tr(),
+                    rep.recommended_profile.label_tr(),
                     stage_label(rep.breakdown.metadata),
                     stage_label(rep.breakdown.dependencies),
                     stage_label(rep.breakdown.build_instructions),
@@ -622,21 +713,32 @@ pub fn launch_portadora_window() {
                     let deps_c = rep.dependencies.clone();
                     let status_c = status_label.clone();
                     export_spec_btn.connect_clicked(move |_| {
-                        match generate_fedora_rpm_spec(&ir_c, &deps_c) {
-                            Ok(spec_text) => {
-                                let home = std::env::var_os("HOME")
+                        match generate_fedora_rpm_spec_with_report(&ir_c, &deps_c) {
+                            Ok((spec_text, rpm_rep)) => {
+                                let Some(home) = std::env::var_os("HOME")
+                                    .filter(|v| !v.is_empty())
                                     .map(PathBuf::from)
-                                    .unwrap_or_else(|| PathBuf::from("/tmp"));
+                                else {
+                                    status_c.set_text(t(
+                                        "Hata: HOME ortam değişkeni tanımlı değil.",
+                                        "Error: HOME environment variable is not set.",
+                                    ));
+                                    return;
+                                };
                                 let out_dir = home.join("portadora-specs");
-                                let _ = std::fs::create_dir_all(&out_dir);
+                                if let Err(e) = std::fs::create_dir_all(&out_dir) {
+                                    status_c.set_text(&format!("Dizin hatası: {e}"));
+                                    return;
+                                }
                                 let out_file = out_dir.join(format!("{}.spec", ir_c.pkgname));
                                 match solar_common::persistence::atomic_write(
                                     &out_file,
                                     spec_text.as_bytes(),
                                 ) {
                                     Ok(()) => status_c.set_text(&format!(
-                                        "RPM .spec kaydedildi: {}",
-                                        out_file.display()
+                                        "RPM .spec kaydedildi: {} ({})",
+                                        out_file.display(),
+                                        rpm_rep.stage.label_tr()
                                     )),
                                     Err(e) => status_c.set_text(&format!("Yazma hatası: {e}")),
                                 }
@@ -651,6 +753,7 @@ pub fn launch_portadora_window() {
                     let pkg_c = rep.ir.pkgname.clone();
                     let status_c = status_label.clone();
                     let strategy_dd = strategy_dd.clone();
+                    let profile_dd = profile_dd.clone();
                     let ai_dd = ai_dd.clone();
                     let allow_review_chk = allow_review_chk.clone();
                     let populate_installed = populate_installed.clone();
@@ -660,6 +763,7 @@ pub fn launch_portadora_window() {
                             "Kuruluyor: {pkg_c} (doğrulanmış izole kurulum)..."
                         ));
                         let req_strat = selected_strategy(&strategy_dd);
+                        let req_prof = selected_profile(&profile_dd);
                         let ai_mode = selected_ai_mode(&ai_dd);
                         let allow_nr = allow_review_chk.is_active();
                         let pkg_bg = pkg_c.clone();
@@ -669,6 +773,7 @@ pub fn launch_portadora_window() {
                                 .and_then(|p| {
                                     let opts = InstallOptions {
                                         requested_strategy: req_strat,
+                                        requested_profile: req_prof,
                                         allow_needs_review: allow_nr,
                                         allow_live_ram: false,
                                         local_snapshot_dir: None,

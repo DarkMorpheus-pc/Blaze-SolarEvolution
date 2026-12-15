@@ -315,6 +315,7 @@ dependencies = [
  "serde_json",
  "solar-common",
  "tempfile",
+ "toml 0.8.23",
  "walkdir",
 ]
 

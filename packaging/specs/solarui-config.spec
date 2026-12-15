@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.10.1
+Version:        5.10.2
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -291,6 +291,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.2-1
+- Align solarui-config with Blaze SolarEvolution 5.10.2 release series
+
 * Mon Dec 14 2026 Blaze Release <release@blazeos.com.tr> - 5.10.1-1
 - Align solarui-config with Blaze SolarEvolution 5.10.1 release series
 - Ship shared pure-Qt6 Pixel clock style engine (/usr/share/blazeos/clock-styles/BlazeClockFace.qml), SIL OFL 1.1 CherryBombOne and DynaPuff fonts, hardened single-pkexec blazeos-sddm-customize options/font support, and Pixie SDDM clock integration

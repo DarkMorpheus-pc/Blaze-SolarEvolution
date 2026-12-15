@@ -15,7 +15,10 @@ struct DepEntry {
 const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     // Core C / system libraries
     DepEntry { arch: "glibc", fedora_runtime: &["glibc"], fedora_devel: &["glibc-devel"] },
+    DepEntry { arch: "libgcc", fedora_runtime: &["libgcc"], fedora_devel: &["gcc"] },
     DepEntry { arch: "gcc-libs", fedora_runtime: &["libgcc", "libstdc++"], fedora_devel: &["gcc-c++"] },
+    DepEntry { arch: "util-linux-libs", fedora_runtime: &["libuuid", "libblkid", "libmount"], fedora_devel: &["libuuid-devel"] },
+    DepEntry { arch: "ca-certificates", fedora_runtime: &["ca-certificates"], fedora_devel: &["ca-certificates"] },
     DepEntry { arch: "zlib", fedora_runtime: &["zlib-ng-compat"], fedora_devel: &["zlib-ng-compat-devel"] },
     DepEntry { arch: "bzip2", fedora_runtime: &["bzip2-libs"], fedora_devel: &["bzip2-devel"] },
     DepEntry { arch: "xz", fedora_runtime: &["xz-libs"], fedora_devel: &["xz-devel"] },
@@ -25,6 +28,7 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "openssl-1.1", fedora_runtime: &["openssl1.1"], fedora_devel: &["openssl1.1-devel"] },
     DepEntry { arch: "gnutls", fedora_runtime: &["gnutls"], fedora_devel: &["gnutls-devel"] },
     DepEntry { arch: "curl", fedora_runtime: &["libcurl"], fedora_devel: &["libcurl-devel"] },
+    DepEntry { arch: "libcurl-gnutls", fedora_runtime: &["libcurl"], fedora_devel: &["libcurl-devel"] },
     DepEntry { arch: "sqlite", fedora_runtime: &["sqlite-libs"], fedora_devel: &["sqlite-devel"] },
     DepEntry { arch: "libxml2", fedora_runtime: &["libxml2"], fedora_devel: &["libxml2-devel"] },
     DepEntry { arch: "libxslt", fedora_runtime: &["libxslt"], fedora_devel: &["libxslt-devel"] },
@@ -38,8 +42,11 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "libcap", fedora_runtime: &["libcap"], fedora_devel: &["libcap-devel"] },
     DepEntry { arch: "libseccomp", fedora_runtime: &["libseccomp"], fedora_devel: &["libseccomp-devel"] },
     DepEntry { arch: "libusb", fedora_runtime: &["libusb1"], fedora_devel: &["libusb1-devel"] },
+    DepEntry { arch: "systemd", fedora_runtime: &["systemd"], fedora_devel: &["systemd-devel"] },
     DepEntry { arch: "systemd-libs", fedora_runtime: &["systemd-libs"], fedora_devel: &["systemd-devel"] },
     DepEntry { arch: "dbus", fedora_runtime: &["dbus-libs"], fedora_devel: &["dbus-devel"] },
+    DepEntry { arch: "dbus-glib", fedora_runtime: &["dbus-glib"], fedora_devel: &["dbus-glib-devel"] },
+    DepEntry { arch: "dconf", fedora_runtime: &["dconf"], fedora_devel: &["dconf-devel"] },
     DepEntry { arch: "polkit", fedora_runtime: &["polkit-libs"], fedora_devel: &["polkit-devel"] },
     DepEntry { arch: "libsecret", fedora_runtime: &["libsecret"], fedora_devel: &["libsecret-devel"] },
     DepEntry { arch: "nss", fedora_runtime: &["nss"], fedora_devel: &["nss-devel"] },
@@ -48,6 +55,15 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "fuse3", fedora_runtime: &["fuse3-libs"], fedora_devel: &["fuse3-devel"] },
     DepEntry { arch: "libnotify", fedora_runtime: &["libnotify"], fedora_devel: &["libnotify-devel"] },
     DepEntry { arch: "libappindicator-gtk3", fedora_runtime: &["libayatana-appindicator-gtk3"], fedora_devel: &["libayatana-appindicator-gtk3-devel"] },
+    DepEntry { arch: "libayatana-appindicator", fedora_runtime: &["libayatana-appindicator-gtk3"], fedora_devel: &["libayatana-appindicator-gtk3-devel"] },
+    DepEntry { arch: "libayatana-indicator", fedora_runtime: &["libayatana-indicator-gtk3"], fedora_devel: &["libayatana-indicator-gtk3-devel"] },
+    DepEntry { arch: "libnm", fedora_runtime: &["NetworkManager-libnm"], fedora_devel: &["NetworkManager-libnm-devel"] },
+    DepEntry { arch: "libevent", fedora_runtime: &["libevent"], fedora_devel: &["libevent-devel"] },
+    DepEntry { arch: "libcups", fedora_runtime: &["cups-libs"], fedora_devel: &["cups-devel"] },
+    DepEntry { arch: "pciutils", fedora_runtime: &["pciutils-libs"], fedora_devel: &["pciutils-devel"] },
+    DepEntry { arch: "ocl-icd", fedora_runtime: &["ocl-icd"], fedora_devel: &["ocl-icd-devel"] },
+    DepEntry { arch: "mime-types", fedora_runtime: &["mailcap"], fedora_devel: &["mailcap"] },
+    DepEntry { arch: "mailcap", fedora_runtime: &["mailcap"], fedora_devel: &["mailcap"] },
     // Graphics, Wayland, X11, Vulkan, Mesa
     DepEntry { arch: "wayland", fedora_runtime: &["wayland-libs-client", "wayland-libs-egl"], fedora_devel: &["wayland-devel"] },
     DepEntry { arch: "wayland-protocols", fedora_runtime: &["wayland-protocols-devel"], fedora_devel: &["wayland-protocols-devel"] },
@@ -64,7 +80,18 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "libxdamage", fedora_runtime: &["libXdamage"], fedora_devel: &["libXdamage-devel"] },
     DepEntry { arch: "libxtst", fedora_runtime: &["libXtst"], fedora_devel: &["libXtst-devel"] },
     DepEntry { arch: "libxss", fedora_runtime: &["libXScrnSaver"], fedora_devel: &["libXScrnSaver-devel"] },
+    DepEntry { arch: "libsm", fedora_runtime: &["libSM"], fedora_devel: &["libSM-devel"] },
+    DepEntry { arch: "libice", fedora_runtime: &["libICE"], fedora_devel: &["libICE-devel"] },
+    DepEntry { arch: "libxt", fedora_runtime: &["libXt"], fedora_devel: &["libXt-devel"] },
+    DepEntry { arch: "libxmu", fedora_runtime: &["libXmu"], fedora_devel: &["libXmu-devel"] },
+    DepEntry { arch: "libxinerama", fedora_runtime: &["libXinerama"], fedora_devel: &["libXinerama-devel"] },
+    DepEntry { arch: "libxau", fedora_runtime: &["libXau"], fedora_devel: &["libXau-devel"] },
+    DepEntry { arch: "libxdmcp", fedora_runtime: &["libXdmcp"], fedora_devel: &["libXdmcp-devel"] },
+    DepEntry { arch: "libxpm", fedora_runtime: &["libXpm"], fedora_devel: &["libXpm-devel"] },
+    DepEntry { arch: "libxshmfence", fedora_runtime: &["libxshmfence"], fedora_devel: &["libxshmfence-devel"] },
     DepEntry { arch: "libxcb", fedora_runtime: &["libxcb"], fedora_devel: &["libxcb-devel"] },
+    DepEntry { arch: "libepoxy", fedora_runtime: &["libepoxy"], fedora_devel: &["libepoxy-devel"] },
+    DepEntry { arch: "startup-notification", fedora_runtime: &["startup-notification"], fedora_devel: &["startup-notification-devel"] },
     DepEntry { arch: "mesa", fedora_runtime: &["mesa-libGL", "mesa-libEGL", "mesa-libgbm"], fedora_devel: &["mesa-libGL-devel", "mesa-libEGL-devel", "mesa-libgbm-devel"] },
     DepEntry { arch: "libglvnd", fedora_runtime: &["libglvnd-glx", "libglvnd-egl"], fedora_devel: &["libglvnd-devel"] },
     DepEntry { arch: "libdrm", fedora_runtime: &["libdrm"], fedora_devel: &["libdrm-devel"] },
@@ -73,6 +100,9 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "libva", fedora_runtime: &["libva"], fedora_devel: &["libva-devel"] },
     // Toolkits: GTK / Qt / Electron / WebKit / Fonts
     DepEntry { arch: "glib2", fedora_runtime: &["glib2"], fedora_devel: &["glib2-devel"] },
+    DepEntry { arch: "atk", fedora_runtime: &["atk"], fedora_devel: &["atk-devel"] },
+    DepEntry { arch: "at-spi2-atk", fedora_runtime: &["at-spi2-atk"], fedora_devel: &["at-spi2-atk-devel"] },
+    DepEntry { arch: "gtk2", fedora_runtime: &["gtk2"], fedora_devel: &["gtk2-devel"] },
     DepEntry { arch: "gtk3", fedora_runtime: &["gtk3"], fedora_devel: &["gtk3-devel"] },
     DepEntry { arch: "gtk4", fedora_runtime: &["gtk4"], fedora_devel: &["gtk4-devel"] },
     DepEntry { arch: "libadwaita", fedora_runtime: &["libadwaita"], fedora_devel: &["libadwaita-devel"] },
@@ -82,6 +112,7 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "harfbuzz", fedora_runtime: &["harfbuzz"], fedora_devel: &["harfbuzz-devel"] },
     DepEntry { arch: "freetype2", fedora_runtime: &["freetype"], fedora_devel: &["freetype-devel"] },
     DepEntry { arch: "fontconfig", fedora_runtime: &["fontconfig"], fedora_devel: &["fontconfig-devel"] },
+    DepEntry { arch: "ttf-font", fedora_runtime: &["dejavu-sans-fonts"], fedora_devel: &["dejavu-sans-fonts"] },
     DepEntry { arch: "at-spi2-core", fedora_runtime: &["at-spi2-core"], fedora_devel: &["at-spi2-core-devel"] },
     DepEntry { arch: "webkit2gtk", fedora_runtime: &["webkit2gtk4.1"], fedora_devel: &["webkit2gtk4.1-devel"] },
     DepEntry { arch: "webkit2gtk-4.1", fedora_runtime: &["webkit2gtk4.1"], fedora_devel: &["webkit2gtk4.1-devel"] },
@@ -95,6 +126,7 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "hicolor-icon-theme", fedora_runtime: &["hicolor-icon-theme"], fedora_devel: &["hicolor-icon-theme"] },
     DepEntry { arch: "desktop-file-utils", fedora_runtime: &["desktop-file-utils"], fedora_devel: &["desktop-file-utils"] },
     DepEntry { arch: "xdg-utils", fedora_runtime: &["xdg-utils"], fedora_devel: &["xdg-utils"] },
+    DepEntry { arch: "xdg-user-dirs", fedora_runtime: &["xdg-user-dirs"], fedora_devel: &["xdg-user-dirs"] },
     // Audio & Multimedia & Gaming
     DepEntry { arch: "alsa-lib", fedora_runtime: &["alsa-lib"], fedora_devel: &["alsa-lib-devel"] },
     DepEntry { arch: "libpulse", fedora_runtime: &["pulseaudio-libs"], fedora_devel: &["pulseaudio-libs-devel"] },
@@ -103,6 +135,8 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "sdl2", fedora_runtime: &["SDL2"], fedora_devel: &["SDL2-devel"] },
     DepEntry { arch: "sdl3", fedora_runtime: &["SDL3"], fedora_devel: &["SDL3-devel"] },
     DepEntry { arch: "ffmpeg", fedora_runtime: &["ffmpeg-free"], fedora_devel: &["ffmpeg-free-devel"] },
+    DepEntry { arch: "libvpx", fedora_runtime: &["libvpx"], fedora_devel: &["libvpx-devel"] },
+    DepEntry { arch: "imagemagick", fedora_runtime: &["ImageMagick"], fedora_devel: &["ImageMagick-devel"] },
     DepEntry { arch: "gstreamer", fedora_runtime: &["gstreamer1"], fedora_devel: &["gstreamer1-devel"] },
     DepEntry { arch: "gst-plugins-base-libs", fedora_runtime: &["gstreamer1-plugins-base"], fedora_devel: &["gstreamer1-plugins-base-devel"] },
     DepEntry { arch: "libpng", fedora_runtime: &["libpng"], fedora_devel: &["libpng-devel"] },
@@ -137,7 +171,6 @@ const ARCH_TO_FEDORA45_DB: &[DepEntry] = &[
     DepEntry { arch: "sh", fedora_runtime: &["bash"], fedora_devel: &["bash"] },
     DepEntry { arch: "coreutils", fedora_runtime: &["coreutils"], fedora_devel: &["coreutils"] },
     DepEntry { arch: "libxkbfile", fedora_runtime: &["libxkbfile"], fedora_devel: &["libxkbfile-devel"] },
-    DepEntry { arch: "libdrm", fedora_runtime: &["libdrm"], fedora_devel: &["libdrm-devel"] },
     DepEntry { arch: "electron", fedora_runtime: &["gtk3", "nss", "alsa-lib", "libXScrnSaver"], fedora_devel: &["nodejs"] },
 ];
 
@@ -222,7 +255,8 @@ pub fn translate_arch_dep(
     }
 }
 
-/// Resolves all runtime (`depends`) and build (`makedepends`) dependencies of a `PackageIr`.
+/// Resolves runtime (`depends`), build (`makedepends`), and test (`checkdepends`) dependencies of a `PackageIr`.
+/// `optdepends` are intentionally preserved separately in `PackageIr` and NEVER promoted into required runtime deps.
 pub fn resolve_package_dependencies(
     ir: &PackageIr,
     probe_live_dnf5: bool,
@@ -233,6 +267,11 @@ pub fn resolve_package_dependencies(
     }
     for mdep in &ir.makedepends {
         out.push(translate_arch_dep(mdep, true, probe_live_dnf5));
+    }
+    for cdep in &ir.checkdepends {
+        let mut r = translate_arch_dep(cdep, true, probe_live_dnf5);
+        r.role = "check".to_string();
+        out.push(r);
     }
     out
 }
@@ -310,6 +349,10 @@ mod tests {
 
         let py = translate_arch_dep("python-click", false, false);
         assert_eq!(py.fedora_packages, vec!["python3-click"]);
+
+        let sd = translate_arch_dep("systemd", false, false);
+        assert_eq!(sd.fedora_packages, vec!["systemd"]);
+        assert_eq!(sd.source, "curated_db");
 
         let unknown = translate_arch_dep("arch-only-weird-lib-xyz", false, false);
         assert_eq!(unknown.source, "unmapped");
