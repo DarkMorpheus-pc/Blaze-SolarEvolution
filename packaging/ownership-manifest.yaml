@@ -1,5 +1,5 @@
 schema_version: 1
-distro: "Blaze SolarEvolution 5.10.2"
+distro: "Blaze SolarEvolution 5.10.3"
 base_distro: "fedora:45"
 
 # Every path under blazeos_custom_apps/ MUST match at least one explicit rule below.
@@ -338,6 +338,9 @@ rules:
     class: "first-party-rpm"
     owner_rpm: "solarui"
   - prefix: "usr/share/icons/hicolor/scalable/apps/blaze-portadora.svg"
+    class: "first-party-rpm"
+    owner_rpm: "solarui"
+  - prefix: "usr/share/portadora"
     class: "first-party-rpm"
     owner_rpm: "solarui"
   - prefix: "usr/share/solarui"

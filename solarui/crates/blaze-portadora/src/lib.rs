@@ -9,6 +9,7 @@ pub mod deps;
 pub mod elf;
 pub mod ir;
 pub mod parser;
+pub mod rpm_build;
 pub mod rpm_spec;
 pub mod security;
 pub mod tar_safe;
@@ -17,8 +18,9 @@ use crate::ai_advisor::consult_ai_advisor;
 use crate::aur::fetch_and_extract_snapshot;
 use crate::cil::{install_audited_package, InstallOptions, PortadoraPaths};
 use crate::deps::resolve_package_dependencies;
-use crate::ir::{AiMode, PortabilityReport, PortadoraRecord};
+use crate::ir::{AiMode, PortabilityReport, PortadoraRecord, RpmVerificationReport};
 use crate::parser::load_recipe_dir;
+use crate::rpm_build::{build_and_verify_fedora_rpm, RpmBuildOptions};
 use crate::security::{evaluate_portability, run_security_audit};
 use anyhow::Result;
 use solar_common::SolarConfig;
@@ -69,6 +71,7 @@ pub fn audit_and_install_package(
     ai_mode: AiMode,
     opts: &InstallOptions,
 ) -> Result<(PortabilityReport, PortadoraRecord)> {
+    crate::ir::require_non_root().map_err(|e| anyhow::anyhow!(e))?;
     let (snap_dir, report) = inspect_or_audit_package(
         paths,
         pkgname,
@@ -78,4 +81,23 @@ pub fn audit_and_install_package(
     )?;
     let record = install_audited_package(paths, &report, &snap_dir, opts)?;
     Ok((report, record))
+}
+
+/// High-level audited Fedora 45 `.rpm` build and verification workflow used by CLI and GTK4 GUI.
+pub fn audit_and_build_fedora_rpm(
+    paths: &PortadoraPaths,
+    pkgname: &str,
+    ai_mode: AiMode,
+    opts: &RpmBuildOptions,
+) -> Result<(PortabilityReport, RpmVerificationReport)> {
+    crate::ir::require_non_root().map_err(|e| anyhow::anyhow!(e))?;
+    let (snap_dir, report) = inspect_or_audit_package(
+        paths,
+        pkgname,
+        opts.local_snapshot_dir.as_deref(),
+        true,
+        ai_mode,
+    )?;
+    let rpm_report = build_and_verify_fedora_rpm(paths, &report, &snap_dir, opts)?;
+    Ok((report, rpm_report))
 }

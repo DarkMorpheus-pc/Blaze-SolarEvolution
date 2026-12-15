@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.10.2
+Version:        5.10.3
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,9 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.3-1
+- Harden berp-recovery-gui with kernel peer-UID + non-zero inode verification, single-use BOOT_NONCE 303 HttpOnly session cookie, bounded Content-Length, READONLY_GET_ENDPOINTS, and update BERP CLI version to 5.10.3
+
 * Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.2-1
 - Align blaze-recovery with Blaze SolarEvolution 5.10.2 release series
 

@@ -10,21 +10,118 @@ import atexit
 import ctypes
 import glob
 import hashlib
+import html
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from http.cookies import SimpleCookie
 from http.server import HTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import parse_qs, urlsplit
 
 PORT = 49223
-API_TOKEN = os.environ.get("BERP_API_TOKEN") or secrets.token_urlsafe(32)
-os.environ["BERP_API_TOKEN"] = API_TOKEN
+MAX_API_BODY_BYTES = 1024 * 1024
+READONLY_GET_ENDPOINTS = frozenset({
+    "status",
+    "info",
+    "telemetry",
+    "iso_targets",
+    "usb_devices",
+    "iso_pull_status",
+    "isos",
+    "snapshots",
+    "partitions",
+    "auth_status",
+    "audit_log",
+    "vault_status",
+    "lang",
+})
+API_TOKEN = secrets.token_urlsafe(32)
+BOOT_NONCE = secrets.token_urlsafe(32)
+_BOOT_NONCE_LOCK = threading.Lock()
+_BOOT_NONCE_CONSUMED = False
+_POST_BOOT_REDIRECT_DEADLINE = 0.0
+
+
+def _parse_loopback_peer_uid_from_proc_tcp(lines, want_local, want_rem):
+    """Parse /proc/net/tcp lines for an active, non-orphaned loopback client socket UID.
+
+    Requires BOTH ESTABLISHED/CLOSE_WAIT state AND non-zero socket inode (`parts[9] > 0`)
+    so orphaned sockets (`sock_orphan` -> `inode=0`, kernel `sock_i_uid` == `GLOBAL_ROOT_UID`)
+    can NEVER spoof UID 0.
+    """
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 10:
+            continue
+        if parts[1] == want_local and parts[2] == want_rem and parts[3] in ("01", "08"):
+            try:
+                inode = int(parts[9])
+                uid = int(parts[7])
+            except ValueError:
+                return None
+            if inode <= 0:
+                return None
+            return uid
+    return None
+
+
+def _get_loopback_peer_uid(client_addr, server_port):
+    """Resolve exact Linux kernel UID owning the loopback TCP client socket (fail-closed)."""
+    try:
+        if not isinstance(client_addr, tuple) or len(client_addr) < 2:
+            return None
+        client_ip, client_port = str(client_addr[0]), int(client_addr[1])
+        if client_ip != "127.0.0.1":
+            return None
+        ip_hex = f"{struct.unpack('=I', socket.inet_aton(client_ip))[0]:08X}"
+        want_local = f"{ip_hex}:{client_port:04X}"
+        want_rem = f"{ip_hex}:{int(server_port):04X}"
+        with open("/proc/net/tcp", "r", encoding="ascii", errors="ignore") as f:
+            next(f, None)
+            return _parse_loopback_peer_uid_from_proc_tcp(f, want_local, want_rem)
+    except Exception:
+        return None
+
+
+def _is_boot_nonce_available():
+    with _BOOT_NONCE_LOCK:
+        return not _BOOT_NONCE_CONSUMED
+
+
+def _consume_boot_nonce(candidate, arm_cross_site_redirect=False):
+    """Consume the single-use startup boot nonce at most once (constant-time)."""
+    global _BOOT_NONCE_CONSUMED, _POST_BOOT_REDIRECT_DEADLINE
+    if not isinstance(candidate, str) or not candidate:
+        return False
+    with _BOOT_NONCE_LOCK:
+        if _BOOT_NONCE_CONSUMED:
+            return False
+        if secrets.compare_digest(candidate, BOOT_NONCE):
+            _BOOT_NONCE_CONSUMED = True
+            if arm_cross_site_redirect:
+                _POST_BOOT_REDIRECT_DEADLINE = time.monotonic() + 15.0
+            return True
+    return False
+
+
+def _consume_post_boot_redirect():
+    """Consume the single-use 15s post-303 redirect allowance for file:// -> 303 -> /index.html."""
+    global _POST_BOOT_REDIRECT_DEADLINE
+    with _BOOT_NONCE_LOCK:
+        if _POST_BOOT_REDIRECT_DEADLINE > 0.0:
+            still_valid = time.monotonic() <= _POST_BOOT_REDIRECT_DEADLINE
+            _POST_BOOT_REDIRECT_DEADLINE = 0.0
+            return still_valid
+    return False
 
 RUNTIME_TMPDIR = None
 STATIC_DIR = "/usr/share/berp-recovery"
@@ -2718,34 +2815,71 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def _is_valid_local_origin(self):
+    def _active_port(self):
+        try:
+            return int(self.server.server_port)
+        except Exception:
+            return PORT
+
+    def _is_same_uid_local_client(self):
+        peer_uid = _get_loopback_peer_uid(getattr(self, "client_address", None), self._active_port())
+        return peer_uid is not None and peer_uid == os.getuid()
+
+    def _is_valid_local_origin(self, allow_file_nav=False):
+        if not self._is_same_uid_local_client():
+            return False
+        port = self._active_port()
         host = (self.headers.get("Host") or "").strip().lower()
         if host and host not in (
-            f"127.0.0.1:{PORT}",
-            f"localhost:{PORT}",
-            f"[::1]:{PORT}",
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            f"[::1]:{port}",
             "127.0.0.1",
             "localhost",
             "[::1]",
         ):
             return False
         fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        if fetch_site and fetch_site not in ("same-origin", "none"):
-            return False
+        if fetch_site:
+            if fetch_site in ("same-origin", "none"):
+                pass
+            elif allow_file_nav and fetch_site == "cross-site":
+                fetch_mode = (self.headers.get("Sec-Fetch-Mode") or "").strip().lower()
+                fetch_dest = (self.headers.get("Sec-Fetch-Dest") or "").strip().lower()
+                if fetch_mode != "navigate" or fetch_dest != "document":
+                    return False
+            else:
+                return False
         origin = (self.headers.get("Origin") or "").strip().lower()
         if origin and origin not in (
-            f"http://127.0.0.1:{PORT}",
-            f"http://localhost:{PORT}",
-            f"http://[::1]:{PORT}",
+            f"http://127.0.0.1:{port}",
+            f"http://localhost:{port}",
+            f"http://[::1]:{port}",
         ):
             return False
         return True
+
+    def _has_valid_session_cookie(self):
+        cookie_hdr = self.headers.get("Cookie", "")
+        if not cookie_hdr:
+            return False
+        jar = SimpleCookie()
+        try:
+            jar.load(cookie_hdr)
+            morsel = jar.get("berp_session")
+            if morsel and secrets.compare_digest(morsel.value, API_TOKEN):
+                return True
+        except Exception:
+            pass
+        return False
 
     def _is_authorized(self):
         if not self._is_valid_local_origin():
             return False
         hdr_token = self.headers.get("X-BERP-Token", "")
         if hdr_token and secrets.compare_digest(hdr_token, API_TOKEN):
+            return True
+        if self._has_valid_session_cookie():
             return True
         return False
 
@@ -2762,23 +2896,54 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 self.send_error(403, "Forbidden")
                 return
             endpoint = self.path[len("/api/"):].split("?", 1)[0]
-            length = int(self.headers.get("Content-Length", 0))
+            raw_cl = self.headers.get("Content-Length", "0")
+            try:
+                length = int(raw_cl)
+            except (TypeError, ValueError):
+                self._send_json({"status": "error", "message": "Invalid Content-Length"}, status_code=400)
+                return
+            if length < 0:
+                self._send_json({"status": "error", "message": "Invalid Content-Length"}, status_code=400)
+                return
+            if length > MAX_API_BODY_BYTES:
+                self._send_json({"status": "error", "message": "Payload too large"}, status_code=413)
+                return
             body = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 data = json.loads(body.decode("utf-8")) if body else {}
             except Exception:
-                data = {}
+                self._send_json({"status": "error", "message": "Invalid JSON body"}, status_code=400)
+                return
+            if not isinstance(data, dict):
+                self._send_json({"status": "error", "message": "JSON object required"}, status_code=400)
+                return
 
-            res = self.handle_api(endpoint, data)
-            code = res.pop("_http_status", 200) if isinstance(res, dict) else 200
-            self._send_json(res, status_code=code)
+            try:
+                res = self.handle_api(endpoint, data)
+                code = res.pop("_http_status", 200) if isinstance(res, dict) else 200
+                self._send_json(res, status_code=code)
+            except Exception as e:
+                print(f"[BERP-RECOVERY-ERR] POST /api/{endpoint} failed: {e}")
+                self._send_json({"status": "error", "message": "Internal recovery error"}, status_code=500)
         else:
             self.send_error(404, "Not Found")
 
+    def do_HEAD(self):
+        parsed = urlsplit(self.path)
+        if not self._is_valid_local_origin():
+            self.send_error(403, "Forbidden")
+            return
+        if parsed.path.startswith("/api/"):
+            self.send_error(405, "Method Not Allowed")
+            return
+        super().do_HEAD()
+
     def do_GET(self):
-        if self.path.startswith("/api/bootstrap"):
-            # Localhost + same-origin bootstrap token endpoint (blocks DNS rebinding / cross-origin tabs)
-            if self.client_address[0] in ("127.0.0.1", "::1") and self._is_valid_local_origin():
+        parsed = urlsplit(self.path)
+        clean_path = parsed.path
+        if clean_path == "/api/bootstrap":
+            # Require BOTH same-UID local client AND established HttpOnly session cookie (never unauthenticated!)
+            if self._is_valid_local_origin() and self._has_valid_session_cookie():
                 self._send_json({
                     "status": "ok",
                     "token": API_TOKEN,
@@ -2789,8 +2954,8 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 self.send_error(403, "Forbidden")
             return
 
-        if self.path.split("?", 1)[0] == "/api/theme":
-            if self.client_address[0] in ("127.0.0.1", "::1") and self._is_valid_local_origin():
+        if clean_path == "/api/theme":
+            if self._is_authorized():
                 payload = resolve_recovery_theme()
                 payload["status"] = "ok"
                 self._send_json(payload)
@@ -2798,20 +2963,59 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                 self.send_error(403, "Forbidden")
             return
 
-        if self.path.startswith("/api/"):
+        if clean_path.startswith("/api/"):
             if not self._is_authorized():
                 self.send_error(403, "Forbidden")
                 return
-            endpoint = self.path[len("/api/"):].split("?", 1)[0]
-            res = self.handle_api(endpoint, {})
-            code = res.pop("_http_status", 200) if isinstance(res, dict) else 200
-            self._send_json(res, status_code=code)
+            endpoint = clean_path[len("/api/"):]
+            if endpoint not in READONLY_GET_ENDPOINTS:
+                self.send_error(405, "Method Not Allowed")
+                return
+            try:
+                res = self.handle_api(endpoint, {})
+                code = res.pop("_http_status", 200) if isinstance(res, dict) else 200
+                self._send_json(res, status_code=code)
+            except Exception as e:
+                print(f"[BERP-RECOVERY-ERR] GET /api/{endpoint} failed: {e}")
+                self._send_json({"status": "error", "message": "Internal recovery error"}, status_code=500)
         else:
-            if not self._is_valid_local_origin():
+            q_boot = parse_qs(parsed.query).get("boot", [""])[0]
+            has_boot_param = bool(q_boot)
+            is_index = clean_path in ("/", "/index.html")
+            fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            fetch_mode = (self.headers.get("Sec-Fetch-Mode") or "").strip().lower()
+            fetch_dest = (self.headers.get("Sec-Fetch-Dest") or "").strip().lower()
+            allow_nav = is_index and has_boot_param and _is_boot_nonce_available()
+            if (
+                not allow_nav
+                and clean_path == "/index.html"
+                and not has_boot_param
+                and fetch_site == "cross-site"
+                and fetch_mode == "navigate"
+                and fetch_dest == "document"
+                and self._is_same_uid_local_client()
+                and _consume_post_boot_redirect()
+            ):
+                # Hop-2 of file:// -> 303 -> /index.html: per RFC 6265bis §5.2 browsers withhold
+                # SameSite=Strict cookies on cross-site redirects; serve static HTML only (zero secrets).
+                allow_nav = True
+            if not self._is_valid_local_origin(allow_file_nav=allow_nav):
                 self.send_error(403, "Forbidden")
                 return
-            clean_path = self.path.split("?", 1)[0]
-            if clean_path in ("/", "/index.html"):
+            if is_index:
+                issue_cookie = _consume_boot_nonce(q_boot, arm_cross_site_redirect=(fetch_site == "cross-site")) if has_boot_param else False
+                if issue_cookie:
+                    # 303 redirect immediately clears ?boot= from browser URL bar & history while storing HttpOnly cookie
+                    self.send_response(303)
+                    self.send_header(
+                        "Set-Cookie",
+                        f"berp_session={API_TOKEN}; HttpOnly; SameSite=Strict; Path=/",
+                    )
+                    self.send_header("Location", "/index.html")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 idx_path = os.path.join(STATIC_DIR, "index.html")
                 if os.path.isfile(idx_path):
                     try:
@@ -5325,6 +5529,8 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
 
         elif endpoint == "exec":
             cmd = data.get("command", "")
+            if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 4096 or "\x00" in cmd:
+                return {"status": "error", "error": "Invalid command", "_http_status": 400}
             try:
                 p = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
                 return {"status": "ok", "output": p.stdout, "error": p.stderr}
@@ -5478,28 +5684,49 @@ def launch_gui(url):
     except Exception as e:
         print(f"[BERP-RECOVERY] GTK3 WebKit2 launch failed: {e}. Falling back to browser...")
 
-    # 3. Fallback to Chromium / Epiphany / Firefox kiosk (do NOT pass token in argv!)
+    # 3. Fallback to Chromium / Epiphany / Firefox kiosk (write 0600 boot trampoline so /proc/<pid>/cmdline never leaks BOOT_NONCE)
+    boot_html = os.path.join(runtime_dir, "boot.html")
+    boot_fd = os.open(boot_html, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.fchmod(boot_fd, 0o600)
+        with os.fdopen(boot_fd, "w", encoding="utf-8") as bf:
+            boot_fd = -1
+            bf.write(f'<!doctype html><meta http-equiv="refresh" content="0;url={html.escape(url, quote=True)}">')
+    finally:
+        if boot_fd != -1:
+            os.close(boot_fd)
+    boot_file_url = f"file://{boot_html}"
+
     for browser in ["chromium", "chromium-browser", "epiphany", "firefox"]:
         if shutil.which(browser):
             if "chromium" in browser:
-                subprocess.run([browser, "--kiosk", f"--app={url}", "--no-first-run", "--disable-gpu", "--ozone-platform-hint=auto"])
+                subprocess.run([browser, "--kiosk", f"--app={boot_file_url}", "--no-first-run", "--disable-gpu", "--ozone-platform-hint=auto"])
                 return
             elif browser == "epiphany":
-                subprocess.run(["epiphany", "--application-mode", url])
+                subprocess.run(["epiphany", "--application-mode", boot_file_url])
                 return
             elif browser == "firefox":
                 profile_dir = os.path.join(runtime_dir, "profile")
                 os.makedirs(profile_dir, mode=0o700, exist_ok=True)
                 user_js = os.path.join(profile_dir, "user.js")
-                with open(user_js, "w", encoding="utf-8") as f_u:
-                    f_u.write('user_pref("browser.startup.homepage", "about:blank");\n')
-                    f_u.write('user_pref("browser.startup.firstrunSkipsHomepage", true);\n')
-                    f_u.write('user_pref("browser.aboutwelcome.enabled", false);\n')
-                    f_u.write('user_pref("browser.newtabpage.enabled", false);\n')
-                    f_u.write('user_pref("browser.shell.checkDefaultBrowser", false);\n')
-                    f_u.write('user_pref("toolkit.telemetry.enabled", false);\n')
-                    f_u.write('user_pref("browser.display.background_color", "#141415");\n')
-                subprocess.run(["firefox", "--no-remote", "--profile", profile_dir, "--kiosk", "--new-window", url])
+                u_fd = os.open(user_js, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                try:
+                    os.fchmod(u_fd, 0o600)
+                    with os.fdopen(u_fd, "w", encoding="utf-8") as f_u:
+                        u_fd = -1
+                        f_u.write(f'user_pref("browser.startup.homepage", {json.dumps(url)});\n')
+                        f_u.write('user_pref("browser.startup.page", 1);\n')
+                        f_u.write('user_pref("browser.startup.firstrunSkipsHomepage", false);\n')
+                        f_u.write('user_pref("browser.startup.homepage_override.mstone", "ignore");\n')
+                        f_u.write('user_pref("browser.aboutwelcome.enabled", false);\n')
+                        f_u.write('user_pref("browser.newtabpage.enabled", false);\n')
+                        f_u.write('user_pref("browser.shell.checkDefaultBrowser", false);\n')
+                        f_u.write('user_pref("toolkit.telemetry.enabled", false);\n')
+                        f_u.write('user_pref("browser.display.background_color", "#141415");\n')
+                finally:
+                    if u_fd != -1:
+                        os.close(u_fd)
+                subprocess.run(["firefox", "--no-remote", "--profile", profile_dir, "--kiosk"])
                 return
 
 
@@ -5510,8 +5737,8 @@ def main():
     t.start()
     time.sleep(0.2)
 
-    # Do not pass API_TOKEN on command line URL so /proc/<pid>/cmdline never leaks it
-    url = f"http://127.0.0.1:{PORT}/index.html"
+    # Single-use startup boot nonce delivered in-process to WebKit (never leaked via external argv)
+    url = f"http://127.0.0.1:{PORT}/index.html?boot={BOOT_NONCE}"
     print("[BERP-RECOVERY] Started local recovery interface")
 
     if "--daemon" in sys.argv:

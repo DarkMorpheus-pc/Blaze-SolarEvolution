@@ -793,6 +793,16 @@ pub fn evaluate_portability(
     let compatibility_mode = recommended_strategy.compatibility_mode();
     let recommended_profile =
         AppPermissionManifest::infer_for_package(ir, false).application.profile;
+    let dep_map_version = crate::deps::active_dependency_map_version();
+    let generated_at = Utc::now().to_rfc3339();
+    let audit_fingerprint = crate::ir::AuditFingerprint::build(
+        ir,
+        &dep_map_version,
+        recommended_profile,
+        verdict,
+        raw_score,
+        generated_at.clone(),
+    );
 
     PortabilityReport {
         ir: ir.clone(),
@@ -801,6 +811,8 @@ pub fn evaluate_portability(
         recommended_strategy,
         compatibility_mode,
         recommended_profile,
+        dep_map_version,
+        audit_fingerprint,
         breakdown: PortabilityBreakdown {
             metadata: meta_status,
             dependencies: dep_status,
@@ -812,7 +824,7 @@ pub fn evaluate_portability(
         dependencies,
         elf_reports,
         ai_note: None,
-        generated_at: Utc::now().to_rfc3339(),
+        generated_at,
     }
 }
 

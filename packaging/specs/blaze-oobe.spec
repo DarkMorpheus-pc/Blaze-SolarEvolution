@@ -3,8 +3,8 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-oobe
-Version:        5.05.1
-Release:        4%{?dist}
+Version:        5.10.3
+Release:        1%{?dist}
 Summary:        BlazeOS Out-Of-Box Experience first-boot wizard
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -35,6 +35,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %config(missingok) %attr(0440,root,root) /etc/sudoers.d/99-blaze-setup
 
 %changelog
+* Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.3-1
+- Harden blaze-setup with peer-UID + non-zero inode check, single-use BOOT_NONCE 303 cookie, chpasswd newline/NUL injection block, bounded Content-Length, and add ii-p3drovfx shell option
+
 * Sat Dec 05 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4
 - Eliminate plaintext Wi-Fi PSK command-line exposure in blaze-setup by writing mode 0600 NetworkManager keyfiles via stdin pipe; eliminate ?token= query parameter from browser argv via HttpOnly SameSite=Strict loopback session cookie with Host/Origin validation
 - Replace Microsoft 4-pane blue SVG in We10X OOBE card with an original classic desktop/taskbar SVG and add bilingual (TR/EN) GNU GPL-3.0 / AS-IS and zero-telemetry privacy acknowledgement checkbox

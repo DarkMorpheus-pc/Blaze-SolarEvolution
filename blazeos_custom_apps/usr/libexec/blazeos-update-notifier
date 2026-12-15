@@ -143,6 +143,20 @@ def compare_evr(left: str, right: str) -> int:
         return rpm_vercmp_part(r1, r2)
 
 
+def _read_os_version() -> str:
+    for path in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("VERSION_ID="):
+                        val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        if val:
+                            return val
+        except OSError:
+            continue
+    return "5"
+
+
 def fetch_manifest(url: str, allow_local_test_url: bool = False) -> dict[str, Any]:
     safe_url = validate_manifest_url(url, allow_local_test_url=allow_local_test_url)
     curl_cmd = [
@@ -153,7 +167,7 @@ def fetch_manifest(url: str, allow_local_test_url: bool = False) -> dict[str, An
         "--max-filesize",
         str(MAX_MANIFEST_BYTES),
         "-A",
-        "BlazeHouse-Notifier/5.05.1",
+        f"BlazeHouse-Notifier/{_read_os_version()}",
     ]
     if safe_url.startswith("https://"):
         curl_cmd.extend(["--proto", "=https", "--tlsv1.2"])

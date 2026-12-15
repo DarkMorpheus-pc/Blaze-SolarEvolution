@@ -11,6 +11,10 @@ enable blazeos-plymouth-failsafe.service
 enable blaze-optimization.service
 enable blazeos-nvidia-firstboot.service
 enable blazeos-oobe-hygiene.service
+enable blazeos-identity-guard.service
+enable blazeos-bere-vault-refresh.service
+enable blaze-recovery-gui.service
+enable blaze-recovery.service
 enable polkit.service
 disable gdm.service
 disable systemd-report*.socket

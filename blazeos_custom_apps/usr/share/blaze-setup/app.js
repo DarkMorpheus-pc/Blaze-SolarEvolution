@@ -5,6 +5,11 @@
    ========================================================================== */
 
 document.addEventListener("DOMContentLoaded", () => {
+    if (window.location.search && window.location.search.includes("boot=")) {
+        try {
+            window.history.replaceState({}, "", "/index.html");
+        } catch (_) {}
+    }
     // ── 1. State Management & Translations ────────────────────────────────
     let currentWordIndex = 0;
     let isWizardActive = false;
@@ -79,6 +84,7 @@ document.addEventListener("DOMContentLoaded", () => {
             shell_noctalia_desc: "Hafif, ultra akıcı ve modern stok Wayland masaüstü deneyimi. Kararlı performans ve düşük bellek tüketimi.",
             shell_caelestia_desc: "Zengin animasyonlar, widget'lar ve derin özelleştirilebilir QML arayüz bileşenleri.",
             shell_end4_desc: "Material 3 Expressive tasarımı, güçlü kenar panelleri ve üretkenlik araçlarıyla kapsamlı bir Niri deneyimi.",
+            shell_ii_desc: "Dinamik ada, Material 3 akıcı paneller ve özel ikon paketiyle modernize edilmiş Niri kabuğu.",
             shell_we10x_desc: "Görev çubuğu, Başlat menüsü, masaüstü simgeleri ve Aero Snap ile sıfır yabancılık sunan klasik düzen.",
             color_mode_label: "Renk Modu:",
             mode_light: "Açık",
@@ -171,6 +177,7 @@ document.addEventListener("DOMContentLoaded", () => {
             shell_noctalia_desc: "Lightweight, ultra-smooth modern stock Wayland shell. Stable performance and low memory consumption.",
             shell_caelestia_desc: "Rich animations, interactive widgets, and deep customizable QML interface components.",
             shell_end4_desc: "A complete Niri experience with Material 3 Expressive design, powerful sidebars, and productivity tools.",
+            shell_ii_desc: "Modernized Niri shell with Dynamic Island, fluid Material 3 panels, and custom icon pack.",
             shell_we10x_desc: "Familiar classic layout with bottom taskbar, 3-column Start menu, desktop icons, and Aero Snap.",
             color_mode_label: "Color Mode:",
             mode_light: "Light",
@@ -263,6 +270,7 @@ document.addEventListener("DOMContentLoaded", () => {
             shell_noctalia_desc: "Leichte, extrem flüssige moderne Wayland-Oberfläche.",
             shell_caelestia_desc: "Reichhaltige Animationen und QML-Komponenten.",
             shell_end4_desc: "Ein vollständiges Niri-Erlebnis mit Material 3 Expressive, leistungsfähigen Seitenleisten und Produktivitätswerkzeugen.",
+            shell_ii_desc: "Modernisierte Niri-Oberfläche mit Dynamic Island, Material-3-Panels und eigenem Icon-Paket.",
             shell_we10x_desc: "Vertrautes klassisches Layout mit Taskleiste, Startmenü, Desktop-Symbolen und Aero Snap.",
             color_mode_label: "Farbmodus:",
             mode_light: "Hell",
@@ -353,6 +361,7 @@ document.addEventListener("DOMContentLoaded", () => {
             shell_noctalia_desc: "Léger, ultra fluide et moderne sous Wayland.",
             shell_caelestia_desc: "Animations riches, widgets et composants QML personnalisables.",
             shell_end4_desc: "Une expérience Niri complète avec Material 3 Expressive, des panneaux puissants et des outils de productivité.",
+            shell_ii_desc: "Interface Niri modernisée avec Dynamic Island, panneaux Material 3 fluides et pack d'icônes dédié.",
             shell_we10x_desc: "Disposition classique familière avec barre des tâches, menu Démarrer, icônes du bureau et Aero Snap.",
             color_mode_label: "Mode Couleur :",
             mode_light: "Clair",
@@ -381,21 +390,25 @@ document.addEventListener("DOMContentLoaded", () => {
         es: {
             badge_recommended: "RECOMENDADO",
             badge_win_switchers: "PARA USUARIOS DE WINDOWS",
+            shell_ii_desc: "Interfaz Niri modernizada con Dynamic Island, paneles Material 3 y paquete de iconos propio.",
             shell_we10x_desc: "Diseño clásico familiar con barra de tareas, menú Inicio, iconos de escritorio y Aero Snap."
         },
         it: {
             badge_recommended: "CONSIGLIATO",
             badge_win_switchers: "PER CHI VIENE DA WINDOWS",
+            shell_ii_desc: "Shell Niri modernizzata con Dynamic Island, pannelli Material 3 e pacchetto icone dedicato.",
             shell_we10x_desc: "Layout classico familiare con barra delle applicazioni, menu Start, icone sul desktop e Aero Snap."
         },
         ru: {
             badge_recommended: "РЕКОМЕНДУЕТСЯ",
             badge_win_switchers: "ДЛЯ ПОЛЬЗОВАТЕЛЕЙ WINDOWS",
+            shell_ii_desc: "Современная оболочка Niri с Dynamic Island, панелями Material 3 и набором значков.",
             shell_we10x_desc: "Привычный классический рабочий стол с панелью задач, меню Пуск, значками и Aero Snap."
         },
         ar: {
             badge_recommended: "موصى به",
             badge_win_switchers: "للقادمين من ويندوز",
+            shell_ii_desc: "واجهة Niri حديثة مع Dynamic Island ولوحات Material 3 وحزمة أيقونات مخصصة.",
             shell_we10x_desc: "تصميم كلاسيكي مألوف مع شريط مهام وقائمة ابدأ وأيقونات سطح المكتب وميزة Aero Snap."
         }
     };
@@ -1078,12 +1091,14 @@ document.addEventListener("DOMContentLoaded", () => {
             setTaskStatus("task-user", "done", `${setupData.username} [OK]`);
             await new Promise((r) => setTimeout(r, 400));
 
-            // 4. Task: Appearance & Desktop Config (Engine: Noctalia, Caelestia, end4-pC, or We10X)
+            // 4. Task: Appearance & Desktop Config (Engine: Noctalia, Caelestia, end4-pC, ii-p3drovfx, or We10X)
             const engineLabel = setupData.layout === "caelestia"
                 ? "Caelestia"
                 : (setupData.layout === "end4-pc"
                     ? "end4-pC"
-                    : (setupData.layout === "we10x" ? "We10X" : "Noctalia"));
+                    : (setupData.layout === "ii-p3drovfx"
+                        ? "ii-p3drovfx"
+                        : (setupData.layout === "we10x" ? "We10X" : "Noctalia")));
             setTaskStatus("task-appearance", "active", dict.task_appearance ? `${dict.task_appearance}...` : "Masaüstü kabuğu yapılandırılıyor...");
             setTaskStatus("task-system", "active", dict.task_appearance ? `${dict.task_appearance}...` : "Masaüstü kabuğu yapılandırılıyor...");
             const appearanceRes = await callBackend("save_desktop_config", {

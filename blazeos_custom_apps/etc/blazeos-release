@@ -2,5 +2,5 @@ BlazeOS Galaxy SolarEvolution
 Codename: SolarEvolution
 Variant: Workstation Live
 Base: Fedora 45
-Version: 5.10.2
+Version: 5.10.3
 Changes: SolarUI, one-shot OOBE, portable GRUB recovery, BERP and Limine support

@@ -1802,19 +1802,20 @@ pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result
         pkgbuild_present: pkgbuild.is_some(),
         pkgbuild_sha256: pkgbuild.map(|s| sha256_bytes(s.as_bytes())).unwrap_or_default(),
         srcinfo_sha256: srcinfo.map(|s| sha256_bytes(s.as_bytes())).unwrap_or_default(),
+        install_hooks_sha256: String::new(),
         aur_git_commit: None,
         drift_notes,
         dynamic_notes,
     })
 }
 
-/// Safely opens and reads an optional recipe text file with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`,
+/// Safely opens and reads raw bytes of an optional recipe file with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`,
 /// regular-file verification, and a strict byte cap (returns `Ok(None)` ONLY on `NotFound`).
-fn read_optional_recipe_file_bounded(
+fn read_optional_recipe_bytes_bounded(
     path: &Path,
     label: &str,
     max_bytes: usize,
-) -> Result<Option<String>> {
+) -> Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
@@ -1839,29 +1840,27 @@ fn read_optional_recipe_file_bounded(
     if buf.len() > max_bytes {
         bail!("{label} exceeds {max_bytes}-byte safety cap: {}", path.display());
     }
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+    Ok(Some(buf))
 }
 
-/// Loads `.SRCINFO`, `PKGBUILD`, optional `.install` scripts, and optional commit metadata from a snapshot directory.
-pub fn load_recipe_dir(dir: &Path) -> Result<(PackageIr, Option<String>, Option<String>)> {
-    const MAX_RECIPE_META_BYTES: usize = 512 * 1024;
-    let srcinfo = read_optional_recipe_file_bounded(&dir.join(".SRCINFO"), ".SRCINFO", MAX_RECIPE_META_BYTES)?;
-    let pkgbuild = read_optional_recipe_file_bounded(&dir.join("PKGBUILD"), "PKGBUILD", MAX_RECIPE_META_BYTES)?;
-    let mut ir = parse_aur_recipe(srcinfo.as_deref(), pkgbuild.as_deref())?;
-    if let Ok(Some(raw)) = read_optional_recipe_file_bounded(&dir.join(".portadora-commit"), ".portadora-commit", 256) {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && trimmed.len() <= 64 {
-            ir.aur_git_commit = Some(trimmed.to_string());
-        }
-    }
-    // Load & concatenate EVERY declared `.install` script (base + all split packages) using
-    // TOCTOU-safe O_NOFOLLOW + bounded Read::take so `security.rs` audits 100% of lifecycle hooks.
+/// Reads and deterministically hashes exact raw disk bytes of every declared `.install` hook script
+/// in `dir` using `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` + bounded raw-byte cap.
+/// Returns `(combined_install_body_for_audit, install_hooks_sha256)`.
+pub fn read_and_hash_recipe_install_hooks(
+    dir: &Path,
+    ir: &PackageIr,
+) -> Result<(Option<String>, String)> {
     const MAX_INSTALL_SCRIPTS_TOTAL_BYTES: usize = 256 * 1024;
     let mut script_names: Vec<String> = ir.install_scripts.clone();
     if let Some(ref single) = ir.install_script {
         push_unique(&mut script_names, single);
     }
+    script_names.sort();
+    if script_names.is_empty() {
+        return Ok((None, String::new()));
+    }
     let mut combined_install = String::new();
+    let mut hash_rows: Vec<String> = Vec::with_capacity(script_names.len());
     let mut raw_bytes_read: usize = 0;
     for rel in &script_names {
         if rel.is_empty()
@@ -1874,21 +1873,61 @@ pub fn load_recipe_dir(dir: &Path) -> Result<(PackageIr, Option<String>, Option<
             bail!("Unsafe .install script filename declared in recipe: '{rel}'");
         }
         let remaining = MAX_INSTALL_SCRIPTS_TOTAL_BYTES.saturating_sub(raw_bytes_read);
-        let Some(body) = read_optional_recipe_file_bounded(&dir.join(rel), ".install script", remaining)? else {
+        let Some(raw) =
+            read_optional_recipe_bytes_bounded(&dir.join(rel), ".install script", remaining)?
+        else {
+            hash_rows.push(format!("missing|{rel}"));
             continue;
         };
-        raw_bytes_read = raw_bytes_read.saturating_add(body.len());
+        raw_bytes_read = raw_bytes_read.saturating_add(raw.len());
+        hash_rows.push(format!("file|{rel}|{}", sha256_bytes(&raw)));
+        let body = String::from_utf8_lossy(&raw);
         if !combined_install.is_empty() {
             combined_install.push('\n');
         }
         combined_install.push_str(&format!("# --- {rel} ---\n"));
         combined_install.push_str(&body);
     }
+    let hooks_sha = sha256_bytes(hash_rows.join("\n").as_bytes());
     let install_body = if combined_install.is_empty() {
         None
     } else {
         Some(combined_install)
     };
+    Ok((install_body, hooks_sha))
+}
+
+/// Loads `.SRCINFO`, `PKGBUILD`, optional `.install` scripts, and optional commit metadata from a snapshot directory.
+/// Computes `pkgbuild_sha256`, `srcinfo_sha256`, and `install_hooks_sha256` strictly over exact raw disk bytes.
+pub fn load_recipe_dir(dir: &Path) -> Result<(PackageIr, Option<String>, Option<String>)> {
+    const MAX_RECIPE_META_BYTES: usize = 512 * 1024;
+    let srcinfo_raw =
+        read_optional_recipe_bytes_bounded(&dir.join(".SRCINFO"), ".SRCINFO", MAX_RECIPE_META_BYTES)?;
+    let pkgbuild_raw =
+        read_optional_recipe_bytes_bounded(&dir.join("PKGBUILD"), "PKGBUILD", MAX_RECIPE_META_BYTES)?;
+    let srcinfo = srcinfo_raw
+        .as_deref()
+        .map(|b| String::from_utf8_lossy(b).into_owned());
+    let pkgbuild = pkgbuild_raw
+        .as_deref()
+        .map(|b| String::from_utf8_lossy(b).into_owned());
+    let mut ir = parse_aur_recipe(srcinfo.as_deref(), pkgbuild.as_deref())?;
+    // Overwrite hashes with exact raw-byte digests so non-UTF-8 bytes never cause false TOCTOU drift or U+FFFD collisions.
+    ir.srcinfo_sha256 = srcinfo_raw.as_deref().map(sha256_bytes).unwrap_or_default();
+    ir.pkgbuild_sha256 = pkgbuild_raw.as_deref().map(sha256_bytes).unwrap_or_default();
+    if let Ok(Some(raw)) =
+        read_optional_recipe_bytes_bounded(&dir.join(".portadora-commit"), ".portadora-commit", 256)
+    {
+        let text = String::from_utf8_lossy(&raw);
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 64 {
+            ir.aur_git_commit = Some(trimmed.to_string());
+        }
+    }
+    // Load, audit-concatenate, and cryptographically hash EVERY declared `.install` script
+    // in a single TOCTOU-safe pass so `AuditFingerprint` binds raw `.install` hook contents too.
+    let (install_body, hooks_sha) = read_and_hash_recipe_install_hooks(dir, &ir)?;
+    ir.install_hooks_sha256 = hooks_sha;
     Ok((ir, pkgbuild, install_body))
 }
 
@@ -2323,5 +2362,30 @@ sha256sums=('1111111111111111111111111111111111111111111111111111111111111111'
         let pb_chain = "_base=demo\npkgbase=${_base}-suite\npkgname=(${pkgbase}-bin)\npkgver=1.0\npkgrel=1\narch=('x86_64')\nsource=('a')\nsha256sums=('1111111111111111111111111111111111111111111111111111111111111111')\n";
         let ir_chain = parse_aur_recipe(Some(si_chain), Some(pb_chain)).unwrap();
         assert!(ir_chain.drift_notes.is_empty() && ir_chain.dynamic_notes.is_empty());
+    }
+
+    #[test]
+    fn load_recipe_dir_hashes_exact_raw_bytes_for_non_utf8_pkgbuild_and_install_hooks() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let d = tmp.path();
+        let mut pb_raw = b"pkgname=raw-demo\npkgver=1.0\npkgrel=1\narch=('x86_64')\ninstall='raw.install'\nsource=('a')\nsha256sums=('1111111111111111111111111111111111111111111111111111111111111111')\n# latin1 comment: caf".to_vec();
+        pb_raw.push(0xe9);
+        pb_raw.push(b'\n');
+        fs::write(d.join("PKGBUILD"), &pb_raw).unwrap();
+
+        let hook_a = b"post_install() { echo \x80; }\n";
+        fs::write(d.join("raw.install"), hook_a).unwrap();
+        let (ir_a, _, _) = load_recipe_dir(d).unwrap();
+        assert_eq!(ir_a.pkgbuild_sha256, sha256_bytes(&pb_raw));
+        assert!(ir_a.srcinfo_sha256.is_empty());
+
+        // Distinct non-UTF-8 byte (0xFF vs 0x80) MUST NOT collide via U+FFFD lossy conversion!
+        let hook_b = b"post_install() { echo \xff; }\n";
+        fs::write(d.join("raw.install"), hook_b).unwrap();
+        let (ir_b, _, _) = load_recipe_dir(d).unwrap();
+        assert_ne!(
+            ir_a.install_hooks_sha256, ir_b.install_hooks_sha256,
+            "distinct raw non-UTF-8 .install bytes must produce distinct install_hooks_sha256"
+        );
     }
 }

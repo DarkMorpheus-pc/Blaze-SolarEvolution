@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 BlazeOS Control Center (blazeos-control)
-Flagship System Management Suite for Blaze SolarEvolution 5.05.1
+Flagship System Management Suite for Blaze SolarEvolution
 Written natively in GTK4 + Libadwaita for maximum performance, responsiveness, and Wayland integration.
 """
 
@@ -20,8 +20,22 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw, GLib, Gio, Gdk
 
+def _read_distro_name() -> str:
+    for path in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("PRETTY_NAME="):
+                        val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        if val:
+                            return val
+        except OSError:
+            continue
+    return "Blaze SolarEvolution"
+
+
 APP_ID = "org.blazeos.control"
-DISTRO_NAME = "Blaze SolarEvolution 5.05.1"
+DISTRO_NAME = _read_distro_name()
 
 DESKTOPS_DEF = [
     {
@@ -618,9 +632,10 @@ class BlazeControlWindow(Adw.PreferencesWindow):
         page.set_icon_name("dialog-information-symbolic")
         page.set_name("info")
 
+        safe_distro = GLib.markup_escape_text(DISTRO_NAME)
         pref_group = Adw.PreferencesGroup(
             title="Sistem ve Donanım Bilgisi" if self.is_tr else "System &amp; Hardware Specs",
-            description=f"{DISTRO_NAME} donanım ve yazılım özeti." if self.is_tr else f"{DISTRO_NAME} system overview."
+            description=f"{safe_distro} donanım ve yazılım özeti." if self.is_tr else f"{safe_distro} system overview."
         )
         page.add(pref_group)
 

@@ -1,0 +1,1109 @@
+# BlazeOS Portadora — Externalized Arch Linux -> Fedora 45 Dependency Translation Map
+# Loaded from /usr/share/portadora/dependency-maps/fedora-45.toml (with embedded fallback).
+# Separates package name matches from RPM capability / ELF SONAME / ABI symbol verification.
+
+[target]
+distribution = "fedora"
+release = "45"
+architecture = "x86_64"
+map_version = "fedora-45-2026.12.15"
+
+[[mapping]]
+arch_name = "glibc"
+fedora_runtime = ["glibc"]
+fedora_devel = ["glibc-devel"]
+capabilities = ["libc.so.6()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libgcc"
+fedora_runtime = ["libgcc"]
+fedora_devel = ["gcc"]
+capabilities = ["libgcc_s.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gcc-libs"
+fedora_runtime = ["libgcc", "libstdc++"]
+fedora_devel = ["gcc-c++"]
+capabilities = ["libstdc++.so.6()(64bit)", "libgcc_s.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "util-linux-libs"
+fedora_runtime = ["libuuid", "libblkid", "libmount"]
+fedora_devel = ["libuuid-devel"]
+capabilities = ["libuuid.so.1()(64bit)", "libblkid.so.1()(64bit)", "libmount.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "ca-certificates"
+fedora_runtime = ["ca-certificates"]
+fedora_devel = ["ca-certificates"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "zlib"
+fedora_runtime = ["zlib-ng-compat"]
+fedora_devel = ["zlib-ng-compat-devel"]
+capabilities = ["libz.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "bzip2"
+fedora_runtime = ["bzip2-libs"]
+fedora_devel = ["bzip2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "xz"
+fedora_runtime = ["xz-libs"]
+fedora_devel = ["xz-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "zstd"
+fedora_runtime = ["libzstd"]
+fedora_devel = ["libzstd-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "lz4"
+fedora_runtime = ["lz4-libs"]
+fedora_devel = ["lz4-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "openssl"
+fedora_runtime = ["openssl-libs"]
+fedora_devel = ["openssl-devel"]
+capabilities = ["libssl.so.3()(64bit)", "libcrypto.so.3()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "openssl-1.1"
+fedora_runtime = ["openssl1.1"]
+fedora_devel = ["openssl1.1-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gnutls"
+fedora_runtime = ["gnutls"]
+fedora_devel = ["gnutls-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "curl"
+fedora_runtime = ["libcurl"]
+fedora_devel = ["libcurl-devel"]
+capabilities = ["libcurl.so.4()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libcurl-gnutls"
+fedora_runtime = ["libcurl"]
+fedora_devel = ["libcurl-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "sqlite"
+fedora_runtime = ["sqlite-libs"]
+fedora_devel = ["sqlite-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxml2"
+fedora_runtime = ["libxml2"]
+fedora_devel = ["libxml2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxslt"
+fedora_runtime = ["libxslt"]
+fedora_devel = ["libxslt-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "expat"
+fedora_runtime = ["expat"]
+fedora_devel = ["expat-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libffi"
+fedora_runtime = ["libffi"]
+fedora_devel = ["libffi-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "pcre2"
+fedora_runtime = ["pcre2"]
+fedora_devel = ["pcre2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "icu"
+fedora_runtime = ["libicu"]
+fedora_devel = ["libicu-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "readline"
+fedora_runtime = ["readline"]
+fedora_devel = ["readline-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "ncurses"
+fedora_runtime = ["ncurses-libs"]
+fedora_devel = ["ncurses-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libarchive"
+fedora_runtime = ["libarchive"]
+fedora_devel = ["libarchive-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libcap"
+fedora_runtime = ["libcap"]
+fedora_devel = ["libcap-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libseccomp"
+fedora_runtime = ["libseccomp"]
+fedora_devel = ["libseccomp-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libusb"
+fedora_runtime = ["libusb1"]
+fedora_devel = ["libusb1-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "systemd"
+fedora_runtime = ["systemd"]
+fedora_devel = ["systemd-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "systemd-libs"
+fedora_runtime = ["systemd-libs"]
+fedora_devel = ["systemd-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "dbus"
+fedora_runtime = ["dbus-libs"]
+fedora_devel = ["dbus-devel"]
+capabilities = ["libdbus-1.so.3()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "dbus-glib"
+fedora_runtime = ["dbus-glib"]
+fedora_devel = ["dbus-glib-devel"]
+capabilities = ["libdbus-glib-1.so.2()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "dconf"
+fedora_runtime = ["dconf"]
+fedora_devel = ["dconf-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "polkit"
+fedora_runtime = ["polkit-libs"]
+fedora_devel = ["polkit-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libsecret"
+fedora_runtime = ["libsecret"]
+fedora_devel = ["libsecret-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "nss"
+fedora_runtime = ["nss"]
+fedora_devel = ["nss-devel"]
+capabilities = ["libnss3.so()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "nspr"
+fedora_runtime = ["nspr"]
+fedora_devel = ["nspr-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "fuse2"
+fedora_runtime = ["fuse-libs"]
+fedora_devel = ["fuse-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "fuse3"
+fedora_runtime = ["fuse3-libs"]
+fedora_devel = ["fuse3-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libnotify"
+fedora_runtime = ["libnotify"]
+fedora_devel = ["libnotify-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libappindicator-gtk3"
+fedora_runtime = ["libayatana-appindicator-gtk3"]
+fedora_devel = ["libayatana-appindicator-gtk3-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libayatana-appindicator"
+fedora_runtime = ["libayatana-appindicator-gtk3"]
+fedora_devel = ["libayatana-appindicator-gtk3-devel"]
+capabilities = ["libayatana-appindicator3.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libayatana-indicator"
+fedora_runtime = ["libayatana-indicator-gtk3"]
+fedora_devel = ["libayatana-indicator-gtk3-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libnm"
+fedora_runtime = ["NetworkManager-libnm"]
+fedora_devel = ["NetworkManager-libnm-devel"]
+capabilities = ["libnm.so.0()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libevent"
+fedora_runtime = ["libevent"]
+fedora_devel = ["libevent-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libcups"
+fedora_runtime = ["cups-libs"]
+fedora_devel = ["cups-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "pciutils"
+fedora_runtime = ["pciutils-libs"]
+fedora_devel = ["pciutils-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "ocl-icd"
+fedora_runtime = ["ocl-icd"]
+fedora_devel = ["ocl-icd-devel"]
+capabilities = ["libOpenCL.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "mime-types"
+fedora_runtime = ["mailcap"]
+fedora_devel = ["mailcap"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "mailcap"
+fedora_runtime = ["mailcap"]
+fedora_devel = ["mailcap"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "wayland"
+fedora_runtime = ["wayland-libs-client", "wayland-libs-egl"]
+fedora_devel = ["wayland-devel"]
+capabilities = ["libwayland-client.so.0()(64bit)", "libwayland-egl.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "wayland-protocols"
+fedora_runtime = ["wayland-protocols-devel"]
+fedora_devel = ["wayland-protocols-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxkbcommon"
+fedora_runtime = ["libxkbcommon"]
+fedora_devel = ["libxkbcommon-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxkbcommon-x11"
+fedora_runtime = ["libxkbcommon-x11"]
+fedora_devel = ["libxkbcommon-x11-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libx11"
+fedora_runtime = ["libX11"]
+fedora_devel = ["libX11-devel"]
+capabilities = ["libX11.so.6()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxext"
+fedora_runtime = ["libXext"]
+fedora_devel = ["libXext-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxfixes"
+fedora_runtime = ["libXfixes"]
+fedora_devel = ["libXfixes-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxi"
+fedora_runtime = ["libXi"]
+fedora_devel = ["libXi-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxrandr"
+fedora_runtime = ["libXrandr"]
+fedora_devel = ["libXrandr-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxrender"
+fedora_runtime = ["libXrender"]
+fedora_devel = ["libXrender-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxcursor"
+fedora_runtime = ["libXcursor"]
+fedora_devel = ["libXcursor-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxcomposite"
+fedora_runtime = ["libXcomposite"]
+fedora_devel = ["libXcomposite-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxdamage"
+fedora_runtime = ["libXdamage"]
+fedora_devel = ["libXdamage-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxtst"
+fedora_runtime = ["libXtst"]
+fedora_devel = ["libXtst-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxss"
+fedora_runtime = ["libXScrnSaver"]
+fedora_devel = ["libXScrnSaver-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libsm"
+fedora_runtime = ["libSM"]
+fedora_devel = ["libSM-devel"]
+capabilities = ["libSM.so.6()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libice"
+fedora_runtime = ["libICE"]
+fedora_devel = ["libICE-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxt"
+fedora_runtime = ["libXt"]
+fedora_devel = ["libXt-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxmu"
+fedora_runtime = ["libXmu"]
+fedora_devel = ["libXmu-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxinerama"
+fedora_runtime = ["libXinerama"]
+fedora_devel = ["libXinerama-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxau"
+fedora_runtime = ["libXau"]
+fedora_devel = ["libXau-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxdmcp"
+fedora_runtime = ["libXdmcp"]
+fedora_devel = ["libXdmcp-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxpm"
+fedora_runtime = ["libXpm"]
+fedora_devel = ["libXpm-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxshmfence"
+fedora_runtime = ["libxshmfence"]
+fedora_devel = ["libxshmfence-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxcb"
+fedora_runtime = ["libxcb"]
+fedora_devel = ["libxcb-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libepoxy"
+fedora_runtime = ["libepoxy"]
+fedora_devel = ["libepoxy-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "startup-notification"
+fedora_runtime = ["startup-notification"]
+fedora_devel = ["startup-notification-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "mesa"
+fedora_runtime = ["mesa-libGL", "mesa-libEGL", "mesa-libgbm"]
+fedora_devel = ["mesa-libGL-devel", "mesa-libEGL-devel", "mesa-libgbm-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libglvnd"
+fedora_runtime = ["libglvnd-glx", "libglvnd-egl"]
+fedora_devel = ["libglvnd-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libdrm"
+fedora_runtime = ["libdrm"]
+fedora_devel = ["libdrm-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "vulkan-icd-loader"
+fedora_runtime = ["vulkan-loader"]
+fedora_devel = ["vulkan-loader-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "vulkan-headers"
+fedora_runtime = ["vulkan-headers"]
+fedora_devel = ["vulkan-headers"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libva"
+fedora_runtime = ["libva"]
+fedora_devel = ["libva-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "glib2"
+fedora_runtime = ["glib2"]
+fedora_devel = ["glib2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "atk"
+fedora_runtime = ["atk"]
+fedora_devel = ["atk-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "at-spi2-atk"
+fedora_runtime = ["at-spi2-atk"]
+fedora_devel = ["at-spi2-atk-devel"]
+capabilities = ["libatk-bridge-2.0.so.0()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gtk2"
+fedora_runtime = ["gtk2"]
+fedora_devel = ["gtk2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gtk3"
+fedora_runtime = ["gtk3"]
+fedora_devel = ["gtk3-devel"]
+capabilities = ["libgtk-3.so.0()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gtk4"
+fedora_runtime = ["gtk4"]
+fedora_devel = ["gtk4-devel"]
+capabilities = ["libgtk-4.so.1()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libadwaita"
+fedora_runtime = ["libadwaita"]
+fedora_devel = ["libadwaita-devel"]
+capabilities = ["libadwaita-1.so.0()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gdk-pixbuf2"
+fedora_runtime = ["gdk-pixbuf2"]
+fedora_devel = ["gdk-pixbuf2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "cairo"
+fedora_runtime = ["cairo"]
+fedora_devel = ["cairo-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "pango"
+fedora_runtime = ["pango"]
+fedora_devel = ["pango-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "harfbuzz"
+fedora_runtime = ["harfbuzz"]
+fedora_devel = ["harfbuzz-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "freetype2"
+fedora_runtime = ["freetype"]
+fedora_devel = ["freetype-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "fontconfig"
+fedora_runtime = ["fontconfig"]
+fedora_devel = ["fontconfig-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "ttf-font"
+fedora_runtime = ["dejavu-sans-fonts"]
+fedora_devel = ["dejavu-sans-fonts"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "at-spi2-core"
+fedora_runtime = ["at-spi2-core"]
+fedora_devel = ["at-spi2-core-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "webkit2gtk"
+fedora_runtime = ["webkit2gtk4.1"]
+fedora_devel = ["webkit2gtk4.1-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "webkit2gtk-4.1"
+fedora_runtime = ["webkit2gtk4.1"]
+fedora_devel = ["webkit2gtk4.1-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "qt5-base"
+fedora_runtime = ["qt5-qtbase"]
+fedora_devel = ["qt5-qtbase-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "qt5-wayland"
+fedora_runtime = ["qt5-qtwayland"]
+fedora_devel = ["qt5-qtwayland-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "qt6-base"
+fedora_runtime = ["qt6-qtbase"]
+fedora_devel = ["qt6-qtbase-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "qt6-declarative"
+fedora_runtime = ["qt6-qtdeclarative"]
+fedora_devel = ["qt6-qtdeclarative-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "qt6-wayland"
+fedora_runtime = ["qt6-qtwayland"]
+fedora_devel = ["qt6-qtwayland-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "qt6-svg"
+fedora_runtime = ["qt6-qtsvg"]
+fedora_devel = ["qt6-qtsvg-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "qt6-multimedia"
+fedora_runtime = ["qt6-qtmultimedia"]
+fedora_devel = ["qt6-qtmultimedia-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "hicolor-icon-theme"
+fedora_runtime = ["hicolor-icon-theme"]
+fedora_devel = ["hicolor-icon-theme"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "desktop-file-utils"
+fedora_runtime = ["desktop-file-utils"]
+fedora_devel = ["desktop-file-utils"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "xdg-utils"
+fedora_runtime = ["xdg-utils"]
+fedora_devel = ["xdg-utils"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "xdg-user-dirs"
+fedora_runtime = ["xdg-user-dirs"]
+fedora_devel = ["xdg-user-dirs"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "alsa-lib"
+fedora_runtime = ["alsa-lib"]
+fedora_devel = ["alsa-lib-devel"]
+capabilities = ["libasound.so.2()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libpulse"
+fedora_runtime = ["pulseaudio-libs"]
+fedora_devel = ["pulseaudio-libs-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "pipewire"
+fedora_runtime = ["pipewire-libs"]
+fedora_devel = ["pipewire-devel"]
+capabilities = ["libpipewire-0.3.so.0()(64bit)"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libpipewire"
+fedora_runtime = ["pipewire-libs"]
+fedora_devel = ["pipewire-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "sdl2"
+fedora_runtime = ["SDL2"]
+fedora_devel = ["SDL2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "sdl3"
+fedora_runtime = ["SDL3"]
+fedora_devel = ["SDL3-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "ffmpeg"
+fedora_runtime = ["ffmpeg-free"]
+fedora_devel = ["ffmpeg-free-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libvpx"
+fedora_runtime = ["libvpx"]
+fedora_devel = ["libvpx-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "imagemagick"
+fedora_runtime = ["ImageMagick"]
+fedora_devel = ["ImageMagick-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gstreamer"
+fedora_runtime = ["gstreamer1"]
+fedora_devel = ["gstreamer1-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gst-plugins-base-libs"
+fedora_runtime = ["gstreamer1-plugins-base"]
+fedora_devel = ["gstreamer1-plugins-base-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libpng"
+fedora_runtime = ["libpng"]
+fedora_devel = ["libpng-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libjpeg-turbo"
+fedora_runtime = ["libjpeg-turbo"]
+fedora_devel = ["libjpeg-turbo-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libwebp"
+fedora_runtime = ["libwebp"]
+fedora_devel = ["libwebp-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "librsvg"
+fedora_runtime = ["librsvg2"]
+fedora_devel = ["librsvg2-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "base-devel"
+fedora_runtime = ["@development-tools"]
+fedora_devel = ["gcc", "gcc-c++", "make", "pkgconf-pkg-config"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "gcc"
+fedora_runtime = ["gcc"]
+fedora_devel = ["gcc", "gcc-c++"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "clang"
+fedora_runtime = ["clang"]
+fedora_devel = ["clang", "clang-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "llvm"
+fedora_runtime = ["llvm-libs"]
+fedora_devel = ["llvm-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "cmake"
+fedora_runtime = ["cmake"]
+fedora_devel = ["cmake"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "meson"
+fedora_runtime = ["meson"]
+fedora_devel = ["meson"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "ninja"
+fedora_runtime = ["ninja-build"]
+fedora_devel = ["ninja-build"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "pkgconf"
+fedora_runtime = ["pkgconf-pkg-config"]
+fedora_devel = ["pkgconf-pkg-config"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "pkg-config"
+fedora_runtime = ["pkgconf-pkg-config"]
+fedora_devel = ["pkgconf-pkg-config"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "rust"
+fedora_runtime = ["rust", "cargo"]
+fedora_devel = ["rust", "cargo"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "cargo"
+fedora_runtime = ["cargo"]
+fedora_devel = ["cargo", "rust"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "go"
+fedora_runtime = ["golang"]
+fedora_devel = ["golang"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "git"
+fedora_runtime = ["git-core"]
+fedora_devel = ["git-core"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python"
+fedora_runtime = ["python3"]
+fedora_devel = ["python3-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python-build"
+fedora_runtime = ["python3-build"]
+fedora_devel = ["python3-build"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python-installer"
+fedora_runtime = ["python3-installer"]
+fedora_devel = ["python3-installer"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python-setuptools"
+fedora_runtime = ["python3-setuptools"]
+fedora_devel = ["python3-setuptools"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python-wheel"
+fedora_runtime = ["python3-wheel"]
+fedora_devel = ["python3-wheel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python-pip"
+fedora_runtime = ["python3-pip"]
+fedora_devel = ["python3-pip"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python-gobject"
+fedora_runtime = ["python3-gobject"]
+fedora_devel = ["python3-gobject"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "python-requests"
+fedora_runtime = ["python3-requests"]
+fedora_devel = ["python3-requests"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "nodejs"
+fedora_runtime = ["nodejs"]
+fedora_devel = ["nodejs-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "npm"
+fedora_runtime = ["nodejs-npm"]
+fedora_devel = ["nodejs-npm"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "bash"
+fedora_runtime = ["bash"]
+fedora_devel = ["bash"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "sh"
+fedora_runtime = ["bash"]
+fedora_devel = ["bash"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "coreutils"
+fedora_runtime = ["coreutils"]
+fedora_devel = ["coreutils"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "libxkbfile"
+fedora_runtime = ["libxkbfile"]
+fedora_devel = ["libxkbfile-devel"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"
+
+[[mapping]]
+arch_name = "electron"
+fedora_runtime = ["gtk3", "nss", "alsa-lib", "libXScrnSaver"]
+fedora_devel = ["nodejs"]
+confidence = "verified"
+evidence = "fedora-45-repoquery"

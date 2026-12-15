@@ -338,7 +338,7 @@ async function initRecoveryTheme() {
         applyRecoveryTheme(saved, null);
     } else {
         try {
-            const res = await fetch("/api/theme", { method: "GET", cache: "no-store" });
+            const res = await fetch("/api/theme", { method: "GET", credentials: "same-origin", cache: "no-store" });
             if (res.ok) {
                 const payload = await res.json();
                 if (payload && payload.preset) {
@@ -381,13 +381,18 @@ function initLanguage() {
     }
 }
 
-// REST API Helper (Bootstraps token from localhost /api/bootstrap so token is never leaked in /proc/<pid>/cmdline)
+// REST API Helper (Uses HttpOnly session cookie minted from single-use boot nonce)
+if (window.location.search && window.location.search.includes("boot=")) {
+    try {
+        window.history.replaceState({}, "", "/index.html");
+    } catch (_) {}
+}
 let cachedApiToken = new URLSearchParams(window.location.search).get("token") || "";
 
 async function ensureApiToken() {
     if (cachedApiToken) return cachedApiToken;
     try {
-        const res = await fetch("/api/bootstrap", { method: "GET", cache: "no-store" });
+        const res = await fetch("/api/bootstrap", { method: "GET", credentials: "same-origin", cache: "no-store" });
         if (res.ok) {
             const payload = await res.json();
             if (payload && payload.token) {
@@ -507,6 +512,7 @@ async function apiCall(endpoint, data = null) {
         const token = await ensureApiToken();
         const options = {
             method: data ? "POST" : "GET",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json", "X-BERP-Token": token }
         };
         if (data) options.body = JSON.stringify(data);

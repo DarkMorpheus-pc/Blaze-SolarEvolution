@@ -98,6 +98,55 @@ pub struct SafeTarEntry {
     pub contents: Vec<u8>,
 }
 
+/// Linux `openat2(2)` `struct open_how` layout for kernel-enforced confined path resolution.
+#[repr(C)]
+struct OpenHow {
+    flags: u64,
+    mode: u64,
+    resolve: u64,
+}
+
+const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+const RESOLVE_BENEATH: u64 = 0x08;
+const RESOLVE_CONFINED: u64 = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS;
+
+/// Opens a single child path strictly beneath `dirfd` using Linux `openat2(2)` with
+/// `RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS` (falling back to
+/// `openat(..., O_NOFOLLOW)` only if the kernel/sandbox returns `ENOSYS`).
+fn openat2_confined(dirfd: RawFd, c_seg: &CString, flags: libc::c_int, mode: u32) -> RawFd {
+    let how = OpenHow {
+        flags: (flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) as u32 as u64,
+        mode: if (flags & libc::O_CREAT) != 0 {
+            mode as u64
+        } else {
+            0
+        },
+        resolve: RESOLVE_CONFINED,
+    };
+    // SAFETY: `c_seg` is NUL-terminated and `OpenHow` matches the kernel ABI (`sizeof == 24`).
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            dirfd as libc::c_long,
+            c_seg.as_ptr(),
+            &how as *const OpenHow,
+            std::mem::size_of::<OpenHow>(),
+        ) as RawFd
+    };
+    if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
+        return unsafe {
+            libc::openat(
+                dirfd,
+                c_seg.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                mode as libc::c_uint,
+            )
+        };
+    }
+    fd
+}
+
 /// RAII wrapper around a directory file descriptor opened with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
 struct DirFd {
     fd: RawFd,
@@ -133,24 +182,26 @@ impl DirFd {
                 });
             }
         }
-        // SAFETY: `O_DIRECTORY | O_NOFOLLOW` atomically rejects symlinks and non-directories (TOCTOU safe).
-        let child = unsafe {
-            libc::openat(
-                self.fd,
-                c_seg.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
+        // Kernel-enforced `openat2(RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS|RESOLVE_NO_SYMLINKS)` atomically rejects escapes/symlinks.
+        let child = openat2_confined(
+            self.fd,
+            &c_seg,
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            0,
+        );
         if child < 0 {
             let err = io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) {
+            if matches!(
+                err.raw_os_error(),
+                Some(libc::ELOOP) | Some(libc::ENOTDIR) | Some(libc::EXDEV)
+            ) {
                 bail!(
-                    "Refusing to traverse symlink or non-directory component '{}' during extraction (TOCTOU guard)",
+                    "Refusing to traverse symlink or non-directory component '{}' during extraction (openat2 TOCTOU guard)",
                     seg.to_string_lossy()
                 );
             }
             return Err(err).with_context(|| {
-                format!("openat failed for directory segment '{}'", seg.to_string_lossy())
+                format!("openat2 failed for directory segment '{}'", seg.to_string_lossy())
             });
         }
         Ok(Self { fd: child })
@@ -192,19 +243,17 @@ impl DirFd {
 
         // Strict permission sanitization: strip SUID/SGID/sticky and group/other write unconditionally
         let safe_mode = if mode & 0o100 != 0 { 0o755 } else { 0o644 };
-        // SAFETY: `O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` guarantees atomic creation of a brand-new regular file.
-        let fd = unsafe {
-            libc::openat(
-                self.fd,
-                c_name.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                safe_mode as libc::c_uint,
-            )
-        };
+        // Kernel-enforced `openat2(O_CREAT|O_EXCL|RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)` guarantees brand-new confined file.
+        let fd = openat2_confined(
+            self.fd,
+            &c_name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+            safe_mode,
+        );
         if fd < 0 {
             return Err(io::Error::last_os_error()).with_context(|| {
                 format!(
-                    "openat(O_CREAT|O_EXCL|O_NOFOLLOW) failed for '{}'",
+                    "openat2(O_CREAT|O_EXCL|RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS) failed for '{}'",
                     name.to_string_lossy()
                 )
             });

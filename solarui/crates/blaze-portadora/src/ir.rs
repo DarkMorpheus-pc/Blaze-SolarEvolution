@@ -18,6 +18,9 @@ pub const MAX_PKG_VERSION_LEN: usize = 64;
 pub const ROOT_EXECUTION_BLOCKED_MSG: &str =
     "Portadora: ROOT_EXECUTION_BLOCKED — Portadora is designed to run rootless. Do not use sudo. Run: portadora <command>";
 
+/// Version identifier of the deterministic Portadora Security Engine included in every `AuditFingerprint`.
+pub const SECURITY_ENGINE_VERSION: &str = "portadora-sec-5.10.3";
+
 /// Pure testable helper verifying an effective UID is non-root.
 pub fn check_euid_not_root(euid: u32) -> Result<(), String> {
     if euid == 0 {
@@ -366,7 +369,7 @@ impl RpmVerificationStage {
         match self {
             RpmVerificationStage::SpecGenerated => "Spec Üretildi (Derlenmedi)",
             RpmVerificationStage::RpmBuilt => "RPM Derlendi (rpmbuild)",
-            RpmVerificationStage::RpmVerified => "RPM Doğrulandı (Mock + rpmlint)",
+            RpmVerificationStage::RpmVerified => "RPM Doğrulandı (rpm -qp + rpmlint)",
             RpmVerificationStage::RpmLifecycleTested => "RPM Yaşam Döngüsü Doğrulandı",
         }
     }
@@ -375,12 +378,52 @@ impl RpmVerificationStage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RpmVerificationReport {
     pub package: String,
+    #[serde(default)]
+    pub rpm_name: String,
     pub stage: RpmVerificationStage,
     pub spec_generated: bool,
     pub rpm_built: bool,
     pub rpm_verified: bool,
     pub rpm_lifecycle_tested: bool,
     pub spec_sha256: String,
+    #[serde(default)]
+    pub rpm_path: Option<String>,
+    #[serde(default)]
+    pub srpm_path: Option<String>,
+    #[serde(default)]
+    pub rpm_sha256: Option<String>,
+    #[serde(default)]
+    pub build_backend: String,
+    #[serde(default)]
+    pub clean_chroot: bool,
+    #[serde(default)]
+    pub rpmlint_executed: bool,
+    #[serde(default)]
+    pub rpmlint_errors: Option<usize>,
+    #[serde(default)]
+    pub rpmlint_warnings: Option<usize>,
+    #[serde(default)]
+    pub rpmlint_output: Vec<String>,
+    #[serde(default)]
+    pub rpm_requires: Vec<String>,
+    #[serde(default)]
+    pub rpm_provides: Vec<String>,
+    #[serde(default)]
+    pub rpm_files: Vec<String>,
+    #[serde(default)]
+    pub rpm_scripts_empty: bool,
+    #[serde(default)]
+    pub rpm_signature_status: String,
+    #[serde(default)]
+    pub lifecycle_install_ok: Option<bool>,
+    #[serde(default)]
+    pub lifecycle_run_ok: Option<bool>,
+    #[serde(default)]
+    pub lifecycle_upgrade_ok: Option<bool>,
+    #[serde(default)]
+    pub lifecycle_remove_ok: Option<bool>,
+    #[serde(default)]
+    pub lifecycle_residue: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -701,6 +744,8 @@ impl AppPermissionManifest {
 }
 
 /// Tiered Podman storage driver selected for Arch Fidelity OCI execution.
+/// Portadora NEVER disables SELinux (`--security-opt label=disable` is strictly forbidden);
+/// if no SELinux-enforcing storage backend works, `Unavailable` fails closed with `OCI_STORAGE_UNAVAILABLE`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PodmanStorageBackend {
@@ -708,8 +753,10 @@ pub enum PodmanStorageBackend {
     NativeOverlay,
     /// Rootless `fuse-overlayfs` fallback when native rootless overlay is unavailable (SELinux preserved).
     FuseOverlayFs,
-    /// Live ISO overlay-on-overlay bounded `/tmp` VFS fallback (temporary Live-only exception).
+    /// Live ISO bounded `/tmp` VFS fallback WITH SELinux Enforcing preserved (NO `label=disable`).
     LiveIsoVfs,
+    /// Fail-closed state when no SELinux-enforcing rootless Podman storage backend is available.
+    Unavailable,
 }
 
 impl PodmanStorageBackend {
@@ -718,6 +765,7 @@ impl PodmanStorageBackend {
             PodmanStorageBackend::NativeOverlay => "native_overlay",
             PodmanStorageBackend::FuseOverlayFs => "fuse_overlayfs",
             PodmanStorageBackend::LiveIsoVfs => "live_iso_vfs",
+            PodmanStorageBackend::Unavailable => "unavailable",
         }
     }
 }
@@ -761,6 +809,9 @@ pub struct PackageIr {
     pub pkgbuild_present: bool,
     pub pkgbuild_sha256: String,
     pub srcinfo_sha256: String,
+    /// Deterministic SHA-256 digest over all declared `.install` hook filenames and contents.
+    #[serde(default)]
+    pub install_hooks_sha256: String,
     #[serde(default)]
     pub aur_git_commit: Option<String>,
     /// Confirmed `.SRCINFO` <-> `PKGBUILD` mismatches (triggers Critical `SRCINFO_PKGBUILD_DRIFT`).
@@ -821,21 +872,133 @@ pub struct SecurityFinding {
     pub evidence: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditVerdict {
     Portable,
     NeedsReview,
+    #[default]
     Rejected,
 }
 
 impl AuditVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AuditVerdict::Portable => "portable",
+            AuditVerdict::NeedsReview => "needs_review",
+            AuditVerdict::Rejected => "rejected",
+        }
+    }
+
     pub fn label_tr(self) -> &'static str {
         match self {
             AuditVerdict::Portable => "Taşınabilir (Portable)",
             AuditVerdict::NeedsReview => "İnceleme Gerekli (Needs Review)",
             AuditVerdict::Rejected => "Reddedildi (Rejected)",
         }
+    }
+}
+
+/// Cryptographic Audit-to-Install Integrity Lock binding an audit decision (and any `--allow-needs-review`
+/// approval) to the exact AUR commit, `PKGBUILD`, `.SRCINFO`, source manifest, dependency map version,
+/// security engine version, and target threat profile (blocks audit-to-install TOCTOU tampering).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AuditFingerprint {
+    pub pkgname: String,
+    #[serde(default)]
+    pub aur_git_commit: Option<String>,
+    pub pkgbuild_sha256: String,
+    pub srcinfo_sha256: String,
+    #[serde(default)]
+    pub install_hooks_sha256: String,
+    pub source_manifest_hash: String,
+    pub dep_map_version: String,
+    pub security_engine_version: String,
+    pub target_profile: ThreatProfilePreset,
+    pub verdict: AuditVerdict,
+    pub score: u8,
+    pub fingerprint_sha256: String,
+    pub audited_at: String,
+}
+
+/// Computes a deterministic SHA-256 digest over all declared AUR source entries (`arch|filename|uri|kind|checksum`).
+pub fn compute_source_manifest_hash(sources: &[SourceEntry]) -> String {
+    let mut rows: Vec<String> = sources
+        .iter()
+        .map(|s| {
+            let kind = match s.checksum_kind {
+                ChecksumKind::Sha256 => "sha256",
+                ChecksumKind::Sha512 => "sha512",
+                ChecksumKind::Blake2b => "b2",
+                ChecksumKind::Sha1 => "sha1",
+                ChecksumKind::Md5 => "md5",
+                ChecksumKind::Skip => "skip",
+                ChecksumKind::Missing => "missing",
+            };
+            format!(
+                "{}|{}|{}|{}|{}",
+                s.arch.as_deref().unwrap_or("any"),
+                s.filename.as_deref().unwrap_or(""),
+                s.uri,
+                kind,
+                s.checksum.to_ascii_lowercase()
+            )
+        })
+        .collect();
+    rows.sort();
+    sha256_bytes(rows.join("\n").as_bytes())
+}
+
+impl AuditFingerprint {
+    pub fn build(
+        ir: &PackageIr,
+        dep_map_version: &str,
+        target_profile: ThreatProfilePreset,
+        verdict: AuditVerdict,
+        score: u8,
+        audited_at: String,
+    ) -> Self {
+        let mut fp = Self {
+            pkgname: ir.pkgname.clone(),
+            aur_git_commit: ir.aur_git_commit.clone(),
+            pkgbuild_sha256: ir.pkgbuild_sha256.clone(),
+            srcinfo_sha256: ir.srcinfo_sha256.clone(),
+            install_hooks_sha256: ir.install_hooks_sha256.clone(),
+            source_manifest_hash: compute_source_manifest_hash(&ir.sources),
+            dep_map_version: dep_map_version.to_string(),
+            security_engine_version: SECURITY_ENGINE_VERSION.to_string(),
+            target_profile,
+            verdict,
+            score,
+            fingerprint_sha256: String::new(),
+            audited_at,
+        };
+        fp.recompute_digest();
+        fp
+    }
+
+    pub fn recompute_digest(&mut self) {
+        let profile_str = match self.target_profile {
+            ThreatProfilePreset::CliStrict => "cli-strict",
+            ThreatProfilePreset::CliNet => "cli-net",
+            ThreatProfilePreset::GuiStandard => "gui-standard",
+            ThreatProfilePreset::Custom => "custom",
+        };
+        let canonical = format!(
+            "pkgname={}\ncommit={}\npkgbuild={}\nsrcinfo={}\ninstall_hooks={}\nsource_manifest={}\ndep_map={}\nsec_engine={}\nprofile={}\nverdict={}\nscore={}",
+            self.pkgname,
+            self.aur_git_commit.as_deref().unwrap_or("none"),
+            self.pkgbuild_sha256,
+            self.srcinfo_sha256,
+            self.install_hooks_sha256,
+            self.source_manifest_hash,
+            self.dep_map_version,
+            self.security_engine_version,
+            profile_str,
+            self.verdict.as_str(),
+            self.score
+        );
+        self.fingerprint_sha256 = sha256_bytes(canonical.as_bytes());
     }
 }
 
@@ -854,8 +1017,21 @@ pub struct DependencyResolution {
     pub arch_name: String,
     pub role: String, // "runtime" | "build" | "check" | "optional"
     pub fedora_packages: Vec<String>,
-    pub source: String, // "curated_db" | "dnf5_repoquery" | "heuristic" | "unmapped"
+    pub source: String, // "external_dep_map" | "curated_db" | "dnf5_repoquery" | "heuristic" | "unmapped"
     pub installed_on_host: Option<bool>,
+    /// Explicit confidence level (`verified` | `repoquery` | `heuristic` | `unmapped`).
+    #[serde(default)]
+    pub confidence: String,
+    /// Provenance of the mapping (`fedora-45-repoquery`, `dnf5-whatprovides`, `python-prefix-heuristic`, etc.).
+    #[serde(default)]
+    pub evidence: String,
+    /// Explicit resolution layer separating name matches from RPM capability / ELF SONAME / ABI checks
+    /// (`package_name` | `rpm_capability` | `heuristic` | `unmapped`).
+    #[serde(default)]
+    pub resolution_layer: String,
+    /// Optional RPM capabilities / SONAMEs known to be provided by the mapped Fedora package(s).
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -934,6 +1110,10 @@ pub struct PortabilityReport {
     pub compatibility_mode: CompatibilityMode,
     #[serde(default)]
     pub recommended_profile: ThreatProfilePreset,
+    #[serde(default)]
+    pub dep_map_version: String,
+    #[serde(default)]
+    pub audit_fingerprint: AuditFingerprint,
     pub breakdown: PortabilityBreakdown,
     pub security: SecurityAudit,
     pub dependencies: Vec<DependencyResolution>,
@@ -982,6 +1162,8 @@ pub struct PortadoraRecord {
     pub live_iso_selinux_exception: bool,
     #[serde(default)]
     pub build_fingerprint: Option<BuildFingerprint>,
+    #[serde(default)]
+    pub audit_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

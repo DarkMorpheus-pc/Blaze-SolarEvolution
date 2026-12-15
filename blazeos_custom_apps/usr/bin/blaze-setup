@@ -16,16 +16,19 @@ import glob
 import pwd
 import secrets
 import shutil
+import struct
 import tempfile
 import uuid
 from http.cookies import SimpleCookie
 from http.server import HTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import parse_qs, urlsplit
 
 
 class ReusableHTTPServer(HTTPServer):
     allow_reuse_address = True
 
 PORT = 49222
+MAX_API_BODY_BYTES = 1024 * 1024
 SETUP_DIR = "/usr/share/blaze-setup"
 if not os.path.isdir(SETUP_DIR):
     local_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../share/blaze-setup"))
@@ -34,6 +37,64 @@ if not os.path.isdir(SETUP_DIR):
 
 COMPLETED_FLAG = "/etc/blazeos-setup-completed"
 API_TOKEN = secrets.token_urlsafe(32)
+BOOT_NONCE = secrets.token_urlsafe(32)
+_BOOT_NONCE_LOCK = threading.Lock()
+_BOOT_NONCE_CONSUMED = False
+
+
+def _parse_loopback_peer_uid_from_proc_tcp(lines, want_local, want_rem):
+    """Parse /proc/net/tcp lines for an active, non-orphaned loopback client socket UID.
+
+    Requires BOTH ESTABLISHED/CLOSE_WAIT state AND non-zero socket inode (`parts[9] > 0`)
+    so orphaned sockets (`sock_orphan` -> `inode=0`, kernel `sock_i_uid` == `GLOBAL_ROOT_UID`)
+    can NEVER spoof UID 0.
+    """
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 10:
+            continue
+        if parts[1] == want_local and parts[2] == want_rem and parts[3] in ("01", "08"):
+            try:
+                inode = int(parts[9])
+                uid = int(parts[7])
+            except ValueError:
+                return None
+            if inode <= 0:
+                return None
+            return uid
+    return None
+
+
+def _get_loopback_peer_uid(client_addr, server_port):
+    """Resolve exact Linux kernel UID owning the loopback TCP client socket (fail-closed)."""
+    try:
+        if not isinstance(client_addr, tuple) or len(client_addr) < 2:
+            return None
+        client_ip, client_port = str(client_addr[0]), int(client_addr[1])
+        if client_ip != "127.0.0.1":
+            return None
+        ip_hex = f"{struct.unpack('=I', socket.inet_aton(client_ip))[0]:08X}"
+        want_local = f"{ip_hex}:{client_port:04X}"
+        want_rem = f"{ip_hex}:{int(server_port):04X}"
+        with open("/proc/net/tcp", "r", encoding="ascii", errors="ignore") as f:
+            next(f, None)
+            return _parse_loopback_peer_uid_from_proc_tcp(f, want_local, want_rem)
+    except Exception:
+        return None
+
+
+def _consume_boot_nonce(candidate):
+    """Consume the single-use startup boot nonce at most once (constant-time)."""
+    global _BOOT_NONCE_CONSUMED
+    if not isinstance(candidate, str) or not candidate:
+        return False
+    with _BOOT_NONCE_LOCK:
+        if _BOOT_NONCE_CONSUMED:
+            return False
+        if secrets.compare_digest(candidate, BOOT_NONCE):
+            _BOOT_NONCE_CONSUMED = True
+            return True
+    return False
 
 def privileged_run(cmd, stdin_data=None):
     if os.getuid() != 0:
@@ -129,12 +190,25 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
         # Quiet logging
         pass
 
+    def _active_port(self):
+        try:
+            return int(self.server.server_port)
+        except Exception:
+            return PORT
+
+    def _is_same_uid_local_client(self):
+        peer_uid = _get_loopback_peer_uid(getattr(self, "client_address", None), self._active_port())
+        return peer_uid is not None and peer_uid == os.getuid()
+
     def _is_valid_local_origin(self):
+        if not self._is_same_uid_local_client():
+            return False
+        port = self._active_port()
         host = (self.headers.get("Host") or "").strip().lower()
         if host and host not in (
-            f"127.0.0.1:{PORT}",
-            f"localhost:{PORT}",
-            f"[::1]:{PORT}",
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            f"[::1]:{port}",
             "127.0.0.1",
             "localhost",
             "[::1]",
@@ -145,9 +219,9 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
             return False
         origin = (self.headers.get("Origin") or "").strip().lower()
         if origin and origin not in (
-            f"http://127.0.0.1:{PORT}",
-            f"http://localhost:{PORT}",
-            f"http://[::1]:{PORT}",
+            f"http://127.0.0.1:{port}",
+            f"http://localhost:{port}",
+            f"http://[::1]:{port}",
         ):
             return False
         return True
@@ -170,12 +244,37 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
                 pass
         return False
 
+    def do_HEAD(self):
+        if not self._is_valid_local_origin():
+            self.send_error(403, "Forbidden")
+            return
+        parsed = urlsplit(self.path)
+        if parsed.path.startswith("/api/"):
+            self.send_error(405, "Method Not Allowed")
+            return
+        super().do_HEAD()
+
     def do_GET(self):
         if not self._is_valid_local_origin():
             self.send_error(403, "Forbidden")
             return
-        clean_path = self.path.split("?", 1)[0]
+        parsed = urlsplit(self.path)
+        clean_path = parsed.path
         if clean_path in ("/", "/index.html"):
+            q_boot = parse_qs(parsed.query).get("boot", [""])[0]
+            issue_cookie = _consume_boot_nonce(q_boot) if q_boot else False
+            if issue_cookie:
+                # 303 redirect clears ?boot= from browser URL bar & history while storing HttpOnly cookie
+                self.send_response(303)
+                self.send_header(
+                    "Set-Cookie",
+                    f"blz_setup_session={API_TOKEN}; HttpOnly; SameSite=Strict; Path=/",
+                )
+                self.send_header("Location", "/index.html")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             idx_path = os.path.join(SETUP_DIR, "index.html")
             try:
                 with open(idx_path, "rb") as f:
@@ -187,36 +286,55 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header(
-                "Set-Cookie",
-                f"blz_setup_session={API_TOKEN}; HttpOnly; SameSite=Strict; Path=/",
-            )
             self.end_headers()
             self.wfile.write(data)
             return
         super().do_GET()
+
+    def _send_json(self, payload, status=200):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
 
     def do_POST(self):
         if self.path == "/api/action":
             if not self._is_authorized():
                 self.send_error(403, "Forbidden")
                 return
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length).decode("utf-8")
+            raw_cl = self.headers.get("Content-Length", "0")
             try:
+                content_length = int(raw_cl)
+            except (TypeError, ValueError):
+                self._send_json({"status": "error", "message": "Invalid Content-Length"}, status=400)
+                return
+            if content_length < 0:
+                self._send_json({"status": "error", "message": "Invalid Content-Length"}, status=400)
+                return
+            if content_length > MAX_API_BODY_BYTES:
+                self._send_json({"status": "error", "message": "Payload too large"}, status=413)
+                return
+            try:
+                body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
                 payload = json.loads(body)
+                if not isinstance(payload, dict):
+                    self._send_json({"status": "error", "message": "Invalid JSON object"}, status=400)
+                    return
                 action = payload.get("action")
                 data = payload.get("data", {})
+                if not isinstance(action, str) or not isinstance(data, dict):
+                    self._send_json({"status": "error", "message": "Invalid action payload"}, status=400)
+                    return
                 res = self.handle_action(action, data)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps(res).encode("utf-8"))
+                self._send_json(res, status=200)
+            except json.JSONDecodeError:
+                self._send_json({"status": "error", "message": "Invalid JSON"}, status=400)
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"status": "error", "message": str(e)}).encode("utf-8"))
+                print(f"[BLAZE-SETUP-ERR] Request handler error: {e}")
+                self._send_json({"status": "error", "message": "Internal setup error"}, status=500)
         else:
             self.send_response(404)
             self.end_headers()
@@ -407,7 +525,9 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
 
         elif action == "play_sound":
             snd = data.get("sound", "click")
-            # Try solar-shell sound or fallback to freedesktop sounds
+            if not isinstance(snd, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", snd):
+                return {"status": "error", "message": "Geçersiz ses adı"}
+            # Try solar-shell sound or fallback to freedesktop sounds (snd already cannot start with '-')
             if subprocess.run(["solar-shell", "sound", snd], stderr=subprocess.DEVNULL).returncode != 0:
                 sound_file = "/usr/share/sounds/freedesktop/stereo/button-pressed.oga"
                 if os.path.exists(sound_file):
@@ -431,9 +551,13 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
                 return {"status": "error", "message": "Geçersiz kullanıcı adı"}
             if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", hostname):
                 return {"status": "error", "message": "Geçersiz bilgisayar adı"}
-            if not password:
-                return {"status": "error", "message": "Boş parola kullanılamaz"}
-            if root_password and root_password != root_password_confirm:
+            if not isinstance(password, str) or not password or len(password) > 256 or any(ch in password for ch in ("\n", "\r", "\x00")):
+                return {"status": "error", "message": "Geçersiz veya boş parola"}
+            if not isinstance(root_password, str) or not isinstance(root_password_confirm, str):
+                return {"status": "error", "message": "Geçersiz root parolası"}
+            if len(root_password) > 256 or any(ch in root_password for ch in ("\n", "\r", "\x00")):
+                return {"status": "error", "message": "Root parolası geçersiz karakter içeriyor"}
+            if (root_password or root_password_confirm) and root_password != root_password_confirm:
                 return {"status": "error", "message": "Root parolaları eşleşmiyor"}
 
             try:
@@ -537,7 +661,7 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
             if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", username):
                 return {"status": "error", "message": "Geçersiz kullanıcı adı"}
             layout = str(data.get("layout", "noctalia")).strip().lower()
-            if layout not in ["noctalia", "caelestia", "end4-pc", "we10x"]:
+            if layout not in ["noctalia", "caelestia", "end4-pc", "ii-p3drovfx", "we10x"]:
                 layout = "noctalia"
             raw_theme = str(data.get("theme", "solar_amber")).strip()
             theme = re.sub(r"[^a-zA-Z0-9_#-]", "", raw_theme) or "solar_amber"
@@ -742,7 +866,7 @@ font-name='DM Sans 10'
             hostname = str(data.get("hostname", "blazeos")).strip().lower() or "blazeos"
             autologin = bool(data.get("autologin", False))
             layout = str(data.get("layout", "noctalia")).strip().lower()
-            if layout not in ["noctalia", "caelestia", "end4-pc", "we10x"]:
+            if layout not in ["noctalia", "caelestia", "end4-pc", "ii-p3drovfx", "we10x"]:
                 layout = "noctalia"
 
             selected_desktop = "solarui.desktop"
@@ -879,11 +1003,16 @@ browser { background-color: #0a0c10 !important; }
 """)
 
         user_js = os.path.join(profile_dir, "user.js")
-        with open(user_js, "w", encoding="utf-8") as f:
-            f.write("""
+        u_fd = os.open(user_js, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.fchmod(u_fd, 0o600)
+            with os.fdopen(u_fd, "w", encoding="utf-8") as f:
+                u_fd = -1
+                f.write(f'user_pref("browser.startup.homepage", {json.dumps(url)});\n')
+                f.write('user_pref("browser.startup.page", 1);\n')
+                f.write("""
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
-user_pref("browser.startup.homepage", "about:blank");
-user_pref("browser.startup.firstrunSkipsHomepage", true);
+user_pref("browser.startup.firstrunSkipsHomepage", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("browser.newtabpage.enabled", false);
@@ -898,8 +1027,11 @@ user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("browser.display.background_color", "#0a0c10");
 """)
+        finally:
+            if u_fd != -1:
+                os.close(u_fd)
 
-        cmd = ["firefox", "--no-remote", "--profile", profile_dir, "--kiosk", "--new-window", url]
+        cmd = ["firefox", "--no-remote", "--profile", profile_dir, "--kiosk"]
         subprocess.run(cmd)
     finally:
         shutil.rmtree(profile_dir, ignore_errors=True)
@@ -1019,7 +1151,7 @@ def main():
     srv_thread.start()
     time.sleep(0.3)
 
-    target_url = f"http://127.0.0.1:{PORT}/index.html"
+    target_url = f"http://127.0.0.1:{PORT}/index.html?boot={BOOT_NONCE}"
     print(f"[BLAZE-SETUP] Running on local setup interface")
 
     launch_gui(target_url)

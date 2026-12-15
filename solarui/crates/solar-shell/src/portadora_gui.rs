@@ -8,14 +8,17 @@
 use blaze_portadora::aur::search_aur;
 use blaze_portadora::cil::{
     load_registry, remove_installed_package, rollback_installed_package, run_doctor,
-    InstallOptions, PortadoraPaths,
+    save_audit_receipt, InstallOptions, PortadoraPaths, RemoveOutcome,
 };
 use blaze_portadora::ir::{
     require_non_root, AiMode, AuditVerdict, AurSearchHit, InstallStrategy, PortabilityReport,
     RequestedStrategy, Severity, StageStatus, ThreatProfilePreset,
 };
-use blaze_portadora::rpm_spec::generate_fedora_rpm_spec_with_report;
-use blaze_portadora::{audit_and_install_package, inspect_or_audit_package};
+use blaze_portadora::rpm_build::RpmBuildOptions;
+use blaze_portadora::rpm_spec::generate_fedora_rpm_spec_checked;
+use blaze_portadora::{
+    audit_and_build_fedora_rpm, audit_and_install_package, inspect_or_audit_package,
+};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -515,10 +518,10 @@ pub fn launch_portadora_window() {
                                 btn.set_sensitive(false);
                                 status_c.set_text(&format!("Kaldırılıyor: {pkg_rem}..."));
                                 let pkg_bg = pkg_rem.clone();
-                                let (tx, rx) = async_channel::bounded::<Result<bool, String>>(1);
+                                let (tx, rx) = async_channel::bounded::<Result<RemoveOutcome, String>>(1);
                                 std::thread::spawn(move || {
                                     let res = PortadoraPaths::from_env()
-                                        .and_then(|p| remove_installed_package(&p, &pkg_bg))
+                                        .and_then(|p| remove_installed_package(&p, &pkg_bg, false))
                                         .map_err(|e| format!("{e:#}"));
                                     let _ = tx.send_blocking(res);
                                 });
@@ -530,18 +533,30 @@ pub fn launch_portadora_window() {
                                 glib::spawn_future_local(async move {
                                     if let Ok(res) = rx.recv().await {
                                         match res {
-                                            Ok(true) => {
-                                                status_ui.set_text(&format!(
-                                                    "{} ({pkg_done})",
-                                                    t("Kaldırıldı", "Removed")
-                                                ));
+                                            Ok(out) if out.removed => {
+                                                let msg = if out.preserved_data_paths.is_empty() {
+                                                    format!(
+                                                        "{} ({pkg_done})",
+                                                        t("Kaldırıldı", "Removed")
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{} ({pkg_done}) — {}",
+                                                        t("Kaldırıldı", "Removed"),
+                                                        t(
+                                                            "kullanıcı verileri korundu (silmek için: portadora remove --purge-data)",
+                                                            "user data preserved (delete with: portadora remove --purge-data)"
+                                                        )
+                                                    )
+                                                };
+                                                status_ui.set_text(&msg);
                                                 if let (Some(l), Some(r)) =
                                                     (list_w.upgrade(), row_w.upgrade())
                                                 {
                                                     l.remove(&r);
                                                 }
                                             }
-                                            Ok(false) => status_ui.set_text("Paket zaten kurulu değil."),
+                                            Ok(_) => status_ui.set_text("Paket zaten kurulu değil."),
                                             Err(e) => status_ui.set_text(&format!("Kaldırma hatası: {e}")),
                                         }
                                     }
@@ -671,7 +686,7 @@ pub fn launch_portadora_window() {
                 let bd = Label::new(Some(&format!(
                     "Mod: {}  |  Profil: {}\nMetadata: {}  |  Deps: {}  |  Build: {}  |  Security: {}  |  ELF/ABI: {}",
                     rep.compatibility_mode.label_tr(),
-                    rep.recommended_profile.label_tr(),
+                    rep.audit_fingerprint.target_profile.label_tr(),
                     stage_label(rep.breakdown.metadata),
                     stage_label(rep.breakdown.dependencies),
                     stage_label(rep.breakdown.build_instructions),
@@ -701,19 +716,96 @@ pub fn launch_portadora_window() {
                 }
 
                 let export_spec_btn = Button::with_label(t("RPM .spec Dışa Aktar", "Export RPM .spec"));
+                export_spec_btn.set_sensitive(rep.verdict != AuditVerdict::Rejected);
+                if rep.verdict == AuditVerdict::Rejected {
+                    export_spec_btn.set_tooltip_text(Some(t(
+                        "Reddedilmiş paket için derlenebilir RPM .spec üretilemez.",
+                        "Cannot emit a buildable RPM .spec for a Rejected package.",
+                    )));
+                }
+                let build_rpm_btn = Button::with_label(t("RPM Derle (.rpm)", "Build RPM (.rpm)"));
+                let can_build_rpm = rep.verdict != AuditVerdict::Rejected
+                    && rep.ir.build_system.is_declarative_native_candidate();
+                build_rpm_btn.set_sensitive(can_build_rpm);
+                if !can_build_rpm {
+                    build_rpm_btn.set_tooltip_text(Some(t(
+                        "Yalnızca reddedilmemiş hazır ikili/AppImage paketler için yerel RPM derlenebilir.",
+                        "Local RPM build is only supported for non-rejected declarative binary/AppImage packages.",
+                    )));
+                }
 
                 actions.append(&install_btn);
                 actions.append(&export_spec_btn);
+                actions.append(&build_rpm_btn);
                 actions.append(&allow_review_chk);
                 detail_box.append(&actions);
 
+                // Wire Build Fedora 45 RPM (.rpm) on background thread
+                {
+                    let pkg_c = rep.ir.pkgname.clone();
+                    let audited_fp = rep.audit_fingerprint.fingerprint_sha256.clone();
+                    let status_c = status_label.clone();
+                    let profile_dd = profile_dd.clone();
+                    let allow_review_chk = allow_review_chk.clone();
+                    build_rpm_btn.connect_clicked(move |btn| {
+                        btn.set_sensitive(false);
+                        status_c.set_text(&format!(
+                            "Fedora 45 RPM derleniyor: {pkg_c} (rpmbuild + rpm -qp + rpmlint)..."
+                        ));
+                        let req_prof = selected_profile(&profile_dd);
+                        let allow_nr = allow_review_chk.is_active();
+                        let pkg_bg = pkg_c.clone();
+                        let fp_bg = audited_fp.clone();
+                        let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+                        std::thread::spawn(move || {
+                            let res = PortadoraPaths::from_env()
+                                .and_then(|p| {
+                                    let opts = RpmBuildOptions {
+                                        allow_needs_review: allow_nr,
+                                        requested_profile: req_prof,
+                                        expected_audit_fingerprint: Some(fp_bg),
+                                        use_clean_chroot: false,
+                                        out_dir: None,
+                                        local_snapshot_dir: None,
+                                        quiet_stdout: true,
+                                    };
+                                    audit_and_build_fedora_rpm(&p, &pkg_bg, AiMode::Off, &opts)
+                                })
+                                .map(|(_, rpm_rep)| {
+                                    format!(
+                                        "RPM hazır: {} [{}] — {}",
+                                        rpm_rep.rpm_path.as_deref().unwrap_or("-"),
+                                        rpm_rep.stage.label_tr(),
+                                        rpm_rep
+                                            .rpm_sha256
+                                            .as_deref()
+                                            .map(|h| &h[..12.min(h.len())])
+                                            .unwrap_or("-")
+                                    )
+                                })
+                                .map_err(|e| format!("{e:#}"));
+                            let _ = tx.send_blocking(res);
+                        });
+                        let btn_c = btn.clone();
+                        let status_done = status_c.clone();
+                        glib::MainContext::default().spawn_local(async move {
+                            if let Ok(result) = rx.recv().await {
+                                match result {
+                                    Ok(msg) => status_done.set_text(&msg),
+                                    Err(err) => status_done.set_text(&format!("RPM derleme hatası: {err}")),
+                                }
+                            }
+                            btn_c.set_sensitive(true);
+                        });
+                    });
+                }
+
                 // Wire Export RPM .spec
                 {
-                    let ir_c = rep.ir.clone();
-                    let deps_c = rep.dependencies.clone();
+                    let rep_c = rep.clone();
                     let status_c = status_label.clone();
                     export_spec_btn.connect_clicked(move |_| {
-                        match generate_fedora_rpm_spec_with_report(&ir_c, &deps_c) {
+                        match generate_fedora_rpm_spec_checked(&rep_c, false) {
                             Ok((spec_text, rpm_rep)) => {
                                 let Some(home) = std::env::var_os("HOME")
                                     .filter(|v| !v.is_empty())
@@ -730,7 +822,7 @@ pub fn launch_portadora_window() {
                                     status_c.set_text(&format!("Dizin hatası: {e}"));
                                     return;
                                 }
-                                let out_file = out_dir.join(format!("{}.spec", ir_c.pkgname));
+                                let out_file = out_dir.join(format!("{}.spec", rep_c.ir.pkgname));
                                 match solar_common::persistence::atomic_write(
                                     &out_file,
                                     spec_text.as_bytes(),
@@ -751,6 +843,7 @@ pub fn launch_portadora_window() {
                 // Wire Install Isolated (background thread)
                 {
                     let pkg_c = rep.ir.pkgname.clone();
+                    let audited_fp_struct = rep.audit_fingerprint.clone();
                     let status_c = status_label.clone();
                     let strategy_dd = strategy_dd.clone();
                     let profile_dd = profile_dd.clone();
@@ -767,6 +860,9 @@ pub fn launch_portadora_window() {
                         let ai_mode = selected_ai_mode(&ai_dd);
                         let allow_nr = allow_review_chk.is_active();
                         let pkg_bg = pkg_c.clone();
+                        // Bind strictly to the audited fingerprint as inspected — changing the profile
+                        // dropdown post-audit MUST trigger AUDIT_FINGERPRINT_MISMATCH requiring re-audit!
+                        let fp_bg = audited_fp_struct.fingerprint_sha256.clone();
                         let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
                         std::thread::spawn(move || {
                             let res = PortadoraPaths::from_env()
@@ -775,8 +871,10 @@ pub fn launch_portadora_window() {
                                         requested_strategy: req_strat,
                                         requested_profile: req_prof,
                                         allow_needs_review: allow_nr,
+                                        expected_audit_fingerprint: Some(fp_bg),
                                         allow_live_ram: false,
                                         local_snapshot_dir: None,
+                                        quiet_stdout: true,
                                     };
                                     audit_and_install_package(&p, &pkg_bg, ai_mode, &opts)
                                 })
@@ -914,9 +1012,11 @@ pub fn launch_portadora_window() {
         let run_audit_for: Rc<dyn Fn(String)> = {
             let status_label = status_label.clone();
             let ai_dd = ai_dd.clone();
+            let profile_dd = profile_dd.clone();
             let render_report = render_report.clone();
             Rc::new(move |pkgname: String| {
                 let ai_mode = selected_ai_mode(&ai_dd);
+                let req_prof = selected_profile(&profile_dd);
                 if ai_mode != AiMode::Off && !SolarConfig::load().omnibar.allows_local_ai() {
                     status_label.set_text(t(
                         "KVKK yerel AI onayı olmadan AI Advisor çalışmaz (SolarUI Ayarları -> Gizlilik); salt deterministik denetim yapılıyor.",
@@ -930,8 +1030,16 @@ pub fn launch_portadora_window() {
                 let pkg_bg = pkgname.clone();
                 std::thread::spawn(move || {
                     let res = PortadoraPaths::from_env()
-                        .and_then(|p| inspect_or_audit_package(&p, &pkg_bg, None, true, ai_mode))
-                        .map(|(_, rep)| rep)
+                        .and_then(|p| {
+                            let (_, mut rep) =
+                                inspect_or_audit_package(&p, &pkg_bg, None, true, ai_mode)?;
+                            if let Some(prof) = req_prof {
+                                rep.audit_fingerprint.target_profile = prof;
+                                rep.audit_fingerprint.recompute_digest();
+                            }
+                            save_audit_receipt(&p, &rep.audit_fingerprint)?;
+                            Ok(rep)
+                        })
                         .map_err(|e| format!("{e:#}"));
                     let _ = tx.send_blocking(res);
                 });

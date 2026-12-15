@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.10.2
+# Blaze SolarEvolution 5.10.3
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,17 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.10.2
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.10.3
+
+Bu guvenlik, paketleme ve uctan uca denetim surumu (`5.10.3`, `+0.00.1` Fedora 45 tabanli), **Portadora Gercek Fedora 45 RPM Derleme & Dogrulama Motoru** ile kapsamli Red Team sistem guvenligi sertlestirmelerini getirir:
+
+- **Portadora Gercek Fedora 45 RPM Derleme & Dogrulama (`portadora build-rpm`, `verify-rpm`, GTK4 `RPM Derle (.rpm)`):** FHS uyumlu `/usr/lib/portadora-rpm/<pkg>` + `/usr/bin/portadora-rpm-<pkg>` yerlesimi, TOCTOU korumali `O_NOFOLLOW` anlik goruntu, JSON kodlu `rpm -qp` dosya/mod/SUID/aygit/cok-atlamali symlink denetimi, sifir scriptlet/trigger kurali, `rpmlint` 2.x dogrulamasi ve durust `SpecGenerated -> RpmBuilt -> RpmVerified` ilerlemesi (gercek Fedora 45 `dnf5 install -> upgrade -> remove` yasam dongusuyle dogrulandi).
+- **BERP Kurtarma & OOBE Yerel Guvenlik Sertlestirmesi (`BERP-001`, `OOBE-001..004`):** `berp-recovery-gui` ve `blaze-setup` yerel HTTP arayuzlerinde cekirdek `/proc/net/tcp` aktif soket UID + sifir-olmayan inode dogrulamasi (yetim soket UID 0 taklit engeli), tek kullanimlik `BOOT_NONCE` -> `303 See Other` + `HttpOnly; SameSite=Strict` oturum cerezi, `chpasswd` satir sonu/NUL enjeksiyon engeli, sinirli `Content-Length` (`400`/`413`) ve OOBE arayuzu/arka ucunda 5. kabuk `ii-p3drovfx` destegi.
+- **Sistem Servisleri & Kimlik Tutarliligi (`OS-002`, `SVC-001`, `CTRL-001`):** `00-blazeos.preset` icine cekirdek Blaze/BERP birimlerinin eklenmesi (ilk acilista `rpm -Va` eksiksiz), `blaze-sentinel.service` icin `ProtectSystem=strict` + `StateDirectory=blaze` + `UnsetEnvironment=HOME` kum havuzu sertlestirmesi ve `blazeos-control` / `blazeos-update-notifier` / `blaze-recovery` dinamik surum okuma duzeltmeleri.
+
+---
+
+## Onceki Surum Notlari — Blaze SolarEvolution 5.10.2
 
 Bu kararlik ve guvenlik sertlestirme surumu (`5.10.2`, `+0.00.1` Fedora 45 tabanli), **Portadora AUR Koprusu & Rootless CIL** cekirdegini canli 11 paketlik QEMU testlerinden elde edilen bulgularla sertlestirir:
 

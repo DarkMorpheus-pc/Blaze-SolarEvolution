@@ -84,7 +84,7 @@ REPO
   test -f /usr/share/akrep/profiles/public-network.toml
   echo "--- blaze.repo shipped by blaze-release:"
   cat /usr/share/dnf5/repos.d/blaze.repo
-  echo "--- 5.10.2 Pixel clock, Portadora & Freeze-Guard smoke checks:"
+  echo "--- 5.10.3 Pixel clock, Portadora & Freeze-Guard smoke checks:"
   test -f /usr/share/blazeos/clock-styles/BlazeClockFace.qml
   test -f /usr/share/fonts/blazeos/CherryBombOne.ttf
   test -f /usr/share/fonts/blazeos/DynaPuff.ttf
@@ -103,8 +103,8 @@ REPO
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.10.2\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.10.2 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.10.3\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.10.3 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release

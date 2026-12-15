@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Real socket-level regression tests for Principal QA & Red Team Security Audit (5.10.3)."""
+import http.client
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OVERLAY = ROOT / "blazeos_custom_apps"
+
+
+def _load_script_module(name: str, path: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class TestBerpRecoverySecurity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_script_module("berp_recovery_gui_mod", OVERLAY / "usr/bin/berp-recovery-gui")
+        cls.srv = cls.mod.ReusableHTTPServer(("127.0.0.1", 0), cls.mod.RecoveryAPIHandler)
+        cls.port = cls.srv.server_port
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def _req(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            hdrs = dict(headers or {})
+            conn.request(method, path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, dict(resp.getheaders()), raw
+        finally:
+            conn.close()
+
+    def test_berp_001_bootstrap_requires_cookie_and_single_use_nonce_303(self):
+        # 1. Unauthenticated /api/bootstrap MUST fail closed (403) even from same UID
+        st, _, _ = self._req("GET", "/api/bootstrap")
+        self.assertEqual(st, 403)
+
+        # 2. Wrong boot nonce MUST NOT issue session cookie
+        st, hdrs, _ = self._req("GET", "/index.html?boot=wrong-nonce")
+        self.assertEqual(st, 200)
+        self.assertNotIn("berp_session=", hdrs.get("Set-Cookie", ""))
+
+        # 3. Valid single-use BOOT_NONCE from file:// trampoline (two-hop cross-site navigate -> 303 -> /index.html)
+        st, hdrs, _ = self._req(
+            "GET",
+            f"/index.html?boot={self.mod.BOOT_NONCE}",
+            headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+        )
+        self.assertEqual(st, 303)
+        self.assertEqual(hdrs.get("Location"), "/index.html")
+        sc = hdrs.get("Set-Cookie", "")
+        self.assertIn(f"berp_session={self.mod.API_TOKEN}", sc)
+        self.assertIn("HttpOnly", sc)
+        self.assertIn("SameSite=Strict", sc)
+
+        # Hop 2 (Chromium/Epiphany retains Sec-Fetch-Site: cross-site and withholds SameSite=Strict Cookie per RFC 6265bis)
+        # MUST succeed ONCE without Cookie to serve static /index.html (zero secrets)
+        st_hop2, hdrs_hop2, _ = self._req(
+            "GET",
+            "/index.html",
+            headers={
+                "Sec-Fetch-Site": "cross-site",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Dest": "document",
+            },
+        )
+        self.assertEqual(st_hop2, 200)
+        self.assertNotIn("berp_session=", hdrs_hop2.get("Set-Cookie", ""))
+
+        # Hop 3 (subsequent cross-site GET /index.html or /index.html?boot=anything after consumption) MUST be 403
+        for replay_path in ("/index.html", "/index.html?boot=anything"):
+            st_hop3, _, _ = self._req(
+                "GET",
+                replay_path,
+                headers={
+                    "Sec-Fetch-Site": "cross-site",
+                    "Sec-Fetch-Mode": "navigate",
+                    "Sec-Fetch-Dest": "document",
+                },
+            )
+            self.assertEqual(st_hop3, 403, f"post-boot cross-site {replay_path} must be 403")
+
+        # 4. Replaying the same BOOT_NONCE MUST NOT issue cookie a second time
+        st2, hdrs2, _ = self._req("GET", f"/index.html?boot={self.mod.BOOT_NONCE}")
+        self.assertEqual(st2, 200)
+        self.assertNotIn("berp_session=", hdrs2.get("Set-Cookie", ""))
+
+        # 5. Authenticated /api/bootstrap with session cookie succeeds
+        st3, _, raw3 = self._req("GET", "/api/bootstrap", headers={"Cookie": f"berp_session={self.mod.API_TOKEN}"})
+        self.assertEqual(st3, 200)
+        data3 = json.loads(raw3)
+        self.assertEqual(data3["token"], self.mod.API_TOKEN)
+
+        # 6. Cross-origin Origin header rejected even with valid token
+        st4, _, _ = self._req(
+            "POST",
+            "/api/exec",
+            body=b'{"command":"id"}',
+            headers={
+                "Content-Type": "application/json",
+                "X-BERP-Token": self.mod.API_TOKEN,
+                "Origin": "https://evil.example",
+            },
+        )
+        self.assertEqual(st4, 403)
+
+        # 7. Sec-Fetch-Site: cross-site rejected on /api/* and non-boot /index.html and cross-site subresource
+        for path, extra in [
+            ("/api/telemetry", {"X-BERP-Token": self.mod.API_TOKEN, "Sec-Fetch-Site": "cross-site"}),
+            ("/index.html", {"Sec-Fetch-Site": "cross-site"}),
+            ("/index.html?boot=anything", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"}),
+        ]:
+            st_cs, _, _ = self._req("GET", path, headers=extra)
+            self.assertEqual(st_cs, 403, f"cross-site must be rejected on {path}")
+
+        # 8. Mutating endpoint via GET rejected with 405; HEAD on /api/* rejected with 405; cross-origin HEAD rejected with 403
+        st_get_exec, _, _ = self._req("GET", "/api/exec", headers={"X-BERP-Token": self.mod.API_TOKEN})
+        self.assertEqual(st_get_exec, 405)
+        st_head_api, _, _ = self._req("HEAD", "/api/telemetry", headers={"X-BERP-Token": self.mod.API_TOKEN})
+        self.assertEqual(st_head_api, 405)
+        st_head_evil, _, _ = self._req("HEAD", "/index.html", headers={"Origin": "https://evil.example"})
+        self.assertEqual(st_head_evil, 403)
+
+    def test_berp_content_length_and_exec_validation(self):
+        for cl, expected in [("notanumber", 400), ("-5", 400), (str(2 * 1024 * 1024), 413)]:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                conn.putrequest("POST", "/api/exec")
+                conn.putheader("Host", f"127.0.0.1:{self.port}")
+                conn.putheader("X-BERP-Token", self.mod.API_TOKEN)
+                conn.putheader("Content-Length", cl)
+                conn.endheaders()
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, expected)
+            finally:
+                conn.close()
+
+        st, _, _ = self._req(
+            "POST",
+            "/api/exec",
+            body=json.dumps({"command": ["id"]}).encode(),
+            headers={"Content-Type": "application/json", "X-BERP-Token": self.mod.API_TOKEN},
+        )
+        self.assertIn(st, (400, 401))
+
+    def test_berp_peer_uid_rejects_orphaned_uid0_inode0_and_non_loopback(self):
+        self.assertIsNone(self.mod._get_loopback_peer_uid(("192.168.1.5", 12345), self.port))
+        self.assertIsNone(self.mod._get_loopback_peer_uid(None, self.port))
+        # Orphaned FIN_WAIT1 (04) / FIN_WAIT2 (05) or inode=0 sockets report uid=0 via sock_i_uid(sk); MUST fail closed!
+        orphan_lines = [
+            "   0: 0100007F:C350 0100007F:C047 04 00000000:00000000 00:00000000 00000000     0        0 0 1 00000000",
+            "   1: 0100007F:C351 0100007F:C047 05 00000000:00000000 00:00000000 00000000     0        0 0 1 00000000",
+            "   2: 0100007F:C352 0100007F:C047 01 00000000:00000000 00:00000000 00000000     0        0 0 1 00000000",
+        ]
+        self.assertIsNone(self.mod._parse_loopback_peer_uid_from_proc_tcp(orphan_lines, "0100007F:C350", "0100007F:C047"))
+        self.assertIsNone(self.mod._parse_loopback_peer_uid_from_proc_tcp(orphan_lines, "0100007F:C351", "0100007F:C047"))
+        self.assertIsNone(self.mod._parse_loopback_peer_uid_from_proc_tcp(orphan_lines, "0100007F:C352", "0100007F:C047"))
+        # Active ESTABLISHED (01) with real non-zero inode succeeds with exact UID
+        valid_lines = [
+            "   3: 0100007F:C353 0100007F:C047 01 00000000:00000000 00:00000000 00000000  1000        0 987654 1 00000000",
+        ]
+        self.assertEqual(self.mod._parse_loopback_peer_uid_from_proc_tcp(valid_lines, "0100007F:C353", "0100007F:C047"), 1000)
+
+
+class TestOobeSetupSecurity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_script_module("blaze_setup_mod", OVERLAY / "usr/bin/blaze-setup")
+        cls.srv = cls.mod.ReusableHTTPServer(("127.0.0.1", 0), cls.mod.SetupAPIHandler)
+        cls.port = cls.srv.server_port
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def _req(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            hdrs = dict(headers or {})
+            conn.request(method, path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, dict(resp.getheaders()), raw
+        finally:
+            conn.close()
+
+    def test_oobe_003_single_use_boot_nonce_303_and_origin_guards(self):
+        # Unauthenticated GET /index.html MUST NOT set session cookie
+        st, hdrs, _ = self._req("GET", "/index.html")
+        self.assertEqual(st, 200)
+        self.assertNotIn("blz_setup_session=", hdrs.get("Set-Cookie", ""))
+
+        # Valid single-use BOOT_NONCE sets cookie once + 303 redirect to /index.html
+        st2, hdrs2, _ = self._req("GET", f"/index.html?boot={self.mod.BOOT_NONCE}")
+        self.assertEqual(st2, 303)
+        self.assertEqual(hdrs2.get("Location"), "/index.html")
+        self.assertIn(f"blz_setup_session={self.mod.API_TOKEN}", hdrs2.get("Set-Cookie", ""))
+
+        # Replay of same BOOT_NONCE MUST NOT set cookie
+        st3, hdrs3, _ = self._req("GET", f"/index.html?boot={self.mod.BOOT_NONCE}")
+        self.assertEqual(st3, 200)
+        self.assertNotIn("blz_setup_session=", hdrs3.get("Set-Cookie", ""))
+
+        # Cross-origin POST and cross-origin HEAD rejected with 403
+        st_co, _, _ = self._req(
+            "POST",
+            "/api/action",
+            body=b'{"action":"get_network_status"}',
+            headers={
+                "Content-Type": "application/json",
+                "X-Blaze-Token": self.mod.API_TOKEN,
+                "Origin": "https://evil.example",
+            },
+        )
+        self.assertEqual(st_co, 403)
+        st_head, _, _ = self._req("HEAD", "/index.html", headers={"Origin": "https://evil.example"})
+        self.assertEqual(st_head, 403)
+
+        # Orphaned socket uid=0 inode=0 fails closed
+        orphan_lines = [
+            "   0: 0100007F:C350 0100007F:C046 04 00000000:00000000 00:00000000 00000000     0        0 0 1 00000000",
+        ]
+        self.assertIsNone(self.mod._parse_loopback_peer_uid_from_proc_tcp(orphan_lines, "0100007F:C350", "0100007F:C046"))
+
+    def test_oobe_001_chpasswd_newline_nul_and_root_confirm_mismatch_blocked(self):
+        for bad_pw in ["Valid1!\nroot:HIJACKED", "Valid1!\rroot:HIJACKED", "Valid1!\x00extra", ["not", "str"], "A" * 300]:
+            st, _, raw = self._req(
+                "POST",
+                "/api/action",
+                body=json.dumps({
+                    "action": "create_user",
+                    "data": {"username": "qablock", "hostname": "qahost", "password": bad_pw},
+                }).encode(),
+                headers={"Content-Type": "application/json", "X-Blaze-Token": self.mod.API_TOKEN},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(raw)["status"], "error", f"password {bad_pw!r} was not blocked!")
+
+        # rootPassword newline injection AND empty rootPassword with non-empty rootPasswordConfirm mismatch
+        for rp, rpc in [
+            ("Root1!\nvictim:HIJACKED", "Root1!\nvictim:HIJACKED"),
+            ("", "NonEmptyMismatch"),
+        ]:
+            st, _, raw = self._req(
+                "POST",
+                "/api/action",
+                body=json.dumps({
+                    "action": "create_user",
+                    "data": {
+                        "username": "qablock",
+                        "hostname": "qahost",
+                        "password": "GoodUserPass1!",
+                        "rootPassword": rp,
+                        "rootPasswordConfirm": rpc,
+                    },
+                }).encode(),
+                headers={"Content-Type": "application/json", "X-Blaze-Token": self.mod.API_TOKEN},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(raw)["status"], "error")
+
+    def test_oobe_004_content_length_and_play_sound_validation(self):
+        for cl, expected in [("notanumber", 400), ("-1", 400), (str(2 * 1024 * 1024), 413)]:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                conn.putrequest("POST", "/api/action")
+                conn.putheader("Host", f"127.0.0.1:{self.port}")
+                conn.putheader("X-Blaze-Token", self.mod.API_TOKEN)
+                conn.putheader("Content-Length", cl)
+                conn.endheaders()
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, expected)
+            finally:
+                conn.close()
+
+        for bad_snd in [["--help"], "--evil", "../etc/passwd", "a" * 100]:
+            st, _, raw = self._req(
+                "POST",
+                "/api/action",
+                body=json.dumps({"action": "play_sound", "data": {"sound": bad_snd}}).encode(),
+                headers={"Content-Type": "application/json", "X-Blaze-Token": self.mod.API_TOKEN},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(raw)["status"], "error")
+
+    def test_oobe_002_ii_p3drovfx_and_firefox_fallback_prefs(self):
+        html_src = (OVERLAY / "usr/share/blaze-setup/index.html").read_text(encoding="utf-8")
+        js = (OVERLAY / "usr/share/blaze-setup/app.js").read_text(encoding="utf-8")
+        backend = (OVERLAY / "usr/bin/blaze-setup").read_text(encoding="utf-8")
+        berp_src = (OVERLAY / "usr/bin/berp-recovery-gui").read_text(encoding="utf-8")
+        self.assertIn('data-engine="ii-p3drovfx"', html_src)
+        self.assertIn('value="ii-p3drovfx"', html_src)
+        self.assertIn("shell_ii_desc", js)
+        self.assertIn('"ii-p3drovfx"', backend)
+        self.assertIn('["solar-shell", "sound", snd]', backend)
+        self.assertIn('browser.startup.firstrunSkipsHomepage", false', backend)
+        self.assertIn('browser.startup.firstrunSkipsHomepage", false', berp_src)
+        self.assertIn('browser.startup.homepage_override.mstone", "ignore"', berp_src)
+        self.assertNotIn('"--new-window"', backend)
+        self.assertNotIn('"--new-window"', berp_src)
+
+
+class TestSystemHardeningAndMetadata(unittest.TestCase):
+    def test_os_002_systemd_preset_enables_core_blaze_units(self):
+        preset = (OVERLAY / "etc/systemd/system-preset/00-blazeos.preset").read_text(encoding="utf-8")
+        for unit in (
+            "blazeos-identity-guard.service",
+            "blazeos-bere-vault-refresh.service",
+            "blaze-recovery-gui.service",
+            "blaze-recovery.service",
+            "blaze-sentinel.service",
+            "sddm.service",
+        ):
+            self.assertIn(f"enable {unit}", preset)
+
+    def test_svc_001_blaze_sentinel_hardening_and_state_dir(self):
+        unit = (OVERLAY / "etc/systemd/system/blaze-sentinel.service").read_text(encoding="utf-8")
+        for directive in (
+            "NoNewPrivileges=yes",
+            "PrivateTmp=yes",
+            "ProtectHome=yes",
+            "ProtectSystem=strict",
+            "StateDirectory=blaze",
+            "StateDirectoryMode=0700",
+            "UnsetEnvironment=HOME",
+            "ProtectKernelModules=yes",
+            "MemoryDenyWriteExecute=yes",
+        ):
+            self.assertIn(directive, unit)
+
+    def test_ctrl_001_notif_001_and_berp_cli_001_versions(self):
+        ctrl = (OVERLAY / "usr/bin/blazeos-control").read_text(encoding="utf-8")
+        notif = (OVERLAY / "usr/libexec/blazeos-update-notifier").read_text(encoding="utf-8")
+        self.assertIn("/etc/os-release", ctrl)
+        self.assertIn("GLib.markup_escape_text(DISTRO_NAME)", ctrl)
+        self.assertNotIn("5.05.1", ctrl)
+        self.assertIn("/etc/os-release", notif)
+        self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
+        p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("5.10.3", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@
 use blaze_portadora::cil::{
     generate_arch_oci_wrapper_script, generate_bwrap_wrapper_script, install_audited_package,
     load_permission_manifest, load_registry, remove_installed_package,
-    resolve_safe_runtime_socket, rollback_installed_package, save_registry,
+    resolve_safe_runtime_socket, rollback_installed_package, save_audit_receipt, save_registry,
     write_pipe_payload_async, InstallOptions, PortadoraPaths,
 };
 use blaze_portadora::deps::resolve_package_dependencies;
@@ -16,7 +16,9 @@ use blaze_portadora::ir::{
     RpmVerificationStage, ThreatProfilePreset,
 };
 use blaze_portadora::parser::parse_aur_recipe;
-use blaze_portadora::rpm_spec::generate_fedora_rpm_spec_with_report;
+use blaze_portadora::rpm_spec::{
+    generate_fedora_rpm_spec_checked, generate_fedora_rpm_spec_with_report,
+};
 use blaze_portadora::security::{evaluate_portability, run_security_audit};
 use blaze_portadora::tar_safe::{
     extract_deb_file_streaming, extract_tar_file_streaming, extract_tar_stream_to_dir,
@@ -547,8 +549,20 @@ fn suite_c_full_install_upgrade_failed_upgrade_rollback_remove_lifecycle() {
     let rb = rollback_installed_package(&paths, "hello-bin").unwrap();
     assert_eq!(rb.version, "1.0.0-1");
 
-    // Clean remove -> zero remnants
-    assert!(remove_installed_package(&paths, "hello-bin").unwrap());
+    // Default remove preserves user sandbox data; --purge-data deletes everything!
+    let user_cfg = paths.apps_dir.join("hello-bin/data/config/app.conf");
+    fs::write(&user_cfg, b"theme=dark\n").unwrap();
+    let keep_out = remove_installed_package(&paths, "hello-bin", false).unwrap();
+    assert!(keep_out.removed && !keep_out.data_purged);
+    assert!(load_registry(&paths).unwrap().packages.is_empty());
+    assert!(!paths.bin_dir.join("portadora-hello-bin").exists());
+    assert!(!paths.apps_dir.join("hello-bin/versions").exists());
+    assert!(user_cfg.is_file(), "default remove must preserve user data");
+
+    // Reinstall & remove with purge_data=true -> zero remnants
+    let _ = install_audited_package(&paths, &r2, &s2, &InstallOptions::default()).unwrap();
+    let purge_out = remove_installed_package(&paths, "hello-bin", true).unwrap();
+    assert!(purge_out.removed && purge_out.data_purged);
     assert!(load_registry(&paths).unwrap().packages.is_empty());
     assert!(!paths.apps_dir.join("hello-bin").exists());
     assert!(!paths.bin_dir.join("portadora-hello-bin").exists());
@@ -810,5 +824,95 @@ fn suite_b_round3_oci_pipewire_live_guard_base256_overflow_and_phase2_midloop_ro
     assert!(
         !d_mid.path().join("dir/good_link").exists(),
         "mid-loop Phase 2 failure must roll back earlier created symlinks"
+    );
+}
+
+#[test]
+fn suite_b_p0_audit_lock_rejected_spec_zero_label_disable_and_external_depmap() {
+    // 1. Rejected package MUST NOT emit buildable RPM .spec by default; --allow-untrusted-draft adds %{error:...}
+    let si = "pkgbase = spotify-bad\n\tpkgver = 1.0\n\tpkgrel = 1\n\tarch = x86_64\n\tsource = http://insecure.example/s.deb\n\tsha256sums = SKIP\npkgname = spotify-bad\n";
+    let pb = "pkgname=spotify-bad\npkgver=1.0\npkgrel=1\narch=(x86_64)\nsource=('http://insecure.example/s.deb')\nsha256sums=('SKIP')\n";
+    let ir = parse_aur_recipe(Some(si), Some(pb)).unwrap();
+    let audit = run_security_audit(&ir, Some(pb), None);
+    let rep = evaluate_portability(&ir, audit, resolve_package_dependencies(&ir, false), vec![]);
+    assert_eq!(rep.verdict, AuditVerdict::Rejected);
+
+    let err = generate_fedora_rpm_spec_checked(&rep, false).unwrap_err();
+    assert!(err.to_string().contains("SPEC_GENERATION_BLOCKED"), "err={err}");
+
+    let (draft, draft_rep) = generate_fedora_rpm_spec_checked(&rep, true).unwrap();
+    assert!(draft.contains("UNTRUSTED / NON-BUILDABLE"));
+    assert!(draft.contains("%{error:UNTRUSTED / NON-BUILDABLE"));
+    assert_eq!(draft_rep.build_backend, "untrusted_non_buildable_draft");
+
+    // 2. LiveIsoVfs wrapper MUST NEVER emit --security-opt label=disable; Unavailable fails with OCI_STORAGE_UNAVAILABLE
+    let vfs_script = generate_arch_oci_wrapper_script(
+        "demo-oci",
+        "localhost/portadora-demo-oci:1.0-1",
+        "/usr/bin/demo-oci",
+        Path::new("/tmp/sb-demo-oci"),
+        &AppPermissionManifest::from_preset("demo-oci", ThreatProfilePreset::CliStrict),
+        PodmanStorageBackend::LiveIsoVfs,
+    )
+    .unwrap();
+    assert!(!vfs_script.contains("--security-opt label=disable"));
+    assert!(generate_arch_oci_wrapper_script(
+        "demo-oci",
+        "localhost/portadora-demo-oci:1.0-1",
+        "/usr/bin/demo-oci",
+        Path::new("/tmp/sb-demo-oci"),
+        &AppPermissionManifest::from_preset("demo-oci", ThreatProfilePreset::CliStrict),
+        PodmanStorageBackend::Unavailable,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("OCI_STORAGE_UNAVAILABLE"));
+
+    // 3. Audit-to-Install Integrity Lock invalidates receipt on even a 1-byte PKGBUILD change
+    let tmp = tempfile::TempDir::new().unwrap();
+    let paths = PortadoraPaths::from_roots(
+        tmp.path().join("portadora"),
+        tmp.path().join("bin"),
+        tmp.path().join("apps"),
+    );
+    let snap_a = tmp.path().join("snap_a");
+    fs::create_dir_all(&snap_a).unwrap();
+    let bin = b"#!/bin/sh\necho ok\n";
+    let h = sha256_bytes(bin);
+    fs::write(snap_a.join("tool"), bin).unwrap();
+    let si_a = format!(
+        "pkgbase = lock-demo\n\tpkgver = 1.0\n\tpkgrel = 1\n\tarch = x86_64\n\tdepends = libgcc\n\tsource = tool\n\tsha256sums = {h}\npkgname = lock-demo\n"
+    );
+    let pb_a = format!(
+        "pkgname=lock-demo\npkgver=1.0\npkgrel=1\narch=(x86_64)\ndepends=(libgcc)\nsource=(tool)\nsha256sums=({h})\npackage() {{ install -Dm755 tool \"$pkgdir/usr/bin/tool\"; }}\n"
+    );
+    let ir_a = parse_aur_recipe(Some(&si_a), Some(&pb_a)).unwrap();
+    let rep_a = evaluate_portability(
+        &ir_a,
+        run_security_audit(&ir_a, Some(&pb_a), None),
+        resolve_package_dependencies(&ir_a, false),
+        vec![],
+    );
+    assert_eq!(rep_a.dep_map_version, "fedora-45-2026.12.15");
+    save_audit_receipt(&paths, &rep_a.audit_fingerprint).unwrap();
+
+    // Mutate PKGBUILD description by 1 byte -> TOCTOU MUST fail!
+    let pb_b = format!("{pb_a}# mutated\n");
+    let ir_b = parse_aur_recipe(Some(&si_a), Some(&pb_b)).unwrap();
+    let rep_b = evaluate_portability(
+        &ir_b,
+        run_security_audit(&ir_b, Some(&pb_b), None),
+        resolve_package_dependencies(&ir_b, false),
+        vec![],
+    );
+    assert_ne!(
+        rep_a.audit_fingerprint.fingerprint_sha256,
+        rep_b.audit_fingerprint.fingerprint_sha256
+    );
+    let err_toctou =
+        install_audited_package(&paths, &rep_b, &snap_a, &InstallOptions::default()).unwrap_err();
+    assert!(
+        err_toctou.to_string().contains("AUDIT_FINGERPRINT_MISMATCH"),
+        "err={err_toctou}"
     );
 }

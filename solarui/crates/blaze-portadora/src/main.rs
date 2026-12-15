@@ -8,29 +8,34 @@ use anyhow::{bail, Result};
 use blaze_portadora::aur::search_aur;
 use blaze_portadora::cil::{
     load_permission_manifest, load_registry, remove_installed_package, rollback_installed_package,
-    run_doctor, run_installed_package, InstallOptions, PortadoraPaths,
+    run_doctor, run_installed_package, save_audit_receipt, InstallOptions, PortadoraPaths,
 };
 use blaze_portadora::ir::{
     require_non_root, validate_pkg_name, AiMode, RequestedStrategy, ThreatProfilePreset,
 };
-use blaze_portadora::rpm_spec::generate_fedora_rpm_spec_with_report;
-use blaze_portadora::{audit_and_install_package, inspect_or_audit_package};
+use blaze_portadora::rpm_build::{verify_built_rpm_file, RpmBuildOptions};
+use blaze_portadora::rpm_spec::generate_fedora_rpm_spec_checked;
+use blaze_portadora::{
+    audit_and_build_fedora_rpm, audit_and_install_package, inspect_or_audit_package,
+};
 use std::path::{Path, PathBuf};
 
 fn print_usage() {
     println!(
-        "Portadora AUR Bridge & Rootless CIL (Blaze SolarEvolution 5.10.2 / Fedora 45)\n\n\
+        "Portadora AUR Bridge & Rootless CIL (Blaze SolarEvolution 5.10.3 / Fedora 45)\n\n\
          Usage:\n\
            portadora search <query> [--limit N] [--json]\n\
-           portadora inspect <pkg> [--local-snapshot DIR] [--ai off|assisted|advanced] [--json]\n\
-           portadora audit <pkg> [--local-snapshot DIR] [--ai off|assisted|advanced] [--json]\n\
-           portadora install <pkg> [--strategy auto|native|arch-oci] [--profile cli-strict|cli-net|gui-standard] [--ai off|assisted|advanced] [--allow-needs-review] [--allow-live-ram] [--local-snapshot DIR] [--json]\n\
+           portadora inspect <pkg> [--profile cli-strict|cli-net|gui-standard] [--local-snapshot DIR] [--ai off|assisted|advanced] [--json]\n\
+           portadora audit <pkg> [--profile cli-strict|cli-net|gui-standard] [--local-snapshot DIR] [--ai off|assisted|advanced] [--json]\n\
+           portadora install <pkg> [--strategy auto|native|arch-oci] [--profile cli-strict|cli-net|gui-standard] [--ai off|assisted|advanced] [--allow-needs-review] [--audit-fingerprint SHA256] [--allow-live-ram] [--local-snapshot DIR] [--json]\n\
            portadora list [--json]\n\
            portadora permissions <pkg> [--json]\n\
            portadora run <pkg> [--inject-secret KEY ...] [-- <args...>]\n\
            portadora rollback <pkg> [--json]\n\
-           portadora remove <pkg> [--json]\n\
-           portadora emit-spec <pkg> [--local-snapshot DIR] [--out FILE] [--json]\n\
+           portadora remove <pkg> [--purge-data] [--json]\n\
+           portadora emit-spec <pkg> [--allow-untrusted-draft] [--local-snapshot DIR] [--out FILE] [--json]\n\
+           portadora build-rpm <pkg> [--profile cli-strict|cli-net|gui-standard] [--out-dir DIR] [--clean-chroot] [--allow-needs-review] [--audit-fingerprint SHA256] [--local-snapshot DIR] [--json]\n\
+           portadora verify-rpm <rpm_file> [--json]\n\
            portadora doctor [--json]"
     );
 }
@@ -96,7 +101,9 @@ fn positional_arg(args: &[String], idx_after_cmd: usize) -> Option<&str> {
                 | "--profile"
                 | "--local-snapshot"
                 | "--out"
+                | "--out-dir"
                 | "--inject-secret"
+                | "--audit-fingerprint"
         ) {
             i += 2;
             continue;
@@ -200,25 +207,32 @@ fn run() -> Result<()> {
                 bail!("Missing package name");
             };
             validate_pkg_name(pkg).map_err(|e| anyhow::anyhow!(e))?;
-            let (_, rep) = inspect_or_audit_package(
+            let (_, mut rep) = inspect_or_audit_package(
                 &paths,
                 pkg,
                 local_snapshot.as_deref(),
                 true,
                 ai_mode,
             )?;
+            if let Some(prof) = requested_profile {
+                rep.audit_fingerprint.target_profile = prof;
+                rep.audit_fingerprint.recompute_digest();
+            }
+            let _ = save_audit_receipt(&paths, &rep.audit_fingerprint)?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             } else {
                 println!(
-                    "Package: {} ({})\nScore: {}/100  Verdict: {}  Strategy: {}\nMode: {}  Profile: {}\nBuild: {}  Critical: {}  High: {}  Warn: {}",
+                    "Package: {} ({})\nScore: {}/100  Verdict: {}  Strategy: {}\nMode: {}  Profile: {}  DepMap: {}\nAudit Fingerprint: {}\nBuild: {}  Critical: {}  High: {}  Warn: {}",
                     rep.ir.pkgname,
                     rep.ir.full_version(),
                     rep.score,
                     rep.verdict.label_tr(),
                     rep.recommended_strategy.label_tr(),
                     rep.compatibility_mode.label_tr(),
-                    rep.recommended_profile.label_tr(),
+                    rep.audit_fingerprint.target_profile.label_tr(),
+                    rep.dep_map_version,
+                    rep.audit_fingerprint.fingerprint_sha256,
                     rep.ir.build_system.label_tr(),
                     rep.security.critical_count,
                     rep.security.high_count,
@@ -248,9 +262,16 @@ fn run() -> Result<()> {
                 true,
                 AiMode::Off,
             )?;
-            let (spec, rpm_report) = generate_fedora_rpm_spec_with_report(&rep.ir, &rep.dependencies)?;
+            let allow_untrusted = has_flag(&args, "--allow-untrusted-draft");
+            let (spec, rpm_report) = generate_fedora_rpm_spec_checked(&rep, allow_untrusted)?;
             if let Some(out_path) = flag_value(&args, "--out") {
-                solar_common::persistence::atomic_write(Path::new(out_path), spec.as_bytes())?;
+                let raw_p = Path::new(out_path);
+                let normalized_out = if raw_p.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+                    Path::new(".").join(raw_p)
+                } else {
+                    raw_p.to_path_buf()
+                };
+                solar_common::persistence::atomic_write(&normalized_out, spec.as_bytes())?;
                 if json_mode {
                     println!(
                         "{}",
@@ -278,6 +299,85 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        "build-rpm" => {
+            let Some(pkg) = positional_arg(&args, 0) else {
+                bail!("Missing package name");
+            };
+            validate_pkg_name(pkg).map_err(|e| anyhow::anyhow!(e))?;
+            let opts = RpmBuildOptions {
+                allow_needs_review: has_flag(&args, "--allow-needs-review"),
+                requested_profile,
+                expected_audit_fingerprint: flag_value(&args, "--audit-fingerprint")
+                    .map(ToString::to_string),
+                use_clean_chroot: has_flag(&args, "--clean-chroot"),
+                out_dir: flag_value(&args, "--out-dir").map(PathBuf::from),
+                local_snapshot_dir: local_snapshot,
+                quiet_stdout: json_mode,
+            };
+            let (rep, rpm_rep) = audit_and_build_fedora_rpm(&paths, pkg, ai_mode, &opts)?;
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "verification": rpm_rep,
+                        "report": rep
+                    }))?
+                );
+            } else {
+                println!(
+                    "Built Fedora 45 RPM: {} ({})\nPath: {}\nSHA-256: {}\nBackend: {}  clean_chroot={}\nrpmlint: executed={} errors={:?} warnings={:?}\nScripts empty: {}  Signature: {}",
+                    rpm_rep.rpm_name,
+                    rpm_rep.stage.label_tr(),
+                    rpm_rep.rpm_path.as_deref().unwrap_or("-"),
+                    rpm_rep.rpm_sha256.as_deref().unwrap_or("-"),
+                    rpm_rep.build_backend,
+                    rpm_rep.clean_chroot,
+                    rpm_rep.rpmlint_executed,
+                    rpm_rep.rpmlint_errors,
+                    rpm_rep.rpmlint_warnings,
+                    rpm_rep.rpm_scripts_empty,
+                    rpm_rep.rpm_signature_status
+                );
+                for n in &rpm_rep.notes {
+                    println!("  - {n}");
+                }
+            }
+            Ok(())
+        }
+        "verify-rpm" => {
+            let Some(rpm_arg) = positional_arg(&args, 0) else {
+                bail!("Missing .rpm file path");
+            };
+            let rpm_rep = verify_built_rpm_file(
+                Path::new(rpm_arg),
+                None,
+                None,
+                None,
+                None,
+                "external_rpm",
+                false,
+            )?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&rpm_rep)?);
+            } else {
+                println!(
+                    "Verified RPM: {} ({})\nSHA-256: {}\nFiles: {}  Scripts empty: {}  Signature: {}\nrpmlint: executed={} errors={:?} warnings={:?}",
+                    rpm_rep.rpm_name,
+                    rpm_rep.stage.label_tr(),
+                    rpm_rep.rpm_sha256.as_deref().unwrap_or("-"),
+                    rpm_rep.rpm_files.len(),
+                    rpm_rep.rpm_scripts_empty,
+                    rpm_rep.rpm_signature_status,
+                    rpm_rep.rpmlint_executed,
+                    rpm_rep.rpmlint_errors,
+                    rpm_rep.rpmlint_warnings
+                );
+                for n in &rpm_rep.notes {
+                    println!("  - {n}");
+                }
+            }
+            Ok(())
+        }
         "install" => {
             let Some(pkg) = positional_arg(&args, 0) else {
                 bail!("Missing package name");
@@ -287,8 +387,11 @@ fn run() -> Result<()> {
                 requested_strategy: strategy,
                 requested_profile,
                 allow_needs_review: has_flag(&args, "--allow-needs-review"),
+                expected_audit_fingerprint: flag_value(&args, "--audit-fingerprint")
+                    .map(ToString::to_string),
                 allow_live_ram: has_flag(&args, "--allow-live-ram"),
                 local_snapshot_dir: local_snapshot,
+                quiet_stdout: json_mode,
             };
             let (rep, rec) = audit_and_install_package(&paths, pkg, ai_mode, &opts)?;
             if json_mode {
@@ -392,11 +495,29 @@ fn run() -> Result<()> {
             let Some(pkg) = positional_arg(&args, 0) else {
                 bail!("Missing package name");
             };
-            let removed = remove_installed_package(&paths, pkg)?;
+            let purge_data = has_flag(&args, "--purge-data");
+            let outcome = remove_installed_package(&paths, pkg, purge_data)?;
             if json_mode {
-                println!("{}", serde_json::json!({ "package": pkg, "removed": removed }));
-            } else if removed {
-                println!("Removed Portadora package '{pkg}'.");
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "package": pkg,
+                        "removed": outcome.removed,
+                        "data_purged": outcome.data_purged,
+                        "preserved_data_paths": outcome.preserved_data_paths
+                    })
+                );
+            } else if outcome.removed {
+                if outcome.data_purged {
+                    println!("Removed Portadora package '{pkg}' and purged sandbox user data.");
+                } else if !outcome.preserved_data_paths.is_empty() {
+                    println!(
+                        "Removed Portadora package '{pkg}' (user data preserved at {}; pass --purge-data to delete user data).",
+                        outcome.preserved_data_paths.join(", ")
+                    );
+                } else {
+                    println!("Removed Portadora package '{pkg}'.");
+                }
             } else {
                 println!("Package '{pkg}' is not installed.");
             }
