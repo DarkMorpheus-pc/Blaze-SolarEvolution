@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const AUR_RPC_BASE: &str = "https://aur.archlinux.org/rpc/v5";
 const AUR_SNAPSHOT_BASE: &str = "https://aur.archlinux.org/cgit/aur.git/snapshot";
-const USER_AGENT: &str = "Portadora/5.10.3 (BlazeOS SolarEvolution; Fedora 45)";
+const USER_AGENT: &str = "Portadora/5.10.4 (BlazeOS SolarEvolution; Fedora 45)";
 const MAX_RPC_JSON_BYTES: usize = 4 * 1024 * 1024;
 const CACHE_TTL_SECS: u64 = 300;
 const MIN_REQUEST_GAP_MS: u64 = 250;

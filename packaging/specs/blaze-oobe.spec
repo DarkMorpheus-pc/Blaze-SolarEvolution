@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-oobe
-Version:        5.10.3
+Version:        5.10.4
 Release:        1%{?dist}
 Summary:        BlazeOS Out-Of-Box Experience first-boot wizard
 License:        GPL-3.0-or-later
@@ -35,6 +35,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %config(missingok) %attr(0440,root,root) /etc/sudoers.d/99-blaze-setup
 
 %changelog
+* Wed Dec 16 2026 Blaze Release <release@blazeos.com.tr> - 5.10.4-1
+- Align blaze-oobe with Blaze SolarEvolution 5.10.4 release series
+
 * Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.3-1
 - Harden blaze-setup with peer-UID + non-zero inode check, single-use BOOT_NONCE 303 cookie, chpasswd newline/NUL injection block, bounded Content-Length, and add ii-p3drovfx shell option
 

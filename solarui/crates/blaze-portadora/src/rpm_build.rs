@@ -3,17 +3,21 @@
 //! Upholds Portadora Principle #1 (No Silent Fallback), #6 (Deterministic Security),
 //! and #7 (Honest Verification: `SpecGenerated != RpmBuilt != RpmVerified != RpmLifecycleTested`).
 
+use crate::build_intel::{BuildArtifactCache, BuildResourceBudget};
 use crate::cil::{
     stage_and_discover_native_payload, verify_audit_integrity_lock, PortadoraPaths,
 };
 use crate::ir::{
-    require_non_root, validate_pkg_name, AuditVerdict, PortabilityReport, RpmVerificationReport,
+    require_non_root, validate_pkg_name, AuditVerdict, BuildFingerprint, OptimizationProfile,
+    PortabilityReport, ReproducibilityReport, ReproducibilityStatus, RpmVerificationReport,
     RpmVerificationStage, ThreatProfilePreset,
 };
-use crate::rpm_spec::{generate_buildable_native_rpm_spec, validate_rpm_name_token};
+use crate::rpm_spec::{
+    generate_buildable_native_rpm_spec_deterministic, validate_rpm_name_token,
+};
 use anyhow::{bail, Context, Result};
 use solar_common::sha256::{sha256_bytes, sha256_file};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -32,9 +36,89 @@ pub struct RpmBuildOptions {
     /// Optional explicit 64-hex `AuditFingerprint` digest binding this RPM build to an inspected audit revision.
     pub expected_audit_fingerprint: Option<String>,
     pub use_clean_chroot: bool,
+    /// Run two completely independent fresh builds under identical `SOURCE_DATE_EPOCH` and record
+    /// a separate `ReproducibilityStatus` (`Reproducible` / `NonReproducible`).
+    pub verify_reproducible: bool,
+    /// Bypass the content-addressed `BuildArtifactCache` (always build fresh).
+    pub no_cache: bool,
+    /// Optional explicit `SOURCE_DATE_EPOCH` (defaults to env or deterministic constant `1767225600`).
+    pub source_date_epoch: Option<i64>,
     pub out_dir: Option<PathBuf>,
     pub local_snapshot_dir: Option<PathBuf>,
     pub quiet_stdout: bool,
+}
+
+const DEFAULT_DETERMINISTIC_SOURCE_DATE_EPOCH: i64 = 1767225600; // 2026-01-01T00:00:00Z
+
+/// Validates a Fedora Mock configuration profile name (`^[A-Za-z0-9._-]{1,64}$`, no leading `.`/`-`).
+pub fn validate_mock_config_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.starts_with('.')
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        bail!("Invalid Mock config profile name: '{raw}'");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn resolve_mock_config_name() -> Result<String> {
+    match std::env::var("PORTADORA_MOCK_CONFIG") {
+        Ok(v) if !v.trim().is_empty() => validate_mock_config_name(&v),
+        _ => Ok("fedora-45-x86_64".to_string()),
+    }
+}
+
+fn resolve_mock_isolation_arg() -> &'static str {
+    if let Ok(v) = std::env::var("PORTADORA_MOCK_ISOLATION") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "simple" => return "--isolation=simple",
+            "nspawn" => return "--isolation=nspawn",
+            _ => {}
+        }
+    }
+    if Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() {
+        "--isolation=simple"
+    } else {
+        "--isolation=auto"
+    }
+}
+
+fn resolve_source_date_epoch(opts: &RpmBuildOptions) -> i64 {
+    if let Some(ep) = opts.source_date_epoch {
+        return ep.max(0);
+    }
+    if let Ok(raw) = std::env::var("SOURCE_DATE_EPOCH") {
+        if let Ok(parsed) = raw.trim().parse::<i64>() {
+            if parsed >= 0 {
+                return parsed;
+            }
+        }
+    }
+    DEFAULT_DETERMINISTIC_SOURCE_DATE_EPOCH
+}
+
+fn query_tool_version(bin: &str) -> Option<String> {
+    let out = Command::new(bin).env("LC_ALL", "C").arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let first = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if first.is_empty() {
+        None
+    } else {
+        Some(first)
+    }
 }
 
 struct TempDirGuard(PathBuf);
@@ -242,6 +326,7 @@ fn snapshot_regular_file_hashed(
         .open(dest_in_private_dir)
         .with_context(|| format!("Failed to stage private {label} copy"))?;
 
+    let mut hasher = solar_common::sha256::Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
@@ -253,18 +338,27 @@ fn snapshot_regular_file_hashed(
         if total > max_bytes {
             bail!("{label} stream exceeded size cap ({max_bytes} bytes)");
         }
+        hasher.update(&buf[..n]);
         writer.write_all(&buf[..n])?;
     }
     writer.sync_all()?;
     drop(writer);
-    Ok(sha256_file(dest_in_private_dir)?)
+    Ok(hasher.finalize_hex())
 }
 
 /// Atomically publishes a regular file into `out_dir` without ever following any symlinked
 /// ancestor directory or destination symlink.
 fn atomic_publish_no_symlink(src: &Path, out_dir: &Path, filename: &str) -> Result<PathBuf> {
     let safe_out = ensure_dir_ancestors_no_symlink(out_dir, 0o755)?;
-    if filename.is_empty() || filename.contains('/') || filename.contains("..") {
+    if filename.is_empty()
+        || filename.len() > 200
+        || filename.starts_with('.')
+        || filename.starts_with('-')
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || filename.contains('\0')
+    {
         bail!("Invalid publish filename: '{filename}'");
     }
     let dest = safe_out.join(filename);
@@ -285,9 +379,12 @@ fn atomic_publish_no_symlink(src: &Path, out_dir: &Path, filename: &str) -> Resu
     let tmp_dest = safe_out.join(format!(".{filename}.{pid}.{nonce}.tmp"));
     let mut reader = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(src)
         .with_context(|| format!("Failed to open staged artifact {}", src.display()))?;
+    if !reader.metadata()?.is_file() {
+        bail!("Refusing to publish non-regular source artifact {}", src.display());
+    }
     let mut writer = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -295,11 +392,21 @@ fn atomic_publish_no_symlink(src: &Path, out_dir: &Path, filename: &str) -> Resu
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&tmp_dest)
         .with_context(|| format!("Failed to create atomic temp file {}", tmp_dest.display()))?;
-    if let Err(e) = std::io::copy(&mut reader, &mut writer).and_then(|_| writer.sync_all()) {
-        let _ = fs::remove_file(&tmp_dest);
-        return Err(e.into());
-    }
+    let write_res: Result<()> = (|| {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { libc::fchmod(writer.as_raw_fd(), 0o644) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        std::io::copy(&mut reader, &mut writer)?;
+        writer.sync_all()?;
+        Ok(())
+    })();
     drop(writer);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_dest);
+        return Err(e);
+    }
     if let Err(e) = fs::rename(&tmp_dest, &dest) {
         let _ = fs::remove_file(&tmp_dest);
         return Err(e.into());
@@ -1030,6 +1137,9 @@ fn verify_built_rpm_file_internal(
         lifecycle_upgrade_ok: None,
         lifecycle_remove_ok: None,
         lifecycle_residue: Vec::new(),
+        reproducibility: ReproducibilityReport::default(),
+        build_fingerprint: None,
+        cache_hit: false,
         notes,
     };
 
@@ -1060,9 +1170,307 @@ pub fn verify_built_rpm_file(
     Ok(report)
 }
 
+struct SingleRpmPassOutput {
+    spec_path: PathBuf,
+    spec_sha256: String,
+    rpm_path: PathBuf,
+    srpm_path: Option<PathBuf>,
+    build_backend: &'static str,
+    clean_chroot: bool,
+}
+
+fn set_file_mtime_nofollow(path: &Path, epoch_secs: i64) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| anyhow::anyhow!("Invalid NUL byte in path: {}", path.display()))?;
+    let times = [
+        libc::timespec {
+            tv_sec: epoch_secs as libc::time_t,
+            tv_nsec: 0,
+        },
+        libc::timespec {
+            tv_sec: epoch_secs as libc::time_t,
+            tv_nsec: 0,
+        },
+    ];
+    let rc = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| {
+            format!("Failed to clamp mtime on {}", path.display())
+        });
+    }
+    Ok(())
+}
+
+fn execute_single_rpm_build_pass(
+    session_dir: &Path,
+    pass_label: &str,
+    pkg: &str,
+    payload_tar_name: &str,
+    spec_text: &str,
+    spec_sha256: &str,
+    staged_unpack_dir: &Path,
+    use_clean_chroot: bool,
+    mock_config: &str,
+    source_date_epoch: i64,
+    parallel_jobs: usize,
+    quiet_stdout: bool,
+) -> Result<SingleRpmPassOutput> {
+    // Use a canonical `_topdir` path inside the private `0700` session dir and wipe it completely
+    // before every pass: RPM 6.1+ embeds expanded `_topdir` paths inside SRPM `RPMTAG_SPEC`
+    // (which feeds `SOURCESIGMD5` in the binary RPM), so wiping + reusing the canonical path gives
+    // two genuinely fresh clean builds that remain bit-for-bit reproducible.
+    let topdir = session_dir.join("topdir");
+    if !is_rpmbuild_safe_path(&topdir) {
+        bail!(
+            "Resolved rpmbuild _topdir path is unsafe: {}",
+            topdir.display()
+        );
+    }
+    if let Ok(meta) = fs::symlink_metadata(&topdir) {
+        if meta.file_type().is_symlink() {
+            bail!("Refusing symlinked rpmbuild topdir: {}", topdir.display());
+        }
+        fs::remove_dir_all(&topdir)?;
+    }
+    for sub in ["BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"] {
+        fs::create_dir_all(topdir.join(sub))?;
+    }
+
+    let payload_tar_path = topdir.join("SOURCES").join(payload_tar_name);
+    let mtime_arg = format!("--mtime=@{source_date_epoch}");
+
+    let (tar_ok, _tar_out, tar_err) = run_cmd_captured(
+        Command::new("/usr/bin/tar")
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .args([
+                "--sort=name",
+                "--owner=0",
+                "--group=0",
+                "--numeric-owner",
+                "--format=gnu",
+                &mtime_arg,
+                "-cf",
+            ])
+            .arg(&payload_tar_path)
+            .arg("-C")
+            .arg(staged_unpack_dir)
+            .arg("."),
+    )?;
+    if !tar_ok {
+        bail!(
+            "Failed to pack verified payload tarball for RPM build: {}",
+            tar_err.trim()
+        );
+    }
+    set_file_mtime_nofollow(&payload_tar_path, source_date_epoch)?;
+
+    let spec_path = topdir.join("SPECS").join(format!("portadora-{pkg}.spec"));
+    fs::write(&spec_path, spec_text.as_bytes())?;
+    set_file_mtime_nofollow(&spec_path, source_date_epoch)?;
+
+    let epoch_str = source_date_epoch.to_string();
+    let smp_mflags = format!("_smp_build_ncpus {parallel_jobs}");
+
+    let (built_rpm, built_srpm, build_backend, clean_chroot) = if use_clean_chroot {
+        let mut srpm_cmd = Command::new("/usr/bin/rpmbuild");
+        srpm_cmd
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .env("SOURCE_DATE_EPOCH", &epoch_str)
+            .arg("-bs")
+            .arg("--define")
+            .arg(format!("_topdir {}", topdir.display()))
+            .arg("--define")
+            .arg("dist .fc45")
+            .arg("--define")
+            .arg("source_date_epoch_from_changelog 1")
+            .arg("--define")
+            .arg("use_source_date_epoch_as_buildtime 1")
+            .arg("--define")
+            .arg("clamp_mtime_to_source_date_epoch 1")
+            .arg("--define")
+            .arg("_buildhost blazeos-repro")
+            .arg("--")
+            .arg(&spec_path);
+        let (ok, _o, err) = run_cmd_captured(&mut srpm_cmd)?;
+        if !ok {
+            bail!(
+                "rpmbuild -bs failed while preparing SRPM for Mock: {}",
+                err.trim()
+            );
+        }
+        let srpm = find_first_matching_file(&topdir.join("SRPMS"), ".src.rpm", None)
+            .ok_or_else(|| anyhow::anyhow!("rpmbuild -bs did not produce an .src.rpm"))?;
+        let mock_res = session_dir.join(format!("mock-result-{pass_label}"));
+        if mock_res.exists() {
+            fs::remove_dir_all(&mock_res)?;
+        }
+        fs::create_dir_all(&mock_res)?;
+        let isolation_arg = resolve_mock_isolation_arg();
+        let mut mock_cmd = Command::new("/usr/bin/mock");
+        // Notice: Mock scrubs host env vars when entering the chroot, so our spec's exact-second
+        // UTC `%changelog` timestamp paired with `source_date_epoch_from_changelog 1` guarantees
+        // identical `SOURCE_DATE_EPOCH` inside Mock's chroot as on host `rpmbuild`.
+        mock_cmd
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .env("SOURCE_DATE_EPOCH", &epoch_str)
+            .args([
+                "-r",
+                mock_config,
+                isolation_arg,
+                "--define",
+                "dist .fc45",
+                "--define",
+                "source_date_epoch_from_changelog 1",
+                "--define",
+                "use_source_date_epoch_as_buildtime 1",
+                "--define",
+                "clamp_mtime_to_source_date_epoch 1",
+                "--define",
+                "_buildhost blazeos-repro",
+                "--define",
+                &smp_mflags,
+                "--rebuild",
+            ])
+            .arg(&srpm)
+            .arg("--resultdir")
+            .arg(&mock_res);
+        let (mok, mout, merr) = run_cmd_captured(&mut mock_cmd)?;
+        if !quiet_stdout && !merr.trim().is_empty() {
+            eprintln!("{merr}");
+        }
+        if !mok {
+            let detail = if merr.trim().is_empty() {
+                mout.trim()
+            } else {
+                merr.trim()
+            };
+            if detail.contains("not in the mock group") || detail.contains("Permission denied") {
+                bail!("MOCK_PERMISSION_DENIED: Mock clean chroot build failed for '{pkg}': {detail}");
+            }
+            bail!("Mock clean chroot build failed for '{pkg}' (profile={mock_config}): {detail}");
+        }
+        let rpm = find_first_matching_file(&mock_res, ".rpm", Some(".src.rpm"))
+            .ok_or_else(|| anyhow::anyhow!("Mock succeeded but produced zero binary .rpm files"))?;
+        (rpm, Some(srpm), "mock-fedora-45", true)
+    } else {
+        let mut rb_cmd = Command::new("/usr/bin/rpmbuild");
+        rb_cmd
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .env("SOURCE_DATE_EPOCH", &epoch_str)
+            .arg("-ba")
+            .arg("--define")
+            .arg(format!("_topdir {}", topdir.display()))
+            .arg("--define")
+            .arg("dist .fc45")
+            .arg("--define")
+            .arg("source_date_epoch_from_changelog 1")
+            .arg("--define")
+            .arg("use_source_date_epoch_as_buildtime 1")
+            .arg("--define")
+            .arg("clamp_mtime_to_source_date_epoch 1")
+            .arg("--define")
+            .arg("_buildhost blazeos-repro")
+            .arg("--define")
+            .arg(&smp_mflags)
+            .arg("--")
+            .arg(&spec_path);
+        let (ok, rout, rerr) = run_cmd_captured(&mut rb_cmd)?;
+        if !quiet_stdout && !rerr.trim().is_empty() {
+            eprintln!("{rerr}");
+        }
+        if !ok {
+            bail!(
+                "rpmbuild -ba failed for '{pkg}': {}",
+                if rerr.trim().is_empty() {
+                    rout.trim()
+                } else {
+                    rerr.trim()
+                }
+            );
+        }
+        let rpm = find_first_matching_file(&topdir.join("RPMS"), ".rpm", Some(".src.rpm"))
+            .ok_or_else(|| {
+                anyhow::anyhow!("rpmbuild -ba succeeded but produced zero binary .rpm files")
+            })?;
+        let srpm = find_first_matching_file(&topdir.join("SRPMS"), ".src.rpm", None);
+        (rpm, srpm, "rpmbuild", false)
+    };
+
+    // Preserve this pass's artifacts inside an isolated per-pass directory using O_NOFOLLOW
+    // (never following symlinks even if an external build backend produced one).
+    let pass_out_dir = session_dir.join(format!("out-{pass_label}"));
+    if pass_out_dir.exists() {
+        fs::remove_dir_all(&pass_out_dir)?;
+    }
+    fs::create_dir_all(&pass_out_dir)?;
+    let rpm_name = built_rpm
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("Built RPM missing filename"))?;
+    let saved_rpm = pass_out_dir.join(rpm_name);
+    let _ = snapshot_regular_file_hashed(&built_rpm, &saved_rpm, MAX_RPM_ARTIFACT_BYTES, "built RPM")?;
+    let saved_spec = pass_out_dir.join(format!("portadora-{pkg}.spec"));
+    let _ = snapshot_regular_file_hashed(&spec_path, &saved_spec, MAX_SPEC_ARTIFACT_BYTES, "built spec")?;
+    let saved_srpm = if let Some(ref sp) = built_srpm {
+        let sname = sp
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("Built SRPM missing filename"))?;
+        let dst = pass_out_dir.join(sname);
+        let _ = snapshot_regular_file_hashed(sp, &dst, MAX_RPM_ARTIFACT_BYTES, "built SRPM")?;
+        Some(dst)
+    } else {
+        None
+    };
+
+    Ok(SingleRpmPassOutput {
+        spec_path: saved_spec,
+        spec_sha256: spec_sha256.to_string(),
+        rpm_path: saved_rpm,
+        srpm_path: saved_srpm,
+        build_backend,
+        clean_chroot,
+    })
+}
+
+fn compare_rpm_dump_diffs(rpm_a: &Path, rpm_b: &Path) -> Vec<String> {
+    let dump_a = query_rpm_lines(rpm_a, &["--dump"]).unwrap_or_default();
+    let dump_b = query_rpm_lines(rpm_b, &["--dump"]).unwrap_or_default();
+    let mut diffs = Vec::new();
+    let max_len = dump_a.len().max(dump_b.len());
+    for i in 0..max_len {
+        let a = dump_a.get(i).map(String::as_str).unwrap_or("<missing>");
+        let b = dump_b.get(i).map(String::as_str).unwrap_or("<missing>");
+        if a != b {
+            diffs.push(format!("file[{i}]: A={a} vs B={b}"));
+            if diffs.len() >= 16 {
+                break;
+            }
+        }
+    }
+    if diffs.is_empty() {
+        diffs.push(
+            "Payload file dumps matched; difference is in RPM lead/header metadata (e.g. buildtime/compressor/host tags).".to_string(),
+        );
+    }
+    diffs
+}
+
 /// Builds a real, collision-free Fedora 45 `.rpm` (and `.src.rpm`) from an audited declarative
 /// Native Port recipe, verifies hard security invariants inside a private `0700` workdir FIRST
-/// (refusing to publish on any security violation), and then atomically publishes into `out_dir`.
+/// (refusing to publish on any security violation), optionally proves bit-for-bit reproducibility
+/// via two independent clean builds (`--verify-reproducible`), and atomically publishes into `out_dir`.
 pub fn build_and_verify_fedora_rpm(
     paths: &PortadoraPaths,
     report: &PortabilityReport,
@@ -1105,35 +1513,37 @@ pub fn build_and_verify_fedora_rpm(
             "/usr/bin/rpmbuild is not installed (install `rpm-build` to build Fedora 45 RPM packages; Principle #1: No Silent Fallback)"
         );
     }
-    if opts.use_clean_chroot && !Path::new("/usr/bin/mock").is_file() {
-        bail!(
-            "--clean-chroot requested, but /usr/bin/mock is not installed (Principle #1: No Silent Fallback)"
-        );
+    let mock_config = resolve_mock_config_name()?;
+    if opts.use_clean_chroot {
+        if !Path::new("/usr/bin/mock").is_file() {
+            bail!(
+                "--clean-chroot requested, but /usr/bin/mock is not installed (Principle #1: No Silent Fallback)"
+            );
+        }
+        let cfg_path = PathBuf::from(format!("/etc/mock/{mock_config}.cfg"));
+        if !cfg_path.is_file() {
+            bail!(
+                "MOCK_CONFIG_MISSING: --clean-chroot requested profile '{mock_config}', but '{}' is missing (Principle #1: No Silent Fallback)",
+                cfg_path.display()
+            );
+        }
     }
 
     paths.ensure_dirs()?;
     let work_base = select_safe_rpmbuild_work_base(paths)?;
-    let guard = create_exclusive_private_workdir(&work_base, pkg)?;
-    let work_dir = guard.0.clone();
-
-    let stage_dir = work_dir.join("stage");
+    let stage_guard = create_exclusive_private_workdir(&work_base, &format!("{pkg}-stage"))?;
+    let stage_dir = stage_guard.0.join("stage");
     let staged = stage_and_discover_native_payload(paths, report, snapshot_dir, &stage_dir)?;
     let primary_rel_str = staged
         .primary_rel_exec
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("Primary executable path is not valid UTF-8"))?;
 
-    let topdir = work_dir.join("topdir");
-    if !is_rpmbuild_safe_path(&topdir) {
-        bail!(
-            "Resolved rpmbuild _topdir path is unsafe: {}",
-            topdir.display()
-        );
-    }
-    for sub in ["BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"] {
-        fs::create_dir_all(topdir.join(sub))?;
-    }
+    let source_date_epoch = resolve_source_date_epoch(opts);
+    let budget = BuildResourceBudget::detect(1);
 
+    // Pre-generate the deterministic Fedora 45 `.spec` BEFORE computing `BuildFingerprint` so
+    // any change to `rpm_spec.rs` or Mock `.cfg` immediately invalidates stale cache hits!
     let safe_ver_slug: String = ver
         .chars()
         .map(|c| {
@@ -1145,128 +1555,134 @@ pub fn build_and_verify_fedora_rpm(
         })
         .collect();
     let payload_tar_name = format!("portadora-{pkg}-{safe_ver_slug}-payload.tar");
-    let payload_tar_path = topdir.join("SOURCES").join(&payload_tar_name);
-
-    let (tar_ok, _tar_out, tar_err) = run_cmd_captured(
-        Command::new("/usr/bin/tar")
-            .env("LC_ALL", "C")
-            .args([
-                "--sort=name",
-                "--owner=0",
-                "--group=0",
-                "--numeric-owner",
-                "-cf",
-            ])
-            .arg(&payload_tar_path)
-            .arg("-C")
-            .arg(&staged.unpack_dir)
-            .arg("."),
-    )?;
-    if !tar_ok {
-        bail!(
-            "Failed to pack verified payload tarball for RPM build: {}",
-            tar_err.trim()
-        );
-    }
-
-    let spec_text = generate_buildable_native_rpm_spec(
+    let spec_text = generate_buildable_native_rpm_spec_deterministic(
         ir,
         &report.dependencies,
         &payload_tar_name,
         primary_rel_str,
+        Some(source_date_epoch),
     )?;
     let spec_sha256 = sha256_bytes(spec_text.as_bytes());
-    let spec_path = topdir.join("SPECS").join(format!("portadora-{pkg}.spec"));
-    fs::write(&spec_path, spec_text.as_bytes())?;
 
-    let (built_rpm_src, built_srpm_src, build_backend, clean_chroot) = if opts.use_clean_chroot {
-        let mut srpm_cmd = Command::new("/usr/bin/rpmbuild");
-        srpm_cmd
-            .env("LC_ALL", "C")
-            .arg("-bs")
-            .arg("--define")
-            .arg(format!("_topdir {}", topdir.display()))
-            .arg("--define")
-            .arg("dist .fc45")
-            .arg("--")
-            .arg(&spec_path);
-        let (ok, _o, err) = run_cmd_captured(&mut srpm_cmd)?;
-        if !ok {
-            bail!(
-                "rpmbuild -bs failed while preparing SRPM for Mock: {}",
-                err.trim()
-            );
+    let mut dep_versions = BTreeMap::new();
+    for dep in &report.dependencies {
+        if dep.role == "runtime" && !dep.fedora_packages.is_empty() {
+            dep_versions.insert(dep.arch_name.clone(), dep.fedora_packages.join(","));
         }
-        let srpm = find_first_matching_file(&topdir.join("SRPMS"), ".src.rpm", None)
-            .ok_or_else(|| anyhow::anyhow!("rpmbuild -bs did not produce an .src.rpm"))?;
-        let mock_res = work_dir.join("mock-result");
-        fs::create_dir_all(&mock_res)?;
-        let mut mock_cmd = Command::new("/usr/bin/mock");
-        mock_cmd
-            .env("LC_ALL", "C")
-            .args(["-r", "fedora-45-x86_64", "--rebuild"])
-            .arg(&srpm)
-            .arg("--resultdir")
-            .arg(&mock_res);
-        let (mok, mout, merr) = run_cmd_captured(&mut mock_cmd)?;
-        if !opts.quiet_stdout && !merr.trim().is_empty() {
-            eprintln!("{merr}");
-        }
-        if !mok {
-            bail!(
-                "Mock clean chroot build failed for '{pkg}': {}",
-                if merr.trim().is_empty() {
-                    mout.trim()
-                } else {
-                    merr.trim()
-                }
-            );
-        }
-        let rpm = find_first_matching_file(&mock_res, ".rpm", Some(".src.rpm"))
-            .ok_or_else(|| anyhow::anyhow!("Mock succeeded but produced zero binary .rpm files"))?;
-        (rpm, Some(srpm), "mock-fedora-45", true)
+    }
+    let rpmbuild_ver = query_tool_version("/usr/bin/rpmbuild");
+    let (compiler_version, toolchain_image_digest) = if opts.use_clean_chroot {
+        let mock_ver = query_tool_version("/usr/bin/mock");
+        let cfg_path = PathBuf::from(format!("/etc/mock/{mock_config}.cfg"));
+        let mock_cfg_sha = sha256_file(&cfg_path).with_context(|| {
+            format!("Failed to hash Mock profile '{}'", cfg_path.display())
+        })?;
+        let combined_ver = match (rpmbuild_ver, mock_ver) {
+            (Some(rb), Some(mk)) => Some(format!("{rb} + {mk}")),
+            (Some(rb), None) => Some(rb),
+            (None, Some(mk)) => Some(mk),
+            (None, None) => None,
+        };
+        (
+            combined_ver,
+            Some(format!("mock:{mock_config}:cfg_sha256={mock_cfg_sha}")),
+        )
     } else {
-        let mut rb_cmd = Command::new("/usr/bin/rpmbuild");
-        rb_cmd
-            .env("LC_ALL", "C")
-            .arg("-ba")
-            .arg("--define")
-            .arg(format!("_topdir {}", topdir.display()))
-            .arg("--define")
-            .arg("dist .fc45")
-            .arg("--")
-            .arg(&spec_path);
-        let (ok, rout, rerr) = run_cmd_captured(&mut rb_cmd)?;
-        if !opts.quiet_stdout && !rerr.trim().is_empty() {
-            eprintln!("{rerr}");
-        }
-        if !ok {
-            bail!(
-                "rpmbuild -ba failed for '{pkg}': {}",
-                if rerr.trim().is_empty() {
-                    rout.trim()
-                } else {
-                    rerr.trim()
-                }
-            );
-        }
-        let rpm = find_first_matching_file(&topdir.join("RPMS"), ".rpm", Some(".src.rpm"))
-            .ok_or_else(|| {
-                anyhow::anyhow!("rpmbuild -ba succeeded but produced zero binary .rpm files")
-            })?;
-        let srpm = find_first_matching_file(&topdir.join("SRPMS"), ".src.rpm", None);
-        (rpm, srpm, "rpmbuild", false)
+        (rpmbuild_ver, None)
     };
+    let mut build_fp = BuildFingerprint {
+        source_commit: ir.aur_git_commit.clone(),
+        pkgbuild_sha256: ir.pkgbuild_sha256.clone(),
+        srcinfo_sha256: ir.srcinfo_sha256.clone(),
+        install_hooks_sha256: ir.install_hooks_sha256.clone(),
+        source_checksums: staged.source_hashes.clone(),
+        dependency_versions: dep_versions,
+        compiler_version,
+        toolchain_image_digest,
+        build_flags: vec![
+            format!("clean_chroot={}", opts.use_clean_chroot),
+            format!("source_date_epoch={source_date_epoch}"),
+            format!("dep_map={}", report.dep_map_version),
+            format!("primary_exec={primary_rel_str}"),
+            format!("spec_sha256={spec_sha256}"),
+        ],
+        patch_set: Vec::new(),
+        target_arch: "x86_64".to_string(),
+        optimization_profile: OptimizationProfile::Generic,
+        fingerprint_sha256: String::new(),
+    };
+    build_fp.recompute_digest();
+
+    let out_dir = opts
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| paths.root_dir.join("rpms"));
+    let artifact_cache = BuildArtifactCache::from_paths(paths);
+
+    // Content-addressed BuildFingerprint cache lookup (bypassed on `--no-cache` or `--verify-reproducible`)
+    if !opts.no_cache && !opts.verify_reproducible {
+        if let Some(hit) = artifact_cache.lookup_rpm(pkg, &build_fp, &spec_sha256)? {
+            let (mut verification, hard_security_ok) = verify_built_rpm_file_internal(
+                &hit.rpm_path,
+                Some(&hit.spec_path),
+                Some(pkg),
+                Some(hit.manifest.spec_sha256.clone()),
+                hit.srpm_path.as_deref(),
+                &hit.manifest.build_backend,
+                hit.manifest.clean_chroot,
+            )?;
+            if !hard_security_ok {
+                bail!(
+                    "Refusing to publish cached RPM for '{pkg}' due to hard security inspection failure: {}",
+                    verification.notes.join(" | ")
+                );
+            }
+            let dest_rpm = atomic_publish_no_symlink(&hit.rpm_path, &out_dir, &hit.manifest.rpm_filename)?;
+            let _dest_spec = atomic_publish_no_symlink(&hit.spec_path, &out_dir, &hit.manifest.spec_filename)?;
+            let dest_srpm = if let (Some(ref sp), Some(ref sname)) = (&hit.srpm_path, &hit.manifest.srpm_filename) {
+                Some(atomic_publish_no_symlink(sp, &out_dir, sname)?)
+            } else {
+                None
+            };
+            verification.rpm_path = Some(dest_rpm.display().to_string());
+            verification.srpm_path = dest_srpm.map(|p| p.display().to_string());
+            verification.build_fingerprint = Some(build_fp);
+            verification.cache_hit = true;
+            verification.notes.push(format!(
+                "Content-addressed BuildFingerprint cache hit (sha256={}, verified on disk before publish).",
+                &hit.manifest.fingerprint.fingerprint_sha256[..16]
+            ));
+            return Ok(verification);
+        }
+    }
+
+    let session_guard = create_exclusive_private_workdir(&work_base, pkg)?;
+    let session_dir = session_guard.0.clone();
+
+    let pass_a = execute_single_rpm_build_pass(
+        &session_dir,
+        "pass-a",
+        pkg,
+        &payload_tar_name,
+        &spec_text,
+        &spec_sha256,
+        &staged.unpack_dir,
+        opts.use_clean_chroot,
+        &mock_config,
+        source_date_epoch,
+        budget.parallel_jobs,
+        opts.quiet_stdout,
+    )?;
 
     // Verify INSIDE private 0700 workdir BEFORE publishing any artifact into `out_dir`.
     let (mut verification, hard_security_ok) = verify_built_rpm_file_internal(
-        &built_rpm_src,
-        Some(&spec_path),
+        &pass_a.rpm_path,
+        Some(&pass_a.spec_path),
         Some(pkg),
-        Some(spec_sha256),
-        built_srpm_src.as_deref(),
-        build_backend,
-        clean_chroot,
+        Some(pass_a.spec_sha256.clone()),
+        pass_a.srpm_path.as_deref(),
+        pass_a.build_backend,
+        pass_a.clean_chroot,
     )?;
 
     // Hard security gate: NEVER publish an RPM that violates path confinement, SUID/SGID,
@@ -1276,6 +1692,64 @@ pub fn build_and_verify_fedora_rpm(
             "Refusing to publish built RPM for '{pkg}' due to hard security inspection failure: {}",
             verification.notes.join(" | ")
         );
+    }
+
+    // Optional separate Reproducibility verification: run a second independent fresh build under
+    // identical `SOURCE_DATE_EPOCH` and compare bit-for-bit SHA-256 digests.
+    if opts.verify_reproducible {
+        let sha_a = sha256_file(&pass_a.rpm_path)?;
+        match execute_single_rpm_build_pass(
+            &session_dir,
+            "pass-b",
+            pkg,
+            &payload_tar_name,
+            &spec_text,
+            &spec_sha256,
+            &staged.unpack_dir,
+            opts.use_clean_chroot,
+            &mock_config,
+            source_date_epoch,
+            budget.parallel_jobs,
+            opts.quiet_stdout,
+        ) {
+            Ok(pass_b) => {
+                let sha_b = sha256_file(&pass_b.rpm_path)?;
+                if sha_a == sha_b {
+                    verification.reproducibility = ReproducibilityReport {
+                        status: ReproducibilityStatus::Reproducible,
+                        build_a_sha256: Some(sha_a),
+                        build_b_sha256: Some(sha_b),
+                        source_date_epoch: Some(source_date_epoch),
+                        diff_summary: Vec::new(),
+                    };
+                    verification.notes.push(format!(
+                        "Reproducibility verified (Reproducible): two independent clean builds produced byte-identical RPM SHA-256 under SOURCE_DATE_EPOCH={source_date_epoch}."
+                    ));
+                } else {
+                    let diffs = compare_rpm_dump_diffs(&pass_a.rpm_path, &pass_b.rpm_path);
+                    verification.reproducibility = ReproducibilityReport {
+                        status: ReproducibilityStatus::NonReproducible,
+                        build_a_sha256: Some(sha_a),
+                        build_b_sha256: Some(sha_b),
+                        source_date_epoch: Some(source_date_epoch),
+                        diff_summary: diffs,
+                    };
+                    verification.notes.push(
+                        "Reproducibility check completed: NonReproducible (two independent builds produced different RPM SHA-256 digests)."
+                            .to_string(),
+                    );
+                }
+            }
+            Err(e) => {
+                verification.reproducibility = ReproducibilityReport {
+                    status: ReproducibilityStatus::Failed,
+                    build_a_sha256: Some(sha_a),
+                    build_b_sha256: None,
+                    source_date_epoch: Some(source_date_epoch),
+                    diff_summary: vec![format!("Second clean build pass failed: {e:#}")],
+                };
+            }
+        }
     }
 
     // Surface unmapped Arch runtime dependencies honestly (since __requires_exclude_from disables auto-ELF requires).
@@ -1292,18 +1766,28 @@ pub fn build_and_verify_fedora_rpm(
         ));
     }
 
-    let out_dir = opts
-        .out_dir
-        .clone()
-        .unwrap_or_else(|| paths.root_dir.join("rpms"));
-    let rpm_fname = built_rpm_src
+    if !opts.no_cache {
+        let _ = artifact_cache.store_rpm(
+            pkg,
+            &build_fp,
+            &pass_a.rpm_path,
+            &pass_a.spec_path,
+            pass_a.srpm_path.as_deref(),
+            pass_a.build_backend,
+            pass_a.clean_chroot,
+            source_date_epoch,
+        )?;
+    }
+
+    let rpm_fname = pass_a
+        .rpm_path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow::anyhow!("Invalid built RPM filename"))?;
-    let dest_rpm = atomic_publish_no_symlink(&built_rpm_src, &out_dir, rpm_fname)?;
+    let dest_rpm = atomic_publish_no_symlink(&pass_a.rpm_path, &out_dir, rpm_fname)?;
     let _dest_spec =
-        atomic_publish_no_symlink(&spec_path, &out_dir, &format!("portadora-{pkg}.spec"))?;
-    let dest_srpm = if let Some(ref srpm_src) = built_srpm_src {
+        atomic_publish_no_symlink(&pass_a.spec_path, &out_dir, &format!("portadora-{pkg}.spec"))?;
+    let dest_srpm = if let Some(ref srpm_src) = pass_a.srpm_path {
         if let Some(fname) = srpm_src.file_name().and_then(|n| n.to_str()) {
             Some(atomic_publish_no_symlink(srpm_src, &out_dir, fname)?)
         } else {
@@ -1315,6 +1799,8 @@ pub fn build_and_verify_fedora_rpm(
 
     verification.rpm_path = Some(dest_rpm.display().to_string());
     verification.srpm_path = dest_srpm.map(|p| p.display().to_string());
+    verification.build_fingerprint = Some(build_fp);
+    verification.cache_hit = false;
     Ok(verification)
 }
 
@@ -1618,6 +2104,9 @@ mod tests {
                 requested_profile: None,
                 expected_audit_fingerprint: None,
                 use_clean_chroot: false,
+                verify_reproducible: true,
+                no_cache: false,
+                source_date_epoch: Some(1767225600),
                 out_dir: Some(tmp.path().join("out")),
                 local_snapshot_dir: Some(snap.clone()),
                 quiet_stdout: true,
@@ -1627,6 +2116,18 @@ mod tests {
 
         assert!(rpm_rep.rpm_built);
         assert!(!rpm_rep.rpm_lifecycle_tested);
+        assert!(!rpm_rep.cache_hit);
+        assert!(rpm_rep.build_fingerprint.is_some());
+        assert_eq!(
+            rpm_rep.reproducibility.status,
+            ReproducibilityStatus::Reproducible,
+            "two independent clean rpmbuild passes under fixed SOURCE_DATE_EPOCH must be bit-identical: {:?}",
+            rpm_rep.reproducibility
+        );
+        assert_eq!(
+            rpm_rep.reproducibility.build_a_sha256,
+            rpm_rep.reproducibility.build_b_sha256
+        );
         assert_eq!(rpm_rep.rpm_name, "portadora-hello-tool-bin");
         assert!(rpm_rep.rpm_scripts_empty);
         assert!(rpm_rep.rpm_sha256.as_deref().is_some_and(|h| h.len() == 64));
@@ -1644,6 +2145,48 @@ mod tests {
             assert!(!rpm_rep.rpmlint_executed);
             assert_eq!(rpm_rep.stage, RpmVerificationStage::RpmBuilt);
             assert!(!rpm_rep.rpm_verified);
+        }
+
+        // Second identical build MUST hit the content-addressed BuildFingerprint artifact cache!
+        let cached_rep = build_and_verify_fedora_rpm(
+            &paths,
+            &rep,
+            &snap,
+            &RpmBuildOptions {
+                source_date_epoch: Some(1767225600),
+                out_dir: Some(tmp.path().join("out-cached")),
+                local_snapshot_dir: Some(snap.clone()),
+                quiet_stdout: true,
+                ..Default::default()
+            },
+        )
+        .expect("cached rpmbuild lookup must succeed");
+        assert!(cached_rep.cache_hit, "identical BuildFingerprint must hit cache");
+        assert_eq!(cached_rep.rpm_sha256, rpm_rep.rpm_sha256);
+
+        // Changing SOURCE_DATE_EPOCH invalidates BuildFingerprint -> instant cache miss!
+        let miss_rep = build_and_verify_fedora_rpm(
+            &paths,
+            &rep,
+            &snap,
+            &RpmBuildOptions {
+                source_date_epoch: Some(1767312000),
+                out_dir: Some(tmp.path().join("out-miss")),
+                local_snapshot_dir: Some(snap.clone()),
+                quiet_stdout: true,
+                ..Default::default()
+            },
+        )
+        .expect("changed epoch build must succeed");
+        assert!(!miss_rep.cache_hit, "changed BuildFingerprint must invalidate cache");
+
+        // Mock profile name validation negative tests
+        assert_eq!(validate_mock_config_name("fedora-45-x86_64").unwrap(), "fedora-45-x86_64");
+        for bad_mock in ["", "../evil", "-r", ".hidden", "fedora/45", "a b"] {
+            assert!(
+                validate_mock_config_name(bad_mock).is_err(),
+                "mock config validator must reject {bad_mock:?}"
+            );
         }
 
         // Refuse symlinked ancestor out_dir even when nested child does not exist yet

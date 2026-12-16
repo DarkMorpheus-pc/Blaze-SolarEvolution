@@ -734,9 +734,30 @@ pub fn launch_portadora_window() {
                     )));
                 }
 
+                let verify_repro_chk = CheckButton::with_label(t(
+                    "Tekrarlanabilirlik (2x)",
+                    "Verify Reproducible (2x)",
+                ));
+                verify_repro_chk.set_sensitive(can_build_rpm);
+
+                let clean_chroot_chk = CheckButton::with_label(t(
+                    "Mock Chroot",
+                    "Mock Chroot",
+                ));
+                let mock_present = std::path::Path::new("/usr/bin/mock").is_file();
+                clean_chroot_chk.set_sensitive(can_build_rpm && mock_present);
+                if !mock_present {
+                    clean_chroot_chk.set_tooltip_text(Some(t(
+                        "/usr/bin/mock kurulu değil (temiz Fedora 45 chroot için `mock` paketini kurun).",
+                        "/usr/bin/mock is not installed (install `mock` for clean Fedora 45 chroot builds).",
+                    )));
+                }
+
                 actions.append(&install_btn);
                 actions.append(&export_spec_btn);
                 actions.append(&build_rpm_btn);
+                actions.append(&verify_repro_chk);
+                actions.append(&clean_chroot_chk);
                 actions.append(&allow_review_chk);
                 detail_box.append(&actions);
 
@@ -747,10 +768,16 @@ pub fn launch_portadora_window() {
                     let status_c = status_label.clone();
                     let profile_dd = profile_dd.clone();
                     let allow_review_chk = allow_review_chk.clone();
+                    let verify_repro_chk = verify_repro_chk.clone();
+                    let clean_chroot_chk = clean_chroot_chk.clone();
                     build_rpm_btn.connect_clicked(move |btn| {
                         btn.set_sensitive(false);
+                        let want_repro = verify_repro_chk.is_active();
+                        let want_chroot = clean_chroot_chk.is_active();
                         status_c.set_text(&format!(
-                            "Fedora 45 RPM derleniyor: {pkg_c} (rpmbuild + rpm -qp + rpmlint)..."
+                            "Fedora 45 RPM derleniyor: {pkg_c} ({}{})...",
+                            if want_chroot { "mock clean chroot" } else { "rpmbuild + rpmlint" },
+                            if want_repro { " + 2x reproducibility" } else { "" }
                         ));
                         let req_prof = selected_profile(&profile_dd);
                         let allow_nr = allow_review_chk.is_active();
@@ -764,7 +791,10 @@ pub fn launch_portadora_window() {
                                         allow_needs_review: allow_nr,
                                         requested_profile: req_prof,
                                         expected_audit_fingerprint: Some(fp_bg),
-                                        use_clean_chroot: false,
+                                        use_clean_chroot: want_chroot,
+                                        verify_reproducible: want_repro,
+                                        no_cache: false,
+                                        source_date_epoch: None,
                                         out_dir: None,
                                         local_snapshot_dir: None,
                                         quiet_stdout: true,
@@ -772,10 +802,12 @@ pub fn launch_portadora_window() {
                                     audit_and_build_fedora_rpm(&p, &pkg_bg, AiMode::Off, &opts)
                                 })
                                 .map(|(_, rpm_rep)| {
+                                    let cache_tag = if rpm_rep.cache_hit { " [cache]" } else { "" };
                                     format!(
-                                        "RPM hazır: {} [{}] — {}",
+                                        "RPM hazır{cache_tag}: {} [{} | {}] — {}",
                                         rpm_rep.rpm_path.as_deref().unwrap_or("-"),
                                         rpm_rep.stage.label_tr(),
+                                        rpm_rep.reproducibility.status.label_tr(),
                                         rpm_rep
                                             .rpm_sha256
                                             .as_deref()
@@ -873,6 +905,7 @@ pub fn launch_portadora_window() {
                                         allow_needs_review: allow_nr,
                                         expected_audit_fingerprint: Some(fp_bg),
                                         allow_live_ram: false,
+                                        no_cache: false,
                                         local_snapshot_dir: None,
                                         quiet_stdout: true,
                                     };

@@ -5,9 +5,12 @@ import importlib.machinery
 import importlib.util
 import json
 import subprocess
+import sys
 import threading
 import unittest
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 OVERLAY = ROOT / "blazeos_custom_apps"
@@ -347,6 +350,62 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         ):
             self.assertIn(directive, unit)
 
+    def test_svc_002_akrep_systemd_sandbox_hardening(self):
+        akrepd = (OVERLAY / "usr/lib/systemd/system/akrepd.service").read_text(encoding="utf-8")
+        for directive in (
+            "NoNewPrivileges=yes",
+            "PrivateTmp=yes",
+            "PrivateDevices=yes",
+            "PrivateNetwork=yes",
+            "DevicePolicy=closed",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "ProtectProc=invisible",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelLogs=yes",
+            "ProtectClock=yes",
+            "ProtectHostname=yes",
+            "LockPersonality=yes",
+            "MemoryDenyWriteExecute=yes",
+            "RestrictRealtime=yes",
+            "RestrictSUIDSGID=yes",
+            "RestrictNamespaces=yes",
+            "RestrictAddressFamilies=AF_UNIX",
+            "CapabilityBoundingSet=",
+            "SystemCallArchitectures=native",
+            "SystemCallErrorNumber=EPERM",
+            "SystemCallFilter=@system-service",
+            "UMask=0077",
+        ):
+            self.assertIn(directive, akrepd)
+        self.assertNotIn("@resources", akrepd)
+
+        privd = (OVERLAY / "usr/lib/systemd/system/akrep-privd.service").read_text(encoding="utf-8")
+        for directive in (
+            "ProtectControlGroups=yes",
+            "ProtectKernelModules=yes",
+            "ProtectKernelLogs=yes",
+            "ProtectClock=yes",
+            "ProtectHostname=yes",
+            "LockPersonality=yes",
+            "RestrictRealtime=yes",
+            "RestrictNamespaces=yes",
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+            "SystemCallArchitectures=native",
+            "SystemCallErrorNumber=EPERM",
+            "SystemCallFilter=@system-service @mount",
+            "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_SETUID CAP_SETGID CAP_SETFCAP CAP_MAC_ADMIN CAP_MAC_OVERRIDE CAP_SYS_ADMIN CAP_AUDIT_WRITE CAP_KILL CAP_NET_ADMIN",
+            "StateDirectory=akrep",
+            "StateDirectoryMode=0700",
+            "CacheDirectory=akrep",
+            "UMask=0022",
+        ):
+            self.assertIn(directive, privd)
+        # Must NOT block SELinux transitions, dnf5 /usr writes, or quarantine /home access
+        self.assertNotIn("ProtectSystem=strict", privd)
+        self.assertNotIn("ProtectHome=yes", privd)
+        self.assertNotIn("MemoryDenyWriteExecute=yes", privd)
+
     def test_ctrl_001_notif_001_and_berp_cli_001_versions(self):
         ctrl = (OVERLAY / "usr/bin/blazeos-control").read_text(encoding="utf-8")
         notif = (OVERLAY / "usr/libexec/blazeos-update-notifier").read_text(encoding="utf-8")
@@ -357,7 +416,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.10.3", p.stdout)
+        self.assertIn("5.10.4", p.stdout)
 
 
 if __name__ == "__main__":

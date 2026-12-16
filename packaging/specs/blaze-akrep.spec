@@ -4,7 +4,7 @@
 
 Name:           blaze-akrep
 Version:        1.0.0
-Release:        6.blaze
+Release:        7.blaze
 Summary:        BlazeOS Akrep Security Center
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -98,6 +98,8 @@ fi
 %attr(0644,root,root) /usr/share/applications/tr.com.blazeos.Akrep.desktop
 
 %changelog
+* Wed Dec 16 2026 Blaze Release <release@blazeos.com.tr> - 1.0.0-7.blaze
+- Harden akrepd.service and akrep-privd.service systemd sandboxing (PrivateDevices, PrivateNetwork, CapabilityBoundingSet, SystemCallFilter, ProtectClock/Hostname/KernelLogs, LockPersonality, RestrictNamespaces, UMask) while preserving full Akrep telemetry, DNF5, SELinux, and Polkit functionality
 * Wed Dec 09 2026 Blaze Release <release@blazeos.com.tr> - 1.0.0-6.blaze
 - Replace hard MemoryMax/CPUQuota throttles with Nice=10 and weighted CPUWeight/IOWeight/MemoryHigh QoS limits on akrepd.service and akrep-privd.service
 * Mon Nov 30 2026 BlazeOS Team <contact@blazeos.com.tr> - 1.0.0-5.blaze

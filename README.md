@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.10.3
+# Blaze SolarEvolution 5.10.4
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,18 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.10.3
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.10.4
+
+Bu surum (`5.10.4`, `+0.00.1` Fedora 45 tabanli), **Portadora P2 Build Intelligence, Fedora 45 Mock Temiz Chroot / Bit-Birebir Tekrarlanabilirlik Dogrulamasi** ile kalan Akrep systemd sertlestirmesini (`SVC-002`) ve QA regresyon hizalamalarini (`QA-001`, `QA-002`) tamamlar:
+
+- **Portadora P2 Build Intelligence (`build_intel.rs`):** Linux cgroup v2 (`cpu.max`, `memory.max`, `memory.current`) ve `/proc/meminfo` duyarli masaustu dostu akilli paralellik (`MAKEFLAGS=-jN`, `CARGO_BUILD_JOBS=N`, `--cpus`, `--memory`), `ccache` / `sccache` ozel `0700` onbellek kesfi ve `BuildFingerprint` tabanli icerik-adresli RPM onbellegi (`O_NOFOLLOW`, `0700`/`0600`, disk uzerinde SHA-256 butunluk dogrulamasi ve herhangi bir girdi degistiginde otomatik gecersizlestirme).
+- **Gercek Fedora 45 Mock Clean Chroot (`--clean-chroot`) & Ayri Tekrarlanabilirlik Sonucu (`--verify-reproducible`):** Deterministik `SOURCE_DATE_EPOCH` + `AT_SYMLINK_NOFOLLOW` zaman damgasi sabitlemesi, guvenlik sinirli Mock profil dogrulamasi (`MOCK_CONFIG_MISSING` / `MOCK_PERMISSION_DENIED`) ve `AuditVerdict` / `RpmVerificationStage` durumlarindan tamamen bagimsiz iki gecisli bit-birebir `ReproducibilityStatus` (`NotChecked | Reproducible | NonReproducible | Failed`).
+- **Tam Disk Kurulu Btrfs Geri Alma (Rollback) Canli QEMU Kaniti:** 20 GiB sanal disk uzerinde ayri `root`, `home`, `var_log`, `var_lib_blaze`, `var_lib_flatpak`, `var_lib_containers`, `var_lib_libvirt` Btrfs alt hacimleriyle kurulum sonrasi bozuk kok degisikligi enjekte edilip gercek geri alma + yeniden baslatma yapilarak `/var/lib/blaze` defteri ve kullanici Portadora uygulamalarinin/verilerinin yuzde 100 korundugu canli dogrulandi.
+- **Akrep Systemd Kum Havuzu Sertlestirmesi (`SVC-002`, `blaze-akrep-1.0.0-7`) & QA Temizligi (`QA-001`, `QA-002`):** `akrepd.service` maruziyet puani `7.8 -> 0.6 SAFE`, `akrep-privd.service` `8.9 -> 4.8 OK` seviyesine cekildi; tum regresyon ve E2E test paketi eksiksiz hizalandi.
+
+---
+
+## Onceki Surum Notlari — Blaze SolarEvolution 5.10.3
 
 Bu guvenlik, paketleme ve uctan uca denetim surumu (`5.10.3`, `+0.00.1` Fedora 45 tabanli), **Portadora Gercek Fedora 45 RPM Derleme & Dogrulama Motoru** ile kapsamli Red Team sistem guvenligi sertlestirmelerini getirir:
 

@@ -19,7 +19,7 @@ pub const ROOT_EXECUTION_BLOCKED_MSG: &str =
     "Portadora: ROOT_EXECUTION_BLOCKED — Portadora is designed to run rootless. Do not use sudo. Run: portadora <command>";
 
 /// Version identifier of the deterministic Portadora Security Engine included in every `AuditFingerprint`.
-pub const SECURITY_ENGINE_VERSION: &str = "portadora-sec-5.10.3";
+pub const SECURITY_ENGINE_VERSION: &str = "portadora-sec-5.10.4";
 
 /// Pure testable helper verifying an effective UID is non-root.
 pub fn check_euid_not_root(euid: u32) -> Result<(), String> {
@@ -375,6 +375,42 @@ impl RpmVerificationStage {
     }
 }
 
+/// Separate reproducibility verification result (strictly distinct from `AuditVerdict` and `RpmVerificationStage`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReproducibilityStatus {
+    #[default]
+    NotChecked,
+    Reproducible,
+    NonReproducible,
+    Failed,
+}
+
+impl ReproducibilityStatus {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            ReproducibilityStatus::NotChecked => "Ölçülmedi (NotChecked)",
+            ReproducibilityStatus::Reproducible => "Tekrarlanabilir (Bit-Birebir Eşleşti)",
+            ReproducibilityStatus::NonReproducible => "Tekrarlanabilir Değil (Fark Saptandı)",
+            ReproducibilityStatus::Failed => "Doğrulama Hatası",
+        }
+    }
+}
+
+/// Result of running two independent clean RPM builds under identical `SOURCE_DATE_EPOCH`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ReproducibilityReport {
+    pub status: ReproducibilityStatus,
+    #[serde(default)]
+    pub build_a_sha256: Option<String>,
+    #[serde(default)]
+    pub build_b_sha256: Option<String>,
+    #[serde(default)]
+    pub source_date_epoch: Option<i64>,
+    #[serde(default)]
+    pub diff_summary: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RpmVerificationReport {
     pub package: String,
@@ -424,6 +460,12 @@ pub struct RpmVerificationReport {
     pub lifecycle_remove_ok: Option<bool>,
     #[serde(default)]
     pub lifecycle_residue: Vec<String>,
+    #[serde(default)]
+    pub reproducibility: ReproducibilityReport,
+    #[serde(default)]
+    pub build_fingerprint: Option<BuildFingerprint>,
+    #[serde(default)]
+    pub cache_hit: bool,
     pub notes: Vec<String>,
 }
 
@@ -443,6 +485,8 @@ pub struct BuildFingerprint {
     pub source_commit: Option<String>,
     pub pkgbuild_sha256: String,
     pub srcinfo_sha256: String,
+    #[serde(default)]
+    pub install_hooks_sha256: String,
     pub source_checksums: BTreeMap<String, String>,
     pub dependency_versions: BTreeMap<String, String>,
     pub compiler_version: Option<String>,
@@ -464,6 +508,8 @@ impl BuildFingerprint {
         canonical.push_str(&self.pkgbuild_sha256);
         canonical.push_str("\nsrcinfo=");
         canonical.push_str(&self.srcinfo_sha256);
+        canonical.push_str("\ninstall_hooks=");
+        canonical.push_str(&self.install_hooks_sha256);
         canonical.push_str("\narch=");
         canonical.push_str(&self.target_arch);
         canonical.push_str("\nopt=");

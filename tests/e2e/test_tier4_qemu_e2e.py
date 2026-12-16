@@ -571,6 +571,10 @@ class Tier4QemuE2ETests(unittest.TestCase):
         license_text = license_path.read_text(encoding="utf-8", errors="replace")
         self.assertIn("GNU GENERAL PUBLIC LICENSE", license_text)
         self.assertIn("Version 3", license_text)
+        pkg_gpg_path = REPO_ROOT / "packaging/keys/RPM-GPG-KEY-blaze"
+        self.assertTrue(pkg_gpg_path.is_file(), f"Missing GPG key: {pkg_gpg_path}")
+        pre_vm_iso_sha = sha256_file(iso_path)
+        pre_vm_gpg_sha = sha256_file(pkg_gpg_path)
 
         artifacts = get_artifacts_dir() / firmware
         artifacts.mkdir(parents=True, exist_ok=True)
@@ -740,16 +744,16 @@ class Tier4QemuE2ETests(unittest.TestCase):
                 f"set -e; "
                 f"for t in {tools_joined}; do test -x /usr/bin/$t || {{ echo MISSING:$t; exit 1; }}; done; "
                 "blaze-sentinel --version | grep -q '0.3.1'; "
-                "blaze-recovery --version | grep -q '5.10.3'; "
+                "blaze-recovery --version | grep -q '5.10.4'; "
                 "test -f /usr/share/licenses/blazeos-control/PARDUS-GNOME-GREETER-LICENSE; "
                 "test -f /usr/share/dnf5/repos.d/blaze.repo; "
                 "test -f /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze; "
                 "rpm -q blaze-release >/dev/null; "
-                "grep -qx 'PRETTY_NAME=\"Blaze SolarEvolution 5.10.3\"' /etc/os-release; "
+                "grep -qx 'PRETTY_NAME=\"Blaze SolarEvolution 5.10.4\"' /etc/os-release; "
                 "grep -qx 'BLAZE_BASE_ID=fedora' /etc/os-release; "
                 "grep -qx 'BLAZE_BASE_VERSION_ID=45' /etc/os-release; "
-                "grep -qx 'Blaze SolarEvolution release 5.10.3 (SolarEvolution)' /etc/redhat-release; "
-                "grep -qx 'Blaze SolarEvolution release 5.10.3 (SolarEvolution)' /etc/system-release; "
+                "grep -qx 'Blaze SolarEvolution release 5.10.4 (SolarEvolution)' /etc/redhat-release; "
+                "grep -qx 'Blaze SolarEvolution release 5.10.4 (SolarEvolution)' /etc/system-release; "
                 "grep -qx 'GRUB_DISTRIBUTOR=\"Blaze SolarEvolution\"' /etc/default/grub; "
                 "test -f /.buildstamp && grep -qx 'Product=Blaze SolarEvolution' /.buildstamp; "
                 "LC_ALL=C dnf5 --dump-variables | grep -qx 'releasever = 45'; "
@@ -1297,8 +1301,21 @@ class Tier4QemuE2ETests(unittest.TestCase):
                 f"[{firmware}] Failed systemd units in live session:\n{failed_res.stdout}",
             )
 
-        # 9. Post-VM read-only reference immutability verification
+        # 9. Post-VM read-only reference and target release immutability verification
+        self.assertEqual(
+            sha256_file(iso_path),
+            pre_vm_iso_sha,
+            f"Target ISO was mutated during {firmware} QEMU run!",
+        )
+        self.assertEqual(
+            sha256_file(pkg_gpg_path),
+            pre_vm_gpg_sha,
+            f"Release GPG key was mutated during {firmware} QEMU run!",
+        )
         for ref_path, expected_sha in IMMUTABLE_BASELINE_SHA256.items():
+            if not ref_path.exists() and not ref_path.is_symlink():
+                continue
+            self.assertFalse(ref_path.is_symlink(), f"Baseline path must not be symlink: {ref_path}")
             self.assertEqual(sha256_file(ref_path), expected_sha)
 
     def test_live_boot_legacy_bios(self):

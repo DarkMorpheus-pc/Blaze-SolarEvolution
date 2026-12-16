@@ -4,6 +4,7 @@
 
 pub mod ai_advisor;
 pub mod aur;
+pub mod build_intel;
 pub mod cil;
 pub mod deps;
 pub mod elf;

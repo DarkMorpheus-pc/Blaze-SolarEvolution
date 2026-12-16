@@ -22,19 +22,19 @@ use std::path::{Path, PathBuf};
 
 fn print_usage() {
     println!(
-        "Portadora AUR Bridge & Rootless CIL (Blaze SolarEvolution 5.10.3 / Fedora 45)\n\n\
+        "Portadora AUR Bridge & Rootless CIL (Blaze SolarEvolution 5.10.4 / Fedora 45)\n\n\
          Usage:\n\
            portadora search <query> [--limit N] [--json]\n\
            portadora inspect <pkg> [--profile cli-strict|cli-net|gui-standard] [--local-snapshot DIR] [--ai off|assisted|advanced] [--json]\n\
            portadora audit <pkg> [--profile cli-strict|cli-net|gui-standard] [--local-snapshot DIR] [--ai off|assisted|advanced] [--json]\n\
-           portadora install <pkg> [--strategy auto|native|arch-oci] [--profile cli-strict|cli-net|gui-standard] [--ai off|assisted|advanced] [--allow-needs-review] [--audit-fingerprint SHA256] [--allow-live-ram] [--local-snapshot DIR] [--json]\n\
+           portadora install <pkg> [--strategy auto|native|arch-oci] [--profile cli-strict|cli-net|gui-standard] [--ai off|assisted|advanced] [--allow-needs-review] [--audit-fingerprint SHA256] [--allow-live-ram] [--no-cache] [--local-snapshot DIR] [--json]\n\
            portadora list [--json]\n\
            portadora permissions <pkg> [--json]\n\
            portadora run <pkg> [--inject-secret KEY ...] [-- <args...>]\n\
            portadora rollback <pkg> [--json]\n\
            portadora remove <pkg> [--purge-data] [--json]\n\
            portadora emit-spec <pkg> [--allow-untrusted-draft] [--local-snapshot DIR] [--out FILE] [--json]\n\
-           portadora build-rpm <pkg> [--profile cli-strict|cli-net|gui-standard] [--out-dir DIR] [--clean-chroot] [--allow-needs-review] [--audit-fingerprint SHA256] [--local-snapshot DIR] [--json]\n\
+           portadora build-rpm <pkg> [--profile cli-strict|cli-net|gui-standard] [--out-dir DIR] [--clean-chroot] [--verify-reproducible] [--no-cache] [--allow-needs-review] [--audit-fingerprint SHA256] [--local-snapshot DIR] [--json]\n\
            portadora verify-rpm <rpm_file> [--json]\n\
            portadora doctor [--json]"
     );
@@ -310,6 +310,9 @@ fn run() -> Result<()> {
                 expected_audit_fingerprint: flag_value(&args, "--audit-fingerprint")
                     .map(ToString::to_string),
                 use_clean_chroot: has_flag(&args, "--clean-chroot"),
+                verify_reproducible: has_flag(&args, "--verify-reproducible"),
+                no_cache: has_flag(&args, "--no-cache"),
+                source_date_epoch: None,
                 out_dir: flag_value(&args, "--out-dir").map(PathBuf::from),
                 local_snapshot_dir: local_snapshot,
                 quiet_stdout: json_mode,
@@ -324,20 +327,38 @@ fn run() -> Result<()> {
                     }))?
                 );
             } else {
+                let repro_label = rpm_rep.reproducibility.status.label_tr();
                 println!(
-                    "Built Fedora 45 RPM: {} ({})\nPath: {}\nSHA-256: {}\nBackend: {}  clean_chroot={}\nrpmlint: executed={} errors={:?} warnings={:?}\nScripts empty: {}  Signature: {}",
+                    "Built Fedora 45 RPM: {} ({})\nPath: {}\nSHA-256: {}\nBackend: {}  clean_chroot={}  cache_hit={}\nReproducibility: {}  Build fingerprint: {}\nrpmlint: executed={} errors={:?} warnings={:?}\nScripts empty: {}  Signature: {}",
                     rpm_rep.rpm_name,
                     rpm_rep.stage.label_tr(),
                     rpm_rep.rpm_path.as_deref().unwrap_or("-"),
                     rpm_rep.rpm_sha256.as_deref().unwrap_or("-"),
                     rpm_rep.build_backend,
                     rpm_rep.clean_chroot,
+                    rpm_rep.cache_hit,
+                    repro_label,
+                    rpm_rep
+                        .build_fingerprint
+                        .as_ref()
+                        .map(|fp| fp.fingerprint_sha256.as_str())
+                        .unwrap_or("-"),
                     rpm_rep.rpmlint_executed,
                     rpm_rep.rpmlint_errors,
                     rpm_rep.rpmlint_warnings,
                     rpm_rep.rpm_scripts_empty,
                     rpm_rep.rpm_signature_status
                 );
+                if let (Some(a), Some(b)) = (
+                    &rpm_rep.reproducibility.build_a_sha256,
+                    &rpm_rep.reproducibility.build_b_sha256,
+                ) {
+                    println!("  Build A SHA-256: {a}");
+                    println!("  Build B SHA-256: {b}");
+                }
+                for d in &rpm_rep.reproducibility.diff_summary {
+                    println!("  Repro detail: {d}");
+                }
                 for n in &rpm_rep.notes {
                     println!("  - {n}");
                 }
@@ -390,6 +411,7 @@ fn run() -> Result<()> {
                 expected_audit_fingerprint: flag_value(&args, "--audit-fingerprint")
                     .map(ToString::to_string),
                 allow_live_ram: has_flag(&args, "--allow-live-ram"),
+                no_cache: has_flag(&args, "--no-cache"),
                 local_snapshot_dir: local_snapshot,
                 quiet_stdout: json_mode,
             };

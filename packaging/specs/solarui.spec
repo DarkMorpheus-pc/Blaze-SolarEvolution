@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.10.3
+Version:        5.10.4
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -82,6 +82,9 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Wed Dec 16 2026 Blaze Release <release@blazeos.com.tr> - 5.10.4-1
+- Ship Portadora P2 Build Intelligence (ccache/sccache detection, cgroup v2 desktop-safe parallelism, BuildFingerprint content-addressed cache), real Fedora 45 Mock --clean-chroot and --verify-reproducible bit-for-bit verification, and align SolarUI 5.10.4
+
 * Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 5.10.3-1
 - Ship Portadora real Fedora 45 RPM build/rpmlint verification engine (portadora build-rpm, verify-rpm, GTK4 RPM Derle) and align SolarUI 5.10.3
 

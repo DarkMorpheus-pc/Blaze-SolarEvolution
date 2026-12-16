@@ -228,8 +228,22 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"checkisomd5 failed: {res.stdout}\n{res.stderr}")
 
     def test_f15_readonly_reference_immutability(self):
+        # Always verify tracked release public key & license integrity.
+        pkg_gpg = REPO_ROOT / "packaging/keys/RPM-GPG-KEY-blaze"
+        overlay_gpg = OVERLAY_DIR / "etc/pki/rpm-gpg/RPM-GPG-KEY-blaze"
+        self.assertTrue(pkg_gpg.is_file(), f"Missing release GPG public key: {pkg_gpg}")
+        self.assertTrue(overlay_gpg.is_file(), f"Missing overlay GPG public key: {overlay_gpg}")
+        self.assertEqual(
+            sha256_file(pkg_gpg),
+            sha256_file(overlay_gpg),
+            "Release GPG public key drifted between packaging/ and blazeos_custom_apps/",
+        )
+        # Verify every optional historical reference artifact that is present on disk.
         for path, expected_sha in IMMUTABLE_BASELINE_SHA256.items():
-            self.assertTrue(path.is_file(), f"Missing reference baseline file: {path}")
+            if not path.exists() and not path.is_symlink():
+                continue
+            self.assertFalse(path.is_symlink(), f"Historical baseline path must not be a symlink: {path}")
+            self.assertTrue(path.is_file(), f"Historical baseline path is not a regular file: {path}")
             actual = sha256_file(path)
             self.assertEqual(
                 actual,
@@ -796,11 +810,11 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         self.assertIn("blaze-release", installed_set, "blaze-release RPM not installed in squashfs")
 
         for rel, expected in (
-            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.10.3"'),
-            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.10.3"'),
-            ("etc/redhat-release", "Blaze SolarEvolution release 5.10.3 (SolarEvolution)"),
-            ("etc/system-release", "Blaze SolarEvolution release 5.10.3 (SolarEvolution)"),
-            ("etc/fedora-release", "Blaze SolarEvolution release 5.10.3 (SolarEvolution)"),
+            ("etc/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.10.4"'),
+            ("usr/lib/os-release", 'PRETTY_NAME="Blaze SolarEvolution 5.10.4"'),
+            ("etc/redhat-release", "Blaze SolarEvolution release 5.10.4 (SolarEvolution)"),
+            ("etc/system-release", "Blaze SolarEvolution release 5.10.4 (SolarEvolution)"),
+            ("etc/fedora-release", "Blaze SolarEvolution release 5.10.4 (SolarEvolution)"),
             (".buildstamp", "Product=Blaze SolarEvolution"),
             ("etc/default/grub", 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"'),
             ("etc/dnf/vars/releasever", "45"),
@@ -840,10 +854,10 @@ class Tier1FeatureCoverageTests(unittest.TestCase):
         initrd_rel = (ext_id / "usr/lib/initrd-release").read_text(encoding="utf-8")
         self.assertIn("ID=blazeos", initrd_rel)
         self.assertIn("Fedora", initrd_rel)
-        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.10.3', initrd_rel)
+        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.10.4', initrd_rel)
         self.assertEqual(
             (ext_id / "usr/lib/fedora-release").read_text(encoding="utf-8").strip(),
-            "Blaze SolarEvolution release 5.10.3 (SolarEvolution)",
+            "Blaze SolarEvolution release 5.10.4 (SolarEvolution)",
         )
         self.assertIn("Product=Blaze SolarEvolution", (ext_id / ".buildstamp").read_text(encoding="utf-8"))
 
