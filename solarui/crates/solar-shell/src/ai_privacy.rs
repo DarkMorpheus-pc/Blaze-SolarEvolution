@@ -242,7 +242,12 @@ pub fn check_ai_request_consent(cfg: &OmnibarConfig) -> AiConsentVerdict {
 
 pub fn ensure_ai_request_allowed(cfg: &OmnibarConfig) -> Result<(), String> {
     match check_ai_request_consent(cfg) {
-        AiConsentVerdict::Allowed => Ok(()),
+        AiConsentVerdict::Allowed => {
+            if cfg.cyber_security.enabled {
+                ensure_cyber_local_llm_only(cfg.ai_provider, &cfg.effective_ai_base_url())?;
+            }
+            Ok(())
+        }
         AiConsentVerdict::MissingConsent => Err(t(
             "Blaze AI gizlilik ve KVKK aydınlatma onayı henüz verilmedi. Devam etmek için Blaze AI Motion veya Circle to Search onay ekranını tamamlayın.",
             "Blaze AI privacy and KVKK consent has not been accepted yet. Complete the consent screen in Blaze AI Motion or Circle to Search to continue.",
@@ -293,6 +298,106 @@ pub fn ensure_cloud_feature_allowed(
                 feature_en
             )
         });
+    }
+    Ok(())
+}
+
+/// Returns `true` strictly when `url` is an `http://` or `https://` URL whose host is
+/// exactly `"127.0.0.1"`, `"localhost"` (case-insensitive), or `"[::1]"`, rejecting
+/// userinfo (`@`), backslash host confusion, invalid ports, and lookalike domains.
+pub fn is_strict_loopback_url(url: &str) -> bool {
+    if !solar_common::is_loopback_http_url(url) {
+        return false;
+    }
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or("");
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.starts_with('[') {
+        let Some(end_bracket) = authority.find(']') else {
+            return false;
+        };
+        return &authority[..=end_bracket] == "[::1]";
+    }
+    let host = authority
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(authority);
+    let lower = host.to_ascii_lowercase();
+    lower == "127.0.0.1" || lower == "localhost"
+}
+
+/// Enforces Cyber Security Mode's strict local-only LLM policy: cloud providers are
+/// always rejected, and `Ollama` / `OpenAiCompatible` endpoints must resolve to a
+/// strict loopback address (`127.0.0.1`, `localhost`, or `[::1]`).
+pub fn ensure_cyber_local_llm_only(
+    provider: BlazeAiProvider,
+    base_url: &str,
+) -> Result<(), String> {
+    match provider {
+        BlazeAiProvider::Gemini | BlazeAiProvider::OpenAi | BlazeAiProvider::Anthropic => {
+            Err(if ui_lang().is_tr() {
+                format!(
+                    "Blaze Cyber Güvenlik Modu etkin: '{}' bulut LLM sağlayıcısı kesinlikle engellendi. Yalnızca yerel loopback LLM uç noktaları (127.0.0.1, localhost, [::1]) kullanılabilir.",
+                    provider_display_name(provider)
+                )
+            } else {
+                format!(
+                    "Blaze Cyber Security Mode is active: cloud LLM provider '{}' is strictly blocked. Only local loopback LLM endpoints (127.0.0.1, localhost, [::1]) are allowed.",
+                    provider_display_name(provider)
+                )
+            })
+        }
+        BlazeAiProvider::Ollama | BlazeAiProvider::OpenAiCompatible => {
+            let trimmed = base_url.trim();
+            let effective = if trimmed.is_empty() {
+                provider.default_base_url()
+            } else {
+                trimmed
+            };
+            if is_strict_loopback_url(effective) {
+                Ok(())
+            } else {
+                Err(if ui_lang().is_tr() {
+                    format!(
+                        "Blaze Cyber Güvenlik Modu etkin: '{}' için yerel olmayan veya geçersiz uç nokta ('{}') engellendi. Yalnızca 127.0.0.1, localhost veya [::1] izin verilir.",
+                        provider_display_name(provider),
+                        effective
+                    )
+                } else {
+                    format!(
+                        "Blaze Cyber Security Mode is active: non-loopback or invalid endpoint '{}' for '{}' is blocked. Only 127.0.0.1, localhost, or [::1] is permitted.",
+                        effective,
+                        provider_display_name(provider)
+                    )
+                })
+            }
+        }
+    }
+}
+
+/// Gates CaMeL-quarantined read-only web intelligence (CVE/advisory lookup) in Cyber Mode
+/// independently of `LocalOnly` vs `CloudAndLocal` LLM consent.
+pub fn ensure_cyber_web_intel_allowed(cfg: &OmnibarConfig) -> Result<(), String> {
+    if !cfg.has_valid_ai_consent() {
+        return ensure_ai_request_allowed(cfg);
+    }
+    if !cfg.cyber_security.enabled {
+        return Err(t(
+            "Blaze Cyber Güvenlik Modu etkin değil.",
+            "Blaze Cyber Security Mode is not enabled.",
+        )
+        .to_string());
+    }
+    if !cfg.cyber_security.web_intel_enabled {
+        return Err(t(
+            "Cyber Mod web istihbarat (CaMeL salt-okunur CVE/belge arama) izni devre dışı.",
+            "Cyber Mode web intel (CaMeL read-only CVE/advisory lookup) consent is disabled.",
+        )
+        .to_string());
     }
     Ok(())
 }
@@ -1371,5 +1476,66 @@ mod tests {
         assert_eq!(val["has_valid_consent"], false);
         assert_eq!(val["allows_cloud"], false);
         assert_eq!(val["is_cloud_route"], true);
+    }
+
+    #[test]
+    fn cyber_mode_strictly_blocks_cloud_llms_and_spoofed_loopback_hosts() {
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::Ollama, "http://127.0.0.1:11434").is_ok());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::Ollama, "").is_ok());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::Ollama, "http://192.168.1.90:11434").is_err());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::OpenAiCompatible, "http://localhost:8081/v1").is_ok());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::OpenAiCompatible, "http://[::1]:8081/v1").is_ok());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::OpenAiCompatible, "").is_err());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::Gemini, "").is_err());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::OpenAi, "").is_err());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::Anthropic, "").is_err());
+        // Review Focus #1: spoofed loopback & LAN IPs must fail
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::OpenAiCompatible, "http://127.0.0.1.attacker.tld/v1").is_err());
+        assert!(ensure_cyber_local_llm_only(BlazeAiProvider::OpenAiCompatible, "http://192.168.1.5:8081/v1").is_err());
+        assert!(!is_strict_loopback_url("http://127.0.0.2:11434"));
+        assert!(!is_strict_loopback_url("http://localhost.evil.com/v1"));
+        assert!(!is_strict_loopback_url("http://user@127.0.0.1:11434"));
+        assert!(!is_strict_loopback_url("ftp://127.0.0.1:11434"));
+        assert!(is_strict_loopback_url("https://localhost:8443/v1?x=1"));
+        assert!(is_strict_loopback_url("http://[::1]/v1"));
+    }
+
+    #[test]
+    fn cyber_mode_enforces_local_only_in_ensure_ai_request_allowed_even_with_cloud_consent() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::CloudAndLocal, "2026-12-17T12:00:00Z");
+        cfg.cyber_security.enabled = true;
+
+        cfg.ai_provider = BlazeAiProvider::Gemini;
+        assert!(ensure_ai_request_allowed(&cfg).is_err());
+
+        cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg.ai_custom_base_url = "https://openrouter.ai/api/v1".to_string();
+        assert!(ensure_ai_request_allowed(&cfg).is_err());
+
+        cfg.ai_custom_base_url = "http://127.0.0.1:8081/v1".to_string();
+        assert!(ensure_ai_request_allowed(&cfg).is_ok());
+
+        cfg.ai_provider = BlazeAiProvider::Ollama;
+        cfg.ai_custom_base_url.clear();
+        assert!(ensure_ai_request_allowed(&cfg).is_ok());
+    }
+
+    #[test]
+    fn cyber_web_intel_respects_dedicated_consent_independently_of_local_only_llm_scope() {
+        let mut cfg = OmnibarConfig::default();
+        assert!(ensure_cyber_web_intel_allowed(&cfg).is_err());
+
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::LocalOnly, "2026-12-17T12:00:00Z");
+        cfg.cyber_security.enabled = false;
+        cfg.cyber_security.web_intel_enabled = true;
+        assert!(ensure_cyber_web_intel_allowed(&cfg).is_err());
+
+        cfg.cyber_security.enabled = true;
+        cfg.cyber_security.web_intel_enabled = true;
+        assert!(ensure_cyber_web_intel_allowed(&cfg).is_ok());
+
+        cfg.cyber_security.web_intel_enabled = false;
+        assert!(ensure_cyber_web_intel_allowed(&cfg).is_err());
     }
 }
