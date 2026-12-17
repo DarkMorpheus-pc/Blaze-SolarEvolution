@@ -24,6 +24,7 @@ const EVIDENCE_GATE_DOWNGRADE_NOTE: &str = "evidence_gate: unverified_evidence_d
 const MAX_CONFIDENCE_UNVERIFIED: f64 = 0.45;
 const MIN_SHA256_PREFIX_LEN: usize = 8;
 const MIN_EXCERPT_CHARS: usize = 4;
+const MIN_EXCERPT_ONLY_CHARS: usize = 8;
 
 /// Multi-LoRA specialist roles inside Blaze Cyber Mode.
 #[allow(dead_code)]
@@ -227,25 +228,55 @@ impl EvidenceVault {
         if self.is_empty() {
             return "EvidenceVault: (empty)".to_string();
         }
+        if max_bytes == 0 {
+            return String::new();
+        }
         let mut out = String::new();
-        for art in self.iter() {
+        let total = self.order.len();
+        for (idx, art) in self.iter().enumerate() {
+            let remaining_budget = max_bytes.saturating_sub(out.len());
+            if remaining_budget == 0 {
+                break;
+            }
+            let remaining_slots = (total - idx).max(1);
+            let slice_budget = (remaining_budget / remaining_slots).min(remaining_budget);
+
             let prefix = &art.sha256[..art.sha256.len().min(12)];
-            let entry = format!(
-                "[{} kind={} sha256_prefix={} cmd={}]\n{}\n---\n",
-                art.artifact_id, art.kind, prefix, art.source_cmd, art.raw_redacted_text
+            let header = format!(
+                "[{} kind={} sha256_prefix={} cmd={}]\n",
+                art.artifact_id, art.kind, prefix, art.source_cmd
             );
-            if out.len() + entry.len() > max_bytes && !out.is_empty() {
-                break;
-            }
-            if entry.len() > max_bytes && out.is_empty() {
-                let mut end = max_bytes;
-                while end > 0 && !entry.is_char_boundary(end) {
-                    end -= 1;
+            let footer = "\n---\n";
+            let trunc_marker = "\n... [truncated]";
+            let full_len = header.len() + art.raw_redacted_text.len() + footer.len();
+
+            if full_len <= slice_budget {
+                out.push_str(&header);
+                out.push_str(&art.raw_redacted_text);
+                out.push_str(footer);
+            } else if header.len() + trunc_marker.len() + footer.len() <= slice_budget {
+                let body_max = slice_budget - header.len() - trunc_marker.len() - footer.len();
+                let mut cut = body_max.min(art.raw_redacted_text.len());
+                while cut > 0 && !art.raw_redacted_text.is_char_boundary(cut) {
+                    cut -= 1;
                 }
-                out.push_str(&entry[..end]);
-                break;
+                out.push_str(&header);
+                out.push_str(&art.raw_redacted_text[..cut]);
+                out.push_str(trunc_marker);
+                out.push_str(footer);
+            } else {
+                let compact = format!("[{} {}]\n", art.artifact_id, "[truncated]");
+                if compact.len() <= remaining_budget {
+                    out.push_str(&compact);
+                } else {
+                    let mut cut = remaining_budget.min(compact.len());
+                    while cut > 0 && !compact.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    out.push_str(&compact[..cut]);
+                    break;
+                }
             }
-            out.push_str(&entry);
         }
         out
     }
@@ -261,22 +292,42 @@ fn is_valid_evidence_ref(ev: &CyberEvidenceRef, vault: &EvidenceVault) -> bool {
     };
 
     let pref = ev.sha256_prefix.trim();
-    let hash_ok = pref.len() >= MIN_SHA256_PREFIX_LEN
-        && pref.len() <= 64
-        && pref
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && artifact.sha256.starts_with(pref);
-
     let norm_excerpt = normalize_evidence_text(&ev.excerpt);
-    let excerpt_ok = if norm_excerpt.chars().count() >= MIN_EXCERPT_CHARS {
-        let norm_artifact = normalize_evidence_text(&artifact.raw_redacted_text);
-        norm_artifact.contains(&norm_excerpt)
-    } else {
-        false
-    };
 
-    hash_ok || excerpt_ok
+    let has_hash = !pref.is_empty();
+    let has_excerpt = !norm_excerpt.is_empty();
+    if !has_hash && !has_excerpt {
+        return false;
+    }
+
+    if has_hash {
+        let hash_valid = pref.len() >= MIN_SHA256_PREFIX_LEN
+            && pref.len() <= 64
+            && pref
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && artifact.sha256.starts_with(pref);
+        if !hash_valid {
+            return false;
+        }
+    }
+
+    if has_excerpt {
+        let min_chars = if has_hash {
+            MIN_EXCERPT_CHARS
+        } else {
+            MIN_EXCERPT_ONLY_CHARS
+        };
+        if norm_excerpt.len() < min_chars || norm_excerpt.chars().count() < min_chars {
+            return false;
+        }
+        let norm_artifact = normalize_evidence_text(&artifact.raw_redacted_text);
+        if !norm_artifact.contains(&norm_excerpt) {
+            return false;
+        }
+    }
+
+    true
 }
 
 fn clamp_confidence(val: f64, max: f64) -> f64 {
@@ -716,14 +767,52 @@ pub fn default_cyber_traces_dir() -> PathBuf {
     crate::blazeai::LocalMemoryStore::default_data_dir().join("cyber_traces")
 }
 
+fn is_scrubbable_home_context(before: &str) -> bool {
+    if before.is_empty() || before.ends_with(':') {
+        return true;
+    }
+    let lower = before.to_ascii_lowercase();
+    if let Some((_, rest)) = lower.split_once("://") {
+        return lower.starts_with("file://") && (rest.is_empty() || rest.starts_with('/'));
+    }
+    if let Some((_, after_colon)) = before.split_once(':') {
+        return after_colon.starts_with('/');
+    }
+    before.starts_with('/')
+}
+
 fn scrub_home_prefix(input: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if input[i..].starts_with(prefix) {
-            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-            if prev_ok {
+            let mut tok_start = i;
+            while tok_start > 0
+                && !matches!(
+                    bytes[tok_start - 1],
+                    b' ' | b'\t'
+                        | b'\n'
+                        | b'\r'
+                        | b'='
+                        | b'"'
+                        | b'\''
+                        | b','
+                        | b';'
+                        | b'('
+                        | b'['
+                        | b'{'
+                        | b')'
+                        | b']'
+                        | b'}'
+                        | b'<'
+                        | b'>'
+                )
+            {
+                tok_start -= 1;
+            }
+            let before = &input[tok_start..i];
+            if is_scrubbable_home_context(before) {
                 let mut end = i + prefix.len();
                 while end < bytes.len()
                     && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'_' | b'-'))
@@ -731,6 +820,9 @@ fn scrub_home_prefix(input: &str, prefix: &str) -> String {
                     end += 1;
                 }
                 if end > i + prefix.len() {
+                    if !before.is_empty() && !before.ends_with('/') && !before.ends_with(':') {
+                        out.push('/');
+                    }
                     out.push_str("<HOME>");
                     i = end;
                     continue;
@@ -755,14 +847,16 @@ pub fn scrub_cyber_text(input: &str, repo_root: Option<&Path>) -> String {
 
     if let Some(root) = repo_root {
         let mut candidates = Vec::new();
-        let raw = root.to_string_lossy().trim_end_matches('/').to_string();
-        if !raw.is_empty() && raw != "/" {
-            candidates.push(raw);
-        }
         if let Ok(canon) = fs::canonicalize(root) {
             let canon_str = canon.to_string_lossy().trim_end_matches('/').to_string();
-            if !canon_str.is_empty() && canon_str != "/" && !candidates.contains(&canon_str) {
+            if canon_str.len() > 1 {
                 candidates.push(canon_str);
+            }
+        }
+        if root.is_absolute() {
+            let raw = root.to_string_lossy().trim_end_matches('/').to_string();
+            if raw.len() > 1 && !candidates.contains(&raw) {
+                candidates.push(raw);
             }
         }
         candidates.sort_by_key(|b| std::cmp::Reverse(b.len()));
@@ -1335,5 +1429,146 @@ mod tests {
         assert!(prompt.contains("brief_reasoning"));
         assert_eq!(CyberSpecialistKind::from_str_lossy("cve_web"), Some(CyberSpecialistKind::CveWeb));
         assert_eq!(CyberVerificationStatus::Confirmed.as_str(), "confirmed");
+    }
+
+    #[test]
+    fn context_digest_truncates_large_artifact_and_preserves_subsequent_artifacts() {
+        let mut vault = EvidenceVault::new();
+        let art1 = vault.register_artifact("source_excerpt", "read a.rs", "fn small_first() {}");
+        let huge_diff = format!("diff --git a/x b/x\n{}", "A".repeat(32 * 1024));
+        let art2 = vault.register_artifact("git_diff", "git diff", &huge_diff);
+        let art3 = vault.register_artifact(
+            "cargo_audit",
+            "cargo audit --json",
+            "ADVISORY_TAIL_MARKER_OK",
+        );
+
+        let digest = vault.context_digest_for_prompt(24 * 1024);
+        assert!(digest.len() <= 24 * 1024);
+        assert!(digest.contains(&art1));
+        assert!(digest.contains("fn small_first() {}"));
+        assert!(digest.contains(&art2));
+        assert!(digest.contains("[truncated]"));
+        assert!(digest.contains(&art3));
+        assert!(digest.contains("ADVISORY_TAIL_MARKER_OK"));
+    }
+
+    #[test]
+    fn scrub_cyber_text_relative_dot_repo_root_preserves_periods() {
+        let input = "Audited solarui/src/file.rs against 127.0.0.1 and v5.10.4.";
+        let scrubbed_dot = scrub_cyber_text(input, Some(Path::new(".")));
+        assert!(scrubbed_dot.contains("file.rs"));
+        assert!(scrubbed_dot.contains("127.0.0.1"));
+        assert!(scrubbed_dot.contains("v5.10.4."));
+        assert!(!scrubbed_dot.contains("<REPO>"));
+
+        let scrubbed_dot_slash = scrub_cyber_text(input, Some(Path::new("./")));
+        assert!(scrubbed_dot_slash.contains("file.rs"));
+        assert!(!scrubbed_dot_slash.contains("<REPO>"));
+    }
+
+    #[test]
+    fn evidence_gate_rejects_mismatched_hash_or_fabricated_excerpt_independently() {
+        let mut vault = EvidenceVault::new();
+        let art_id = vault.register_artifact(
+            "source_excerpt",
+            "read agent_tools.rs",
+            "Command::new(\"/usr/bin/curl\")",
+        );
+        let valid_hash = vault.get(&art_id).unwrap().sha256[..12].to_string();
+
+        // Mismatched non-empty sha256_prefix must fail even when excerpt matches verbatim
+        let bad_hash_good_excerpt = sample_finding(
+            "BLZ-BAD-HASH",
+            &art_id,
+            "00000000",
+            "Command::new",
+            CyberVerificationStatus::Confirmed,
+            0.93,
+        );
+        // Short non-empty sha256_prefix must fail even when excerpt matches verbatim
+        let short_hash_good_excerpt = sample_finding(
+            "BLZ-SHORT-HASH",
+            &art_id,
+            "abc",
+            "Command::new",
+            CyberVerificationStatus::Confirmed,
+            0.93,
+        );
+        // Fabricated non-empty excerpt must fail even when sha256_prefix matches
+        let good_hash_bad_excerpt = sample_finding(
+            "BLZ-BAD-EXCERPT",
+            &art_id,
+            &valid_hash,
+            "fabricated_line_not_in_artifact()",
+            CyberVerificationStatus::Confirmed,
+            0.94,
+        );
+        // Empty sha256_prefix with short (< 8 chars) excerpt must fail
+        let empty_hash_short_excerpt = sample_finding(
+            "BLZ-SHORT-EXCERPT",
+            &art_id,
+            "",
+            "curl\"",
+            CyberVerificationStatus::Confirmed,
+            0.80,
+        );
+        // Empty sha256_prefix with >= 8 char verbatim excerpt passes
+        let empty_hash_long_excerpt = sample_finding(
+            "BLZ-LONG-EXCERPT",
+            &art_id,
+            "",
+            "Command::new",
+            CyberVerificationStatus::Confirmed,
+            0.87,
+        );
+
+        let out = EvidenceGate::validate(
+            CyberSpecialistOutput {
+                specialist: "sast_code".into(),
+                brief_reasoning: "checked strict evidence rules".into(),
+                scope_summary: "test".into(),
+                findings: vec![
+                    bad_hash_good_excerpt,
+                    short_hash_good_excerpt,
+                    good_hash_bad_excerpt,
+                    empty_hash_short_excerpt,
+                    empty_hash_long_excerpt,
+                ],
+            },
+            &vault,
+        );
+
+        for idx in 0..4 {
+            assert_eq!(
+                out.findings[idx].verification_status,
+                CyberVerificationStatus::Hypothesis,
+                "finding {} should downgrade",
+                out.findings[idx].finding_id
+            );
+            assert!(out.findings[idx].confidence <= 0.45);
+        }
+        assert_eq!(
+            out.findings[4].verification_status,
+            CyberVerificationStatus::Confirmed
+        );
+    }
+
+    #[test]
+    fn scrub_cyber_text_scrubs_sysroot_mount_home_paths_and_preserves_https_urls() {
+        let h = "home";
+        let u = "sample_user";
+        let sysroot_path = format!("/sysroot/{h}/{u}/file");
+        let btrfs_path = format!("/mnt/btrfs/{h}/{u}/.bashrc");
+        let https_url = format!("https://example.com/{h}/docs");
+        let input = format!("{sysroot_path} {btrfs_path} {https_url}");
+
+        let scrubbed = scrub_cyber_text(&input, None);
+        assert!(!scrubbed.contains(u), "username leaked: {}", scrubbed);
+        assert!(!scrubbed.contains(&sysroot_path));
+        assert!(!scrubbed.contains(&btrfs_path));
+        assert!(scrubbed.contains("/sysroot/<HOME>/file"), "got: {}", scrubbed);
+        assert!(scrubbed.contains("/mnt/btrfs/<HOME>/.bashrc"), "got: {}", scrubbed);
+        assert!(scrubbed.contains(&https_url), "URL altered: {}", scrubbed);
     }
 }
