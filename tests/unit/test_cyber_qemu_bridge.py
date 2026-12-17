@@ -346,7 +346,7 @@ class TestCyberQemuCommandAndDiskSafety(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="blaze_bridge_ovmf_") as td:
             tmp_path = Path(td)
             raw_vars = tmp_path / "OVMF_VARS.4m.fd"
-            raw_vars.write_bytes(b"\x00" * 4096)
+            raw_vars.write_bytes(b"\x00" * 65536)
             dst_from_raw = tmp_path / "out_from_raw.qcow2"
 
             with mock.patch.object(subprocess, "run") as m_run:
@@ -368,14 +368,58 @@ class TestCyberQemuCommandAndDiskSafety(unittest.TestCase):
                     ],
                 )
 
+            # Reject short / unaligned raw OVMF_VARS before calling qemu-img convert
+            short_raw = tmp_path / "tiny.fd"
+            short_raw.write_bytes(b"garbage123")
+            with mock.patch.object(subprocess, "run") as m_run:
+                with self.assertRaises(ValueError):
+                    bridge.prepare_ovmf_vars(short_raw, tmp_path / "out_tiny.qcow2", qemu_img_bin="qemu-img")
+                m_run.assert_not_called()
+
+            unaligned_raw = tmp_path / "unaligned.fd"
+            unaligned_raw.write_bytes(b"\x00" * 65537)
+            with mock.patch.object(subprocess, "run") as m_run:
+                with self.assertRaises(ValueError):
+                    bridge.prepare_ovmf_vars(unaligned_raw, tmp_path / "out_unaligned.qcow2", qemu_img_bin="qemu-img")
+                m_run.assert_not_called()
+
             qcow2_vars = tmp_path / "OVMF_VARS.qcow2"
-            qcow2_payload = b"QFI\xfb" + b"\x00" * 64
+            qcow2_payload = b"QFI\xfb" + b"\x00" * 124
             qcow2_vars.write_bytes(qcow2_payload)
             dst_from_qcow2 = tmp_path / "out_from_qcow2.qcow2"
-            with mock.patch.object(subprocess, "run") as m_run:
+
+            def fake_qemu_img_ok(cmd, **_kwargs):
+                if "info" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        json.dumps({"format": "qcow2", "virtual-size": 131072}),
+                        "",
+                    )
+                if "check" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "No errors were found", "")
+                raise AssertionError(f"Unexpected qemu-img subcommand: {cmd}")
+
+            with mock.patch.object(subprocess, "run", side_effect=fake_qemu_img_ok) as m_run:
                 bridge.prepare_ovmf_vars(qcow2_vars, dst_from_qcow2, qemu_img_bin="qemu-img")
-                m_run.assert_not_called()
+                called_cmds = [c[0][0][1] for c in m_run.call_args_list]
+                self.assertEqual(called_cmds, ["info", "check"])
             self.assertEqual(dst_from_qcow2.read_bytes(), qcow2_payload)
+
+            # Truncated QFI\xfb qcow2 caught by qemu-img info/check before copying
+            trunc_qcow2 = tmp_path / "trunc.qcow2"
+            trunc_qcow2.write_bytes(b"QFI\xfb" + b"\x00" * 64)
+
+            def fake_qemu_img_bad(cmd, **_kwargs):
+                if "info" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({"format": "raw", "virtual-size": 68}), ""
+                    )
+                return subprocess.CompletedProcess(cmd, 2, "", "corrupt")
+
+            with mock.patch.object(subprocess, "run", side_effect=fake_qemu_img_bad):
+                with self.assertRaises(ValueError):
+                    bridge.prepare_ovmf_vars(trunc_qcow2, tmp_path / "out_trunc.qcow2", qemu_img_bin="qemu-img")
 
             bad_qcow2 = tmp_path / "corrupt.qcow2"
             bad_qcow2.write_bytes(b"NOT_QCOW2")
@@ -408,12 +452,23 @@ class TestCyberQemuCommandAndDiskSafety(unittest.TestCase):
             golden = tmp_path / "golden.qcow2"
             golden.write_bytes(b"QFI\xfb" + b"\x00" * 128)
             overlay = tmp_path / "overlay.qcow2"
-            with mock.patch.object(subprocess, "run") as m_run:
-                m_run.return_value = subprocess.CompletedProcess([], 0, "", "")
+
+            def fake_golden_ok(cmd, **_kwargs):
+                if "info" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        json.dumps({"format": "qcow2", "virtual-size": 67108864}),
+                        "",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(subprocess, "run", side_effect=fake_golden_ok) as m_run:
                 bridge.prepare_golden_overlay(golden, overlay, qemu_img_bin="qemu-img")
-                argv = m_run.call_args[0][0]
+                create_calls = [c[0][0] for c in m_run.call_args_list if "create" in c[0][0]]
+                self.assertEqual(len(create_calls), 1)
                 self.assertEqual(
-                    argv,
+                    create_calls[0],
                     [
                         "qemu-img",
                         "create",
@@ -426,6 +481,67 @@ class TestCyberQemuCommandAndDiskSafety(unittest.TestCase):
                         str(overlay),
                     ],
                 )
+
+    def test_start_rejects_corrupt_raw_and_qcow2_ovmf_vars_before_popen(self):
+        bridge = load_bridge_module()
+        with tempfile.TemporaryDirectory(prefix="blaze_bridge_preqemu_") as td:
+            tmp_path = Path(td)
+            iso = tmp_path / "blaze.iso"
+            iso.write_bytes(b"iso")
+            ovmf_code = tmp_path / "OVMF_CODE.4m.fd"
+            ovmf_code.write_bytes(b"\x00" * 65536)
+
+            bad_raw = tmp_path / "bad_vars.fd"
+            bad_raw.write_bytes(b"10bytesbad")
+
+            trunc_qcow2 = tmp_path / "bad_vars.qcow2"
+            trunc_qcow2.write_bytes(b"QFI\xfb" + b"\x00" * 64)
+
+            def fake_qemu_img_trunc(cmd, **_kwargs):
+                if "info" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({"format": "raw", "virtual-size": 68}), ""
+                    )
+                return subprocess.CompletedProcess(cmd, 2, "", "corrupt qcow2")
+
+            with (
+                mock.patch.object(bridge, "find_qemu_binary", return_value="/usr/bin/qemu-system-x86_64"),
+                mock.patch.object(bridge, "find_qemu_img_binary", return_value="/usr/bin/qemu-img"),
+                mock.patch.object(bridge, "find_ovmf_code", return_value=ovmf_code),
+                mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as m_popen,
+            ):
+                with self.assertRaises(ValueError):
+                    bridge.action_start(
+                        {
+                            "action": "start",
+                            "mode": "live_iso",
+                            "iso_path": str(iso),
+                            "firmware": "uefi",
+                            "golden_ovmf_vars_path": str(bad_raw),
+                        }
+                    )
+                qemu_calls = [
+                    c for c in m_popen.call_args_list
+                    if c[0] and "qemu-system-x86_64" in str(c[0][0][0])
+                ]
+                self.assertEqual(qemu_calls, [])
+
+                with mock.patch.object(subprocess, "run", side_effect=fake_qemu_img_trunc):
+                    with self.assertRaises(ValueError):
+                        bridge.action_start(
+                            {
+                                "action": "start",
+                                "mode": "live_iso",
+                                "iso_path": str(iso),
+                                "firmware": "uefi",
+                                "golden_ovmf_vars_path": str(trunc_qcow2),
+                            }
+                        )
+                qemu_calls = [
+                    c for c in m_popen.call_args_list
+                    if c[0] and "qemu-system-x86_64" in str(c[0][0][0])
+                ]
+                self.assertEqual(qemu_calls, [])
 
 
 class TestCyberProbeAndPocAllowlist(unittest.TestCase):
@@ -660,6 +776,254 @@ class TestManagedRunDirAndQmpQgaSockets(unittest.TestCase):
             self.assertFalse(ovmf_vars.exists())
             state_mode = stat.S_IMODE((run_dir / "state.json").stat().st_mode)
             self.assertEqual(state_mode, 0o600)
+
+    def test_hmp_broad_error_detection_snapshot_timeout_and_status_isolation(self):
+        bridge = load_bridge_module()
+        with tempfile.TemporaryDirectory(prefix="blaze_bridge_hmp_") as td:
+            tmp_path = Path(td)
+            run_dir = create_managed_run_dir(tmp_path, "hmp1")
+            qmp_sock = run_dir / "qmp.sock"
+            qga_sock = run_dir / "qga.sock"
+
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(qmp_sock))
+            srv.listen(4)
+            stop_ev = threading.Event()
+            hmp_replies = iter(
+                [
+                    "Error while writing VM state: I/O error\r\n",
+                    "No block device can accept snapshots\r\n",
+                    "Device 'ide0-cd0' is writable but does not support snapshots\r\n",
+                    "Tag 'cyber_clean' not found\r\n",
+                ]
+            )
+
+            def qmp_loop():
+                srv.settimeout(0.1)
+                while not stop_ev.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    with conn:
+                        conn.sendall(
+                            b'{"QMP": {"version": {"qemu": {"major": 11}}, "capabilities": []}}\n'
+                        )
+                        buf = b""
+                        while not stop_ev.is_set():
+                            try:
+                                chunk = conn.recv(4096)
+                            except OSError:
+                                break
+                            if not chunk:
+                                break
+                            buf += chunk
+                            while b"\n" in buf:
+                                line, buf = buf.split(b"\n", 1)
+                                msg = json.loads(line.decode("utf-8"))
+                                op = msg.get("execute", "")
+                                if op == "query-status":
+                                    conn.sendall(
+                                        b'{"return": {"running": true, "status": "running"}}\n'
+                                    )
+                                elif op == "human-monitor-command":
+                                    reply = next(hmp_replies, "Error while writing VM state\r\n")
+                                    conn.sendall(
+                                        (json.dumps({"return": reply}) + "\n").encode("utf-8")
+                                    )
+                                else:
+                                    conn.sendall(b'{"return": {}}\n')
+
+            t = threading.Thread(target=qmp_loop, daemon=True)
+            t.start()
+            qga_srv = FakeQgaServer(qga_sock)
+            try:
+                client = bridge.QmpClient(qmp_sock, timeout=4.0)
+                client.connect(wait_timeout=2.0)
+                try:
+                    for expected_cmd in (
+                        "savevm cyber_clean",
+                        "savevm cyber_clean",
+                        "savevm cyber_clean",
+                        "loadvm cyber_clean",
+                    ):
+                        with self.assertRaises(bridge.QmpError):
+                            client.human_monitor_command(expected_cmd)
+                finally:
+                    client.close()
+
+                # Verify savevm/loadvm pass >= 60s timeout to execute()
+                observed_timeouts = []
+
+                class SpyQmpClient(bridge.QmpClient):
+                    def execute(self, command, arguments=None, timeout=None):
+                        observed_timeouts.append((command, timeout))
+                        return ""
+
+                spy = SpyQmpClient(qmp_sock, timeout=4.0)
+                spy.savevm("cyber_clean")
+                spy.loadvm("cyber_clean")
+                self.assertTrue(all(to is not None and to >= 60.0 for _, to in observed_timeouts))
+
+                # Verify action_status keeps qmp_connected=True and qga_ready=True even if savevm fails
+                write_state_file(
+                    run_dir,
+                    {
+                        "version": 1,
+                        "run_dir": str(run_dir),
+                        "mode": "live_iso",
+                        "firmware": "bios",
+                        "memory_mb": 2048,
+                        "idle_timeout_secs": 900,
+                        "qemu_pid": os.getpid(),
+                        "qmp_sock": str(qmp_sock),
+                        "qga_sock": str(qga_sock),
+                        "overlay_path": str(run_dir / "scratch.qcow2"),
+                        "baseline_snapshot": None,
+                        "state": "running",
+                        "created_ts": time.time(),
+                        "last_activity_ts": time.time(),
+                    },
+                )
+                status_resp = bridge.handle_request({"action": "status", "run_dir": str(run_dir)})
+                self.assertTrue(status_resp["ok"])
+                self.assertTrue(status_resp["running"])
+                self.assertTrue(status_resp["qmp_connected"])
+                self.assertTrue(status_resp["qga_ready"])
+                self.assertIsNone(status_resp["baseline_snapshot"])
+            finally:
+                stop_ev.set()
+                srv.close()
+                t.join(timeout=2.0)
+                qga_srv.close()
+
+    def test_start_qga_retry_loop_closes_socket_when_ping_returns_false(self):
+        bridge = load_bridge_module()
+        with tempfile.TemporaryDirectory(prefix="blaze_bridge_qga_retry_") as td:
+            tmp_path = Path(td)
+            iso = tmp_path / "blaze.iso"
+            iso.write_bytes(b"iso")
+
+            # Single-client QGA server: fails first ping (returns error so ping() -> False),
+            # then blocks on reading EOF from connection #1 BEFORE accepting connection #2.
+            qga_attempts = []
+            first_conn_closed_before_second = threading.Event()
+            stop_ev = threading.Event()
+            qga_sock_holder: list[Path] = []
+            qmp_srv_holder: list[FakeQmpServer] = []
+
+            def fake_qmp_connect(self, wait_timeout=20.0, proc=None):
+                return {"QMP": {}}
+
+            def fake_qmp_close(self):
+                pass
+
+            def run_single_client_qga(qga_sock: Path):
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(str(qga_sock))
+                srv.listen(1)
+                srv.settimeout(0.2)
+                try:
+                    # Attempt 1: accept single client, fail guest-ping, then wait for client to close!
+                    while not stop_ev.is_set():
+                        try:
+                            conn1, _ = srv.accept()
+                            break
+                        except socket.timeout:
+                            continue
+                    else:
+                        return
+                    with conn1:
+                        qga_attempts.append(1)
+                        line = conn1.recv(4096)
+                        if line:
+                            conn1.sendall(
+                                b'{"error": {"class": "GenericError", "desc": "not ready"}}\n'
+                            )
+                        conn1.settimeout(0.25)
+                        try:
+                            # Must receive b"" (EOF) BEFORE the 0.5s retry sleep because client called qga.close()!
+                            if conn1.recv(4096) == b"":
+                                first_conn_closed_before_second.set()
+                        except OSError:
+                            pass
+
+                    # Attempt 2: accept next client and succeed
+                    while not stop_ev.is_set():
+                        try:
+                            conn2, _ = srv.accept()
+                            break
+                        except socket.timeout:
+                            continue
+                    else:
+                        return
+                    with conn2:
+                        qga_attempts.append(2)
+                        buf = b""
+                        while not stop_ev.is_set():
+                            chunk = conn2.recv(4096)
+                            if not chunk:
+                                break
+                            buf += chunk
+                            while b"\n" in buf:
+                                raw_line, buf = buf.split(b"\n", 1)
+                                msg = json.loads(raw_line.decode("utf-8"))
+                                if msg.get("execute") == "guest-ping":
+                                    conn2.sendall(b'{"return": {}}\n')
+                                elif msg.get("execute") == "guest-sync":
+                                    conn2.sendall(
+                                        (json.dumps({"return": msg["arguments"]["id"]}) + "\n").encode("utf-8")
+                                    )
+                finally:
+                    srv.close()
+
+            class FakeProc:
+                def __init__(self, cmd):
+                    self.pid = os.getpid()
+                    self.returncode = None
+                    qga_idx = cmd.index("-chardev") + 1
+                    qga_path = Path(cmd[qga_idx].split("path=")[1].split(",")[0])
+                    qga_sock_holder.append(qga_path)
+                    qmp_idx = cmd.index("-qmp") + 1
+                    qmp_path = Path(cmd[qmp_idx].split("unix:")[1].split(",")[0])
+                    qmp_srv_holder.append(FakeQmpServer(qmp_path))
+                    self.t = threading.Thread(target=run_single_client_qga, args=(qga_path,), daemon=True)
+                    self.t.start()
+
+                def poll(self):
+                    return None
+
+            run_dir_created = None
+            try:
+                with (
+                    mock.patch.object(bridge, "find_qemu_binary", return_value="/usr/bin/qemu-system-x86_64"),
+                    mock.patch.object(bridge, "find_qemu_img_binary", return_value="/usr/bin/qemu-img"),
+                    mock.patch.object(bridge, "prepare_scratch_disk", return_value=tmp_path / "scratch.qcow2"),
+                    mock.patch.object(bridge, "_spawn_watchdog", return_value=None),
+                    mock.patch.object(subprocess, "Popen", side_effect=lambda cmd, **_kw: FakeProc(cmd)),
+                ):
+                    res = bridge.action_start(
+                        {
+                            "action": "start",
+                            "mode": "live_iso",
+                            "iso_path": str(iso),
+                            "firmware": "bios",
+                            "wait_qga_secs": 3,
+                        }
+                    )
+                run_dir_created = Path(res["run_dir"])
+                self.assertTrue(first_conn_closed_before_second.is_set(), "QGA socket remained open after ping() == False")
+                self.assertTrue(res["qga_ready"])
+                self.assertEqual(qga_attempts, [1, 2])
+            finally:
+                stop_ev.set()
+                for qs in qmp_srv_holder:
+                    qs.close()
+                if run_dir_created and run_dir_created.exists():
+                    import shutil as _shutil
+                    _shutil.rmtree(run_dir_created, ignore_errors=True)
 
 
 class TestCliInvocation(unittest.TestCase):

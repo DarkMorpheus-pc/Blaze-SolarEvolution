@@ -44,12 +44,27 @@ MIN_POC_TIMEOUT_SECS = 1
 MAX_POC_TIMEOUT_SECS = 30
 MAX_QGA_OUTPUT_BYTES = 16 * 1024
 MAX_STDIN_BYTES = 1024 * 1024
+MIN_OVMF_VARS_BYTES = 64 * 1024
+OVMF_VARS_ALIGN_BYTES = 4096
+SNAPSHOT_QMP_TIMEOUT_SECS = 60.0
 
 DEFAULT_SNAPSHOT_NAME = "cyber_clean"
 MANAGED_RUN_DIR_PREFIX = "blaze_cyber_vm_"
 MANAGED_RUN_DIR_RE = re.compile(r"^blaze_cyber_vm_[A-Za-z0-9_.-]+$")
 SNAPSHOT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 QCOW2_MAGIC = b"QFI\xfb"
+HMP_ERROR_MARKERS = (
+    "error",
+    "no block device",
+    "does not support snapshots",
+    "not found",
+    "does not exist",
+    "could not",
+    "failed",
+    "cannot",
+    "invalid",
+)
+HMP_SNAPSHOT_EXTRA_MARKERS = ("warning", "unable", "denied", "read-only")
 
 OVMF_CODE_CANDIDATES = (
     Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd"),
@@ -272,27 +287,125 @@ def _read_magic(path: Path) -> bytes:
         return fh.read(4)
 
 
+def validate_qcow2_image(
+    image_path: Union[str, Path],
+    qemu_img_bin: Optional[str] = None,
+    require_4k_aligned: bool = False,
+    min_virtual_size: int = 1,
+    run_check: bool = False,
+) -> dict[str, Any]:
+    """Validate qcow2 magic, qemu-img info metadata, and optionally qemu-img check."""
+    p = Path(image_path)
+    if not p.exists() or not p.is_file():
+        raise FileNotFoundError(f"qcow2 image not found: {p}")
+    if p.stat().st_size <= 0:
+        raise ValueError(f"qcow2 image file is empty: {p}")
+    if _read_magic(p) != QCOW2_MAGIC:
+        raise ValueError(f"Image is not a valid qcow2 file (bad magic): {p}")
+
+    qemu_img = qemu_img_bin or find_qemu_img_binary()
+    if not qemu_img:
+        raise RuntimeError("qemu-img binary not found for qcow2 validation")
+
+    info_proc = subprocess.run(
+        [qemu_img, "info", "--output=json", str(p)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if info_proc.returncode != 0:
+        raise ValueError(
+            f"qemu-img info failed for {p}: {info_proc.stderr.strip() or info_proc.stdout.strip()}"
+        )
+    try:
+        info = json.loads(info_proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"qemu-img info returned invalid JSON for {p}: {exc}") from exc
+
+    if not isinstance(info, dict) or info.get("format") != "qcow2":
+        fmt = info.get("format") if isinstance(info, dict) else None
+        raise ValueError(f"Expected qcow2 format for {p}, got {fmt!r}")
+
+    fmt_specific = info.get("format-specific")
+    if isinstance(fmt_specific, dict):
+        data = fmt_specific.get("data")
+        if isinstance(data, dict) and data.get("corrupt") is True:
+            raise ValueError(f"qcow2 image is marked corrupt: {p}")
+
+    vsize = info.get("virtual-size")
+    if isinstance(vsize, bool) or not isinstance(vsize, int) or vsize < min_virtual_size:
+        raise ValueError(
+            f"Invalid qcow2 virtual-size {vsize!r} for {p} (expected >= {min_virtual_size})"
+        )
+    if require_4k_aligned and vsize % OVMF_VARS_ALIGN_BYTES != 0:
+        raise ValueError(
+            f"OVMF_VARS qcow2 virtual-size {vsize} is not {OVMF_VARS_ALIGN_BYTES}-byte aligned: {p}"
+        )
+
+    if run_check:
+        chk_proc = subprocess.run(
+            [qemu_img, "check", "-f", "qcow2", str(p)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if chk_proc.returncode != 0:
+            raise ValueError(
+                f"qemu-img check failed for {p}: {chk_proc.stderr.strip() or chk_proc.stdout.strip()}"
+            )
+
+    return info
+
+
+def validate_ovmf_vars_source(
+    src_vars: Union[str, Path],
+    qemu_img_bin: Optional[str] = None,
+) -> tuple[Path, str]:
+    """Validate raw (.fd) or qcow2 OVMF_VARS source prior to conversion or QEMU launch."""
+    src = Path(src_vars)
+    if not src.exists() or not src.is_file():
+        raise FileNotFoundError(f"OVMF_VARS source not found: {src}")
+    size = src.stat().st_size
+    if size <= 0:
+        raise ValueError(f"OVMF_VARS source file is empty: {src}")
+
+    magic = _read_magic(src)
+    if magic == QCOW2_MAGIC:
+        validate_qcow2_image(
+            src,
+            qemu_img_bin=qemu_img_bin,
+            require_4k_aligned=True,
+            min_virtual_size=MIN_OVMF_VARS_BYTES,
+            run_check=True,
+        )
+        return src, "qcow2"
+
+    if src.suffix.lower() == ".qcow2":
+        raise ValueError(f"Corrupt qcow2 OVMF_VARS file (invalid magic): {src}")
+
+    if size < MIN_OVMF_VARS_BYTES or size % OVMF_VARS_ALIGN_BYTES != 0:
+        raise ValueError(
+            f"Invalid raw OVMF_VARS size ({size} bytes; must be >= {MIN_OVMF_VARS_BYTES} "
+            f"and {OVMF_VARS_ALIGN_BYTES}-byte aligned): {src}"
+        )
+    return src, "raw"
+
+
 def prepare_ovmf_vars(
     src_vars: Union[str, Path],
     dst_qcow2: Union[str, Path],
     qemu_img_bin: Optional[str] = None,
 ) -> Path:
-    """Copy qcow2 OVMF_VARS or convert raw OVMF_VARS.fd into per-VM OVMF_VARS.qcow2."""
-    src = Path(src_vars)
+    """Copy validated qcow2 OVMF_VARS or convert validated raw OVMF_VARS.fd into per-VM OVMF_VARS.qcow2."""
+    src, kind = validate_ovmf_vars_source(src_vars, qemu_img_bin=qemu_img_bin)
     dst = Path(dst_qcow2)
-    if not src.exists() or not src.is_file():
-        raise FileNotFoundError(f"OVMF_VARS source not found: {src}")
-    if src.stat().st_size <= 0:
-        raise ValueError(f"OVMF_VARS source file is empty: {src}")
 
-    magic = _read_magic(src)
-    if magic == QCOW2_MAGIC:
+    if kind == "qcow2":
         shutil.copyfile(src, dst)
         os.chmod(dst, 0o600)
         return dst
-
-    if src.suffix.lower() == ".qcow2":
-        raise ValueError(f"Corrupt qcow2 OVMF_VARS file (invalid magic): {src}")
 
     qemu_img = qemu_img_bin or find_qemu_img_binary()
     if not qemu_img:
@@ -322,12 +435,13 @@ def prepare_golden_overlay(
     """Create an ephemeral CoW backing overlay leaving golden_disk_path immutable."""
     golden = Path(golden_disk_path)
     overlay = Path(overlay_path)
-    if not golden.exists() or not golden.is_file():
-        raise FileNotFoundError(f"Golden disk not found: {golden}")
-    if golden.stat().st_size <= 0:
-        raise ValueError(f"Golden disk file is empty: {golden}")
-    if _read_magic(golden) != QCOW2_MAGIC:
-        raise ValueError(f"Golden disk is not a valid qcow2 image: {golden}")
+    validate_qcow2_image(
+        golden,
+        qemu_img_bin=qemu_img_bin,
+        require_4k_aligned=False,
+        min_virtual_size=1,
+        run_check=False,
+    )
 
     qemu_img = qemu_img_bin or find_qemu_img_binary()
     if not qemu_img:
@@ -567,48 +681,86 @@ class QmpClient:
             raise QmpError(f"QMP returned non-object JSON: {msg!r}")
         return msg
 
-    def execute(self, command: str, arguments: Optional[dict[str, Any]] = None) -> Any:
+    def execute(
+        self,
+        command: str,
+        arguments: Optional[dict[str, Any]] = None,
+        timeout: Optional[float] = None,
+    ) -> Any:
         if self.sock is None:
             raise QmpError("QMP client is not connected")
         payload: dict[str, Any] = {"execute": command}
         if arguments is not None:
             payload["arguments"] = arguments
         raw = (json.dumps(payload) + "\n").encode("utf-8")
+        prev_timeout = self.sock.gettimeout()
         try:
-            self.sock.sendall(raw)
-        except (OSError, socket.timeout) as exc:
-            raise QmpError(f"QMP command {command!r} send failed: {exc}") from exc
+            if timeout is not None:
+                self.sock.settimeout(timeout)
+            try:
+                self.sock.sendall(raw)
+            except (OSError, socket.timeout) as exc:
+                raise QmpError(f"QMP command {command!r} send failed: {exc}") from exc
 
-        while True:
-            msg = self._read_json_line()
-            if "event" in msg:
-                self.events.append(msg)
-                continue
-            if "error" in msg:
-                raise QmpError(f"QMP command {command!r} failed: {msg['error']}")
-            if "return" in msg:
-                return msg["return"]
+            while True:
+                msg = self._read_json_line()
+                if "event" in msg:
+                    self.events.append(msg)
+                    continue
+                if "error" in msg:
+                    raise QmpError(f"QMP command {command!r} failed: {msg['error']}")
+                if "return" in msg:
+                    return msg["return"]
+        finally:
+            if timeout is not None and self.sock is not None:
+                try:
+                    self.sock.settimeout(prev_timeout)
+                except OSError:
+                    pass
 
-    def human_monitor_command(self, command_line: str) -> str:
-        res = self.execute("human-monitor-command", {"command-line": command_line})
+    def human_monitor_command(
+        self, command_line: str, timeout: Optional[float] = None
+    ) -> str:
+        res = self.execute(
+            "human-monitor-command",
+            {"command-line": command_line},
+            timeout=timeout,
+        )
         text = str(res or "")
         lower = text.lower()
-        if (
-            "error:" in lower
-            or "does not exist" in lower
-            or "could not" in lower
-            or "failed" in lower
-        ):
+        if any(marker in lower for marker in HMP_ERROR_MARKERS):
             raise QmpError(f"HMP command {command_line!r} failed: {text.strip()}")
         return text
 
-    def savevm(self, snapshot_name: str = DEFAULT_SNAPSHOT_NAME) -> str:
+    def savevm(
+        self,
+        snapshot_name: str = DEFAULT_SNAPSHOT_NAME,
+        timeout: float = SNAPSHOT_QMP_TIMEOUT_SECS,
+    ) -> str:
         snap = validate_snapshot_name(snapshot_name)
-        return self.human_monitor_command(f"savevm {snap}")
+        eff_timeout = max(float(timeout), SNAPSHOT_QMP_TIMEOUT_SECS)
+        text = self.human_monitor_command(f"savevm {snap}", timeout=eff_timeout)
+        lower = text.lower()
+        if text.strip() and any(
+            m in lower for m in (HMP_ERROR_MARKERS + HMP_SNAPSHOT_EXTRA_MARKERS)
+        ):
+            raise QmpError(f"HMP command 'savevm {snap}' failed: {text.strip()}")
+        return text
 
-    def loadvm(self, snapshot_name: str = DEFAULT_SNAPSHOT_NAME) -> str:
+    def loadvm(
+        self,
+        snapshot_name: str = DEFAULT_SNAPSHOT_NAME,
+        timeout: float = SNAPSHOT_QMP_TIMEOUT_SECS,
+    ) -> str:
         snap = validate_snapshot_name(snapshot_name)
-        return self.human_monitor_command(f"loadvm {snap}")
+        eff_timeout = max(float(timeout), SNAPSHOT_QMP_TIMEOUT_SECS)
+        text = self.human_monitor_command(f"loadvm {snap}", timeout=eff_timeout)
+        lower = text.lower()
+        if text.strip() and any(
+            m in lower for m in (HMP_ERROR_MARKERS + HMP_SNAPSHOT_EXTRA_MARKERS)
+        ):
+            raise QmpError(f"HMP command 'loadvm {snap}' failed: {text.strip()}")
+        return text
 
     def query_status(self) -> dict[str, Any]:
         res = self.execute("query-status")
@@ -630,6 +782,7 @@ class QgaClient:
         self._sync_counter = 0
 
     def connect(self, wait_timeout: float = 15.0) -> None:
+        self.close()
         deadline = time.monotonic() + wait_timeout
         while time.monotonic() < deadline:
             if os.path.exists(self.sock_path):
@@ -1051,6 +1204,13 @@ def action_start(req: dict[str, Any]) -> dict[str, Any]:
     if firmware not in ("uefi", "bios"):
         raise ValueError(f"Unsupported firmware: {firmware!r}")
 
+    qemu_bin = find_qemu_binary()
+    qemu_img_bin = find_qemu_img_binary()
+    if not qemu_bin or not qemu_img_bin:
+        raise RuntimeError(
+            "qemu-system-x86_64 or qemu-img is not installed on this system"
+        )
+
     iso_path: Optional[Path] = None
     golden_disk_path: Optional[Path] = None
     if mode == "live_iso":
@@ -1065,12 +1225,13 @@ def action_start(req: dict[str, Any]) -> dict[str, Any]:
         if not raw_golden:
             raise ValueError("golden_disk_path is required in installed_golden_disk mode")
         golden_disk_path = Path(raw_golden)
-        if not golden_disk_path.exists() or not golden_disk_path.is_file():
-            raise FileNotFoundError(f"Golden disk not found: {golden_disk_path}")
-        if golden_disk_path.stat().st_size <= 0:
-            raise ValueError(f"Golden disk file is empty: {golden_disk_path}")
-        if _read_magic(golden_disk_path) != QCOW2_MAGIC:
-            raise ValueError(f"Golden disk is not a valid qcow2 image: {golden_disk_path}")
+        validate_qcow2_image(
+            golden_disk_path,
+            qemu_img_bin=qemu_img_bin,
+            require_4k_aligned=False,
+            min_virtual_size=1,
+            run_check=False,
+        )
 
     ovmf_code: Optional[Path] = None
     ovmf_vars_src: Optional[Path] = None
@@ -1081,19 +1242,11 @@ def action_start(req: dict[str, Any]) -> dict[str, Any]:
         raw_vars = str(req.get("golden_ovmf_vars_path") or "").strip()
         if raw_vars:
             ovmf_vars_src = Path(raw_vars)
-            if not ovmf_vars_src.exists() or not ovmf_vars_src.is_file():
-                raise FileNotFoundError(f"OVMF_VARS path not found: {ovmf_vars_src}")
         else:
             ovmf_vars_src = find_ovmf_vars()
             if ovmf_vars_src is None:
                 raise FileNotFoundError("UEFI OVMF_VARS template not found on host")
-
-    qemu_bin = find_qemu_binary()
-    qemu_img_bin = find_qemu_img_binary()
-    if not qemu_bin or not qemu_img_bin:
-        raise RuntimeError(
-            "qemu-system-x86_64 or qemu-img is not installed on this system"
-        )
+        validate_ovmf_vars_source(ovmf_vars_src, qemu_img_bin=qemu_img_bin)
 
     base_dir = _preferred_run_base_dir()
     run_dir = Path(tempfile.mkdtemp(prefix=MANAGED_RUN_DIR_PREFIX, dir=str(base_dir)))
@@ -1185,13 +1338,18 @@ def action_start(req: dict[str, Any]) -> dict[str, Any]:
                 deadline = time.monotonic() + min(wait_qga_secs, 120.0)
                 while time.monotonic() < deadline:
                     try:
-                        qga.connect(wait_timeout=2.0)
+                        qga.connect(
+                            wait_timeout=min(2.0, max(0.1, deadline - time.monotonic()))
+                        )
                         if qga.ping(timeout=2.0):
                             qga.sync(timeout=3.0)
                             qga_ready = True
                             break
                     except QgaError:
-                        qga.close()
+                        pass
+                    finally:
+                        if not qga_ready:
+                            qga.close()
                     time.sleep(0.5)
             else:
                 qga.connect(wait_timeout=0.4)
@@ -1251,6 +1409,7 @@ def action_status(req: dict[str, Any]) -> dict[str, Any]:
     qmp_connected = False
     qmp_status: dict[str, Any] = {}
     qga_ready = False
+    snapshot_error: Optional[str] = None
 
     if state.get("state") == "running" and _pid_alive(qemu_pid):
         qmp = QmpClient(state["qmp_sock"], timeout=4.0)
@@ -1265,7 +1424,12 @@ def action_status(req: dict[str, Any]) -> dict[str, Any]:
                 qga.connect(wait_timeout=1.0)
                 if qga.ping(timeout=1.5):
                     qga_ready = True
-                    _ensure_baseline_snapshot(run_dir, state, qmp, DEFAULT_SNAPSHOT_NAME)
+                    try:
+                        _ensure_baseline_snapshot(
+                            run_dir, state, qmp, DEFAULT_SNAPSHOT_NAME
+                        )
+                    except (QmpError, ValueError, OSError) as snap_exc:
+                        snapshot_error = str(snap_exc)
             except QgaError:
                 pass
             finally:
@@ -1281,7 +1445,7 @@ def action_status(req: dict[str, Any]) -> dict[str, Any]:
         state["state"] = "exited"
         write_state_atomic(run_dir, state)
 
-    return {
+    resp: dict[str, Any] = {
         "ok": True,
         "action": "status",
         "run_dir": str(run_dir),
@@ -1297,6 +1461,9 @@ def action_status(req: dict[str, Any]) -> dict[str, Any]:
         "baseline_snapshot": state.get("baseline_snapshot"),
         "qmp_status": qmp_status,
     }
+    if snapshot_error is not None:
+        resp["baseline_snapshot_error"] = snapshot_error
+    return resp
 
 
 def _require_running_vm(state: dict[str, Any]) -> None:
