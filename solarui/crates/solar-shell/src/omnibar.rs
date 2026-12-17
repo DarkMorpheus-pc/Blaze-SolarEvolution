@@ -2443,6 +2443,46 @@ fn rebuild_chat_view(
     scroll_chat_to_bottom(chat_scroll);
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResolvedCyberGroupDispatchPlan {
+    pub cfg: OmnibarConfig,
+    pub is_squad: bool,
+    pub speaker_title: String,
+    pub lead_char: CompanionCharacter,
+}
+
+/// Resolves group-chat participants inside Cyber Mode into either a multi-character
+/// Cyber Squad plan (`is_squad = true`, `>= 2` eligible) or a single-character plan
+/// whose cloned `OmnibarConfig` switches `active_character()` to that eligible member
+/// so execution persona and UI attribution stay aligned.
+pub(crate) fn resolve_cyber_group_dispatch_plan(
+    base_cfg: &OmnibarConfig,
+    participant_chars: &[CompanionCharacter],
+) -> Option<ResolvedCyberGroupDispatchPlan> {
+    let eligible_chars = filter_cyber_group_characters(participant_chars);
+    let &lead_char = eligible_chars.first()?;
+    let is_squad = eligible_chars.len() >= 2;
+    let mut cfg = base_cfg.clone();
+    let speaker_title = if is_squad {
+        let squad_names: Vec<&'static str> =
+            eligible_chars.iter().map(|c| c.display_name()).collect();
+        format!(
+            "{} ({})",
+            t("Siber Takım", "Cyber Squad"),
+            squad_names.join(" + ")
+        )
+    } else {
+        cfg.apply_character_preset(lead_char);
+        lead_char.display_name().to_string()
+    };
+    Some(ResolvedCyberGroupDispatchPlan {
+        cfg,
+        is_squad,
+        speaker_title,
+        lead_char,
+    })
+}
+
 fn build_omnibar_ui_with_studio(
     main_loop: glib::MainLoop,
     studio_css_mgr: LiveStudioCssManager,
@@ -9296,26 +9336,21 @@ fn build_omnibar_ui_with_studio(
                 if cyber_studio_active {
                     let raw_chars: Vec<CompanionCharacter> =
                         group_participants_now.iter().map(|p| p.character).collect();
-                    let eligible_chars = filter_cyber_group_characters(&raw_chars);
-                    let is_squad = eligible_chars.len() >= 2;
-                    let squad_names: Vec<&'static str> =
-                        eligible_chars.iter().map(|c| c.display_name()).collect();
-                    let speaker_title = if is_squad {
-                        format!("{} ({})", t("Siber Takım", "Cyber Squad"), squad_names.join(" + "))
-                    } else {
-                        eligible_chars[0].display_name().to_string()
-                    };
-                    dispatch_cyber_async(
-                        cfg.omnibar.clone(),
-                        secrets.clone(),
-                        mem_snapshot,
-                        history_snapshot,
-                        model_prompt,
-                        cyber_session_id,
-                        is_squad,
-                        speaker_title,
-                        Some(eligible_chars[0]),
-                    );
+                    if let Some(cyber_plan) =
+                        resolve_cyber_group_dispatch_plan(&cfg.omnibar, &raw_chars)
+                    {
+                        dispatch_cyber_async(
+                            cyber_plan.cfg,
+                            secrets.clone(),
+                            mem_snapshot,
+                            history_snapshot,
+                            model_prompt,
+                            cyber_session_id,
+                            cyber_plan.is_squad,
+                            cyber_plan.speaker_title,
+                            Some(cyber_plan.lead_char),
+                        );
+                    }
                     return;
                 }
 
@@ -11569,10 +11604,43 @@ mod tests {
             studio_resize_edge_at(2.0, 350.0, w, h),
             Some((gdk::SurfaceEdge::West, "ew-resize"))
         );
-        assert_eq!(
-            studio_resize_edge_at(997.0, 350.0, w, h),
-            Some((gdk::SurfaceEdge::East, "ew-resize"))
-        );
+        assert_eq!(studio_resize_edge_at(997.0, 350.0, w, h), Some((gdk::SurfaceEdge::East, "ew-resize")));
         assert_eq!(studio_resize_edge_at(500.0, 350.0, w, h), None);
+    }
+
+    #[test]
+    fn resolve_cyber_group_dispatch_plan_aligns_single_eligible_mixed_group_persona() {
+        let mut base_cfg = OmnibarConfig::default();
+        base_cfg.apply_character_preset(CompanionCharacter::Persephone);
+
+        let single_plan = resolve_cyber_group_dispatch_plan(
+            &base_cfg,
+            &[CompanionCharacter::Solar, CompanionCharacter::Stolas],
+        )
+        .expect("mixed group with Stolas produces cyber dispatch plan");
+        assert!(!single_plan.is_squad);
+        assert_eq!(single_plan.lead_char, CompanionCharacter::Stolas);
+        assert_eq!(single_plan.speaker_title, "Stolas");
+        assert_eq!(
+            single_plan.cfg.active_character(),
+            Some(CompanionCharacter::Stolas)
+        );
+        assert_eq!(
+            base_cfg.active_character(),
+            Some(CompanionCharacter::Persephone)
+        );
+
+        let squad_plan = resolve_cyber_group_dispatch_plan(
+            &base_cfg,
+            &[
+                CompanionCharacter::Solar,
+                CompanionCharacter::Persephone,
+                CompanionCharacter::Stolas,
+            ],
+        )
+        .expect("2 eligible characters form Cyber Squad");
+        assert!(squad_plan.is_squad);
+        assert_eq!(squad_plan.lead_char, CompanionCharacter::Persephone);
+        assert!(squad_plan.speaker_title.contains("Persephone + Stolas"));
     }
 }

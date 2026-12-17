@@ -795,6 +795,60 @@ pub fn import_blaze_cyber_manifest_json(
     Ok(())
 }
 
+/// Validates a Cyber Mode role binding (`orchestrator`, `specialist_base`, or `lora_*`)
+/// before saving to `SolarConfig`, matching `blazeai::resolve_single_cyber_target`
+/// fallback rules so empty URLs on `llama-server` (`OpenAiCompatible`) fail early at
+/// save time rather than passing validation via an unrelated session `Ollama` URL.
+pub fn validate_cyber_role_binding_save(
+    cur: &OmnibarConfig,
+    has_lora: bool,
+    prov: Option<BlazeAiProvider>,
+    url_v: &str,
+) -> Result<(), String> {
+    let trimmed = url_v.trim();
+    let spec_prov = cur
+        .cyber_security
+        .specialist_base
+        .provider
+        .or(cur.cyber_security.orchestrator.provider)
+        .unwrap_or(cur.ai_provider);
+    let eff_prov = match prov {
+        Some(p) => p,
+        None if has_lora => spec_prov,
+        None => cur.ai_provider,
+    };
+    let eff_url = if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else if has_lora && !cur.cyber_security.specialist_base.base_url.trim().is_empty() {
+        if eff_prov == spec_prov {
+            cur.cyber_security.specialist_base.base_url.trim().to_string()
+        } else if eff_prov == cur.ai_provider {
+            cur.effective_ai_base_url()
+        } else {
+            eff_prov.default_base_url().to_string()
+        }
+    } else if eff_prov == cur.ai_provider {
+        cur.effective_ai_base_url()
+    } else {
+        eff_prov.default_base_url().to_string()
+    };
+
+    ensure_cyber_local_llm_only(eff_prov, &eff_url).map_err(|err| {
+        if trimmed.is_empty() && eff_prov == BlazeAiProvider::OpenAiCompatible {
+            format!(
+                "{} ({})",
+                err,
+                t(
+                    "llama-server için http://127.0.0.1:8081/v1 gibi bir yerel URL girin",
+                    "Enter a local loopback URL such as http://127.0.0.1:8081/v1 for llama-server",
+                )
+            )
+        } else {
+            err
+        }
+    })
+}
+
 // ==============================================================================
 // TOP-BAR 6-CHARACTER SELECTOR POPOVER (Live Cairo Mini Avatars + Customizer)
 // ==============================================================================
@@ -10024,23 +10078,10 @@ fn build_cyber_settings_tab(
                     .map(|e| e.text().trim().to_string())
                     .unwrap_or_default();
 
-                let eff_prov = prov.unwrap_or_else(|| SolarConfig::load().omnibar.ai_provider);
-                let eff_url = if !url_v.is_empty() {
-                    url_v.clone()
-                } else {
-                    let cur = SolarConfig::load().omnibar;
-                    if !cur.cyber_security.specialist_base.base_url.trim().is_empty()
-                        && has_lora
-                    {
-                        cur.cyber_security.specialist_base.base_url.clone()
-                    } else if eff_prov == BlazeAiProvider::Ollama {
-                        BlazeAiProvider::Ollama.default_base_url().to_string()
-                    } else {
-                        cur.effective_ai_base_url()
-                    }
-                };
-
-                if let Err(err) = ensure_cyber_local_llm_only(eff_prov, &eff_url) {
+                let cur_cfg = SolarConfig::load().omnibar;
+                if let Err(err) =
+                    validate_cyber_role_binding_save(&cur_cfg, has_lora, prov, &url_v)
+                {
                     err_s.set_text(&err);
                     err_s.set_visible(true);
                     cl_s.pulse(
@@ -10680,5 +10721,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn validate_cyber_role_binding_save_rejects_empty_llama_server_even_when_session_is_ollama() {
+        let mut cur = OmnibarConfig::default();
+        cur.ai_provider = BlazeAiProvider::Ollama;
+        cur.ai_custom_base_url = "http://127.0.0.1:11434".to_string();
+
+        let err_orch = validate_cyber_role_binding_save(
+            &cur,
+            false,
+            Some(BlazeAiProvider::OpenAiCompatible),
+            "",
+        )
+        .unwrap_err();
+        assert!(
+            err_orch.contains("127.0.0.1:8081") || !err_orch.is_empty(),
+            "expected helpful loopback rejection error, got: {err_orch}"
+        );
+
+        assert!(validate_cyber_role_binding_save(
+            &cur,
+            true,
+            Some(BlazeAiProvider::OpenAiCompatible),
+            "",
+        )
+        .is_err());
+
+        assert!(validate_cyber_role_binding_save(
+            &cur,
+            false,
+            Some(BlazeAiProvider::OpenAiCompatible),
+            "http://127.0.0.1:8081/v1",
+        )
+        .is_ok());
+
+        cur.cyber_security.specialist_base.provider = Some(BlazeAiProvider::OpenAiCompatible);
+        cur.cyber_security.specialist_base.base_url = "http://127.0.0.1:8081/v1".to_string();
+        assert!(validate_cyber_role_binding_save(
+            &cur,
+            true,
+            Some(BlazeAiProvider::OpenAiCompatible),
+            "",
+        )
+        .is_ok());
     }
 }
