@@ -232,6 +232,13 @@ pub fn check_ai_request_consent(cfg: &OmnibarConfig) -> AiConsentVerdict {
             required: CURRENT_AI_PRIVACY_CONSENT_VERSION,
         };
     }
+    if cfg.cyber_security.enabled
+        && ensure_cyber_local_llm_only(cfg.ai_provider, &cfg.effective_ai_base_url()).is_err()
+    {
+        return AiConsentVerdict::CloudConsentRequired {
+            provider_label: provider_display_name(cfg.ai_provider).to_string(),
+        };
+    }
     if cfg.is_current_provider_cloud() && !cfg.allows_cloud_ai() {
         return AiConsentVerdict::CloudConsentRequired {
             provider_label: provider_display_name(cfg.ai_provider).to_string(),
@@ -264,17 +271,22 @@ pub fn ensure_ai_request_allowed(cfg: &OmnibarConfig) -> Result<(), String> {
                 accepted, required
             )
         }),
-        AiConsentVerdict::CloudConsentRequired { provider_label } => Err(if ui_lang().is_tr() {
-            format!(
-                "Yalnızca Yerel gizlilik modu etkin: '{}' bulut sağlayıcısına veri gönderimi engellendi. Ayarlar > Gizlilik & KVKK bölümünden Bulut onayına geçebilir veya yerel Ollama kullanabilirsiniz.",
-                provider_label
-            )
-        } else {
-            format!(
-                "Local-Only privacy mode is active: outbound requests to '{}' are blocked. Upgrade to Cloud + Local consent in Settings > Privacy & KVKK, or switch to local Ollama.",
-                provider_label
-            )
-        }),
+        AiConsentVerdict::CloudConsentRequired { provider_label } => {
+            if cfg.cyber_security.enabled {
+                return ensure_cyber_local_llm_only(cfg.ai_provider, &cfg.effective_ai_base_url());
+            }
+            Err(if ui_lang().is_tr() {
+                format!(
+                    "Yalnızca Yerel gizlilik modu etkin: '{}' bulut sağlayıcısına veri gönderimi engellendi. Ayarlar > Gizlilik & KVKK bölümünden Bulut onayına geçebilir veya yerel Ollama kullanabilirsiniz.",
+                    provider_label
+                )
+            } else {
+                format!(
+                    "Local-Only privacy mode is active: outbound requests to '{}' are blocked. Upgrade to Cloud + Local consent in Settings > Privacy & KVKK, or switch to local Ollama.",
+                    provider_label
+                )
+            })
+        }
     }
 }
 
@@ -285,6 +297,19 @@ pub fn ensure_cloud_feature_allowed(
 ) -> Result<(), String> {
     if !cfg.has_valid_ai_consent() {
         return ensure_ai_request_allowed(cfg);
+    }
+    if cfg.cyber_security.enabled {
+        return Err(if ui_lang().is_tr() {
+            format!(
+                "Blaze Cyber Güvenlik Modu etkin: {} dış ağa veri gönderdiği için engellendi.",
+                feature_tr
+            )
+        } else {
+            format!(
+                "Blaze Cyber Security Mode is active: {} is blocked because it transmits data off-device.",
+                feature_en
+            )
+        });
     }
     if !cfg.allows_cloud_ai() {
         return Err(if ui_lang().is_tr() {
@@ -427,6 +452,9 @@ pub fn ensure_provider_probe_allowed(
     if !cfg.has_valid_ai_consent() {
         return ensure_ai_request_allowed(cfg);
     }
+    if cfg.cyber_security.enabled {
+        return ensure_cyber_local_llm_only(provider, base_url);
+    }
     if is_cloud_provider_target(provider, base_url) && !cfg.allows_cloud_ai() {
         return Err(if ui_lang().is_tr() {
             format!(
@@ -444,10 +472,11 @@ pub fn ensure_provider_probe_allowed(
 }
 
 /// Returns the Gemini API key for audio transcription ONLY when the user has explicitly
-/// consented to `CloudAndLocal` data transfers; otherwise returns an empty string so local
-/// `whisper-cli` is strictly enforced without silent cloud fallback.
+/// consented to `CloudAndLocal` data transfers (and Cyber Security Mode is not active);
+/// otherwise returns an empty string so local `whisper-cli` is strictly enforced without
+/// silent cloud fallback.
 pub fn effective_gemini_stt_key(cfg: &OmnibarConfig, secrets: &BlazeAiSecrets) -> String {
-    if !cfg.allows_cloud_ai() {
+    if cfg.cyber_security.enabled || !cfg.allows_cloud_ai() {
         return String::new();
     }
     secrets.gemini_key.trim().to_string()
@@ -470,6 +499,25 @@ pub fn compute_route_badge_info(cfg: &OmnibarConfig) -> AiRouteBadgeInfo {
             };
         }
         AiConsentVerdict::CloudConsentRequired { provider_label } => {
+            if cfg.cyber_security.enabled {
+                return AiRouteBadgeInfo {
+                    is_cloud: true,
+                    consent_missing: true,
+                    short_label: t("Bulut Engelli · Cyber Mod", "Cloud Blocked · Cyber Mode")
+                        .to_string(),
+                    detail_tooltip: if ui_lang().is_tr() {
+                        format!(
+                            "Blaze Cyber Güvenlik Modu etkin olduğu için '{}' sağlayıcısına giden istekler engelleniyor. Yalnızca yerel loopback LLM uç noktaları (127.0.0.1, localhost, [::1]) kullanılabilir.",
+                            provider_label
+                        )
+                    } else {
+                        format!(
+                            "Blaze Cyber Security Mode is active, so requests to '{}' are blocked. Only local loopback LLM endpoints (127.0.0.1, localhost, [::1]) are permitted.",
+                            provider_label
+                        )
+                    },
+                };
+            }
             return AiRouteBadgeInfo {
                 is_cloud: true,
                 consent_missing: true,
@@ -1537,5 +1585,82 @@ mod tests {
 
         cfg.cyber_security.web_intel_enabled = false;
         assert!(ensure_cyber_web_intel_allowed(&cfg).is_err());
+    }
+
+    #[test]
+    fn cyber_mode_enforces_local_only_across_all_sibling_gates_even_with_cloud_consent() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::CloudAndLocal, "2026-12-17T12:00:00Z");
+        cfg.cyber_security.enabled = true;
+        cfg.ai_provider = BlazeAiProvider::Gemini;
+
+        let mut secrets = BlazeAiSecrets::default();
+        secrets.set_key_for(BlazeAiProvider::Gemini, "AIza-fake-test-key");
+
+        // 1. ensure_provider_probe_allowed blocks cloud & remote URLs, allows strict loopback
+        assert!(ensure_provider_probe_allowed(&cfg, BlazeAiProvider::Gemini, "").is_err());
+        assert!(ensure_provider_probe_allowed(&cfg, BlazeAiProvider::OpenAi, "").is_err());
+        assert!(ensure_provider_probe_allowed(&cfg, BlazeAiProvider::Anthropic, "").is_err());
+        assert!(ensure_provider_probe_allowed(
+            &cfg,
+            BlazeAiProvider::OpenAiCompatible,
+            "https://openrouter.ai/api/v1"
+        )
+        .is_err());
+        assert!(ensure_provider_probe_allowed(
+            &cfg,
+            BlazeAiProvider::Ollama,
+            "http://192.168.1.90:11434"
+        )
+        .is_err());
+        assert!(ensure_provider_probe_allowed(&cfg, BlazeAiProvider::Ollama, "").is_ok());
+        assert!(ensure_provider_probe_allowed(
+            &cfg,
+            BlazeAiProvider::OpenAiCompatible,
+            "http://127.0.0.1:8081/v1"
+        )
+        .is_ok());
+
+        // 2. ensure_cloud_feature_allowed blocks cloud features even with CloudAndLocal consent
+        assert!(ensure_cloud_feature_allowed(&cfg, "Web araştırması", "Web research").is_err());
+
+        // 3. effective_gemini_stt_key returns empty string in Cyber Mode
+        assert!(effective_gemini_stt_key(&cfg, &secrets).is_empty());
+
+        // 4. check_ai_request_consent & compute_route_badge_info report blocked/locked, not Cloud
+        assert!(matches!(
+            check_ai_request_consent(&cfg),
+            AiConsentVerdict::CloudConsentRequired { .. }
+        ));
+        let badge = compute_route_badge_info(&cfg);
+        assert!(badge.consent_missing);
+        assert!(
+            badge.short_label.contains("Engelli") || badge.short_label.contains("Blocked"),
+            "Expected blocked/locked badge in Cyber Mode for cloud provider, got: {}",
+            badge.short_label
+        );
+        assert!(
+            !badge.short_label.starts_with("Cloud") && !badge.short_label.starts_with("Bulut ·"),
+            "Badge must not report active Cloud route in Cyber Mode: {}",
+            badge.short_label
+        );
+
+        // Non-loopback OpenAiCompatible also shows blocked/locked badge in Cyber Mode
+        cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg.ai_custom_base_url = "http://192.168.1.50:8081/v1".to_string();
+        let remote_badge = compute_route_badge_info(&cfg);
+        assert!(remote_badge.consent_missing);
+        assert!(
+            remote_badge.short_label.contains("Engelli")
+                || remote_badge.short_label.contains("Blocked")
+        );
+
+        // Switching to strict loopback Ollama restores Allowed + Local badge
+        cfg.ai_provider = BlazeAiProvider::Ollama;
+        cfg.ai_custom_base_url.clear();
+        assert_eq!(check_ai_request_consent(&cfg), AiConsentVerdict::Allowed);
+        let local_badge = compute_route_badge_info(&cfg);
+        assert!(!local_badge.consent_missing);
+        assert!(!local_badge.is_cloud);
     }
 }
