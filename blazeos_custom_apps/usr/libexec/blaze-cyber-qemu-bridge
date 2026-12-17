@@ -1,0 +1,1642 @@
+#!/usr/bin/env python3
+"""Standalone dual-mode headless QEMU/KVM + QMP/QGA bridge for Blaze Cyber Mode.
+
+Stdlib-only Python 3 implementation packaged at /usr/libexec/blaze-cyber-qemu-bridge.
+Supports:
+  - live_iso mode: read-only ISO (-cdrom) + thin scratch qcow2 state disk
+  - installed_golden_disk mode: immutable golden .qcow2 via ephemeral CoW overlay
+  - Headless zero-VRAM (-display none -vga virtio) and offline guest network (-nic none)
+  - Per-VM OVMF_VARS.qcow2 conversion/copy for UEFI savevm/loadvm snapshots
+  - Tier-1 fixed-argv read-only guest probes (12 CyberVmProbeId entries)
+  - Tier-2 approval-gated PoC execution with mandatory cyber_clean snapshot rollback
+  - Idle watchdog and parent-PID exit cleanup
+"""
+from __future__ import annotations
+
+import argparse
+import binascii
+import base64
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Optional, Union
+
+MIN_MEMORY_MB = 2048
+MAX_MEMORY_MB = 8192
+DEFAULT_MEMORY_MB = 3072
+
+MIN_IDLE_TIMEOUT_SECS = 60
+MAX_IDLE_TIMEOUT_SECS = 3600
+DEFAULT_IDLE_TIMEOUT_SECS = 900
+
+TIER1_PROBE_TIMEOUT_SECS = 15
+MAX_POC_SCRIPT_BYTES = 8192
+MIN_POC_TIMEOUT_SECS = 1
+MAX_POC_TIMEOUT_SECS = 30
+MAX_QGA_OUTPUT_BYTES = 16 * 1024
+MAX_STDIN_BYTES = 1024 * 1024
+
+DEFAULT_SNAPSHOT_NAME = "cyber_clean"
+MANAGED_RUN_DIR_PREFIX = "blaze_cyber_vm_"
+MANAGED_RUN_DIR_RE = re.compile(r"^blaze_cyber_vm_[A-Za-z0-9_.-]+$")
+SNAPSHOT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+QCOW2_MAGIC = b"QFI\xfb"
+
+OVMF_CODE_CANDIDATES = (
+    Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd"),
+    Path("/usr/share/edk2/ovmf/OVMF_CODE.fd"),
+    Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+    Path("/usr/share/OVMF/OVMF_CODE.fd"),
+    Path("/usr/share/qemu/OVMF_CODE.fd"),
+)
+
+OVMF_VARS_CANDIDATES = (
+    Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
+    Path("/usr/share/edk2/ovmf/OVMF_VARS.fd"),
+    Path("/usr/share/OVMF/OVMF_VARS_4M.fd"),
+    Path("/usr/share/OVMF/OVMF_VARS.fd"),
+    Path("/usr/share/qemu/OVMF_VARS.fd"),
+)
+
+# Fixed Tier-1 read-only guest probes mapped 1:1 to solar_shell::cyber_tools::CyberVmProbeId.
+# Zero dynamic formatting or LLM-supplied strings are ever permitted here.
+TIER1_PROBES: dict[str, list[str]] = {
+    "selinux_ps": [
+        "/bin/sh",
+        "-c",
+        "command -v getenforce >/dev/null 2>&1 && getenforce || echo UNKNOWN; "
+        "ps -eo pid,ppid,user:16,label:48,stat,comm | head -n 180",
+    ],
+    "pam_autologin": [
+        "/bin/sh",
+        "-c",
+        "for f in /etc/pam.d/sddm-autologin /etc/pam.d/sddm /etc/sysconfig/livesys "
+        "/etc/sddm.conf /etc/sddm.conf.d/*.conf; do "
+        "[ -f \"$f\" ] && echo \"=== $f ===\" && head -n 80 \"$f\"; done",
+    ],
+    "suid_sgid": [
+        "/bin/sh",
+        "-c",
+        "find /usr /opt /etc /var -xdev \\( -perm -4000 -o -perm -2000 \\) "
+        "-type f -printf '%m %u:%g %p\\n' 2>/dev/null | sort | head -n 250",
+    ],
+    "polkit_rules": [
+        "/bin/sh",
+        "-c",
+        "for d in /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d; do "
+        "[ -d \"$d\" ] && for f in \"$d\"/*.rules; do "
+        "[ -f \"$f\" ] && echo \"=== $f ===\" && head -n 60 \"$f\"; done; done | head -n 300",
+    ],
+    "dbus_system_services": [
+        "/bin/sh",
+        "-c",
+        "ls -1 /usr/share/dbus-1/system-services /etc/dbus-1/system.d "
+        "/usr/share/dbus-1/system.d 2>/dev/null | head -n 200; "
+        "busctl list --system --no-pager 2>/dev/null | head -n 120",
+    ],
+    "systemd_hardening": [
+        "/bin/sh",
+        "-c",
+        "systemd-analyze security --no-pager 2>/dev/null | head -n 160; "
+        "echo '--- failed units ---'; systemctl --failed --no-pager 2>/dev/null | head -n 40",
+    ],
+    "open_sockets": [
+        "/bin/sh",
+        "-c",
+        "ss -tulnpH 2>/dev/null | head -n 200 || ss -tuln 2>/dev/null | head -n 200",
+    ],
+    "rpm_manifest": [
+        "/bin/sh",
+        "-c",
+        "rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n' 2>/dev/null | sort | head -n 350",
+    ],
+    "zombie_procs": [
+        "/bin/sh",
+        "-c",
+        "ps -eo pid,ppid,stat,user:16,etime,comm --no-headers | awk '$3 ~ /^Z/ {print}' | head -n 120; "
+        "echo '--- total procs ---'; ps -e --no-headers | wc -l",
+    ],
+    "berp_grub_state": [
+        "/bin/sh",
+        "-c",
+        "for f in /etc/grub.d/09_berp /etc/grub.d/99_berp /boot/grub2/grub.cfg "
+        "/boot/limine/limine.conf; do "
+        "[ -r \"$f\" ] && echo \"=== $f ===\" && head -n 80 \"$f\"; done; "
+        "ls -la /var/lib/blaze/generations /boot/loader/entries 2>/dev/null | head -n 80",
+    ],
+    "btrfs_subvols": [
+        "/bin/sh",
+        "-c",
+        "findmnt -t btrfs -no TARGET,SOURCE,OPTIONS 2>/dev/null; "
+        "btrfs subvolume list / 2>/dev/null | head -n 120",
+    ],
+    "lynis_summary": [
+        "/bin/sh",
+        "-c",
+        "if command -v lynis >/dev/null 2>&1; then "
+        "lynis audit system --quick --no-colors 2>/dev/null | tail -n 120; "
+        "else echo 'lynis not installed'; "
+        "blaze-sentinel status --json 2>/dev/null | head -n 120 || true; fi",
+    ],
+}
+
+
+class QmpError(RuntimeError):
+    """Raised when QMP communication or a QMP command fails."""
+
+
+class QgaError(RuntimeError):
+    """Raised when QGA communication or guest-exec fails."""
+
+
+@dataclass
+class GuestExecResult:
+    exitcode: int
+    stdout: str
+    stderr: str
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    signal: Optional[int] = None
+
+
+def cap_utf8_bytes(data: bytes, max_bytes: int = MAX_QGA_OUTPUT_BYTES) -> tuple[str, bool]:
+    """Decode bytes as UTF-8 and truncate cleanly on a character boundary within max_bytes."""
+    text = data.decode("utf-8", errors="replace")
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text, False
+    sliced = encoded[:max_bytes]
+    while sliced:
+        try:
+            return sliced.decode("utf-8", errors="strict"), True
+        except UnicodeDecodeError:
+            sliced = sliced[:-1]
+    return "", True
+
+
+def clamp_memory_mb(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"memory_mb must be an integer, got {raw!r}")
+    return max(MIN_MEMORY_MB, min(MAX_MEMORY_MB, raw))
+
+
+def clamp_idle_timeout_secs(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"idle_timeout_secs must be an integer, got {raw!r}")
+    return max(MIN_IDLE_TIMEOUT_SECS, min(MAX_IDLE_TIMEOUT_SECS, raw))
+
+
+def validate_snapshot_name(name: Any) -> str:
+    if not isinstance(name, str) or name in (".", "..") or not SNAPSHOT_NAME_RE.match(name):
+        raise ValueError(f"Invalid snapshot name: {name!r}")
+    return name
+
+
+def resolve_tier1_probe_argv(probe_id: Any) -> Optional[list[str]]:
+    if not isinstance(probe_id, str):
+        return None
+    argv = TIER1_PROBES.get(probe_id)
+    return list(argv) if argv is not None else None
+
+
+def validate_poc_request(
+    language: Any,
+    script: Any,
+    timeout_secs: Any = MAX_POC_TIMEOUT_SECS,
+    approved_by_user: Any = False,
+) -> dict[str, Any]:
+    """Enforce Tier-2 user-approved PoC bounds."""
+    if approved_by_user is not True:
+        raise ValueError("Tier-2 PoC execution requires approved_by_user=True")
+    if language not in ("sh", "python3"):
+        raise ValueError(f"Unsupported PoC language {language!r}; expected 'sh' or 'python3'")
+    if not isinstance(script, str) or not script.strip():
+        raise ValueError("PoC script must be a non-empty string")
+    if "\x00" in script:
+        raise ValueError("PoC script must not contain NUL bytes")
+    if len(script) > MAX_POC_SCRIPT_BYTES or len(script.encode("utf-8")) > MAX_POC_SCRIPT_BYTES:
+        raise ValueError(f"PoC script exceeds {MAX_POC_SCRIPT_BYTES} byte limit")
+    if (
+        isinstance(timeout_secs, bool)
+        or not isinstance(timeout_secs, int)
+        or not (MIN_POC_TIMEOUT_SECS <= timeout_secs <= MAX_POC_TIMEOUT_SECS)
+    ):
+        raise ValueError(
+            f"PoC timeout_secs must be an integer in {MIN_POC_TIMEOUT_SECS}..={MAX_POC_TIMEOUT_SECS}"
+        )
+    return {
+        "language": language,
+        "script": script,
+        "timeout_secs": timeout_secs,
+    }
+
+
+def find_ovmf_code() -> Optional[Path]:
+    for cand in OVMF_CODE_CANDIDATES:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def find_ovmf_vars() -> Optional[Path]:
+    for cand in OVMF_VARS_CANDIDATES:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def kvm_accessible() -> bool:
+    dev = Path("/dev/kvm")
+    return dev.exists() and os.access(dev, os.R_OK | os.W_OK)
+
+
+def find_qemu_binary() -> Optional[str]:
+    return shutil.which("qemu-system-x86_64")
+
+
+def find_qemu_img_binary() -> Optional[str]:
+    return shutil.which("qemu-img")
+
+
+def _read_magic(path: Path) -> bytes:
+    with path.open("rb") as fh:
+        return fh.read(4)
+
+
+def prepare_ovmf_vars(
+    src_vars: Union[str, Path],
+    dst_qcow2: Union[str, Path],
+    qemu_img_bin: Optional[str] = None,
+) -> Path:
+    """Copy qcow2 OVMF_VARS or convert raw OVMF_VARS.fd into per-VM OVMF_VARS.qcow2."""
+    src = Path(src_vars)
+    dst = Path(dst_qcow2)
+    if not src.exists() or not src.is_file():
+        raise FileNotFoundError(f"OVMF_VARS source not found: {src}")
+    if src.stat().st_size <= 0:
+        raise ValueError(f"OVMF_VARS source file is empty: {src}")
+
+    magic = _read_magic(src)
+    if magic == QCOW2_MAGIC:
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o600)
+        return dst
+
+    if src.suffix.lower() == ".qcow2":
+        raise ValueError(f"Corrupt qcow2 OVMF_VARS file (invalid magic): {src}")
+
+    qemu_img = qemu_img_bin or find_qemu_img_binary()
+    if not qemu_img:
+        raise RuntimeError("qemu-img binary not found for OVMF_VARS conversion")
+
+    proc = subprocess.run(
+        [qemu_img, "convert", "-f", "raw", "-O", "qcow2", str(src), str(dst)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"qemu-img convert failed for OVMF_VARS ({src}): {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    if dst.exists():
+        os.chmod(dst, 0o600)
+    return dst
+
+
+def prepare_golden_overlay(
+    golden_disk_path: Union[str, Path],
+    overlay_path: Union[str, Path],
+    qemu_img_bin: Optional[str] = None,
+) -> Path:
+    """Create an ephemeral CoW backing overlay leaving golden_disk_path immutable."""
+    golden = Path(golden_disk_path)
+    overlay = Path(overlay_path)
+    if not golden.exists() or not golden.is_file():
+        raise FileNotFoundError(f"Golden disk not found: {golden}")
+    if golden.stat().st_size <= 0:
+        raise ValueError(f"Golden disk file is empty: {golden}")
+    if _read_magic(golden) != QCOW2_MAGIC:
+        raise ValueError(f"Golden disk is not a valid qcow2 image: {golden}")
+
+    qemu_img = qemu_img_bin or find_qemu_img_binary()
+    if not qemu_img:
+        raise RuntimeError("qemu-img binary not found for overlay creation")
+
+    proc = subprocess.run(
+        [
+            qemu_img,
+            "create",
+            "-f",
+            "qcow2",
+            "-F",
+            "qcow2",
+            "-b",
+            str(golden.resolve()),
+            str(overlay),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"qemu-img overlay create failed for {golden}: {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    if overlay.exists():
+        os.chmod(overlay, 0o600)
+    return overlay
+
+
+def prepare_scratch_disk(
+    scratch_path: Union[str, Path],
+    size_spec: str = "1G",
+    qemu_img_bin: Optional[str] = None,
+) -> Path:
+    """Create an ephemeral thin qcow2 scratch disk for LiveIso VM state snapshots."""
+    scratch = Path(scratch_path)
+    qemu_img = qemu_img_bin or find_qemu_img_binary()
+    if not qemu_img:
+        raise RuntimeError("qemu-img binary not found for scratch disk creation")
+
+    proc = subprocess.run(
+        [qemu_img, "create", "-f", "qcow2", str(scratch), size_spec],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"qemu-img scratch create failed: {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    if scratch.exists():
+        os.chmod(scratch, 0o600)
+    return scratch
+
+
+def build_qemu_command(
+    mode: str,
+    iso_path: Optional[Union[str, Path]] = None,
+    golden_disk_path: Optional[Union[str, Path]] = None,
+    overlay_path: Optional[Union[str, Path]] = None,
+    ovmf_vars_qcow2: Optional[Union[str, Path]] = None,
+    qmp_sock: Optional[Union[str, Path]] = None,
+    qga_sock: Optional[Union[str, Path]] = None,
+    serial_log: Optional[Union[str, Path]] = None,
+    memory_mb: int = DEFAULT_MEMORY_MB,
+    firmware: str = "uefi",
+    cpus: int = 2,
+    ovmf_code_path: Optional[Union[str, Path]] = None,
+    enable_kvm: Optional[bool] = None,
+    vm_name: str = "blaze-cyber-vm",
+) -> list[str]:
+    """Build deterministic headless, zero-VRAM, offline-NIC QEMU argv."""
+    if mode not in ("live_iso", "installed_golden_disk"):
+        raise ValueError(f"Unsupported QEMU target mode: {mode!r}")
+    if firmware not in ("uefi", "bios"):
+        raise ValueError(f"Unsupported firmware mode: {firmware!r}")
+    if not qmp_sock or not qga_sock:
+        raise ValueError("qmp_sock and qga_sock are required")
+
+    mem_mb = clamp_memory_mb(memory_mb)
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1 or cpus > 16:
+        raise ValueError(f"cpus must be in 1..=16, got {cpus!r}")
+
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "-", vm_name)[:48] or "blaze-cyber-vm"
+    use_kvm = kvm_accessible() if enable_kvm is None else bool(enable_kvm)
+
+    cmd: list[str] = [
+        "qemu-system-x86_64",
+        "-name",
+        safe_name,
+        "-m",
+        str(mem_mb),
+        "-smp",
+        str(cpus),
+    ]
+    if use_kvm:
+        cmd.extend(["-cpu", "host", "-enable-kvm"])
+    else:
+        cmd.extend(["-cpu", "max"])
+
+    if firmware == "uefi":
+        if not ovmf_vars_qcow2:
+            raise ValueError("ovmf_vars_qcow2 is required in UEFI mode")
+        code_path = (
+            Path(ovmf_code_path)
+            if ovmf_code_path is not None
+            else (find_ovmf_code() or OVMF_CODE_CANDIDATES[0])
+        )
+        cmd.extend(
+            [
+                "-drive",
+                f"if=pflash,format=raw,unit=0,file={code_path},readonly=on",
+                "-drive",
+                f"if=pflash,format=qcow2,unit=1,file={ovmf_vars_qcow2}",
+            ]
+        )
+
+    if mode == "live_iso":
+        if not iso_path:
+            raise ValueError("iso_path is required in live_iso mode")
+        if overlay_path is not None:
+            cmd.extend(["-drive", f"file={overlay_path},if=virtio,format=qcow2"])
+        cmd.extend(["-cdrom", str(iso_path), "-boot", "d"])
+    else:
+        # Never attach golden_disk_path directly; attach only the ephemeral CoW overlay.
+        _ = golden_disk_path
+        if not overlay_path:
+            raise ValueError("overlay_path is required in installed_golden_disk mode")
+        cmd.extend(
+            [
+                "-drive",
+                f"file={overlay_path},if=virtio,format=qcow2",
+                "-boot",
+                "order=c",
+            ]
+        )
+
+    cmd.extend(
+        [
+            "-vga",
+            "virtio",
+            "-device",
+            "virtio-tablet-pci",
+            "-display",
+            "none",
+            "-nic",
+            "none",
+            "-qmp",
+            f"unix:{qmp_sock},server=on,wait=off",
+            "-chardev",
+            f"socket,path={qga_sock},server=on,wait=off,id=qga0",
+            "-device",
+            "virtio-serial-pci",
+            "-device",
+            "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        ]
+    )
+    if serial_log is not None:
+        cmd.extend(["-serial", f"file:{serial_log}"])
+
+    return cmd
+
+
+class QmpClient:
+    """Minimal stdlib line-buffered AF_UNIX QMP client."""
+
+    def __init__(self, sock_path: Union[str, Path], timeout: float = 10.0) -> None:
+        self.sock_path = str(sock_path)
+        self.timeout = timeout
+        self.sock: Optional[socket.socket] = None
+        self._buf = b""
+        self.events: list[dict[str, Any]] = []
+
+    def connect(
+        self, wait_timeout: float = 20.0, proc: Optional[subprocess.Popen[Any]] = None
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + wait_timeout
+        while time.monotonic() < deadline:
+            if proc is not None and proc.poll() is not None:
+                raise QmpError(f"QEMU exited early with code {proc.returncode}")
+            if os.path.exists(self.sock_path):
+                sock: Optional[socket.socket] = None
+                try:
+                    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    sock.settimeout(self.timeout)
+                    sock.connect(self.sock_path)
+                    self.sock = sock
+                    self._buf = b""
+                    break
+                except OSError:
+                    if sock is not None:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+            time.sleep(0.15)
+        if self.sock is None:
+            raise QmpError(f"Timed out waiting for QMP socket: {self.sock_path}")
+
+        try:
+            greeting = self._read_json_line()
+            if "QMP" not in greeting:
+                raise QmpError(f"Unexpected QMP banner: {greeting!r}")
+            self.execute("qmp_capabilities")
+            return greeting
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        self._buf = b""
+
+    def _read_json_line(self) -> dict[str, Any]:
+        assert self.sock is not None
+        try:
+            while b"\n" not in self._buf:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise QmpError("QMP socket closed unexpectedly")
+                self._buf += chunk
+            line, self._buf = self._buf.split(b"\n", 1)
+            msg = json.loads(line.decode("utf-8", errors="replace"))
+        except QmpError:
+            raise
+        except (json.JSONDecodeError, UnicodeDecodeError, socket.timeout, OSError) as exc:
+            raise QmpError(f"QMP protocol error: {exc}") from exc
+        if not isinstance(msg, dict):
+            raise QmpError(f"QMP returned non-object JSON: {msg!r}")
+        return msg
+
+    def execute(self, command: str, arguments: Optional[dict[str, Any]] = None) -> Any:
+        if self.sock is None:
+            raise QmpError("QMP client is not connected")
+        payload: dict[str, Any] = {"execute": command}
+        if arguments is not None:
+            payload["arguments"] = arguments
+        raw = (json.dumps(payload) + "\n").encode("utf-8")
+        try:
+            self.sock.sendall(raw)
+        except (OSError, socket.timeout) as exc:
+            raise QmpError(f"QMP command {command!r} send failed: {exc}") from exc
+
+        while True:
+            msg = self._read_json_line()
+            if "event" in msg:
+                self.events.append(msg)
+                continue
+            if "error" in msg:
+                raise QmpError(f"QMP command {command!r} failed: {msg['error']}")
+            if "return" in msg:
+                return msg["return"]
+
+    def human_monitor_command(self, command_line: str) -> str:
+        res = self.execute("human-monitor-command", {"command-line": command_line})
+        text = str(res or "")
+        lower = text.lower()
+        if (
+            "error:" in lower
+            or "does not exist" in lower
+            or "could not" in lower
+            or "failed" in lower
+        ):
+            raise QmpError(f"HMP command {command_line!r} failed: {text.strip()}")
+        return text
+
+    def savevm(self, snapshot_name: str = DEFAULT_SNAPSHOT_NAME) -> str:
+        snap = validate_snapshot_name(snapshot_name)
+        return self.human_monitor_command(f"savevm {snap}")
+
+    def loadvm(self, snapshot_name: str = DEFAULT_SNAPSHOT_NAME) -> str:
+        snap = validate_snapshot_name(snapshot_name)
+        return self.human_monitor_command(f"loadvm {snap}")
+
+    def query_status(self) -> dict[str, Any]:
+        res = self.execute("query-status")
+        return res if isinstance(res, dict) else {}
+
+    def quit(self) -> None:
+        self.execute("quit")
+
+
+class QgaClient:
+    """Minimal stdlib line-delimited JSON QEMU Guest Agent client."""
+
+    def __init__(self, sock_path: Union[str, Path], timeout: float = 15.0) -> None:
+        self.sock_path = str(sock_path)
+        self.timeout = timeout
+        self.sock: Optional[socket.socket] = None
+        self._buf = b""
+        self._synced = False
+        self._sync_counter = 0
+
+    def connect(self, wait_timeout: float = 15.0) -> None:
+        deadline = time.monotonic() + wait_timeout
+        while time.monotonic() < deadline:
+            if os.path.exists(self.sock_path):
+                sock: Optional[socket.socket] = None
+                try:
+                    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    sock.settimeout(self.timeout)
+                    sock.connect(self.sock_path)
+                    self.sock = sock
+                    self._buf = b""
+                    self._synced = False
+                    return
+                except OSError:
+                    if sock is not None:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+            time.sleep(0.2)
+        raise QgaError(f"Timed out waiting for QGA socket: {self.sock_path}")
+
+    def close(self) -> None:
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        self._buf = b""
+        self._synced = False
+
+    def _read_json_line(self) -> Any:
+        assert self.sock is not None
+        while b"\n" not in self._buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise QgaError("QGA socket closed unexpectedly")
+            self._buf += chunk
+        line, self._buf = self._buf.split(b"\n", 1)
+        return json.loads(line.decode("utf-8"))
+
+    def sync(self, timeout: Optional[float] = None) -> int:
+        if self.sock is None:
+            raise QgaError("QGA client is not connected")
+        self._sync_counter += 1
+        sync_id = ((int(time.monotonic_ns()) & 0x3FFFFFFF) ^ self._sync_counter) or 1
+        payload = {"execute": "guest-sync", "arguments": {"id": sync_id}}
+        try:
+            self.sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        except (OSError, socket.timeout) as exc:
+            raise QgaError(f"QGA 'guest-sync' send failed: {exc}") from exc
+
+        prev_timeout = self.sock.gettimeout()
+        sync_timeout = (
+            timeout
+            if timeout is not None
+            else (prev_timeout if prev_timeout is not None else self.timeout)
+        )
+        deadline = time.monotonic() + sync_timeout
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise QgaError(f"QGA 'guest-sync' timed out after {sync_timeout}s")
+                self.sock.settimeout(remaining)
+                try:
+                    msg = self._read_json_line()
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                except socket.timeout as exc:
+                    raise QgaError(
+                        f"QGA 'guest-sync' timed out after {sync_timeout}s"
+                    ) from exc
+                except OSError as exc:
+                    raise QgaError(f"QGA 'guest-sync' I/O failed: {exc}") from exc
+                if not isinstance(msg, dict):
+                    continue
+                if "error" in msg:
+                    if msg.get("id") == sync_id:
+                        raise QgaError(f"QGA 'guest-sync' failed: {msg['error']}")
+                    continue
+                if msg.get("return") == sync_id:
+                    self._synced = True
+                    return sync_id
+        finally:
+            if self.sock is not None:
+                try:
+                    self.sock.settimeout(prev_timeout)
+                except OSError:
+                    pass
+
+    def execute(self, command: str, arguments: Optional[dict[str, Any]] = None) -> Any:
+        if self.sock is None:
+            raise QgaError("QGA client is not connected")
+        payload: dict[str, Any] = {"execute": command}
+        if arguments is not None:
+            payload["arguments"] = arguments
+        try:
+            self.sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            msg = self._read_json_line()
+        except (json.JSONDecodeError, UnicodeDecodeError, socket.timeout, OSError) as exc:
+            raise QgaError(f"QGA command {command!r} protocol error: {exc}") from exc
+        if not isinstance(msg, dict):
+            raise QgaError(f"QGA command {command!r} returned non-object JSON: {msg!r}")
+        if "error" in msg:
+            raise QgaError(f"QGA command {command!r} failed: {msg['error']}")
+        return msg.get("return")
+
+    def ping(self, timeout: Optional[float] = 2.0) -> bool:
+        if self.sock is None:
+            return False
+        prev_timeout = self.sock.gettimeout()
+        try:
+            if timeout is not None:
+                self.sock.settimeout(timeout)
+            self.execute("guest-ping")
+            return True
+        except (QgaError, OSError, ValueError):
+            return False
+        finally:
+            if self.sock is not None:
+                try:
+                    self.sock.settimeout(prev_timeout)
+                except OSError:
+                    pass
+
+    def guest_exec(
+        self,
+        path: str,
+        arg: Optional[list[str]] = None,
+        timeout: float = TIER1_PROBE_TIMEOUT_SECS,
+        max_output_bytes: int = MAX_QGA_OUTPUT_BYTES,
+    ) -> GuestExecResult:
+        if not self._synced:
+            self.sync()
+        arguments: dict[str, Any] = {
+            "path": path,
+            "capture-output": True,
+        }
+        if arg:
+            arguments["arg"] = arg
+
+        ret = self.execute("guest-exec", arguments)
+        if not isinstance(ret, dict) or "pid" not in ret:
+            raise QgaError(f"QGA guest-exec returned invalid payload: {ret!r}")
+        pid = ret["pid"]
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            status = self.execute("guest-exec-status", {"pid": pid})
+            if not isinstance(status, dict):
+                raise QgaError(f"QGA guest-exec-status returned invalid payload: {status!r}")
+            if status.get("exited"):
+                out_b64 = status.get("out-data", "")
+                err_b64 = status.get("err-data", "")
+                try:
+                    out_raw = base64.b64decode(out_b64, validate=True) if out_b64 else b""
+                    err_raw = base64.b64decode(err_b64, validate=True) if err_b64 else b""
+                except (binascii.Error, ValueError) as exc:
+                    raise QgaError(f"QGA guest-exec-status invalid base64: {exc}") from exc
+
+                stdout, stdout_trunc = cap_utf8_bytes(out_raw, max_output_bytes)
+                stderr, stderr_trunc = cap_utf8_bytes(err_raw, max_output_bytes)
+                return GuestExecResult(
+                    exitcode=int(status.get("exitcode", -1)),
+                    stdout=stdout,
+                    stderr=stderr,
+                    stdout_truncated=stdout_trunc,
+                    stderr_truncated=stderr_trunc,
+                    signal=status.get("signal"),
+                )
+            time.sleep(0.15)
+        raise QgaError(f"guest-exec pid={pid} ({path}) timed out after {timeout}s")
+
+
+def _allowed_run_roots() -> list[Path]:
+    uid = os.getuid()
+    candidates: list[Path] = [Path(tempfile.gettempdir()), Path("/tmp")]
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_runtime and os.path.isabs(xdg_runtime):
+        p = Path(xdg_runtime)
+        if p.is_dir():
+            try:
+                if p.stat().st_uid == uid:
+                    candidates.append(p)
+            except OSError:
+                pass
+    run_user = Path(f"/run/user/{uid}")
+    if run_user.is_dir():
+        try:
+            if run_user.stat().st_uid == uid:
+                candidates.append(run_user)
+        except OSError:
+            pass
+
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    for c in candidates:
+        try:
+            r = c.resolve(strict=True)
+        except OSError:
+            continue
+        if r not in seen:
+            seen.add(r)
+            roots.append(r)
+    return roots
+
+
+def _preferred_run_base_dir() -> Path:
+    uid = os.getuid()
+    for cand_str in (os.environ.get("XDG_RUNTIME_DIR"), f"/run/user/{uid}"):
+        if cand_str and os.path.isabs(cand_str):
+            p = Path(cand_str)
+            if p.is_dir():
+                try:
+                    if p.stat().st_uid == uid and len(str(p)) <= 50:
+                        return p
+                except OSError:
+                    pass
+    return Path(tempfile.gettempdir())
+
+
+def validate_managed_run_dir(raw_run_dir: Any, require_state: bool = True) -> Path:
+    """Verify run_dir is an un-symlinked blaze_cyber_vm_* directory under a safe runtime root."""
+    if not isinstance(raw_run_dir, str) or not raw_run_dir.strip() or "\x00" in raw_run_dir:
+        raise ValueError("run_dir must be a non-empty string")
+    raw_path = Path(raw_run_dir)
+    if ".." in raw_path.parts:
+        raise ValueError(f"Path traversal not permitted in run_dir: {raw_run_dir!r}")
+    if raw_path.is_symlink():
+        raise ValueError(f"Symlink run_dir not permitted: {raw_run_dir!r}")
+
+    try:
+        resolved = raw_path.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"Invalid run_dir {raw_run_dir!r}: {exc}") from exc
+
+    if not resolved.is_dir():
+        raise ValueError(f"run_dir is not a directory: {resolved}")
+    if not MANAGED_RUN_DIR_RE.match(resolved.name):
+        raise ValueError(
+            f"run_dir basename must start with '{MANAGED_RUN_DIR_PREFIX}': {resolved.name!r}"
+        )
+
+    uid = os.getuid()
+    if resolved.stat().st_uid != uid:
+        raise ValueError(f"run_dir is not owned by current user: {resolved}")
+
+    roots = _allowed_run_roots()
+    matched_root: Optional[Path] = None
+    for root in roots:
+        if resolved != root and resolved.is_relative_to(root):
+            matched_root = root
+            break
+    if matched_root is None:
+        raise ValueError(f"run_dir is outside managed temp/runtime directories: {resolved}")
+
+    # Ensure no intermediate symlink exists below matched_root
+    cur = matched_root
+    for part in resolved.relative_to(matched_root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Symlink component not permitted in run_dir path: {cur}")
+
+    if require_state:
+        state_path = resolved / "state.json"
+        if state_path.is_symlink() or not state_path.is_file():
+            raise ValueError(f"Missing managed state.json inside {resolved}")
+        if state_path.stat().st_uid != uid:
+            raise ValueError(f"state.json is not owned by current user: {state_path}")
+
+    return resolved
+
+
+def read_state(run_dir: Path) -> dict[str, Any]:
+    state_path = run_dir / "state.json"
+    data = json.loads(state_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid state.json object in {run_dir}")
+    return data
+
+
+def write_state_atomic(run_dir: Path, state: dict[str, Any]) -> None:
+    state_path = run_dir / "state.json"
+    tmp_path = run_dir / f".state.{os.getpid()}.tmp"
+    payload = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, state_path)
+    os.chmod(state_path, 0o600)
+
+
+def _pid_alive(pid: Optional[int], expected_substr: Optional[str] = None) -> bool:
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.is_file():
+        try:
+            stat_txt = stat_path.read_text(encoding="utf-8", errors="replace")
+            rparen = stat_txt.rfind(")")
+            if rparen != -1 and len(stat_txt) > rparen + 2:
+                state_char = stat_txt[rparen + 2]
+                if state_char in ("Z", "X"):
+                    return False
+        except OSError:
+            pass
+
+    if expected_substr:
+        cmdline_path = Path(f"/proc/{pid}/cmdline")
+        if cmdline_path.is_file():
+            try:
+                raw_cmd = cmdline_path.read_bytes().replace(b"\x00", b" ").decode(
+                    "utf-8", errors="replace"
+                )
+                if raw_cmd and expected_substr not in raw_cmd:
+                    return False
+            except OSError:
+                return False
+    return True
+
+
+def _terminate_pid(pid: Optional[int], expected_substr: str, wait_secs: float = 4.0) -> None:
+    if not _pid_alive(pid, expected_substr):
+        return
+    assert pid is not None
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + wait_secs
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid, expected_substr):
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _touch_activity(run_dir: Path, state: dict[str, Any]) -> None:
+    state["last_activity_ts"] = time.time()
+    write_state_atomic(run_dir, state)
+
+
+def _ensure_baseline_snapshot(
+    run_dir: Path, state: dict[str, Any], qmp: QmpClient, snapshot_name: str = DEFAULT_SNAPSHOT_NAME
+) -> Optional[str]:
+    if state.get("baseline_snapshot"):
+        return str(state["baseline_snapshot"])
+    if state.get("overlay_path"):
+        qmp.savevm(snapshot_name)
+        state["baseline_snapshot"] = snapshot_name
+        write_state_atomic(run_dir, state)
+        return snapshot_name
+    return None
+
+
+def action_capabilities() -> dict[str, Any]:
+    qemu_bin = find_qemu_binary()
+    qemu_img_bin = find_qemu_img_binary()
+    ovmf_code = find_ovmf_code()
+    ovmf_vars = find_ovmf_vars()
+    return {
+        "ok": True,
+        "action": "capabilities",
+        "qemu_available": bool(qemu_bin and qemu_img_bin),
+        "qemu_binary": qemu_bin,
+        "qemu_img_available": bool(qemu_img_bin),
+        "qemu_img_binary": qemu_img_bin,
+        "kvm_available": kvm_accessible(),
+        "ovmf_available": bool(ovmf_code and ovmf_vars),
+        "ovmf_code_path": str(ovmf_code) if ovmf_code else None,
+        "ovmf_vars_path": str(ovmf_vars) if ovmf_vars else None,
+        "supported_modes": ["live_iso", "installed_golden_disk"],
+        "supported_firmwares": ["uefi", "bios"],
+        "tier1_probes": list(TIER1_PROBES.keys()),
+    }
+
+
+def _spawn_watchdog(run_dir: Path) -> Optional[int]:
+    script_path = Path(__file__).resolve()
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(script_path), "--watchdog", str(run_dir)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return proc.pid
+    except OSError:
+        return None
+
+
+def action_start(req: dict[str, Any]) -> dict[str, Any]:
+    mode = req.get("mode", "live_iso")
+    firmware = str(req.get("firmware", "uefi")).lower()
+    memory_mb = clamp_memory_mb(req.get("memory_mb", DEFAULT_MEMORY_MB))
+    idle_timeout_secs = clamp_idle_timeout_secs(
+        req.get("idle_timeout_secs", DEFAULT_IDLE_TIMEOUT_SECS)
+    )
+    raw_cpus = req.get("cpus", 2)
+    parent_pid = req.get("parent_pid")
+    if parent_pid is not None and (isinstance(parent_pid, bool) or not isinstance(parent_pid, int) or parent_pid <= 1):
+        raise ValueError("parent_pid must be a valid integer PID > 1")
+
+    if mode not in ("live_iso", "installed_golden_disk"):
+        raise ValueError(f"Unsupported mode: {mode!r}")
+    if firmware not in ("uefi", "bios"):
+        raise ValueError(f"Unsupported firmware: {firmware!r}")
+
+    iso_path: Optional[Path] = None
+    golden_disk_path: Optional[Path] = None
+    if mode == "live_iso":
+        raw_iso = str(req.get("iso_path") or "").strip()
+        if not raw_iso:
+            raise ValueError("iso_path is required in live_iso mode")
+        iso_path = Path(raw_iso)
+        if not iso_path.exists() or not iso_path.is_file():
+            raise FileNotFoundError(f"Live ISO not found: {iso_path}")
+    else:
+        raw_golden = str(req.get("golden_disk_path") or "").strip()
+        if not raw_golden:
+            raise ValueError("golden_disk_path is required in installed_golden_disk mode")
+        golden_disk_path = Path(raw_golden)
+        if not golden_disk_path.exists() or not golden_disk_path.is_file():
+            raise FileNotFoundError(f"Golden disk not found: {golden_disk_path}")
+        if golden_disk_path.stat().st_size <= 0:
+            raise ValueError(f"Golden disk file is empty: {golden_disk_path}")
+        if _read_magic(golden_disk_path) != QCOW2_MAGIC:
+            raise ValueError(f"Golden disk is not a valid qcow2 image: {golden_disk_path}")
+
+    ovmf_code: Optional[Path] = None
+    ovmf_vars_src: Optional[Path] = None
+    if firmware == "uefi":
+        ovmf_code = find_ovmf_code()
+        if ovmf_code is None:
+            raise FileNotFoundError("UEFI firmware (OVMF_CODE) not found on host")
+        raw_vars = str(req.get("golden_ovmf_vars_path") or "").strip()
+        if raw_vars:
+            ovmf_vars_src = Path(raw_vars)
+            if not ovmf_vars_src.exists() or not ovmf_vars_src.is_file():
+                raise FileNotFoundError(f"OVMF_VARS path not found: {ovmf_vars_src}")
+        else:
+            ovmf_vars_src = find_ovmf_vars()
+            if ovmf_vars_src is None:
+                raise FileNotFoundError("UEFI OVMF_VARS template not found on host")
+
+    qemu_bin = find_qemu_binary()
+    qemu_img_bin = find_qemu_img_binary()
+    if not qemu_bin or not qemu_img_bin:
+        raise RuntimeError(
+            "qemu-system-x86_64 or qemu-img is not installed on this system"
+        )
+
+    base_dir = _preferred_run_base_dir()
+    run_dir = Path(tempfile.mkdtemp(prefix=MANAGED_RUN_DIR_PREFIX, dir=str(base_dir)))
+    os.chmod(run_dir, 0o700)
+
+    qmp_sock = run_dir / "qmp.sock"
+    qga_sock = run_dir / "qga.sock"
+    serial_log = run_dir / "serial.log"
+    stderr_log = run_dir / "qemu_stderr.log"
+    ovmf_vars_qcow2: Optional[Path] = (run_dir / "OVMF_VARS.qcow2") if firmware == "uefi" else None
+    overlay_path = (
+        run_dir / ("scratch.qcow2" if mode == "live_iso" else "overlay.qcow2")
+    )
+
+    proc: Optional[subprocess.Popen[Any]] = None
+    stderr_fh = None
+    qmp: Optional[QmpClient] = None
+    try:
+        if firmware == "uefi":
+            assert ovmf_vars_src is not None and ovmf_vars_qcow2 is not None
+            prepare_ovmf_vars(ovmf_vars_src, ovmf_vars_qcow2, qemu_img_bin=qemu_img_bin)
+
+        if mode == "live_iso":
+            prepare_scratch_disk(overlay_path, qemu_img_bin=qemu_img_bin)
+        else:
+            assert golden_disk_path is not None
+            prepare_golden_overlay(golden_disk_path, overlay_path, qemu_img_bin=qemu_img_bin)
+
+        cmd = build_qemu_command(
+            mode=mode,
+            iso_path=iso_path,
+            golden_disk_path=golden_disk_path,
+            overlay_path=overlay_path,
+            ovmf_vars_qcow2=ovmf_vars_qcow2,
+            qmp_sock=qmp_sock,
+            qga_sock=qga_sock,
+            serial_log=serial_log,
+            memory_mb=memory_mb,
+            firmware=firmware,
+            cpus=raw_cpus,
+            ovmf_code_path=ovmf_code,
+        )
+        # Replace command[0] with resolved qemu binary
+        cmd[0] = qemu_bin
+
+        stderr_fh = open(stderr_log, "w", encoding="utf-8", errors="replace")
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_fh,
+            start_new_session=True,
+            text=True,
+        )
+        stderr_fh.close()
+        stderr_fh = None
+
+        qmp = QmpClient(qmp_sock, timeout=10.0)
+        qmp.connect(wait_timeout=20.0, proc=proc)
+
+        now = time.time()
+        state: dict[str, Any] = {
+            "version": 1,
+            "run_dir": str(run_dir),
+            "mode": mode,
+            "firmware": firmware,
+            "memory_mb": memory_mb,
+            "idle_timeout_secs": idle_timeout_secs,
+            "qemu_pid": proc.pid,
+            "watchdog_pid": None,
+            "parent_pid": parent_pid,
+            "qmp_sock": str(qmp_sock),
+            "qga_sock": str(qga_sock),
+            "serial_log": str(serial_log),
+            "stderr_log": str(stderr_log),
+            "overlay_path": str(overlay_path),
+            "ovmf_vars_qcow2": str(ovmf_vars_qcow2) if ovmf_vars_qcow2 else None,
+            "baseline_snapshot": None,
+            "state": "running",
+            "created_ts": now,
+            "last_activity_ts": now,
+        }
+
+        qga_ready = False
+        wait_qga_secs = float(req.get("wait_qga_secs", 0) or 0)
+        qga = QgaClient(qga_sock, timeout=5.0)
+        try:
+            if wait_qga_secs > 0:
+                deadline = time.monotonic() + min(wait_qga_secs, 120.0)
+                while time.monotonic() < deadline:
+                    try:
+                        qga.connect(wait_timeout=2.0)
+                        if qga.ping(timeout=2.0):
+                            qga.sync(timeout=3.0)
+                            qga_ready = True
+                            break
+                    except QgaError:
+                        qga.close()
+                    time.sleep(0.5)
+            else:
+                qga.connect(wait_timeout=0.4)
+                if qga.ping(timeout=0.5):
+                    qga_ready = True
+        except QgaError:
+            pass
+        finally:
+            qga.close()
+
+        if qga_ready or req.get("take_baseline_snapshot") is True:
+            _ensure_baseline_snapshot(run_dir, state, qmp, DEFAULT_SNAPSHOT_NAME)
+
+        write_state_atomic(run_dir, state)
+        watchdog_pid = _spawn_watchdog(run_dir)
+        if watchdog_pid is not None:
+            state["watchdog_pid"] = watchdog_pid
+            write_state_atomic(run_dir, state)
+
+        qmp.close()
+        return {
+            "ok": True,
+            "action": "start",
+            "run_dir": str(run_dir),
+            "pid": proc.pid,
+            "mode": mode,
+            "firmware": firmware,
+            "memory_mb": memory_mb,
+            "idle_timeout_secs": idle_timeout_secs,
+            "qmp_connected": True,
+            "qga_ready": qga_ready,
+            "baseline_snapshot": state["baseline_snapshot"],
+        }
+    except Exception:
+        if qmp is not None:
+            try:
+                qmp.quit()
+            except Exception:
+                pass
+            qmp.close()
+        if stderr_fh is not None:
+            try:
+                stderr_fh.close()
+            except OSError:
+                pass
+        if proc is not None and proc.poll() is None:
+            _terminate_pid(proc.pid, "qemu-system-x86_64", wait_secs=2.0)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise
+
+
+def action_status(req: dict[str, Any]) -> dict[str, Any]:
+    run_dir = validate_managed_run_dir(req.get("run_dir"), require_state=True)
+    state = read_state(run_dir)
+    qemu_pid = state.get("qemu_pid")
+    alive = False
+    qmp_connected = False
+    qmp_status: dict[str, Any] = {}
+    qga_ready = False
+
+    if state.get("state") == "running" and _pid_alive(qemu_pid):
+        qmp = QmpClient(state["qmp_sock"], timeout=4.0)
+        try:
+            qmp.connect(wait_timeout=1.5)
+            qmp_status = qmp.query_status()
+            qmp_connected = True
+            alive = True
+            _touch_activity(run_dir, state)
+            qga = QgaClient(state["qga_sock"], timeout=3.0)
+            try:
+                qga.connect(wait_timeout=1.0)
+                if qga.ping(timeout=1.5):
+                    qga_ready = True
+                    _ensure_baseline_snapshot(run_dir, state, qmp, DEFAULT_SNAPSHOT_NAME)
+            except QgaError:
+                pass
+            finally:
+                qga.close()
+        except QmpError:
+            alive = _pid_alive(qemu_pid, "qemu-system-x86_64")
+            if alive:
+                _touch_activity(run_dir, state)
+        finally:
+            qmp.close()
+
+    if not alive and state.get("state") == "running":
+        state["state"] = "exited"
+        write_state_atomic(run_dir, state)
+
+    return {
+        "ok": True,
+        "action": "status",
+        "run_dir": str(run_dir),
+        "running": alive,
+        "state": state.get("state", "unknown") if not alive else "running",
+        "qemu_pid": qemu_pid,
+        "mode": state.get("mode"),
+        "firmware": state.get("firmware"),
+        "memory_mb": state.get("memory_mb"),
+        "idle_timeout_secs": state.get("idle_timeout_secs"),
+        "qmp_connected": qmp_connected,
+        "qga_ready": qga_ready,
+        "baseline_snapshot": state.get("baseline_snapshot"),
+        "qmp_status": qmp_status,
+    }
+
+
+def _require_running_vm(state: dict[str, Any]) -> None:
+    if state.get("state") != "running" or not _pid_alive(state.get("qemu_pid")):
+        raise RuntimeError("Target QEMU VM is not running")
+
+
+def action_probe(req: dict[str, Any]) -> dict[str, Any]:
+    probe_id = req.get("probe_id")
+    argv = resolve_tier1_probe_argv(probe_id)
+    if argv is None:
+        raise ValueError(f"Unknown or disallowed Tier-1 probe_id: {probe_id!r}")
+
+    run_dir = validate_managed_run_dir(req.get("run_dir"), require_state=True)
+    state = read_state(run_dir)
+    _require_running_vm(state)
+    _touch_activity(run_dir, state)
+
+    qga = QgaClient(state["qga_sock"], timeout=float(TIER1_PROBE_TIMEOUT_SECS + 5))
+    try:
+        qga.connect(wait_timeout=5.0)
+        qga.sync(timeout=4.0)
+        res = qga.guest_exec(
+            argv[0],
+            argv[1:],
+            timeout=float(TIER1_PROBE_TIMEOUT_SECS),
+            max_output_bytes=MAX_QGA_OUTPUT_BYTES,
+        )
+    finally:
+        qga.close()
+
+    return {
+        "ok": True,
+        "action": "probe",
+        "run_dir": str(run_dir),
+        "probe_id": probe_id,
+        "exitcode": res.exitcode,
+        "stdout": res.stdout,
+        "stderr": res.stderr,
+        "stdout_truncated": res.stdout_truncated,
+        "stderr_truncated": res.stderr_truncated,
+    }
+
+
+def _restore_snapshot_with_qmp(state: dict[str, Any], snapshot_name: str) -> None:
+    snap = validate_snapshot_name(snapshot_name)
+    qmp = QmpClient(state["qmp_sock"], timeout=15.0)
+    try:
+        qmp.connect(wait_timeout=5.0)
+        qmp.loadvm(snap)
+    finally:
+        qmp.close()
+
+
+def action_snapshot_restore(req: dict[str, Any]) -> dict[str, Any]:
+    run_dir = validate_managed_run_dir(req.get("run_dir"), require_state=True)
+    snap = validate_snapshot_name(req.get("snapshot_name", DEFAULT_SNAPSHOT_NAME))
+    state = read_state(run_dir)
+    _require_running_vm(state)
+    _touch_activity(run_dir, state)
+    _restore_snapshot_with_qmp(state, snap)
+    return {
+        "ok": True,
+        "action": "snapshot_restore",
+        "run_dir": str(run_dir),
+        "snapshot_name": snap,
+    }
+
+
+def action_run_approved_poc(req: dict[str, Any]) -> dict[str, Any]:
+    validated = validate_poc_request(
+        language=req.get("language"),
+        script=req.get("script"),
+        timeout_secs=req.get("timeout_secs", MAX_POC_TIMEOUT_SECS),
+        approved_by_user=req.get("approved_by_user", False),
+    )
+    run_dir = validate_managed_run_dir(req.get("run_dir"), require_state=True)
+    state = read_state(run_dir)
+    _require_running_vm(state)
+    _touch_activity(run_dir, state)
+
+    snap_name = validate_snapshot_name(
+        state.get("baseline_snapshot") or DEFAULT_SNAPSHOT_NAME
+    )
+
+    # Guarantee baseline snapshot exists BEFORE running Tier-2 PoC
+    qmp = QmpClient(state["qmp_sock"], timeout=15.0)
+    try:
+        qmp.connect(wait_timeout=5.0)
+        if not state.get("baseline_snapshot"):
+            qmp.savevm(snap_name)
+            state["baseline_snapshot"] = snap_name
+            write_state_atomic(run_dir, state)
+    finally:
+        qmp.close()
+
+    interp = "/bin/sh" if validated["language"] == "sh" else "/usr/bin/python3"
+    qga = QgaClient(state["qga_sock"], timeout=float(validated["timeout_secs"] + 5))
+    exec_result: Optional[GuestExecResult] = None
+    exec_error: Optional[BaseException] = None
+    rollback_error: Optional[str] = None
+    snapshot_restored = False
+
+    try:
+        qga.connect(wait_timeout=5.0)
+        qga.sync(timeout=4.0)
+        exec_result = qga.guest_exec(
+            interp,
+            ["-c", validated["script"]],
+            timeout=float(validated["timeout_secs"]),
+            max_output_bytes=MAX_QGA_OUTPUT_BYTES,
+        )
+    except BaseException as exc:
+        exec_error = exc
+    finally:
+        qga.close()
+        try:
+            _restore_snapshot_with_qmp(state, snap_name)
+            snapshot_restored = True
+        except Exception as rb_exc:
+            rollback_error = str(rb_exc)
+
+    if exec_error is not None:
+        if rollback_error:
+            raise RuntimeError(
+                f"{exec_error} (additionally snapshot_restore '{snap_name}' failed: {rollback_error})"
+            ) from exec_error
+        raise exec_error
+
+    if not snapshot_restored:
+        raise RuntimeError(
+            f"PoC executed but snapshot_restore '{snap_name}' failed: {rollback_error}"
+        )
+
+    assert exec_result is not None
+    return {
+        "ok": True,
+        "action": "run_approved_poc",
+        "run_dir": str(run_dir),
+        "language": validated["language"],
+        "exitcode": exec_result.exitcode,
+        "stdout": exec_result.stdout,
+        "stderr": exec_result.stderr,
+        "stdout_truncated": exec_result.stdout_truncated,
+        "stderr_truncated": exec_result.stderr_truncated,
+        "snapshot_restored": snapshot_restored,
+        "snapshot_name": snap_name,
+    }
+
+
+def _cleanup_runtime_artifacts(run_dir: Path, state: dict[str, Any]) -> None:
+    for key in ("qmp_sock", "qga_sock", "overlay_path", "ovmf_vars_qcow2"):
+        val = state.get(key)
+        if isinstance(val, str) and val:
+            p = Path(val)
+            try:
+                if p.parent.resolve() == run_dir.resolve() and p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+
+
+def _stop_vm_instance(
+    run_dir: Path,
+    state: dict[str, Any],
+    new_state_label: str = "stopped",
+    stop_watchdog: bool = True,
+    cleanup_dir: bool = False,
+) -> None:
+    qemu_pid = state.get("qemu_pid")
+    if _pid_alive(qemu_pid, "qemu-system-x86_64"):
+        qmp_sock = state.get("qmp_sock")
+        if isinstance(qmp_sock, str) and qmp_sock and os.path.exists(qmp_sock):
+            qmp = QmpClient(qmp_sock, timeout=3.0)
+            try:
+                qmp.connect(wait_timeout=1.5)
+                qmp.quit()
+            except QmpError:
+                pass
+            finally:
+                qmp.close()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and _pid_alive(qemu_pid, "qemu-system-x86_64"):
+            time.sleep(0.1)
+        _terminate_pid(qemu_pid, "qemu-system-x86_64", wait_secs=3.0)
+
+    if stop_watchdog:
+        wd_pid = state.get("watchdog_pid")
+        if isinstance(wd_pid, int) and wd_pid != os.getpid():
+            _terminate_pid(wd_pid, "blaze-cyber-qemu-bridge", wait_secs=1.5)
+
+    if cleanup_dir:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        return
+
+    _cleanup_runtime_artifacts(run_dir, state)
+    state["state"] = new_state_label
+    state["qemu_pid"] = None
+    state["watchdog_pid"] = None
+    write_state_atomic(run_dir, state)
+
+
+def action_stop(req: dict[str, Any]) -> dict[str, Any]:
+    run_dir = validate_managed_run_dir(req.get("run_dir"), require_state=True)
+    state = read_state(run_dir)
+    cleanup_dir = bool(req.get("cleanup", False))
+    _stop_vm_instance(
+        run_dir,
+        state,
+        new_state_label="stopped",
+        stop_watchdog=True,
+        cleanup_dir=cleanup_dir,
+    )
+    return {
+        "ok": True,
+        "action": "stop",
+        "run_dir": str(run_dir),
+        "running": False,
+        "state": "stopped",
+        "cleaned_up": cleanup_dir,
+    }
+
+
+def run_watchdog(raw_run_dir: str) -> int:
+    """Monitor idle timeout and optional parent_pid for a running QEMU instance."""
+    try:
+        run_dir = validate_managed_run_dir(raw_run_dir, require_state=True)
+    except ValueError:
+        return 1
+
+    while True:
+        try:
+            state = read_state(run_dir)
+        except Exception:
+            return 0
+
+        if state.get("state") != "running":
+            return 0
+
+        qemu_pid = state.get("qemu_pid")
+        if not _pid_alive(qemu_pid, "qemu-system-x86_64"):
+            _cleanup_runtime_artifacts(run_dir, state)
+            state["state"] = "exited"
+            state["qemu_pid"] = None
+            state["watchdog_pid"] = None
+            try:
+                write_state_atomic(run_dir, state)
+            except OSError:
+                pass
+            return 0
+
+        parent_pid = state.get("parent_pid")
+        if isinstance(parent_pid, int) and not _pid_alive(parent_pid):
+            _stop_vm_instance(
+                run_dir,
+                state,
+                new_state_label="parent_exited_stopped",
+                stop_watchdog=False,
+            )
+            return 0
+
+        idle_limit = clamp_idle_timeout_secs(
+            state.get("idle_timeout_secs", DEFAULT_IDLE_TIMEOUT_SECS)
+        )
+        last_ts = float(state.get("last_activity_ts", time.time()))
+        if (time.time() - last_ts) >= idle_limit:
+            _stop_vm_instance(
+                run_dir,
+                state,
+                new_state_label="idle_stopped",
+                stop_watchdog=False,
+            )
+            return 0
+
+        time.sleep(5.0)
+
+
+def handle_request(req: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(req, dict):
+        raise ValueError("Request payload must be a JSON object")
+    action = req.get("action")
+    if action == "capabilities":
+        return action_capabilities()
+    if action == "start":
+        return action_start(req)
+    if action == "status":
+        return action_status(req)
+    if action == "probe":
+        return action_probe(req)
+    if action == "run_approved_poc":
+        return action_run_approved_poc(req)
+    if action == "snapshot_restore":
+        return action_snapshot_restore(req)
+    if action == "stop":
+        return action_stop(req)
+    raise ValueError(f"Unknown bridge action: {action!r}")
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="blaze-cyber-qemu-bridge",
+        description="Standalone headless dual-mode QEMU/KVM bridge for Blaze Cyber Mode.",
+    )
+    parser.add_argument("--request-json", type=str, default=None)
+    parser.add_argument("--watchdog", type=str, default=None)
+    args = parser.parse_args(argv)
+
+    if args.watchdog is not None:
+        return run_watchdog(args.watchdog)
+
+    action_name: Optional[str] = None
+    try:
+        if args.request_json is not None:
+            raw_text = args.request_json
+        else:
+            raw_bytes = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+            if len(raw_bytes) > MAX_STDIN_BYTES:
+                raise ValueError(f"Stdin JSON request exceeds {MAX_STDIN_BYTES} bytes")
+            raw_text = raw_bytes.decode("utf-8")
+
+        if not raw_text.strip():
+            raise ValueError("Empty JSON request")
+        req = json.loads(raw_text)
+        if isinstance(req, dict) and isinstance(req.get("action"), str):
+            action_name = req["action"]
+        resp = handle_request(req)
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+        return 0
+    except Exception as exc:
+        err_payload: dict[str, Any] = {
+            "ok": False,
+            "error": str(exc),
+        }
+        if action_name:
+            err_payload["action"] = action_name
+        sys.stdout.write(json.dumps(err_payload) + "\n")
+        sys.stdout.flush()
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

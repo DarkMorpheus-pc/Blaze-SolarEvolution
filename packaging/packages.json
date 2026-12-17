@@ -149,6 +149,7 @@
    "/usr/bin/portadora",
    "/usr/bin/blaze-freeze-guard",
    "/usr/libexec/blaze-subtitle-worker",
+   "/usr/libexec/blaze-cyber-qemu-bridge",
    "/usr/share/applications/blaze-ai-motion.desktop",
    "/usr/share/applications/blaze-firebond.desktop",
    "/usr/share/applications/blaze-portadora.desktop",
