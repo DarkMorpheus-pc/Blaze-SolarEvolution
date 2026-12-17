@@ -10,6 +10,7 @@
 // ==============================================================================
 
 use crate::agent_stream::LiveTurnEvent;
+use crate::ai_privacy::{ensure_cyber_local_llm_only, is_strict_loopback_url};
 use crate::blazeai::{
     build_system_prompt_with_brain, execute_single_model_call_streaming, probe_ollama_models,
     BlazeAiSecrets, ChatMessage, ChatRole, MemoryFact,
@@ -18,9 +19,15 @@ use crate::brain_store::normalize_turkish;
 use crate::voice_pipeline::VisionAttachment;
 use serde::{Deserialize, Serialize};
 use solar_common::{
-    t, ui_lang, AiBrainMode, BlazeAiProvider, CompanionCharacter, OmnibarConfig,
-    SubagentRoleBinding,
+    t, ui_lang, AiBrainMode, BlazeAiProvider, CompanionCharacter, CyberExecutionProfile,
+    OmnibarConfig, SubagentRoleBinding,
 };
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Instant;
 
 /// Explicit engineering specialization for the core BlazeOS companion roster
@@ -174,6 +181,370 @@ pub struct ResolvedRoleTarget {
     pub brain_label: &'static str,
     pub loras: Vec<LoraRequestSpec>,
     pub keep_alive_override: Option<String>,
+    pub base_url: Option<String>,
+}
+
+/// Lifecycle state of a model slot managed by [`ModelScheduler`] in `llama-server` Router Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ModelSlotState {
+    #[default]
+    Unloaded,
+    Loading,
+    Resident,
+    Running,
+    Evicting,
+}
+
+/// Parsed adapter entry returned by `llama-server` Router Mode `GET /lora-adapters`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouterLoraEntry {
+    pub id: usize,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub scale: f32,
+}
+
+fn router_root_url(endpoint: &str) -> String {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/v1")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn validate_router_loopback(endpoint: &str) -> Result<String, String> {
+    let root = router_root_url(endpoint);
+    if !is_strict_loopback_url(&root) {
+        return Err(t(
+            "Router Mode yalnızca yerel loopback uç noktalarında (127.0.0.1, localhost, [::1]) izin verilir",
+            "Router Mode is only permitted on strict loopback endpoints (127.0.0.1, localhost, [::1])",
+        )
+        .to_string());
+    }
+    Ok(root)
+}
+
+/// Coordinates VRAM-bounded model slot residency and `llama-server` Router Mode HTTP helpers.
+#[derive(Debug, Clone)]
+pub struct ModelScheduler {
+    profile: CyberExecutionProfile,
+    slots: HashMap<String, ModelSlotState>,
+    lru_order: Vec<String>,
+}
+
+#[allow(dead_code)]
+impl ModelScheduler {
+    pub fn new(profile: CyberExecutionProfile) -> Self {
+        Self {
+            profile,
+            slots: HashMap::new(),
+            lru_order: Vec::new(),
+        }
+    }
+
+    pub fn slot_state(&self, slot: &str) -> ModelSlotState {
+        self.slots
+            .get(slot)
+            .copied()
+            .unwrap_or(ModelSlotState::Unloaded)
+    }
+
+    pub fn parse_router_lora_adapters(raw_json: &str) -> Vec<RouterLoraEntry> {
+        let trimmed = raw_json.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        if let Ok(entries) = serde_json::from_str::<Vec<RouterLoraEntry>>(trimmed) {
+            return entries;
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            for key in ["data", "adapters"] {
+                if let Some(arr) = val.get(key) {
+                    if let Ok(entries) = serde_json::from_value::<Vec<RouterLoraEntry>>(arr.clone())
+                    {
+                        return entries;
+                    }
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn resolve_lora_id_by_name(
+        entries: &[RouterLoraEntry],
+        adapter_name: &str,
+    ) -> Option<usize> {
+        let needle = adapter_name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        for entry in entries {
+            if entry.path == needle {
+                return Some(entry.id);
+            }
+            if Path::new(&entry.path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                == Some(needle)
+            {
+                return Some(entry.id);
+            }
+        }
+        None
+    }
+
+    pub fn build_load_request(endpoint: &str, model_id: &str) -> (String, String) {
+        let root = router_root_url(endpoint);
+        let url = format!("{}/models/load", root);
+        let body = serde_json::json!({ "model": model_id }).to_string();
+        (url, body)
+    }
+
+    pub fn build_unload_request(endpoint: &str, model_id: &str) -> (String, String) {
+        let root = router_root_url(endpoint);
+        let url = format!("{}/models/unload", root);
+        let body = serde_json::json!({ "model": model_id }).to_string();
+        (url, body)
+    }
+
+    pub fn transition_for_request(&mut self, slot: &str, heavy_slot: bool) -> Vec<String> {
+        let mut evicted = Vec::new();
+        let max_resident: usize = match self.profile {
+            CyberExecutionProfile::HotDualVram8Gb => {
+                if heavy_slot {
+                    1
+                } else {
+                    2
+                }
+            }
+            CyberExecutionProfile::SequentialColdSwap
+            | CyberExecutionProfile::SingleModelFallback => 1,
+        };
+
+        for (name, state) in self.slots.iter_mut() {
+            if name != slot && *state == ModelSlotState::Running {
+                *state = ModelSlotState::Resident;
+            }
+        }
+
+        let keep_others = max_resident.saturating_sub(1);
+        let active_others: Vec<String> = self
+            .lru_order
+            .iter()
+            .filter(|name| {
+                name.as_str() != slot
+                    && !matches!(
+                        self.slots
+                            .get(name.as_str())
+                            .copied()
+                            .unwrap_or(ModelSlotState::Unloaded),
+                        ModelSlotState::Unloaded
+                    )
+            })
+            .cloned()
+            .collect();
+
+        if active_others.len() > keep_others {
+            let evict_count = active_others.len() - keep_others;
+            for victim in active_others.into_iter().take(evict_count) {
+                self.slots.insert(victim.clone(), ModelSlotState::Unloaded);
+                self.lru_order.retain(|s| s != &victim);
+                evicted.push(victim);
+            }
+        }
+
+        self.lru_order.retain(|s| s != slot);
+        self.lru_order.push(slot.to_string());
+        self.slots.insert(slot.to_string(), ModelSlotState::Running);
+
+        evicted
+    }
+
+    pub fn probe_router_lora_adapters(endpoint: &str) -> Result<Vec<RouterLoraEntry>, String> {
+        let root = validate_router_loopback(endpoint)?;
+        let url = format!("{}/lora-adapters", root);
+        let out = Command::new("/usr/bin/curl")
+            .args(["-fsS", "--max-time", "5", &url])
+            .output()
+            .map_err(|e| format!("Failed to probe router lora-adapters: {}", e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Router lora-adapters probe failed with status {}",
+                out.status
+            ));
+        }
+        let raw = String::from_utf8_lossy(&out.stdout);
+        Ok(Self::parse_router_lora_adapters(&raw))
+    }
+
+    pub fn execute_router_unload(endpoint: &str, model_id: &str) -> Result<(), String> {
+        let root = validate_router_loopback(endpoint)?;
+        let (url, body) = Self::build_unload_request(&root, model_id);
+        let out = Command::new("/usr/bin/curl")
+            .args([
+                "-fsS",
+                "--max-time",
+                "10",
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "-d",
+                &body,
+                &url,
+            ])
+            .output()
+            .map_err(|e| format!("Failed to unload router model '{}': {}", model_id, e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Router unload for '{}' failed with status {}",
+                model_id, out.status
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Requirement fact tracked across a Cyber/Subagent session (`confirmed` | `unknown` | `suggested`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRequirementEntry {
+    pub key: String,
+    pub value: String,
+    pub status: String,
+}
+
+/// Persisted `0600` JSON store separating confirmed facts from unknown/suggested requirements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SessionStateStore {
+    pub session_id: String,
+    #[serde(default)]
+    pub entries: Vec<SessionRequirementEntry>,
+}
+
+fn sanitize_session_id(session_id: &str) -> String {
+    let sanitized: String = session_id
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if sanitized.is_empty() {
+        "default".to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn session_state_path(dir: &Path, session_id: &str) -> PathBuf {
+    dir.join(format!("session_{}.json", sanitize_session_id(session_id)))
+}
+
+#[allow(dead_code)]
+impl SessionStateStore {
+    pub fn new(session_id: &str) -> Self {
+        Self {
+            session_id: sanitize_session_id(session_id),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn load_from_dir(dir: &Path, session_id: &str) -> Self {
+        let path = session_state_path(dir, session_id);
+        let Ok(mut file) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        else {
+            return Self::new(session_id);
+        };
+        let mut raw = String::new();
+        if std::io::Read::read_to_string(&mut file, &mut raw).is_err() {
+            return Self::new(session_id);
+        }
+        match serde_json::from_str::<Self>(&raw) {
+            Ok(mut parsed) => {
+                parsed.session_id = sanitize_session_id(session_id);
+                parsed
+            }
+            Err(_) => Self::new(session_id),
+        }
+    }
+
+    pub fn save_to_dir(&self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create session state dir: {}", e))?;
+        let safe_id = sanitize_session_id(&self.session_id);
+        let target_path = session_state_path(dir, &safe_id);
+        let tmp_path = dir.join(format!(".session_{}.{}.tmp", safe_id, std::process::id()));
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| format!("Failed to serialize session state: {}", e))?;
+
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp_path)?;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to write session state: {}", e));
+        }
+        if let Err(e) = fs::rename(&tmp_path, &target_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to commit session state: {}", e));
+        }
+        let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600));
+        Ok(())
+    }
+
+    pub fn upsert_requirement(&mut self, key: &str, value: &str, status: &str) {
+        let clean_key = key.trim();
+        if clean_key.is_empty() {
+            return;
+        }
+        let clean_value = value.trim().to_string();
+        let clean_status = match status.trim().to_ascii_lowercase().as_str() {
+            "confirmed" => "confirmed",
+            "suggested" => "suggested",
+            _ => "unknown",
+        }
+        .to_string();
+
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.key == clean_key) {
+            existing.value = clean_value;
+            existing.status = clean_status;
+        } else {
+            self.entries.push(SessionRequirementEntry {
+                key: clean_key.to_string(),
+                value: clean_value,
+                status: clean_status,
+            });
+        }
+    }
+
+    pub fn confirmed_summary(&self) -> String {
+        self.entries
+            .iter()
+            .filter(|e| e.status == "confirmed" && !e.key.trim().is_empty())
+            .map(|e| format!("{}={}", e.key, e.value))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -628,12 +999,22 @@ pub(crate) fn resolve_target_for_role_with_hw(
         None
     };
 
+    let base_url = {
+        let trimmed = binding.base_url.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+
     ResolvedRoleTarget {
         provider,
         model,
         brain_label,
         loras,
         keep_alive_override,
+        base_url,
     }
 }
 
@@ -693,6 +1074,14 @@ fn clone_cfg_for_target(base: &OmnibarConfig, target: &ResolvedRoleTarget) -> Om
     let mut c = base.clone();
     c.ai_provider = target.provider;
     c.ai_model = target.model.clone();
+    if let Some(ref url) = target.base_url {
+        let trimmed = url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            c.ai_custom_base_url = trimmed.to_string();
+        }
+    } else if target.provider != base.ai_provider {
+        c.ai_custom_base_url.clear();
+    }
     if let Some(ref ka) = target.keep_alive_override {
         c.ai_local_keep_alive = ka.clone();
     }
@@ -759,6 +1148,10 @@ pub fn execute_subagent_route(
 ) -> Result<Option<SubagentPipelineResult>, String> {
     if matches!(route, SubagentRoutePlan::Direct) {
         return Ok(None);
+    }
+
+    if cfg.cyber_security.enabled {
+        ensure_cyber_local_llm_only(cfg.ai_provider, &cfg.effective_ai_base_url())?;
     }
 
     let emit_phase = |label: String| {
@@ -1485,5 +1878,134 @@ mod tests {
         assert!(s_dir.contains("Stolas"));
         let k_dir = build_engineering_role_directive(Some(CompanionCharacter::Koz)).unwrap();
         assert!(k_dir.contains("Köz"));
+    }
+
+    #[test]
+    fn model_scheduler_hot_dual_keeps_two_slots_resident_and_cold_swap_evicts() {
+        let mut hot = ModelScheduler::new(CyberExecutionProfile::HotDualVram8Gb);
+        assert!(hot.transition_for_request("cybercore_4b", false).is_empty());
+        assert!(hot.transition_for_request("specialist_1_7b", false).is_empty());
+        assert_eq!(hot.slot_state("cybercore_4b"), ModelSlotState::Resident);
+        assert_eq!(hot.slot_state("specialist_1_7b"), ModelSlotState::Running);
+
+        let mut cold = ModelScheduler::new(CyberExecutionProfile::SequentialColdSwap);
+        assert!(cold.transition_for_request("cybercore_4b", false).is_empty());
+        let evicted = cold.transition_for_request("coder_7b", true);
+        assert_eq!(evicted, vec!["cybercore_4b".to_string()]);
+        assert_eq!(cold.slot_state("cybercore_4b"), ModelSlotState::Unloaded);
+        assert_eq!(cold.slot_state("coder_7b"), ModelSlotState::Running);
+    }
+
+    #[test]
+    fn router_lora_adapter_id_lookup_matches_filename_suffix() {
+        let json = r#"[{"id":0,"path":"/models/cyber_sast.gguf","scale":0.0},{"id":1,"path":"/models/cyber_vm_probe.gguf","scale":0.0}]"#;
+        let parsed = ModelScheduler::parse_router_lora_adapters(json);
+        assert_eq!(
+            ModelScheduler::resolve_lora_id_by_name(&parsed, "cyber_vm_probe.gguf"),
+            Some(1)
+        );
+        assert_eq!(
+            ModelScheduler::resolve_lora_id_by_name(&parsed, "missing.gguf"),
+            None
+        );
+    }
+
+    #[test]
+    fn model_scheduler_build_requests_and_rejects_non_loopback_endpoints() {
+        let (load_url, load_body) =
+            ModelScheduler::build_load_request("http://127.0.0.1:8081/v1/", "cybercore_4b");
+        assert_eq!(load_url, "http://127.0.0.1:8081/models/load");
+        assert_eq!(load_body, r#"{"model":"cybercore_4b"}"#);
+
+        let (unload_url, unload_body) =
+            ModelScheduler::build_unload_request("http://localhost:8081", "specialist_1_7b");
+        assert_eq!(unload_url, "http://localhost:8081/models/unload");
+        assert_eq!(unload_body, r#"{"model":"specialist_1_7b"}"#);
+
+        assert!(ModelScheduler::probe_router_lora_adapters("http://192.168.1.50:8081").is_err());
+        assert!(ModelScheduler::execute_router_unload("http://127.0.0.1.evil.tld:8081", "m").is_err());
+    }
+
+    #[test]
+    fn session_state_store_roundtrips_confirmed_vs_unknown_requirements() {
+        let dir = std::env::temp_dir().join(format!("blaze_sched_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let mut store = SessionStateStore::new("sess_1");
+        store.upsert_requirement("target_scope", "qemu_iso", "confirmed");
+        store.upsert_requirement("berp_disk", "", "unknown");
+        store.save_to_dir(&dir).expect("save");
+        let loaded = SessionStateStore::load_from_dir(&dir, "sess_1");
+        assert_eq!(loaded.entries.len(), 2);
+        assert!(loaded.confirmed_summary().contains("target_scope=qemu_iso"));
+        assert!(!loaded.confirmed_summary().contains("berp_disk"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_state_store_enforces_0600_perms_and_sanitizes_session_id() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("blaze_sched_perm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let mut store = SessionStateStore::new("../../etc/passwd");
+        store.upsert_requirement("scope", "local", "suggested");
+        store.upsert_requirement("scope", "qemu_iso", "confirmed");
+        store.save_to_dir(&dir).expect("save");
+
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("readdir")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let path = files[0].path();
+        assert!(path.starts_with(&dir));
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let loaded = SessionStateStore::load_from_dir(&dir, "../../etc/passwd");
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].value, "qemu_iso");
+        assert_eq!(loaded.entries[0].status, "confirmed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn role_base_url_override_applies_without_mutating_global_config() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.ai_provider = BlazeAiProvider::Ollama;
+        cfg.ai_custom_base_url = "http://127.0.0.1:11434".to_string();
+        cfg.subagent_router.coder_mimo.provider = Some(BlazeAiProvider::OpenAiCompatible);
+        cfg.subagent_router.coder_mimo.model = "cyber_coder".to_string();
+        cfg.subagent_router.coder_mimo.base_url = "http://127.0.0.1:8081/v1".to_string();
+
+        cfg.subagent_router.orchestrator.base_url = "http://127.0.0.1:11435".to_string();
+
+        let coder_target =
+            resolve_target_for_role_with_hw(&cfg, SubagentRole::Coder, &[], false, 16_384, 8_192);
+        assert_eq!(
+            coder_target.base_url.as_deref(),
+            Some("http://127.0.0.1:8081/v1")
+        );
+        let coder_cfg = clone_cfg_for_target(&cfg, &coder_target);
+        assert_eq!(coder_cfg.ai_provider, BlazeAiProvider::OpenAiCompatible);
+        assert_eq!(coder_cfg.effective_ai_base_url(), "http://127.0.0.1:8081/v1");
+
+        let orch_target = resolve_target_for_role_with_hw(
+            &cfg,
+            SubagentRole::Orchestrator,
+            &["qwen3.5:4b".to_string()],
+            false,
+            16_384,
+            8_192,
+        );
+        let orch_cfg = clone_cfg_for_target(&cfg, &orch_target);
+        assert_eq!(orch_cfg.ai_provider, BlazeAiProvider::Ollama);
+        assert_eq!(orch_cfg.effective_ai_base_url(), "http://127.0.0.1:11435");
+
+        // Global config remains unmutated
+        assert_eq!(cfg.ai_provider, BlazeAiProvider::Ollama);
+        assert_eq!(cfg.ai_custom_base_url, "http://127.0.0.1:11434");
     }
 }
