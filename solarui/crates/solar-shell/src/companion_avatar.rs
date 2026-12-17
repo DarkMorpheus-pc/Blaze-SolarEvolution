@@ -1307,10 +1307,40 @@ fn localized_companion_summary(cfg: &OmnibarConfig) -> &'static str {
 
 /// Builds the Graphite + Blaze Ember `GtkPopover` for editing companion name,
 /// 8 vector shapes (`4x2`), 16 expressions (`4x4`), and 12 flat colors (`6x2`).
+/// Classic Omnibar uses this unlocked version; Blaze AI Motion Studio calls
+/// [`build_studio_companion_customizer_popover`] to enforce the 3-character Cyber lock.
 pub fn build_companion_customizer_popover(
     parent_btn: &Button,
     avatar: &CompanionAvatarWidget,
     callbacks: CompanionCustomizerCallbacks,
+) -> Popover {
+    build_companion_customizer_popover_impl(parent_btn, avatar, callbacks, false)
+}
+
+/// Builds the Studio-scoped companion customizer popover, locking `Solar`, `Kıvılcım`,
+/// and `Sis` dynamically whenever Cyber Security Mode is active.
+pub fn build_studio_companion_customizer_popover(
+    parent_btn: &Button,
+    avatar: &CompanionAvatarWidget,
+    callbacks: CompanionCustomizerCallbacks,
+) -> Popover {
+    build_companion_customizer_popover_impl(parent_btn, avatar, callbacks, true)
+}
+
+fn default_character_btn_tooltip(ch: CompanionCharacter) -> String {
+    format!(
+        "{} ({}) — {}",
+        ch.display_name(),
+        localized_character_role(ch),
+        localized_character_summary(ch)
+    )
+}
+
+fn build_companion_customizer_popover_impl(
+    parent_btn: &Button,
+    avatar: &CompanionAvatarWidget,
+    callbacks: CompanionCustomizerCallbacks,
+    studio_cyber_lock: bool,
 ) -> Popover {
     let popover = Popover::new();
     popover.set_parent(parent_btn);
@@ -1352,12 +1382,7 @@ pub fn build_companion_customizer_popover(
     for (idx, ch) in CompanionCharacter::ALL.iter().copied().enumerate() {
         let btn = Button::new();
         btn.add_css_class("companion-opt-btn");
-        btn.set_tooltip_text(Some(&format!(
-            "{} ({}) — {}",
-            ch.display_name(),
-            localized_character_role(ch),
-            localized_character_summary(ch)
-        )));
+        btn.set_tooltip_text(Some(&default_character_btn_tooltip(ch)));
         if init_char == Some(ch) {
             btn.add_css_class("companion-opt-active");
         }
@@ -1919,6 +1944,81 @@ pub fn build_companion_customizer_popover(
 
     // Ensure CSS provider applied if opened in standalone tests
     let _ = CssProvider::new();
+
+    if studio_cyber_lock {
+        let cb_roster_lock = char_buttons.clone();
+        let sh_lock = active_shape.clone();
+        let ex_lock = active_expr.clone();
+        let col_lock = active_color.clone();
+        let gl_lock = active_glasses.clone();
+        let bt_lock = banner_title.clone();
+        let bd_lock = banner_desc.clone();
+        let n_lock = name_entry.clone();
+        let prog_lock = programmatic_name_edit.clone();
+        let sb_lock = shape_buttons.clone();
+        let eb_lock = expr_buttons.clone();
+        let col_btns_lock = color_buttons.clone();
+        let sync_lock = Rc::new(move || {
+            let live_cfg = SolarConfig::load();
+            let cyber_on = live_cfg.omnibar.cyber_security.enabled;
+            let active_ch = live_cfg.omnibar.active_character();
+            for (ch_item, cb_btn) in cb_roster_lock.borrow().iter() {
+                if cyber_on && !ch_item.supports_cyber_mode() {
+                    cb_btn.set_sensitive(false);
+                    cb_btn.add_css_class("cyber-locked-character");
+                    cb_btn.set_tooltip_text(Some(crate::studio_views::cyber_character_locked_tooltip()));
+                } else {
+                    cb_btn.set_sensitive(true);
+                    cb_btn.remove_css_class("cyber-locked-character");
+                    cb_btn.set_tooltip_text(Some(&default_character_btn_tooltip(*ch_item)));
+                }
+                if active_ch == Some(*ch_item) {
+                    cb_btn.add_css_class("companion-opt-active");
+                } else {
+                    cb_btn.remove_css_class("companion-opt-active");
+                }
+            }
+            sh_lock.set(live_cfg.omnibar.companion_shape);
+            ex_lock.set(live_cfg.omnibar.companion_expression);
+            *col_lock.borrow_mut() = live_cfg.omnibar.companion_color.clone();
+            gl_lock.set(live_cfg.omnibar.wears_round_glasses());
+            prog_lock.set(true);
+            n_lock.set_text(&live_cfg.omnibar.effective_companion_name());
+            prog_lock.set(false);
+            bt_lock.set_text(&format!(
+                "{} · {}",
+                live_cfg.omnibar.effective_companion_name(),
+                localized_companion_subtitle(&live_cfg.omnibar)
+            ));
+            bd_lock.set_text(localized_companion_summary(&live_cfg.omnibar));
+            for (s, b, d) in sb_lock.borrow().iter() {
+                if *s == live_cfg.omnibar.companion_shape {
+                    b.add_css_class("companion-opt-active");
+                } else {
+                    b.remove_css_class("companion-opt-active");
+                }
+                d.queue_draw();
+            }
+            for (e, b, d) in eb_lock.borrow().iter() {
+                if *e == live_cfg.omnibar.companion_expression {
+                    b.add_css_class("companion-opt-active");
+                } else {
+                    b.remove_css_class("companion-opt-active");
+                }
+                d.queue_draw();
+            }
+            for (c_hex, b) in col_btns_lock.borrow().iter() {
+                if c_hex.eq_ignore_ascii_case(&live_cfg.omnibar.companion_color) {
+                    b.add_css_class("companion-color-active");
+                } else {
+                    b.remove_css_class("companion-color-active");
+                }
+            }
+        });
+        sync_lock();
+        let sync_show = sync_lock.clone();
+        popover.connect_show(move |_| sync_show());
+    }
 
     scroller.set_child(Some(&content));
     popover.set_child(Some(&scroller));

@@ -1078,6 +1078,9 @@ pub fn prepare_live_history_for_turn(
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
     });
     history
 }
@@ -4064,6 +4067,9 @@ fn dispatch_user_turn(
                 grill_cards: Vec::new(),
                 character_learnings: Vec::new(),
                 duration_secs: 0,
+                cyber_findings: Vec::new(),
+                cyber_audit_summary: String::new(),
+                cyber_evidence_count: 0,
             };
             let persist_chat = st.cfg.omnibar.ai_persist_chat;
             let _ = st.memory_store.append_message(user_msg, persist_chat);
@@ -4294,6 +4300,9 @@ fn dispatch_user_turn(
                             grill_cards: Vec::new(),
                             character_learnings: Vec::new(),
                             duration_secs: 0,
+                            cyber_findings: Vec::new(),
+                            cyber_audit_summary: String::new(),
+                            cyber_evidence_count: 0,
                         };
                         let persist_chat = st.cfg.omnibar.ai_persist_chat;
                         let _ = st.memory_store.append_message(assistant_msg, persist_chat);
@@ -5495,6 +5504,9 @@ mod tests {
             grill_cards: Vec::new(),
             character_learnings: Vec::new(),
             duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
         };
         let llm_hist = prepare_live_history_for_turn(vec![raw_msg], desktop_on.clone(), true);
         let eff_hist = crate::blazeai::ensure_user_turn_in_history(&llm_hist, raw_user, 1);

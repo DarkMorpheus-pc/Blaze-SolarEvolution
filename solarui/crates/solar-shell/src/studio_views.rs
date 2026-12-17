@@ -9,9 +9,11 @@
 // ==============================================================================
 
 use crate::agent_tools::launch_approved_command_in_terminal;
+use crate::ai_privacy::ensure_cyber_local_llm_only;
 use crate::blazeai::{
-    curated_models_for_provider, probe_ollama_models, probe_provider_models_for_cfg,
-    validate_http_url, BlazeAiSecrets, LocalMemoryStore,
+    apply_cyber_mode_toggle, curated_models_for_provider, discover_active_qemu_run_dir,
+    probe_ollama_models, probe_provider_models_for_cfg, validate_http_url, BlazeAiSecrets,
+    LocalMemoryStore,
 };
 use crate::brain_store::BrainStore;
 use crate::browser_cdp::{
@@ -21,6 +23,8 @@ use crate::browser_cdp::{
 use crate::companion_avatar::{
     build_static_mini_avatar_for_cfg, resolve_character_visuals, CompanionAvatarWidget,
 };
+use crate::cyber_engine::default_cyber_traces_dir;
+use crate::cyber_tools::{invoke_qemu_bridge_json, resolve_cyber_qemu_bridge_bin};
 use crate::living_flow::{FluidCloud, FluidCloudTone};
 use crate::local_ai::{
     delete_ollama_model, ensure_ollama_serving, find_ollama_binary, import_local_gguf_model,
@@ -55,15 +59,17 @@ use gtk4::{
 use solar_common::{
     normalize_hex_color, save_ui_language_pref, t, ui_lang, AgentPermissionMode, AiBrainMode,
     AiDigestInterval, BlazeAiProvider, BlazeAppearanceConfig, BlazeThemeCategory, BlazeThemePreset,
-    ChatParticipant, CompanionCharacter, CompanionExpression, ImageBackendPref, LiveVisionMode,
+    ChatParticipant, CompanionCharacter, CompanionExpression, CyberExecutionProfile,
+    CyberQemuTargetMode, CyberSecurityConfig, CyberTargetScope, ImageBackendPref, LiveVisionMode,
     OmnibarConfig, PerformanceProfile, SolarConfig, StudioDensityMode, StudioRadiusScale,
     SubtitleEngineMode, SubtitleOverlayMode, UiLanguagePref, BLAZE_ACCENT_SWATCHES,
 };
 use std::cell::{Cell, RefCell};
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub fn permission_mode_title(mode: AgentPermissionMode) -> &'static str {
     match mode {
@@ -536,6 +542,260 @@ fn color_swatch_chip(hex: &str, size: i32, rounded_full: bool) -> gtk4::DrawingA
 }
 
 // ==============================================================================
+// CYBER MODE UI HELPERS (Non-Chatbot Banner, 3-Character Lock & Manifest Import)
+// ==============================================================================
+
+pub fn cyber_mode_banner_copy() -> (&'static str, &'static str) {
+    if ui_lang().is_en() {
+        (
+            "You are not in chatbot mode",
+            "Blaze Cyber Security Audit Engine active — Local Multi-LoRA + Evidence Gate engaged (Persephone, Stolas, Köz)",
+        )
+    } else {
+        (
+            "Şu an chatbot modunda değilsiniz",
+            "Blaze Siber Güvenlik Denetim Motoru aktif — Yerel Multi-LoRA + Kanıt Doğrulama devrede (Persephone, Stolas, Köz)",
+        )
+    }
+}
+
+pub fn cyber_character_locked_tooltip() -> &'static str {
+    t(
+        "Siber Güvenlik Modu yalnızca Persephone, Stolas ve Köz tarafından desteklenir",
+        "Cyber Security Mode is supported exclusively by Persephone, Stolas, and Köz",
+    )
+}
+
+pub fn filter_cyber_group_characters(chars: &[CompanionCharacter]) -> Vec<CompanionCharacter> {
+    chars
+        .iter()
+        .copied()
+        .filter(|c| c.supports_cyber_mode())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CyberAdapterSlot {
+    Sast,
+    VmProbe,
+    CveWeb,
+    Verifier,
+}
+
+impl CyberAdapterSlot {
+    fn from_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sast_code" | "sast" | "lora_sast" => Some(Self::Sast),
+            "vm_probe" | "vm" | "lora_vm_probe" => Some(Self::VmProbe),
+            "cve_web" | "cve" | "threat_intel" | "lora_cve_web" => Some(Self::CveWeb),
+            "repro_verifier" | "verifier" | "repro" | "lora_verifier" => Some(Self::Verifier),
+            _ => None,
+        }
+    }
+}
+
+fn extract_adapter_spec_from_value(val: &serde_json::Value) -> Option<(String, Option<u8>)> {
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some((trimmed.to_string(), None))
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let adapter = ["adapter", "lora_adapter", "path", "filename", "id"]
+                .iter()
+                .find_map(|k| map.get(*k).and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let scale = map
+                .get("scale_pct")
+                .and_then(|v| v.as_u64())
+                .map(|n| n.clamp(1, 100) as u8);
+            Some((adapter, scale))
+        }
+        _ => None,
+    }
+}
+
+/// Validates and imports a `blaze_cyber_manifest.json` bundle definition into `CyberSecurityConfig`.
+/// Strictly enforces loopback-only endpoints via `ensure_cyber_local_llm_only` and leaves `cfg`
+/// untouched if any field fails validation.
+pub fn import_blaze_cyber_manifest_json(
+    raw_json: &str,
+    cfg: &mut CyberSecurityConfig,
+) -> Result<(), String> {
+    let root: serde_json::Value = serde_json::from_str(raw_json.trim())
+        .map_err(|e| format!("Invalid blaze_cyber_manifest.json: {}", e))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "Manifest root must be a JSON object".to_string())?;
+
+    let specialist_base_url = obj
+        .get("specialist_base_url")
+        .or_else(|| obj.get("base_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Manifest missing non-empty 'specialist_base_url'".to_string())?
+        .trim_end_matches('/')
+        .to_string();
+
+    ensure_cyber_local_llm_only(BlazeAiProvider::OpenAiCompatible, &specialist_base_url)?;
+
+    let orchestrator_url = obj
+        .get("orchestrator_base_url")
+        .or_else(|| obj.get("orchestrator_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string());
+    if let Some(ref orch_u) = orchestrator_url {
+        ensure_cyber_local_llm_only(BlazeAiProvider::OpenAiCompatible, orch_u)?;
+    }
+
+    let preset_path = [
+        "llama_server_preset_path",
+        "preset_ini",
+        "preset_path",
+        "cyber_models_ini",
+    ]
+    .iter()
+    .find_map(|k| obj.get(*k).and_then(|v| v.as_str()))
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(str::to_string);
+
+    let orchestrator_model = obj
+        .get("orchestrator_model")
+        .or_else(|| obj.get("cybercore_model"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let specialist_base_model = obj
+        .get("specialist_base_model")
+        .or_else(|| obj.get("specialist_model"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut sast: Option<(String, Option<u8>)> = None;
+    let mut vm_probe: Option<(String, Option<u8>)> = None;
+    let mut cve_web: Option<(String, Option<u8>)> = None;
+    let mut verifier: Option<(String, Option<u8>)> = None;
+
+    let mut assign_slot = |slot: CyberAdapterSlot, spec: (String, Option<u8>)| match slot {
+        CyberAdapterSlot::Sast => sast = Some(spec),
+        CyberAdapterSlot::VmProbe => vm_probe = Some(spec),
+        CyberAdapterSlot::CveWeb => cve_web = Some(spec),
+        CyberAdapterSlot::Verifier => verifier = Some(spec),
+    };
+
+    if let Some(adapters_val) = obj.get("lora_adapters") {
+        match adapters_val {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    if let Some(slot) = CyberAdapterSlot::from_key(k) {
+                        if let Some(spec) = extract_adapter_spec_from_value(v) {
+                            assign_slot(slot, spec);
+                        }
+                    }
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                for (idx, item) in arr.iter().enumerate() {
+                    if let Some(item_obj) = item.as_object() {
+                        let role_key = ["role", "specialist", "kind"]
+                            .iter()
+                            .find_map(|k| item_obj.get(*k).and_then(|v| v.as_str()))
+                            .unwrap_or("");
+                        if let Some(slot) = CyberAdapterSlot::from_key(role_key) {
+                            if let Some(spec) = extract_adapter_spec_from_value(item) {
+                                assign_slot(slot, spec);
+                            }
+                        }
+                    } else if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let low = s.to_ascii_lowercase();
+                        let inferred = if low.contains("sast") {
+                            Some(CyberAdapterSlot::Sast)
+                        } else if low.contains("vm_probe") || low.contains("vm-probe") {
+                            Some(CyberAdapterSlot::VmProbe)
+                        } else if low.contains("cve") {
+                            Some(CyberAdapterSlot::CveWeb)
+                        } else if low.contains("verif") || low.contains("repro") {
+                            Some(CyberAdapterSlot::Verifier)
+                        } else {
+                            match idx {
+                                0 => Some(CyberAdapterSlot::Sast),
+                                1 => Some(CyberAdapterSlot::VmProbe),
+                                2 => Some(CyberAdapterSlot::CveWeb),
+                                3 => Some(CyberAdapterSlot::Verifier),
+                                _ => None,
+                            }
+                        };
+                        if let Some(slot) = inferred {
+                            assign_slot(slot, (s.to_string(), None));
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err("Manifest 'lora_adapters' must be a JSON object or array".to_string());
+            }
+        }
+    }
+
+    let sast_spec =
+        sast.ok_or_else(|| "Manifest missing 'sast_code' LoRA adapter binding".to_string())?;
+    let vm_spec =
+        vm_probe.ok_or_else(|| "Manifest missing 'vm_probe' LoRA adapter binding".to_string())?;
+    let cve_spec =
+        cve_web.ok_or_else(|| "Manifest missing 'cve_web' LoRA adapter binding".to_string())?;
+    let ver_spec = verifier
+        .ok_or_else(|| "Manifest missing 'repro_verifier' LoRA adapter binding".to_string())?;
+
+    if let Some(p) = preset_path {
+        cfg.llama_server_preset_path = p;
+    }
+    if let Some(om) = orchestrator_model {
+        cfg.orchestrator.model = om;
+    }
+    if let Some(ou) = orchestrator_url {
+        cfg.orchestrator.provider = Some(BlazeAiProvider::OpenAiCompatible);
+        cfg.orchestrator.base_url = ou;
+    }
+    cfg.specialist_base.provider = Some(BlazeAiProvider::OpenAiCompatible);
+    cfg.specialist_base.base_url = specialist_base_url.clone();
+    if let Some(ref sm) = specialist_base_model {
+        cfg.specialist_base.model = sm.clone();
+    }
+
+    let apply_lora = |target: &mut solar_common::SubagentRoleBinding, spec: (String, Option<u8>)| {
+        target.provider = Some(BlazeAiProvider::OpenAiCompatible);
+        target.base_url = specialist_base_url.clone();
+        if let Some(ref sm) = specialist_base_model {
+            target.model = sm.clone();
+        }
+        target.lora_adapter = spec.0;
+        if let Some(sc) = spec.1 {
+            target.lora_scale_pct = sc;
+        }
+    };
+    apply_lora(&mut cfg.lora_sast, sast_spec);
+    apply_lora(&mut cfg.lora_vm_probe, vm_spec);
+    apply_lora(&mut cfg.lora_cve_web, cve_spec);
+    apply_lora(&mut cfg.lora_verifier, ver_spec);
+
+    Ok(())
+}
+
+// ==============================================================================
 // TOP-BAR 6-CHARACTER SELECTOR POPOVER (Live Cairo Mini Avatars + Customizer)
 // ==============================================================================
 
@@ -589,10 +849,18 @@ pub fn build_studio_character_popover(
 
             for ch in CompanionCharacter::ALL {
                 let is_act = active_ch == Some(ch);
+                let cyber_locked = cfg.omnibar.cyber_security.enabled && !ch.supports_cyber_mode();
                 let btn = Button::new();
                 btn.add_css_class("studio-sidebar-row-btn");
                 if is_act {
                     btn.add_css_class("studio-sidebar-row-active");
+                }
+                if cyber_locked {
+                    btn.set_sensitive(false);
+                    btn.add_css_class("cyber-locked-character");
+                    btn.set_tooltip_text(Some(cyber_character_locked_tooltip()));
+                } else {
+                    btn.set_tooltip_text(Some(character_role_title(ch)));
                 }
                 let row = GtkBox::new(Orientation::Horizontal, 10);
                 let (vis_shape, vis_expr, vis_color, vis_glasses) =
@@ -716,6 +984,13 @@ pub fn build_group_participant_popover(
     sub.set_wrap(true);
     sub.set_xalign(0.0);
     root.append(&sub);
+
+    let cyber_lock_note = Label::new(Some(cyber_character_locked_tooltip()));
+    cyber_lock_note.add_css_class("blazeai-msg-note");
+    cyber_lock_note.set_wrap(true);
+    cyber_lock_note.set_xalign(0.0);
+    cyber_lock_note.set_visible(SolarConfig::load().omnibar.cyber_security.enabled);
+    root.append(&cyber_lock_note);
 
     // 1. Character grid (2x3 with live mini Cairo avatars)
     let selected_char = Rc::new(Cell::new(CompanionCharacter::Stolas));
@@ -858,13 +1133,51 @@ pub fn build_group_participant_popover(
             }
         })
     };
+    let sync_cyber_lock: Rc<dyn Fn()> = {
+        let btns = char_btns.clone();
+        let sel = selected_char.clone();
+        let note = cyber_lock_note.clone();
+        let pdd = prov_dd.clone();
+        Rc::new(move || {
+            let cyber_on = SolarConfig::load().omnibar.cyber_security.enabled;
+            note.set_visible(cyber_on);
+            if cyber_on && !sel.get().supports_cyber_mode() {
+                sel.set(CompanionCharacter::Stolas);
+            }
+            for (c_i, b_i) in btns.borrow().iter() {
+                let locked = cyber_on && !c_i.supports_cyber_mode();
+                b_i.set_sensitive(!locked);
+                if locked {
+                    b_i.add_css_class("cyber-locked-character");
+                    b_i.set_tooltip_text(Some(cyber_character_locked_tooltip()));
+                } else {
+                    b_i.remove_css_class("cyber-locked-character");
+                    b_i.set_tooltip_text(Some(character_role_title(*c_i)));
+                }
+                if *c_i == sel.get() {
+                    b_i.add_css_class("studio-pill-selected");
+                } else {
+                    b_i.remove_css_class("studio-pill-selected");
+                }
+            }
+            if cyber_on && matches!(pdd.selected(), 2 | 3 | 4) {
+                pdd.set_selected(0);
+            }
+        })
+    };
+    sync_cyber_lock();
+
     {
         let rc = refresh_chips.clone();
         prov_dd.connect_selected_notify(move |_| rc());
     }
     {
         let rc = refresh_chips.clone();
-        pop.connect_show(move |_| rc());
+        let scl = sync_cyber_lock.clone();
+        pop.connect_show(move |_| {
+            scl();
+            rc();
+        });
     }
 
     // 4. Add button
@@ -876,8 +1189,15 @@ pub fn build_group_participant_popover(
         let me = model_entry.clone();
         let pop_w = pop.downgrade();
         let on_add = on_add_participant.clone();
+        let note_c = cyber_lock_note.clone();
         add_btn.connect_clicked(move |_| {
+            let cyber_on = SolarConfig::load().omnibar.cyber_security.enabled;
             let ch = sel_c.get();
+            if cyber_on && !ch.supports_cyber_mode() {
+                note_c.set_text(cyber_character_locked_tooltip());
+                note_c.set_visible(true);
+                return;
+            }
             let prov: Option<BlazeAiProvider> = match pdd.selected() {
                 1 => Some(BlazeAiProvider::Ollama),
                 2 => Some(BlazeAiProvider::Gemini),
@@ -886,6 +1206,23 @@ pub fn build_group_participant_popover(
                 5 => Some(BlazeAiProvider::OpenAiCompatible),
                 _ => None,
             };
+            if cyber_on
+                && matches!(
+                    prov,
+                    Some(
+                        BlazeAiProvider::Gemini
+                            | BlazeAiProvider::OpenAi
+                            | BlazeAiProvider::Anthropic
+                    )
+                )
+            {
+                note_c.set_text(t(
+                    "Siber Güvenlik Modu bulut sağlayıcılara izin vermez; Yerel Ollama veya llama-server seçin.",
+                    "Cyber Security Mode forbids cloud providers; select Local Ollama or llama-server.",
+                ));
+                note_c.set_visible(true);
+                return;
+            }
             let model = me.text().trim().to_string();
             let ts_ms = chrono::Local::now().timestamp_millis();
             let participant = ChatParticipant {
@@ -6844,6 +7181,10 @@ pub fn open_studio_settings_modal(
     sub_scroll.set_child(Some(&sub_box));
     stack.add_named(&sub_scroll, Some("subagents"));
 
+    // --- TAB 6B: SİBER GÜVENLİK (BLAZE CYBERCORE) / CYBER SECURITY ---
+    let cyber_scroll = build_cyber_settings_tab(&modal, fluid_cloud.clone(), on_state_changed.clone());
+    stack.add_named(&cyber_scroll, Some("cyber"));
+
     // --- TAB 7: GİZLİLİK & KVKK / PRIVACY & KVKK ---
     let priv_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -8333,7 +8674,7 @@ pub fn open_studio_settings_modal(
     stack.add_named(&dp_scroll, Some("digest_proactive"));
 
     // Wire left rail buttons
-    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 9] = [
+    let tab_defs: [(&'static str, &'static str, &'static [&'static str]); 10] = [
         ("general", t("Genel", "General"), &["emblem-system-symbolic"]),
         (
             "privacy",
@@ -8344,6 +8685,11 @@ pub fn open_studio_settings_modal(
             "subagents",
             t("Alt Ajanlar & Beyinler", "Subagents & Brains"),
             &["network-workgroup-symbolic", "system-run-symbolic"],
+        ),
+        (
+            "cyber",
+            t("Siber Güvenlik", "Cyber Security"),
+            &["security-high-symbolic", "utilities-terminal-symbolic"],
         ),
         ("voice", t("Ses & Beyin", "Voice & Brain"), &["audio-speakers-symbolic"]),
         (
@@ -8400,6 +8746,1451 @@ pub fn open_studio_settings_modal(
     root.append(&right);
     modal.set_child(Some(&root));
     modal.present();
+}
+
+static MANAGED_LLAMA_SERVER: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+
+fn managed_llama_server_slot() -> &'static Mutex<Option<Child>> {
+    MANAGED_LLAMA_SERVER.get_or_init(|| Mutex::new(None))
+}
+
+fn find_llama_server_binary() -> Option<PathBuf> {
+    for fixed in ["/usr/bin/llama-server", "/usr/local/bin/llama-server"] {
+        let p = PathBuf::from(fixed);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let cand = dir.join("llama-server");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn parse_loopback_port_from_url(url: &str) -> u16 {
+    let trimmed = url.trim();
+    let after_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if let Some(rest_v6) = authority.strip_prefix('[') {
+        if let Some((_, after_bracket)) = rest_v6.split_once(']') {
+            if let Some(port_s) = after_bracket.strip_prefix(':') {
+                if let Ok(p) = port_s.parse::<u16>() {
+                    if p > 0 {
+                        return p;
+                    }
+                }
+            }
+        }
+        return 8081;
+    }
+    if let Some((_, port_s)) = authority.rsplit_once(':') {
+        if let Ok(p) = port_s.parse::<u16>() {
+            if p > 0 {
+                return p;
+            }
+        }
+    }
+    8081
+}
+
+fn discover_default_live_iso_path() -> Option<PathBuf> {
+    if let Some(env_iso) = std::env::var_os("BLAZE_E2E_ISO") {
+        let p = PathBuf::from(env_iso);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    for env_key in ["BLAZEFEDORA_ROOT", "SOLAR_REPO_ROOT"] {
+        if let Some(val) = std::env::var_os(env_key) {
+            search_dirs.push(PathBuf::from(val));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors().take(5) {
+            search_dirs.push(anc.to_path_buf());
+        }
+    }
+    for dir in search_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name.starts_with("Blaze-SolarEvolution")
+                && name.ends_with(".iso")
+                && p.is_file()
+            {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn is_managed_llama_running() -> bool {
+    let Ok(mut guard) = managed_llama_server_slot().lock() else {
+        return false;
+    };
+    if let Some(ref mut child) = *guard {
+        match child.try_wait() {
+            Ok(None) => return true,
+            Ok(Some(_)) | Err(_) => {
+                *guard = None;
+            }
+        }
+    }
+    false
+}
+
+fn format_cyber_traces_summary(dir: &Path) -> String {
+    let main_log = dir.join("traces.jsonl");
+    let rot_log = dir.join("traces.jsonl.1");
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for path in [&main_log, &rot_log] {
+        if let Ok(meta) = std::fs::metadata(path) {
+            bytes += meta.len();
+        }
+        if let Ok(txt) = std::fs::read_to_string(path) {
+            count += txt.lines().filter(|l| !l.trim().is_empty()).count();
+        }
+    }
+    if ui_lang().is_en() {
+        format!("{} trace records ({} KiB)", count, bytes / 1024)
+    } else {
+        format!("{} iz kaydı ({} KiB)", count, bytes / 1024)
+    }
+}
+
+fn build_cyber_settings_tab(
+    modal: &Window,
+    fluid_cloud: FluidCloud,
+    on_state_changed: Rc<dyn Fn()>,
+) -> ScrolledWindow {
+    let cyber_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .vexpand(true)
+        .build();
+    let cyber_box = GtkBox::new(Orientation::Vertical, 14);
+    cyber_box.set_margin_start(22);
+    cyber_box.set_margin_end(22);
+    cyber_box.set_margin_bottom(22);
+
+    let cfg0 = SolarConfig::load();
+    let c_cfg0 = cfg0.omnibar.cyber_security.clone();
+
+    let intro = Label::new(Some(t(
+        "Yetkili BlazeOS öz-denetimi için Yerel Multi-LoRA + Çevrimdışı QEMU + Rust Kanıt Kapısı motoru. Etkinleştirildiğinde Stüdyo sohbet botu modundan çıkar; bulut LLM'lere veri gönderimi engellenir ve yalnızca Persephone, Stolas ile Köz kullanılabilir.",
+        "Local Multi-LoRA + Offline QEMU + Rust Evidence Gate engine for authorized BlazeOS self-auditing. When active, Studio leaves chatbot mode, blocks cloud LLM egress, and locks the roster to Persephone, Stolas, and Köz.",
+    )));
+    intro.add_css_class("studio-view-sub");
+    intro.set_wrap(true);
+    intro.set_xalign(0.0);
+    cyber_box.append(&intro);
+
+    // 1. Master Switch, Local-Only Lock & Scope/Profile Card
+    let master_card = GtkBox::new(Orientation::Vertical, 10);
+    master_card.add_css_class("studio-card");
+
+    let master_row = GtkBox::new(Orientation::Horizontal, 12);
+    let master_col = GtkBox::new(Orientation::Vertical, 2);
+    master_col.set_hexpand(true);
+    let master_t = Label::new(Some(t(
+        "Siber Güvenlik Modu (Blaze CyberCore)",
+        "Cyber Security Mode (Blaze CyberCore)",
+    )));
+    master_t.add_css_class("studio-card-title");
+    master_t.set_halign(gtk4::Align::Start);
+    let master_d = Label::new(Some(t(
+        "Açıldığında Stüdyo üstünde kalıcı uyarı şeridi gösterilir; host dosya yazma ve komutları Turbo/Oto modda dahi açık onay gerektirir.",
+        "Displays a persistent Studio warning banner and forces explicit host-approval even when Auto/Turbo permission mode is active.",
+    )));
+    master_d.add_css_class("studio-view-sub");
+    master_d.set_wrap(true);
+    master_d.set_xalign(0.0);
+    master_col.append(&master_t);
+    master_col.append(&master_d);
+
+    let master_sw = Switch::new();
+    master_sw.set_valign(gtk4::Align::Center);
+    master_sw.set_active(c_cfg0.enabled && cfg0.omnibar.allows_local_ai());
+    master_row.append(&master_col);
+    master_row.append(&master_sw);
+    master_card.append(&master_row);
+
+    let lock_row = GtkBox::new(Orientation::Horizontal, 8);
+    let local_lock_lbl = Label::new(None);
+    local_lock_lbl.add_css_class("studio-kbd-hint");
+    local_lock_lbl.set_hexpand(true);
+    local_lock_lbl.set_wrap(true);
+    local_lock_lbl.set_xalign(0.0);
+    let switch_local_ollama_btn = Button::with_label(t(
+        "Yerel Ollama'ya Geç (127.0.0.1)",
+        "Switch to Local Ollama (127.0.0.1)",
+    ));
+    switch_local_ollama_btn.add_css_class("studio-secondary-btn");
+    lock_row.append(&local_lock_lbl);
+    lock_row.append(&switch_local_ollama_btn);
+    master_card.append(&lock_row);
+
+    let sync_local_lock_ui: Rc<dyn Fn()> = {
+        let lbl = local_lock_lbl.clone();
+        let sw_btn = switch_local_ollama_btn.clone();
+        Rc::new(move || {
+            let cur = SolarConfig::load();
+            let eff_url = cur.omnibar.effective_ai_base_url();
+            match ensure_cyber_local_llm_only(cur.omnibar.ai_provider, &eff_url) {
+                Ok(()) => {
+                    lbl.set_text(&format!(
+                        "{}: {} ({})",
+                        t("Yerel LLM Kilidi Hazır", "Local LLM Lock Ready"),
+                        provider_display_name(cur.omnibar.ai_provider),
+                        eff_url
+                    ));
+                    sw_btn.set_visible(false);
+                }
+                Err(_) => {
+                    lbl.set_text(&format!(
+                        "{}: {} ({})",
+                        t(
+                            "Uyarı: Aktif Stüdyo sağlayıcısı bulut/uzak — Siber Mod yerel loopback gerektirir",
+                            "Warning: Active Studio provider is cloud/remote — Cyber Mode requires local loopback",
+                        ),
+                        provider_display_name(cur.omnibar.ai_provider),
+                        eff_url
+                    ));
+                    sw_btn.set_visible(true);
+                }
+            }
+        })
+    };
+    sync_local_lock_ui();
+
+    {
+        let sync_l = sync_local_lock_ui.clone();
+        let on_ch = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        switch_local_ollama_btn.connect_clicked(move |_| {
+            let _ = SolarConfig::update(|c| {
+                c.omnibar.ai_provider = BlazeAiProvider::Ollama;
+                c.omnibar.ai_custom_base_url = BlazeAiProvider::Ollama.default_base_url().to_string();
+            });
+            sync_l();
+            on_ch();
+            cl.pulse(
+                t("Yerel Ollama sağlayıcısı seçildi", "Switched to local Ollama provider"),
+                FluidCloudTone::Success,
+                false,
+            );
+        });
+    }
+
+    let suppress_master = Rc::new(Cell::new(false));
+    {
+        let sup = suppress_master.clone();
+        let on_ch = on_state_changed.clone();
+        let cl = fluid_cloud.clone();
+        let sync_l = sync_local_lock_ui.clone();
+        master_sw.connect_state_set(move |sw, active| {
+            if sup.get() {
+                return glib::Propagation::Proceed;
+            }
+            if active && !SolarConfig::load().omnibar.allows_local_ai() {
+                let _ = SolarConfig::update(|c| apply_cyber_mode_toggle(&mut c.omnibar, false));
+                sup.set(true);
+                sw.set_active(false);
+                sup.set(false);
+                cl.pulse(
+                    t(
+                        "Önce Gizlilik & KVKK sekmesinden Yerel AI onayı verin",
+                        "Grant Local AI consent in Privacy & KVKK first",
+                    ),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+                return glib::Propagation::Stop;
+            }
+            let _ = SolarConfig::update(|c| apply_cyber_mode_toggle(&mut c.omnibar, active));
+            sync_l();
+            on_ch();
+            cl.pulse(
+                if active {
+                    t(
+                        "Siber Güvenlik Modu etkin (Persephone, Stolas, Köz)",
+                        "Cyber Security Mode active (Persephone, Stolas, Köz)",
+                    )
+                } else {
+                    t(
+                        "Siber Güvenlik Modu kapatıldı — normal sohbet moduna dönüldü",
+                        "Cyber Security Mode disabled — returned to normal chat mode",
+                    )
+                },
+                if active {
+                    FluidCloudTone::Info
+                } else {
+                    FluidCloudTone::Success
+                },
+                false,
+            );
+            glib::Propagation::Proceed
+        });
+    }
+
+    master_card.append(&Separator::new(Orientation::Horizontal));
+
+    let scope_row = GtkBox::new(Orientation::Horizontal, 12);
+    let scope_lbl = Label::new(Some(t("Denetim Kapsamı", "Audit Target Scope")));
+    scope_lbl.add_css_class("studio-card-title");
+    scope_lbl.set_hexpand(true);
+    scope_lbl.set_halign(gtk4::Align::Start);
+    let scope_titles = [
+        t(
+            "Yalnızca İzole QEMU + Repo (Önerilen)",
+            "Isolated QEMU + Repo Only (Recommended)",
+        ),
+        t(
+            "QEMU + Repo + Host Salt-Okunur Tanı",
+            "QEMU + Repo + Host Read-Only Diagnostics",
+        ),
+    ];
+    let scope_dd = DropDown::new(Some(StringList::new(&scope_titles)), gtk4::Expression::NONE);
+    scope_dd.set_selected(match c_cfg0.target_scope {
+        CyberTargetScope::QemuAndRepoOnly => 0,
+        CyberTargetScope::QemuRepoAndHostReadOnly => 1,
+    });
+    {
+        let on_ch = on_state_changed.clone();
+        scope_dd.connect_selected_notify(move |dd| {
+            let scope = if dd.selected() == 1 {
+                CyberTargetScope::QemuRepoAndHostReadOnly
+            } else {
+                CyberTargetScope::QemuAndRepoOnly
+            };
+            let _ = SolarConfig::update(|c| c.omnibar.cyber_security.target_scope = scope);
+            on_ch();
+        });
+    }
+    scope_row.append(&scope_lbl);
+    scope_row.append(&scope_dd);
+    master_card.append(&scope_row);
+
+    let prof_row = GtkBox::new(Orientation::Horizontal, 12);
+    let prof_lbl = Label::new(Some(t("VRAM Yürütme Profili", "VRAM Execution Profile")));
+    prof_lbl.add_css_class("studio-card-title");
+    prof_lbl.set_hexpand(true);
+    prof_lbl.set_halign(gtk4::Align::Start);
+    let prof_titles = [
+        t(
+            "Sıcak Çift VRAM (4B + 1.7B Router Mode)",
+            "Hot Dual VRAM (4B + 1.7B Router Mode)",
+        ),
+        t("Sıralı Bellek Takası (Cold Swap)", "Sequential Cold Swap"),
+        t("Yerel Tek Model Yedek", "Single Local Model Fallback"),
+    ];
+    let prof_dd = DropDown::new(Some(StringList::new(&prof_titles)), gtk4::Expression::NONE);
+    prof_dd.set_selected(match c_cfg0.execution_profile {
+        CyberExecutionProfile::HotDualVram8Gb => 0,
+        CyberExecutionProfile::SequentialColdSwap => 1,
+        CyberExecutionProfile::SingleModelFallback => 2,
+    });
+    {
+        let on_ch = on_state_changed.clone();
+        prof_dd.connect_selected_notify(move |dd| {
+            let prof = match dd.selected() {
+                1 => CyberExecutionProfile::SequentialColdSwap,
+                2 => CyberExecutionProfile::SingleModelFallback,
+                _ => CyberExecutionProfile::HotDualVram8Gb,
+            };
+            let _ = SolarConfig::update(|c| c.omnibar.cyber_security.execution_profile = prof);
+            on_ch();
+        });
+    }
+    prof_row.append(&prof_lbl);
+    prof_row.append(&prof_dd);
+    master_card.append(&prof_row);
+    cyber_box.append(&master_card);
+
+    // 2. Dual-Mode Headless QEMU Card
+    let qemu_card = GtkBox::new(Orientation::Vertical, 10);
+    qemu_card.add_css_class("studio-card");
+    let qemu_hdr = Label::new(Some(t(
+        "Çift Modlu Başsız QEMU / KVM Hedef Yöneticisi (0 MB VRAM)",
+        "Dual-Mode Headless QEMU / KVM Target Manager (0 MB VRAM)",
+    )));
+    qemu_hdr.add_css_class("studio-card-title");
+    qemu_hdr.set_halign(gtk4::Align::Start);
+    qemu_card.append(&qemu_hdr);
+
+    let mode_row = GtkBox::new(Orientation::Horizontal, 12);
+    let mode_lbl = Label::new(Some(t("VM Hedef Modu", "VM Target Mode")));
+    mode_lbl.set_hexpand(true);
+    mode_lbl.set_halign(gtk4::Align::Start);
+    let mode_titles = [
+        t("Canlı ISO (-cdrom)", "Live ISO (-cdrom)"),
+        t(
+            "Kurulu Altın Disk (.qcow2 CoW Katmanı)",
+            "Installed Golden Disk (.qcow2 CoW Overlay)",
+        ),
+    ];
+    let q_mode_dd = DropDown::new(Some(StringList::new(&mode_titles)), gtk4::Expression::NONE);
+    q_mode_dd.set_selected(match c_cfg0.qemu_target_mode {
+        CyberQemuTargetMode::LiveIso => 0,
+        CyberQemuTargetMode::InstalledGoldenDisk => 1,
+    });
+    {
+        let on_ch = on_state_changed.clone();
+        q_mode_dd.connect_selected_notify(move |dd| {
+            let m = if dd.selected() == 1 {
+                CyberQemuTargetMode::InstalledGoldenDisk
+            } else {
+                CyberQemuTargetMode::LiveIso
+            };
+            let _ = SolarConfig::update(|c| c.omnibar.cyber_security.qemu_target_mode = m);
+            on_ch();
+        });
+    }
+    mode_row.append(&mode_lbl);
+    mode_row.append(&q_mode_dd);
+    qemu_card.append(&mode_row);
+
+    let wire_file_picker_row = |parent: &GtkBox,
+                                label_txt: &str,
+                                placeholder: &str,
+                                initial_val: &str,
+                                filter_ext: &'static str,
+                                modal_ref: &Window,
+                                on_save: Rc<dyn Fn(String)>|
+     -> Entry {
+        let row = GtkBox::new(Orientation::Horizontal, 8);
+        let lbl = Label::new(Some(label_txt));
+        lbl.set_size_request(155, -1);
+        lbl.set_halign(gtk4::Align::Start);
+        let entry = Entry::new();
+        entry.set_hexpand(true);
+        entry.set_placeholder_text(Some(placeholder));
+        entry.set_text(initial_val);
+        let browse_btn = Button::with_label(t("Seç...", "Browse..."));
+        browse_btn.add_css_class("studio-secondary-btn");
+        {
+            let cb = on_save.clone();
+            entry.connect_changed(move |e| cb(e.text().trim().to_string()));
+        }
+        {
+            let mw = modal_ref.downgrade();
+            let ent_c = entry.clone();
+            let title_owned = label_txt.to_string();
+            browse_btn.connect_clicked(move |_| {
+                let Some(win) = mw.upgrade() else {
+                    return;
+                };
+                let filter = FileFilter::new();
+                filter.add_suffix(filter_ext);
+                let filters = gio::ListStore::new::<FileFilter>();
+                filters.append(&filter);
+                let dlg = FileDialog::builder()
+                    .title(&title_owned)
+                    .modal(true)
+                    .filters(&filters)
+                    .build();
+                let ent_in = ent_c.clone();
+                dlg.open(Some(&win), gio::Cancellable::NONE, move |res| {
+                    if let Ok(file) = res {
+                        if let Some(p) = file.path() {
+                            ent_in.set_text(&p.to_string_lossy());
+                        }
+                    }
+                });
+            });
+        }
+        row.append(&lbl);
+        row.append(&entry);
+        row.append(&browse_btn);
+        parent.append(&row);
+        entry
+    };
+
+    let _iso_entry = wire_file_picker_row(
+        &qemu_card,
+        t("Canlı ISO Yolu", "Live ISO Path"),
+        t("Boş = otomatik workspace/BLAZE_E2E_ISO keşfi", "Empty = auto-discover ISO"),
+        &c_cfg0.qemu_iso_path,
+        "iso",
+        modal,
+        Rc::new(|val| {
+            let _ = SolarConfig::update(|c| c.omnibar.cyber_security.qemu_iso_path = val);
+        }),
+    );
+
+    let _golden_entry = wire_file_picker_row(
+        &qemu_card,
+        t("Altın Disk (.qcow2)", "Golden Disk (.qcow2)"),
+        "BlazeOS-installed-golden.qcow2",
+        &c_cfg0.qemu_golden_disk_path,
+        "qcow2",
+        modal,
+        Rc::new(|val| {
+            let _ = SolarConfig::update(|c| c.omnibar.cyber_security.qemu_golden_disk_path = val);
+        }),
+    );
+
+    let _ovmf_entry = wire_file_picker_row(
+        &qemu_card,
+        "OVMF_VARS",
+        "OVMF_VARS.4m.fd / OVMF_VARS.qcow2",
+        &c_cfg0.qemu_golden_ovmf_vars_path,
+        "fd",
+        modal,
+        Rc::new(|val| {
+            let _ = SolarConfig::update(|c| {
+                c.omnibar.cyber_security.qemu_golden_ovmf_vars_path = val
+            });
+        }),
+    );
+
+    let hw_row = GtkBox::new(Orientation::Horizontal, 12);
+    let ram_lbl = Label::new(Some(t("VM RAM (MiB)", "VM RAM (MiB)")));
+    let ram_spin = SpinButton::with_range(2048.0, 8192.0, 512.0);
+    ram_spin.set_value(c_cfg0.qemu_memory_mb.clamp(2048, 8192) as f64);
+    ram_spin.connect_value_changed(|sp| {
+        let val = sp.value() as u32;
+        let _ = SolarConfig::update(|c| {
+            c.omnibar.cyber_security.qemu_memory_mb = val;
+            c.omnibar.cyber_security.clamp_qemu_memory_mb();
+        });
+    });
+
+    let fw_lbl = Label::new(Some(t("Donanım Yazılımı", "Firmware")));
+    fw_lbl.set_margin_start(12);
+    let fw_dd = DropDown::new(
+        Some(StringList::new(&["UEFI (OVMF)", "Legacy BIOS"])),
+        gtk4::Expression::NONE,
+    );
+    fw_dd.set_selected(if c_cfg0.qemu_firmware.eq_ignore_ascii_case("bios") {
+        1
+    } else {
+        0
+    });
+    fw_dd.connect_selected_notify(|dd| {
+        let fw = if dd.selected() == 1 { "bios" } else { "uefi" };
+        let _ = SolarConfig::update(|c| c.omnibar.cyber_security.qemu_firmware = fw.to_string());
+    });
+    hw_row.append(&ram_lbl);
+    hw_row.append(&ram_spin);
+    hw_row.append(&fw_lbl);
+    hw_row.append(&fw_dd);
+    qemu_card.append(&hw_row);
+
+    let qemu_status_lbl = Label::new(Some(t(
+        "QEMU yetenekleri ve çalışan VM durumu kontrol ediliyor...",
+        "Checking QEMU capabilities and live VM status...",
+    )));
+    qemu_status_lbl.add_css_class("studio-kbd-hint");
+    qemu_status_lbl.set_wrap(true);
+    qemu_status_lbl.set_xalign(0.0);
+    qemu_card.append(&qemu_status_lbl);
+
+    let qemu_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    let check_cap_btn = Button::with_label(t("Yetenekleri Kontrol Et", "Check Capabilities"));
+    check_cap_btn.add_css_class("studio-secondary-btn");
+    let start_vm_btn = Button::with_label(t("VM Başlat", "Start VM"));
+    start_vm_btn.add_css_class("studio-accent-btn");
+    let stop_vm_btn = Button::with_label(t("VM Durdur", "Stop VM"));
+    stop_vm_btn.add_css_class("danger-btn");
+    start_vm_btn.set_sensitive(false);
+    stop_vm_btn.set_sensitive(false);
+    qemu_btn_row.append(&check_cap_btn);
+    qemu_btn_row.append(&start_vm_btn);
+    qemu_btn_row.append(&stop_vm_btn);
+    qemu_card.append(&qemu_btn_row);
+
+    let refresh_qemu_status: Rc<dyn Fn()> = {
+        let st_l = qemu_status_lbl.clone();
+        let start_b = start_vm_btn.clone();
+        let stop_b = stop_vm_btn.clone();
+        let chk_b = check_cap_btn.clone();
+        Rc::new(move || {
+            let Some(bridge_bin) = resolve_cyber_qemu_bridge_bin() else {
+                st_l.set_text(t(
+                    "blaze-cyber-qemu-bridge bulunamadı — salt statik/host denetim modu etkin.",
+                    "blaze-cyber-qemu-bridge not found — static/host-only audit mode active.",
+                ));
+                start_b.set_sensitive(false);
+                start_b.set_tooltip_text(Some(t(
+                    "QEMU köprüsü sistemde kurulu değil",
+                    "QEMU bridge is not installed on this host",
+                )));
+                stop_b.set_sensitive(false);
+                return;
+            };
+            chk_b.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<(
+                Result<serde_json::Value, String>,
+                Option<serde_json::Value>,
+            )>(1);
+            std::thread::spawn(move || {
+                let caps = invoke_qemu_bridge_json(
+                    &bridge_bin,
+                    &serde_json::json!({ "action": "capabilities" }),
+                    5,
+                );
+                let live_status = discover_active_qemu_run_dir().and_then(|rd| {
+                    invoke_qemu_bridge_json(
+                        &bridge_bin,
+                        &serde_json::json!({
+                            "action": "status",
+                            "run_dir": rd.to_string_lossy(),
+                        }),
+                        5,
+                    )
+                    .ok()
+                });
+                let _ = tx.send_blocking((caps, live_status));
+            });
+            let st_u = st_l.clone();
+            let start_u = start_b.clone();
+            let stop_u = stop_b.clone();
+            let chk_u = chk_b.clone();
+            glib::spawn_future_local(async move {
+                chk_u.set_sensitive(true);
+                let Ok((caps_res, live_opt)) = rx.recv().await else {
+                    return;
+                };
+                let vm_running = live_opt
+                    .as_ref()
+                    .and_then(|v| v.get("running").and_then(|b| b.as_bool()))
+                    == Some(true);
+                match caps_res {
+                    Ok(caps) => {
+                        let q_ok = caps.get("qemu_available").and_then(|v| v.as_bool()) == Some(true);
+                        let kvm_ok =
+                            caps.get("kvm_available").and_then(|v| v.as_bool()) == Some(true);
+                        let ovmf_ok =
+                            caps.get("ovmf_available").and_then(|v| v.as_bool()) == Some(true);
+                        let vm_desc = if let Some(ref st) = live_opt {
+                            if vm_running {
+                                let mode = st.get("mode").and_then(|v| v.as_str()).unwrap_or("vm");
+                                let qga = st.get("qga_ready").and_then(|v| v.as_bool()) == Some(true);
+                                format!(
+                                    "{} ({}, qga={})",
+                                    t("VM ÇALIŞIYOR", "VM RUNNING"),
+                                    mode,
+                                    qga
+                                )
+                            } else {
+                                t("VM Durduruldu", "VM Stopped").to_string()
+                            }
+                        } else {
+                            t("Aktif VM Yok", "No Active VM").to_string()
+                        };
+                        st_u.set_text(&format!(
+                            "QEMU={} · KVM={} · OVMF={} · {}",
+                            q_ok, kvm_ok, ovmf_ok, vm_desc
+                        ));
+                        start_u.set_sensitive(q_ok && !vm_running);
+                        if !q_ok {
+                            start_u.set_tooltip_text(Some(t(
+                                "qemu-system-x86_64 veya qemu-img kurulu değil",
+                                "qemu-system-x86_64 or qemu-img is not installed",
+                            )));
+                        } else {
+                            start_u.set_tooltip_text(None);
+                        }
+                        stop_u.set_sensitive(vm_running);
+                    }
+                    Err(e) => {
+                        st_u.set_text(&format!(
+                            "{}: {}",
+                            t("QEMU yetenek kontrolü başarısız", "QEMU capability probe failed"),
+                            e
+                        ));
+                        start_u.set_sensitive(false);
+                        stop_u.set_sensitive(vm_running);
+                    }
+                }
+            });
+        })
+    };
+    refresh_qemu_status();
+
+    {
+        let rqs = refresh_qemu_status.clone();
+        check_cap_btn.connect_clicked(move |_| rqs());
+    }
+    {
+        let st_l = qemu_status_lbl.clone();
+        let start_b = start_vm_btn.clone();
+        let stop_b = stop_vm_btn.clone();
+        let rqs = refresh_qemu_status.clone();
+        let cl = fluid_cloud.clone();
+        let on_ch = on_state_changed.clone();
+        start_vm_btn.connect_clicked(move |_| {
+            let Some(bridge_bin) = resolve_cyber_qemu_bridge_bin() else {
+                return;
+            };
+            let mut cur = SolarConfig::load().omnibar.cyber_security;
+            cur.clamp_qemu_memory_mb();
+            let mode_str = match cur.qemu_target_mode {
+                CyberQemuTargetMode::LiveIso => "live_iso",
+                CyberQemuTargetMode::InstalledGoldenDisk => "installed_golden_disk",
+            };
+            let iso_path = if !cur.qemu_iso_path.trim().is_empty() {
+                cur.qemu_iso_path.trim().to_string()
+            } else if mode_str == "live_iso" {
+                discover_default_live_iso_path()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if mode_str == "live_iso" && iso_path.is_empty() {
+                st_l.set_text(t(
+                    "Canlı ISO yolu boş ve otomatik keşfedilemedi; yukarıdan bir .iso seçin.",
+                    "Live ISO path is empty and none was auto-discovered; select an .iso above.",
+                ));
+                cl.pulse(
+                    t("Canlı ISO seçilmedi", "No Live ISO selected"),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+                return;
+            }
+            if mode_str == "installed_golden_disk" && cur.qemu_golden_disk_path.trim().is_empty() {
+                st_l.set_text(t(
+                    "Altın Disk modu için geçerli bir .qcow2 dosya yolu seçin.",
+                    "Select a valid .qcow2 file path for Installed Golden Disk mode.",
+                ));
+                cl.pulse(
+                    t("Altın .qcow2 yolu eksik", "Missing golden .qcow2 path"),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+                return;
+            }
+
+            start_b.set_sensitive(false);
+            stop_b.set_sensitive(false);
+            st_l.set_text(t("İzole QEMU VM başlatılıyor...", "Starting isolated QEMU VM..."));
+            let req = serde_json::json!({
+                "action": "start",
+                "mode": mode_str,
+                "firmware": cur.qemu_firmware,
+                "memory_mb": cur.qemu_memory_mb,
+                "iso_path": iso_path,
+                "golden_disk_path": cur.qemu_golden_disk_path.trim(),
+                "golden_ovmf_vars_path": cur.qemu_golden_ovmf_vars_path.trim(),
+                "idle_timeout_secs": cur.qemu_idle_timeout_secs,
+                "parent_pid": std::process::id(),
+            });
+            let (tx, rx) = async_channel::bounded::<Result<serde_json::Value, String>>(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(invoke_qemu_bridge_json(&bridge_bin, &req, 45));
+            });
+            let rqs_u = rqs.clone();
+            let st_u = st_l.clone();
+            let cl_u = cl.clone();
+            let on_u = on_ch.clone();
+            glib::spawn_future_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(val)) => {
+                        let pid = val.get("pid").and_then(|v| v.as_i64()).unwrap_or(0);
+                        st_u.set_text(&format!(
+                            "{} (PID {})",
+                            t("İzole VM başlatıldı", "Isolated VM started"),
+                            pid
+                        ));
+                        cl_u.pulse(
+                            t("İzole QEMU VM çalışıyor", "Isolated QEMU VM running"),
+                            FluidCloudTone::Success,
+                            false,
+                        );
+                        on_u();
+                    }
+                    Ok(Err(e)) => {
+                        st_u.set_text(&format!(
+                            "{}: {}",
+                            t("VM başlatılamadı", "Failed to start VM"),
+                            e
+                        ));
+                        cl_u.pulse(
+                            t("QEMU VM başlatma hatası", "QEMU VM start failed"),
+                            FluidCloudTone::Danger,
+                            false,
+                        );
+                    }
+                    Err(_) => {}
+                }
+                rqs_u();
+            });
+        });
+    }
+    {
+        let st_l = qemu_status_lbl.clone();
+        let stop_b = stop_vm_btn.clone();
+        let rqs = refresh_qemu_status.clone();
+        let cl = fluid_cloud.clone();
+        let on_ch = on_state_changed.clone();
+        stop_vm_btn.connect_clicked(move |_| {
+            let Some(bridge_bin) = resolve_cyber_qemu_bridge_bin() else {
+                return;
+            };
+            let Some(run_dir) = discover_active_qemu_run_dir() else {
+                rqs();
+                return;
+            };
+            stop_b.set_sensitive(false);
+            st_l.set_text(t("İzole VM durduruluyor...", "Stopping isolated VM..."));
+            let req = serde_json::json!({
+                "action": "stop",
+                "run_dir": run_dir.to_string_lossy(),
+                "cleanup": true,
+            });
+            let (tx, rx) = async_channel::bounded::<Result<serde_json::Value, String>>(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(invoke_qemu_bridge_json(&bridge_bin, &req, 20));
+            });
+            let rqs_u = rqs.clone();
+            let cl_u = cl.clone();
+            let on_u = on_ch.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    match res {
+                        Ok(_) => {
+                            cl_u.pulse(
+                                t("İzole VM durduruldu ve temizlendi", "Isolated VM stopped and cleaned up"),
+                                FluidCloudTone::Info,
+                                false,
+                            );
+                            on_u();
+                        }
+                        Err(e) => {
+                            cl_u.pulse(&e, FluidCloudTone::Warning, false);
+                        }
+                    }
+                }
+                rqs_u();
+            });
+        });
+    }
+    cyber_box.append(&qemu_card);
+
+    // 3. Manifest Import, Optional Local llama-server Control & Loopback Role Cards
+    let router_card = GtkBox::new(Orientation::Vertical, 10);
+    router_card.add_css_class("studio-card");
+    let router_hdr = Label::new(Some(t(
+        "Yerel Multi-LoRA Router Mode ve Manifest İçe Aktarma",
+        "Local Multi-LoRA Router Mode & Manifest Import",
+    )));
+    router_hdr.add_css_class("studio-card-title");
+    router_hdr.set_halign(gtk4::Align::Start);
+    router_card.append(&router_hdr);
+
+    let preset_lbl = Label::new(Some(&if c_cfg0.llama_server_preset_path.trim().is_empty() {
+        t(
+            "Preset INI: Henüz blaze_cyber_manifest.json içe aktarılmadı",
+            "Preset INI: No blaze_cyber_manifest.json imported yet",
+        )
+        .to_string()
+    } else {
+        format!("Preset INI: {}", c_cfg0.llama_server_preset_path)
+    }));
+    preset_lbl.add_css_class("studio-kbd-hint");
+    preset_lbl.set_wrap(true);
+    preset_lbl.set_xalign(0.0);
+    router_card.append(&preset_lbl);
+
+    let router_actions_row = GtkBox::new(Orientation::Horizontal, 8);
+    let import_manifest_btn = Button::with_label(t(
+        "Manifest İçe Aktar (blaze_cyber_manifest.json)",
+        "Import Manifest (blaze_cyber_manifest.json)",
+    ));
+    import_manifest_btn.add_css_class("studio-accent-btn");
+    let llama_toggle_btn = Button::new();
+    llama_toggle_btn.add_css_class("studio-secondary-btn");
+    router_actions_row.append(&import_manifest_btn);
+    router_actions_row.append(&llama_toggle_btn);
+    router_card.append(&router_actions_row);
+
+    let llama_status_lbl = Label::new(None);
+    llama_status_lbl.add_css_class("studio-kbd-hint");
+    llama_status_lbl.set_wrap(true);
+    llama_status_lbl.set_xalign(0.0);
+    router_card.append(&llama_status_lbl);
+
+    let sync_llama_controls: Rc<dyn Fn()> = {
+        let btn = llama_toggle_btn.clone();
+        let st_l = llama_status_lbl.clone();
+        Rc::new(move || {
+            let cur = SolarConfig::load().omnibar.cyber_security;
+            let running = is_managed_llama_running();
+            let bin_opt = find_llama_server_binary();
+            if running {
+                btn.set_label(t("Yerel llama-server Durdur", "Stop Local llama-server"));
+                btn.set_sensitive(true);
+                btn.set_tooltip_text(None);
+                st_l.set_text(t(
+                    "Yönetilen yerel llama-server (127.0.0.1) çalışıyor",
+                    "Managed local llama-server (127.0.0.1) is running",
+                ));
+            } else if let Some(ref bin_p) = bin_opt {
+                btn.set_label(t("Yerel llama-server Başlat", "Start Local llama-server"));
+                let preset_ok = !cur.llama_server_preset_path.trim().is_empty()
+                    && Path::new(cur.llama_server_preset_path.trim()).is_file();
+                btn.set_sensitive(preset_ok);
+                if preset_ok {
+                    btn.set_tooltip_text(None);
+                    st_l.set_text(&format!(
+                        "{}: {}",
+                        t("Hazır ikili", "Ready binary"),
+                        bin_p.display()
+                    ));
+                } else {
+                    btn.set_tooltip_text(Some(t(
+                        "Önce geçerli bir cyber_models.ini preset yolu içeren manifest içe aktarın",
+                        "Import a manifest with a valid cyber_models.ini preset path first",
+                    )));
+                    st_l.set_text(t(
+                        "llama-server hazır; başlatmak için önce manifest ile cyber_models.ini yükleyin.",
+                        "llama-server ready; import a manifest with cyber_models.ini before starting.",
+                    ));
+                }
+            } else {
+                btn.set_label(t("Yerel llama-server Başlat", "Start Local llama-server"));
+                btn.set_sensitive(false);
+                btn.set_tooltip_text(Some(t(
+                    "llama-server ikilisi $PATH üzerinde bulunamadı",
+                    "llama-server binary not found on $PATH",
+                )));
+                st_l.set_text(t(
+                    "llama-server $PATH üzerinde bulunamadı (Ollama veya harici 127.0.0.1 sunucusu kullanılabilir).",
+                    "llama-server not found on $PATH (Ollama or an external 127.0.0.1 daemon can still be used).",
+                ));
+            }
+        })
+    };
+    sync_llama_controls();
+
+    {
+        let sync_ll = sync_llama_controls.clone();
+        let cl = fluid_cloud.clone();
+        llama_toggle_btn.connect_clicked(move |_| {
+            if is_managed_llama_running() {
+                if let Ok(mut guard) = managed_llama_server_slot().lock() {
+                    if let Some(mut child) = guard.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+                sync_ll();
+                cl.pulse(
+                    t("Yerel llama-server durduruldu", "Local llama-server stopped"),
+                    FluidCloudTone::Info,
+                    false,
+                );
+                return;
+            }
+            let Some(bin_path) = find_llama_server_binary() else {
+                sync_ll();
+                return;
+            };
+            let cur = SolarConfig::load().omnibar.cyber_security;
+            let preset = cur.llama_server_preset_path.trim().to_string();
+            if preset.is_empty() || !Path::new(&preset).is_file() {
+                sync_ll();
+                return;
+            }
+            let port = parse_loopback_port_from_url(&cur.specialist_base.base_url);
+            match Command::new(&bin_path)
+                .args([
+                    "--models-preset",
+                    &preset,
+                    "--models-max",
+                    "2",
+                    "--lora-init-without-apply",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port.to_string(),
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => {
+                    if let Ok(mut guard) = managed_llama_server_slot().lock() {
+                        *guard = Some(child);
+                    }
+                    cl.pulse(
+                        &format!(
+                            "{} (127.0.0.1:{})",
+                            t("Yerel llama-server başlatıldı", "Local llama-server started"),
+                            port
+                        ),
+                        FluidCloudTone::Success,
+                        false,
+                    );
+                }
+                Err(e) => {
+                    cl.pulse(
+                        &format!(
+                            "{}: {}",
+                            t("llama-server başlatılamadı", "Failed to start llama-server"),
+                            e
+                        ),
+                        FluidCloudTone::Danger,
+                        false,
+                    );
+                }
+            }
+            sync_ll();
+        });
+    }
+
+    type RoleWidgetSet = (
+        &'static str,
+        bool,
+        DropDown,
+        Entry,
+        Entry,
+        Option<Entry>,
+    );
+    let role_widget_refs: Rc<RefCell<Vec<RoleWidgetSet>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let sync_role_cards: Rc<dyn Fn()> = {
+        let refs = role_widget_refs.clone();
+        let pl = preset_lbl.clone();
+        let sync_ll = sync_llama_controls.clone();
+        Rc::new(move || {
+            let cur = SolarConfig::load().omnibar.cyber_security;
+            pl.set_text(&if cur.llama_server_preset_path.trim().is_empty() {
+                t(
+                    "Preset INI: Henüz blaze_cyber_manifest.json içe aktarılmadı",
+                    "Preset INI: No blaze_cyber_manifest.json imported yet",
+                )
+                .to_string()
+            } else {
+                format!("Preset INI: {}", cur.llama_server_preset_path)
+            });
+            for (rk, _, p_dd, m_ent, u_ent, lora_opt) in refs.borrow().iter() {
+                let b = match *rk {
+                    "orchestrator" => &cur.orchestrator,
+                    "specialist_base" => &cur.specialist_base,
+                    "lora_sast" => &cur.lora_sast,
+                    "lora_vm_probe" => &cur.lora_vm_probe,
+                    "lora_cve_web" => &cur.lora_cve_web,
+                    _ => &cur.lora_verifier,
+                };
+                p_dd.set_selected(match b.provider {
+                    None => 0,
+                    Some(BlazeAiProvider::Ollama) => 1,
+                    Some(BlazeAiProvider::OpenAiCompatible) => 2,
+                    _ => 0,
+                });
+                m_ent.set_text(&b.model);
+                u_ent.set_text(&b.base_url);
+                if let Some(le) = lora_opt {
+                    le.set_text(&b.lora_adapter);
+                }
+            }
+            sync_ll();
+        })
+    };
+
+    {
+        let mw = modal.downgrade();
+        let cl = fluid_cloud.clone();
+        let sync_rc = sync_role_cards.clone();
+        let on_ch = on_state_changed.clone();
+        import_manifest_btn.connect_clicked(move |_| {
+            let Some(win) = mw.upgrade() else {
+                return;
+            };
+            let filter = FileFilter::new();
+            filter.add_suffix("json");
+            let filters = gio::ListStore::new::<FileFilter>();
+            filters.append(&filter);
+            let dlg = FileDialog::builder()
+                .title(t(
+                    "blaze_cyber_manifest.json Seç",
+                    "Select blaze_cyber_manifest.json",
+                ))
+                .modal(true)
+                .filters(&filters)
+                .build();
+            let cl_in = cl.clone();
+            let sync_in = sync_rc.clone();
+            let on_in = on_ch.clone();
+            dlg.open(Some(&win), gio::Cancellable::NONE, move |res| {
+                let Ok(file) = res else {
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    return;
+                };
+                let Ok(raw) = std::fs::read_to_string(&path) else {
+                    cl_in.pulse(
+                        t("Manifest dosyası okunamadı", "Failed to read manifest file"),
+                        FluidCloudTone::Danger,
+                        false,
+                    );
+                    return;
+                };
+                let mut next_cyber = SolarConfig::load().omnibar.cyber_security;
+                match import_blaze_cyber_manifest_json(&raw, &mut next_cyber) {
+                    Ok(()) => {
+                        let preset_raw = next_cyber.llama_server_preset_path.trim().to_string();
+                        if !preset_raw.is_empty() && !Path::new(&preset_raw).is_absolute() {
+                            if let Some(parent) = path.parent() {
+                                let resolved = parent.join(&preset_raw);
+                                if resolved.is_file() {
+                                    next_cyber.llama_server_preset_path =
+                                        resolved.to_string_lossy().to_string();
+                                }
+                            }
+                        }
+                        let _ = SolarConfig::update(|c| {
+                            c.omnibar.cyber_security = next_cyber;
+                        });
+                        sync_in();
+                        on_in();
+                        cl_in.pulse(
+                            t(
+                                "Siber manifest başarıyla içe aktarıldı",
+                                "Cyber manifest imported successfully",
+                            ),
+                            FluidCloudTone::Success,
+                            false,
+                        );
+                    }
+                    Err(err) => {
+                        cl_in.pulse(
+                            &format!(
+                                "{}: {}",
+                                t("Manifest reddedildi", "Manifest rejected"),
+                                err
+                            ),
+                            FluidCloudTone::Danger,
+                            false,
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    cyber_box.append(&router_card);
+
+    // 4. Loopback-Validated Model + 4-LoRA Binding Cards
+    let cyber_roles: [(&'static str, &'static str, &'static str, bool); 6] = [
+        (
+            "orchestrator",
+            t("CyberCore Kontrolcü (4–6B)", "CyberCore Orchestrator (4–6B)"),
+            "qwen3.5:4b",
+            false,
+        ),
+        (
+            "specialist_base",
+            t("Paylaşımlı Uzman Tabanı (1.7B–2B)", "Shared Specialist Base (1.7B–2B)"),
+            "cyber-specialist-1.7b",
+            false,
+        ),
+        (
+            "lora_sast",
+            t("LoRA 1: Statik Kod Denetimi (sast_code)", "LoRA 1: Static Code Audit (sast_code)"),
+            "cyber_sast.gguf",
+            true,
+        ),
+        (
+            "lora_vm_probe",
+            t("LoRA 2: QEMU VM Yoklama (vm_probe)", "LoRA 2: QEMU VM Probe (vm_probe)"),
+            "cyber_vm_probe.gguf",
+            true,
+        ),
+        (
+            "lora_cve_web",
+            t("LoRA 3: CaMeL Tehdit & CVE (cve_web)", "LoRA 3: CaMeL Threat & CVE (cve_web)"),
+            "cyber_cve_web.gguf",
+            true,
+        ),
+        (
+            "lora_verifier",
+            t("LoRA 4: Çapraz Doğrulayıcı (repro_verifier)", "LoRA 4: Repro Verifier (repro_verifier)"),
+            "cyber_verifier.gguf",
+            true,
+        ),
+    ];
+
+    for (rk, title, hint, has_lora) in cyber_roles {
+        let cur_b = match rk {
+            "orchestrator" => &c_cfg0.orchestrator,
+            "specialist_base" => &c_cfg0.specialist_base,
+            "lora_sast" => &c_cfg0.lora_sast,
+            "lora_vm_probe" => &c_cfg0.lora_vm_probe,
+            "lora_cve_web" => &c_cfg0.lora_cve_web,
+            _ => &c_cfg0.lora_verifier,
+        };
+        let card = GtkBox::new(Orientation::Vertical, 8);
+        card.add_css_class("studio-card");
+        let hdr = Label::new(Some(title));
+        hdr.add_css_class("studio-card-title");
+        hdr.set_halign(gtk4::Align::Start);
+        card.append(&hdr);
+
+        let row1 = GtkBox::new(Orientation::Horizontal, 8);
+        let p_labels = [
+            t("Oturum / Üst Rol", "Session / Inherit"),
+            "Ollama (127.0.0.1)",
+            "llama-server (127.0.0.1)",
+        ];
+        let p_dd = DropDown::new(Some(StringList::new(&p_labels)), gtk4::Expression::NONE);
+        p_dd.set_selected(match cur_b.provider {
+            None => 0,
+            Some(BlazeAiProvider::Ollama) => 1,
+            Some(BlazeAiProvider::OpenAiCompatible) => 2,
+            _ => 0,
+        });
+        let m_ent = Entry::new();
+        m_ent.set_hexpand(true);
+        m_ent.set_placeholder_text(Some(hint));
+        m_ent.set_text(&cur_b.model);
+        row1.append(&p_dd);
+        row1.append(&m_ent);
+        card.append(&row1);
+
+        let row2 = GtkBox::new(Orientation::Horizontal, 8);
+        let u_ent = Entry::new();
+        u_ent.set_hexpand(true);
+        u_ent.set_placeholder_text(Some("http://127.0.0.1:8081/v1"));
+        u_ent.set_text(&cur_b.base_url);
+        row2.append(&u_ent);
+
+        let lora_ent_opt = if has_lora {
+            let le = Entry::new();
+            le.set_hexpand(true);
+            le.set_placeholder_text(Some(hint));
+            le.set_text(&cur_b.lora_adapter);
+            row2.append(&le);
+            Some(le)
+        } else {
+            None
+        };
+
+        let save_btn = Button::with_label(t("Doğrula ve Kaydet", "Validate & Save"));
+        save_btn.add_css_class("studio-secondary-btn");
+        row2.append(&save_btn);
+        card.append(&row2);
+
+        let err_lbl = Label::new(None);
+        err_lbl.add_css_class("studio-kbd-hint");
+        err_lbl.set_wrap(true);
+        err_lbl.set_xalign(0.0);
+        err_lbl.set_visible(false);
+        card.append(&err_lbl);
+
+        {
+            let p_dd_s = p_dd.clone();
+            let m_ent_s = m_ent.clone();
+            let u_ent_s = u_ent.clone();
+            let l_ent_s = lora_ent_opt.clone();
+            let err_s = err_lbl.clone();
+            let cl_s = fluid_cloud.clone();
+            let on_s = on_state_changed.clone();
+            save_btn.connect_clicked(move |_| {
+                let prov = match p_dd_s.selected() {
+                    1 => Some(BlazeAiProvider::Ollama),
+                    2 => Some(BlazeAiProvider::OpenAiCompatible),
+                    _ => None,
+                };
+                let url_v = u_ent_s.text().trim().to_string();
+                let model_v = m_ent_s.text().trim().to_string();
+                let lora_v = l_ent_s
+                    .as_ref()
+                    .map(|e| e.text().trim().to_string())
+                    .unwrap_or_default();
+
+                let eff_prov = prov.unwrap_or_else(|| SolarConfig::load().omnibar.ai_provider);
+                let eff_url = if !url_v.is_empty() {
+                    url_v.clone()
+                } else {
+                    let cur = SolarConfig::load().omnibar;
+                    if !cur.cyber_security.specialist_base.base_url.trim().is_empty()
+                        && has_lora
+                    {
+                        cur.cyber_security.specialist_base.base_url.clone()
+                    } else if eff_prov == BlazeAiProvider::Ollama {
+                        BlazeAiProvider::Ollama.default_base_url().to_string()
+                    } else {
+                        cur.effective_ai_base_url()
+                    }
+                };
+
+                if let Err(err) = ensure_cyber_local_llm_only(eff_prov, &eff_url) {
+                    err_s.set_text(&err);
+                    err_s.set_visible(true);
+                    cl_s.pulse(
+                        t(
+                            "Yalnızca yerel 127.0.0.1/localhost URL kabul edilir",
+                            "Only local 127.0.0.1/localhost URLs are permitted",
+                        ),
+                        FluidCloudTone::Danger,
+                        false,
+                    );
+                    return;
+                }
+                err_s.set_visible(false);
+                let _ = SolarConfig::update(|c| {
+                    let target = match rk {
+                        "orchestrator" => &mut c.omnibar.cyber_security.orchestrator,
+                        "specialist_base" => &mut c.omnibar.cyber_security.specialist_base,
+                        "lora_sast" => &mut c.omnibar.cyber_security.lora_sast,
+                        "lora_vm_probe" => &mut c.omnibar.cyber_security.lora_vm_probe,
+                        "lora_cve_web" => &mut c.omnibar.cyber_security.lora_cve_web,
+                        _ => &mut c.omnibar.cyber_security.lora_verifier,
+                    };
+                    target.provider = prov;
+                    target.model = model_v.clone();
+                    target.base_url = url_v.clone();
+                    if has_lora {
+                        target.lora_adapter = lora_v.clone();
+                    }
+                });
+                on_s();
+                cl_s.pulse(
+                    t("Siber rol bağlantısı kaydedildi", "Cyber role binding saved"),
+                    FluidCloudTone::Success,
+                    false,
+                );
+            });
+        }
+
+        role_widget_refs
+            .borrow_mut()
+            .push((rk, has_lora, p_dd, m_ent, u_ent, lora_ent_opt));
+        cyber_box.append(&card);
+    }
+
+    // 5. CaMeL Web Intel & Trace Flywheel Card
+    let camel_card = GtkBox::new(Orientation::Vertical, 10);
+    camel_card.add_css_class("studio-card");
+
+    let web_row = GtkBox::new(Orientation::Horizontal, 12);
+    let web_col = GtkBox::new(Orientation::Vertical, 2);
+    web_col.set_hexpand(true);
+    let web_t = Label::new(Some(t(
+        "CaMeL İzole Web & CVE İstihbaratı",
+        "CaMeL Quarantined Web & CVE Intel",
+    )));
+    web_t.add_css_class("studio-card-title");
+    web_t.set_halign(gtk4::Align::Start);
+    let web_d = Label::new(Some(t(
+        "Açık olduğunda yalnızca paket adları, sürümler ve CVE kimlikleri HTTPS üzerinden sorgulanır; ham yanıtlar araçsız karantina modelinde ayrıştırılır. Kaynak kod veya host çıktısı gönderilmez.",
+        "When enabled, only package names, versions, and CVE IDs are queried over HTTPS; raw responses are parsed inside a zero-tool quarantined turn. Source code and host output never leave the device.",
+    )));
+    web_d.add_css_class("studio-view-sub");
+    web_d.set_wrap(true);
+    web_d.set_xalign(0.0);
+    web_col.append(&web_t);
+    web_col.append(&web_d);
+    let web_sw = Switch::new();
+    web_sw.set_active(c_cfg0.web_intel_enabled);
+    web_sw.set_valign(gtk4::Align::Center);
+    {
+        let on_ch = on_state_changed.clone();
+        web_sw.connect_state_set(move |_, active| {
+            let _ = SolarConfig::update(|c| c.omnibar.cyber_security.web_intel_enabled = active);
+            on_ch();
+            glib::Propagation::Proceed
+        });
+    }
+    web_row.append(&web_col);
+    web_row.append(&web_sw);
+    camel_card.append(&web_row);
+
+    camel_card.append(&Separator::new(Orientation::Horizontal));
+
+    let trace_row = GtkBox::new(Orientation::Horizontal, 12);
+    let trace_col = GtkBox::new(Orientation::Vertical, 2);
+    trace_col.set_hexpand(true);
+    let trace_t = Label::new(Some(t(
+        "Anonimleştirilmiş Yerel GRPO İz Kaydı",
+        "Redacted Local GRPO Trace Flywheel",
+    )));
+    trace_t.add_css_class("studio-card-title");
+    trace_t.set_halign(gtk4::Align::Start);
+    let trace_d = Label::new(Some(t(
+        "Denetim turlarını sır ve kullanıcı yolu temizlenmiş JSONL olarak yerel 0600 arşivine kaydeder.",
+        "Appends secret- and home-path-redacted audit rounds to the local 0600 JSONL archive.",
+    )));
+    trace_d.add_css_class("studio-view-sub");
+    trace_d.set_wrap(true);
+    trace_d.set_xalign(0.0);
+    trace_col.append(&trace_t);
+    trace_col.append(&trace_d);
+    let trace_sw = Switch::new();
+    trace_sw.set_active(c_cfg0.trace_flywheel_enabled);
+    trace_sw.set_valign(gtk4::Align::Center);
+    {
+        let on_ch = on_state_changed.clone();
+        trace_sw.connect_state_set(move |_, active| {
+            let _ = SolarConfig::update(|c| c.omnibar.cyber_security.trace_flywheel_enabled = active);
+            on_ch();
+            glib::Propagation::Proceed
+        });
+    }
+    trace_row.append(&trace_col);
+    trace_row.append(&trace_sw);
+    camel_card.append(&trace_row);
+
+    let traces_dir = default_cyber_traces_dir();
+    let trace_stats_row = GtkBox::new(Orientation::Horizontal, 10);
+    let trace_stats_lbl = Label::new(Some(&format_cyber_traces_summary(&traces_dir)));
+    trace_stats_lbl.add_css_class("studio-kbd-hint");
+    trace_stats_lbl.set_hexpand(true);
+    trace_stats_lbl.set_halign(gtk4::Align::Start);
+    let clear_traces_btn = Button::with_label(t("İzleri Temizle", "Clear Traces"));
+    clear_traces_btn.add_css_class("danger-btn");
+    {
+        let td = traces_dir.clone();
+        let ts_lbl = trace_stats_lbl.clone();
+        let cl = fluid_cloud.clone();
+        clear_traces_btn.connect_clicked(move |_| {
+            for fname in ["traces.jsonl", "traces.jsonl.1"] {
+                let p = td.join(fname);
+                if p.exists() {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+            ts_lbl.set_text(&format_cyber_traces_summary(&td));
+            cl.pulse(
+                t("Siber denetim izleri temizlendi", "Cyber audit traces cleared"),
+                FluidCloudTone::Info,
+                false,
+            );
+        });
+    }
+    trace_stats_row.append(&trace_stats_lbl);
+    trace_stats_row.append(&clear_traces_btn);
+    camel_card.append(&trace_stats_row);
+    cyber_box.append(&camel_card);
+
+    cyber_scroll.set_child(Some(&cyber_box));
+    cyber_scroll
 }
 
 // ==============================================================================
@@ -8495,7 +10286,11 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
             action: Rc::new(move || cb(view)),
         });
     }
+    let cyber_active_pal = SolarConfig::load().omnibar.cyber_security.enabled;
     for ch in CompanionCharacter::ALL {
+        if cyber_active_pal && !ch.supports_cyber_mode() {
+            continue;
+        }
         let cb = cbs.on_select_character.clone();
         items.push(PaletteEntry {
             label: format!(
@@ -8536,6 +10331,13 @@ pub fn open_studio_command_palette(parent_win: &Window, cbs: CommandPaletteCallb
             t(
                 "Alt Ajanlar, Beyin Yönlendirici ve Multi-LoRA",
                 "Subagents, Brain Router & Multi-LoRA",
+            ),
+        ),
+        (
+            "cyber",
+            t(
+                "Siber Güvenlik Modu (Blaze CyberCore)",
+                "Cyber Security Mode (Blaze CyberCore)",
             ),
         ),
         (
@@ -8723,5 +10525,160 @@ mod tests {
         assert!(h.push(StudioViewId::Plugins));
         assert_eq!(h.current(), StudioViewId::Plugins);
         assert_eq!(h.go_back(), Some(StudioViewId::Agents));
+    }
+
+    #[test]
+    fn cyber_banner_copy_matches_exact_localized_warning() {
+        {
+            let _g = crate::blazeai::UiLangTestGuard::set(solar_common::UiLang::Tr);
+            let (title, sub) = cyber_mode_banner_copy();
+            assert_eq!(title, "Şu an chatbot modunda değilsiniz");
+            assert_eq!(
+                sub,
+                "Blaze Siber Güvenlik Denetim Motoru aktif — Yerel Multi-LoRA + Kanıt Doğrulama devrede (Persephone, Stolas, Köz)"
+            );
+        }
+        {
+            let _g = crate::blazeai::UiLangTestGuard::set(solar_common::UiLang::En);
+            let (title, sub) = cyber_mode_banner_copy();
+            assert_eq!(title, "You are not in chatbot mode");
+            assert_eq!(
+                sub,
+                "Blaze Cyber Security Audit Engine active — Local Multi-LoRA + Evidence Gate engaged (Persephone, Stolas, Köz)"
+            );
+        }
+    }
+
+    #[test]
+    fn cyber_group_filter_retains_only_eligible_three_characters() {
+        let input = vec![
+            CompanionCharacter::Solar,
+            CompanionCharacter::Stolas,
+            CompanionCharacter::Sis,
+            CompanionCharacter::Koz,
+            CompanionCharacter::Kivilcim,
+            CompanionCharacter::Persephone,
+        ];
+        let filtered = filter_cyber_group_characters(&input);
+        assert_eq!(
+            filtered,
+            vec![
+                CompanionCharacter::Stolas,
+                CompanionCharacter::Koz,
+                CompanionCharacter::Persephone,
+            ]
+        );
+    }
+
+    #[test]
+    fn import_blaze_cyber_manifest_json_rejects_non_loopback_and_accepts_valid_manifest() {
+        let mut cfg = solar_common::CyberSecurityConfig::default();
+        let before = cfg.clone();
+
+        let lan_manifest = r#"{
+            "specialist_base_url": "http://192.168.1.50:8081/v1",
+            "preset_ini": "/opt/cyber/cyber_models.ini",
+            "lora_adapters": {
+                "sast_code": "cyber_sast.gguf",
+                "vm_probe": "cyber_vm_probe.gguf",
+                "cve_web": "cyber_cve_web.gguf",
+                "repro_verifier": "cyber_verifier.gguf"
+            }
+        }"#;
+        assert!(import_blaze_cyber_manifest_json(lan_manifest, &mut cfg).is_err());
+        assert_eq!(cfg, before);
+
+        let cloud_manifest = r#"{
+            "specialist_base_url": "https://api.openai.com/v1",
+            "lora_adapters": [
+                {"role": "sast_code", "adapter": "cyber_sast.gguf"},
+                {"role": "vm_probe", "adapter": "cyber_vm_probe.gguf"},
+                {"role": "cve_web", "adapter": "cyber_cve_web.gguf"},
+                {"role": "repro_verifier", "adapter": "cyber_verifier.gguf"}
+            ]
+        }"#;
+        assert!(import_blaze_cyber_manifest_json(cloud_manifest, &mut cfg).is_err());
+        assert_eq!(cfg, before);
+
+        let missing_lora_manifest = r#"{
+            "specialist_base_url": "http://127.0.0.1:8081/v1",
+            "lora_adapters": {
+                "sast_code": "cyber_sast.gguf"
+            }
+        }"#;
+        assert!(import_blaze_cyber_manifest_json(missing_lora_manifest, &mut cfg).is_err());
+        assert_eq!(cfg, before);
+
+        let valid_obj_manifest = r#"{
+            "llama_server_preset_path": "/var/lib/blaze/cyber/cyber_models.ini",
+            "orchestrator_model": "cybercore-4b-Q4_K_M",
+            "specialist_base_model": "cyber-specialist-1.7b-Q4_K_M",
+            "specialist_base_url": "http://127.0.0.1:8081/v1",
+            "lora_adapters": {
+                "sast_code": "cyber_sast.gguf",
+                "vm_probe": "cyber_vm_probe.gguf",
+                "cve_web": "cyber_cve_web.gguf",
+                "repro_verifier": "cyber_verifier.gguf"
+            }
+        }"#;
+        import_blaze_cyber_manifest_json(valid_obj_manifest, &mut cfg).unwrap();
+        assert_eq!(
+            cfg.llama_server_preset_path,
+            "/var/lib/blaze/cyber/cyber_models.ini"
+        );
+        assert_eq!(cfg.orchestrator.model, "cybercore-4b-Q4_K_M");
+        assert_eq!(
+            cfg.specialist_base.provider,
+            Some(BlazeAiProvider::OpenAiCompatible)
+        );
+        assert_eq!(cfg.specialist_base.base_url, "http://127.0.0.1:8081/v1");
+        assert_eq!(cfg.specialist_base.model, "cyber-specialist-1.7b-Q4_K_M");
+        assert_eq!(cfg.lora_sast.lora_adapter, "cyber_sast.gguf");
+        assert_eq!(cfg.lora_vm_probe.lora_adapter, "cyber_vm_probe.gguf");
+        assert_eq!(cfg.lora_cve_web.lora_adapter, "cyber_cve_web.gguf");
+        assert_eq!(cfg.lora_verifier.lora_adapter, "cyber_verifier.gguf");
+        assert_eq!(cfg.lora_sast.base_url, "http://127.0.0.1:8081/v1");
+
+        let mut cfg_arr = solar_common::CyberSecurityConfig::default();
+        let valid_arr_manifest = r#"{
+            "preset_ini": "/opt/cyber/cyber_models.ini",
+            "specialist_base_url": "http://localhost:8082/v1",
+            "lora_adapters": [
+                {"role": "sast_code", "adapter": "custom_sast.gguf"},
+                {"role": "vm_probe", "adapter": "custom_vm.gguf"},
+                {"role": "cve_web", "adapter": "custom_cve.gguf"},
+                {"role": "repro_verifier", "adapter": "custom_ver.gguf"}
+            ]
+        }"#;
+        import_blaze_cyber_manifest_json(valid_arr_manifest, &mut cfg_arr).unwrap();
+        assert_eq!(cfg_arr.llama_server_preset_path, "/opt/cyber/cyber_models.ini");
+        assert_eq!(cfg_arr.specialist_base.base_url, "http://localhost:8082/v1");
+        assert_eq!(cfg_arr.lora_sast.lora_adapter, "custom_sast.gguf");
+        assert_eq!(cfg_arr.lora_vm_probe.lora_adapter, "custom_vm.gguf");
+        assert_eq!(cfg_arr.lora_cve_web.lora_adapter, "custom_cve.gguf");
+        assert_eq!(cfg_arr.lora_verifier.lora_adapter, "custom_ver.gguf");
+    }
+
+    #[test]
+    fn cyber_port_parser_and_locked_tooltip_obey_invariants() {
+        assert_eq!(parse_loopback_port_from_url("http://127.0.0.1:8082/v1"), 8082);
+        assert_eq!(parse_loopback_port_from_url("http://[::1]:8089/v1"), 8089);
+        assert_eq!(parse_loopback_port_from_url("http://localhost/v1"), 8081);
+
+        for lang in [solar_common::UiLang::Tr, solar_common::UiLang::En] {
+            let _g = crate::blazeai::UiLangTestGuard::set(lang);
+            let tip = cyber_character_locked_tooltip();
+            assert!(tip.contains("Persephone"));
+            assert!(tip.contains("Stolas"));
+            assert!(tip.contains("Köz"));
+            assert!(!tip.contains("/home/"));
+            for ch in tip.chars() {
+                let code = ch as u32;
+                assert!(
+                    !(0x1F300..=0x1FAFF).contains(&code) && !(0x2600..=0x27BF).contains(&code),
+                    "unexpected emoji char in tooltip: {ch}"
+                );
+            }
+        }
     }
 }

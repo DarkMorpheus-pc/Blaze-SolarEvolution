@@ -18,8 +18,8 @@ use gtk4::{
 };
 use solar_common::{
     refresh_ui_lang, t, ui_lang, AgentPermissionMode, AiBrainMode, BlazeAiProvider,
-    ChatParticipant, CompanionCharacter, CompanionExpression, ImageStylePreset, OmnibarConfig,
-    SolarConfig,
+    ChatParticipant, CompanionCharacter, CompanionExpression, CyberExecutionProfile,
+    CyberQemuTargetMode, CyberTargetScope, ImageStylePreset, OmnibarConfig, SolarConfig,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -33,12 +33,13 @@ use crate::agent_stream::{global_bg_tasks, LiveTurnEvent};
 use crate::agent_tools::{apply_approved_file_proposal, launch_approved_command_in_terminal};
 use crate::apps::{scan_desktop_applications, AppInfo};
 use crate::blazeai::{
-    build_web_search_url, execute_suggested_action, extract_implicit_personal_facts,
-    extract_user_memory_command, migrate_legacy_api_key_if_needed, pick_preferred_live_model,
-    probe_ollama_models, probe_provider_models_for_cfg, resolve_dispatch_mode,
-    resolve_group_turn_targets,
+    build_web_search_url, discover_active_qemu_run_dir, dispatch_cyber_studio_turn,
+    execute_suggested_action, extract_implicit_personal_facts, extract_user_memory_command,
+    migrate_legacy_api_key_if_needed, pick_preferred_live_model, probe_ollama_models,
+    probe_provider_models_for_cfg, resolve_dispatch_mode, resolve_group_turn_targets,
     send_chat_completion_with_session_streaming, send_group_participant_turn, AiDispatchMode,
-    BlazeAiSecrets, ChatCompletionOutcome, ChatMessage, ChatRole, LocalMemoryStore,
+    BlazeAiSecrets, ChatCompletionOutcome, ChatMessage, ChatRole, CyberTurnOutcome,
+    LocalMemoryStore, MemoryFact,
 };
 use crate::brain_store::BrainStore;
 use crate::clipboard_media::{
@@ -48,8 +49,8 @@ use crate::clipboard_media::{
 };
 use crate::companion_avatar::{
     build_companion_customizer_popover, build_static_mini_avatar_custom,
-    build_static_mini_avatar_for_cfg, resolve_character_visuals, CompanionAvatarWidget,
-    CompanionCustomizerCallbacks,
+    build_static_mini_avatar_for_cfg, build_studio_companion_customizer_popover,
+    resolve_character_visuals, CompanionAvatarWidget, CompanionCustomizerCallbacks,
 };
 use crate::image_gen::{
     generate_studio_image, parse_image_slash_command, wants_image_generation, GeneratedImageItem,
@@ -61,15 +62,16 @@ use crate::local_ai::{
 };
 use crate::prompt_enhancer::expand_user_draft_visibly;
 use crate::studio_agent_ui::{
-    build_character_learning_badges, build_grill_question_card, build_turn_changed_files_widget,
-    LiveTurnStreamPanel, StudioBgTasksDrawer, StudioDiffDrawer,
+    build_character_learning_badges, build_cyber_finding_card, build_grill_question_card,
+    build_turn_changed_files_widget, LiveTurnStreamPanel, StudioBgTasksDrawer, StudioDiffDrawer,
 };
 use crate::studio_theme::{build_studio_brand_mark, LiveStudioCssManager};
 use crate::studio_views::{
     active_project_label_i18n, build_group_participant_popover, build_studio_agents_view,
     build_studio_character_popover, build_studio_models_view, build_studio_plugins_view,
     build_studio_providers_view, build_studio_theme_view, build_studio_usage_view,
-    effective_companion_subtitle_i18n, effective_companion_summary_i18n, hardware_profile_summary,
+    cyber_character_locked_tooltip, cyber_mode_banner_copy, effective_companion_subtitle_i18n,
+    effective_companion_summary_i18n, filter_cyber_group_characters, hardware_profile_summary,
     local_tier_desc, local_tier_label, open_studio_command_palette, open_studio_settings_modal,
     permission_mode_description, permission_mode_title, provider_display_name, voice_profile_tone,
     CommandPaletteCallbacks, StudioNavHistory, StudioViewId,
@@ -82,8 +84,9 @@ use crate::voice_pipeline::{
 };
 use crate::voice_stage::{VoiceStageCallbacks, VoiceStageHandle};
 use crate::workspace_agent::{
-    available_slash_commands, compute_file_diff, list_workspace_files_for_mention,
-    parse_slash_invocation, ParsedSlashInvocation, SlashCommandDef,
+    available_slash_commands, compute_file_diff, extract_grill_cards_from_reply,
+    list_workspace_files_for_mention, parse_slash_invocation, ParsedSlashInvocation,
+    SlashCommandDef,
 };
 
 static OMNIBAR_REBUILDING_FOR_LANG: AtomicBool = AtomicBool::new(false);
@@ -2343,6 +2346,29 @@ fn rebuild_chat_view(
                     card.append(&p_card);
                 }
 
+                // Structured Blaze Cyber Security Audit Findings & Inline HITL PoC Cards
+                if !msg.cyber_audit_summary.trim().is_empty() || !msg.cyber_findings.is_empty() {
+                    if !msg.cyber_audit_summary.trim().is_empty() {
+                        let sum_txt = if msg.cyber_evidence_count > 0 {
+                            format!(
+                                "{} · {} {}",
+                                msg.cyber_audit_summary,
+                                msg.cyber_evidence_count,
+                                t("kanıt yapıtı", "evidence artifacts")
+                            )
+                        } else {
+                            msg.cyber_audit_summary.clone()
+                        };
+                        let sum_lbl = Label::new(Some(&sum_txt));
+                        sum_lbl.add_css_class("studio-kbd-hint");
+                        configure_wrappable_chat_label(&sum_lbl);
+                        card.append(&sum_lbl);
+                    }
+                    for finding in &msg.cyber_findings {
+                        card.append(&build_cyber_finding_card(finding, fluid_cloud.clone()));
+                    }
+                }
+
                 // Option-A Subtle Character Learning Badges (Automatic + 1-click Undo)
                 if let Some(learn_box) =
                     build_character_learning_badges(&msg.character_learnings, fluid_cloud.clone())
@@ -2986,6 +3012,61 @@ fn build_omnibar_ui_with_studio(
     left_top.append(&meta_col);
     left_pane.append(&left_top);
 
+    // Persistent Cyber Mode Warning Banner (STRICTLY Studio-only when cyber_security.enabled == true)
+    let cyber_warning_banner = GtkBox::new(Orientation::Vertical, 6);
+    cyber_warning_banner.add_css_class("studio-cyber-warning-banner");
+    cyber_warning_banner.set_visible(false);
+
+    let cyber_banner_top = GtkBox::new(Orientation::Horizontal, 8);
+    cyber_banner_top.append(&build_symbolic_icon(
+        &["security-high-symbolic", "dialog-warning-symbolic"],
+        "omnibar-header-icon",
+    ));
+    let (init_banner_title, init_banner_sub) = cyber_mode_banner_copy();
+    let cyber_banner_title_lbl = Label::new(Some(init_banner_title));
+    cyber_banner_title_lbl.add_css_class("studio-cyber-warning-title");
+    cyber_banner_title_lbl.set_hexpand(true);
+    cyber_banner_title_lbl.set_halign(gtk4::Align::Start);
+    cyber_banner_top.append(&cyber_banner_title_lbl);
+
+    let cyber_banner_settings_btn = Button::with_label(t("Ayarlar", "Settings"));
+    cyber_banner_settings_btn.add_css_class("studio-secondary-btn");
+    cyber_banner_settings_btn.set_tooltip_text(Some(t(
+        "Siber Güvenlik Modunu Ayarlar > Siber sekmesinden yönetin",
+        "Manage Cyber Security Mode in Settings > Cyber",
+    )));
+    {
+        let os_slot = open_settings_slot.clone();
+        cyber_banner_settings_btn.connect_clicked(move |_| {
+            if let Some(ref open_set) = *os_slot.borrow() {
+                open_set("cyber");
+            }
+        });
+    }
+    cyber_banner_top.append(&cyber_banner_settings_btn);
+    cyber_warning_banner.append(&cyber_banner_top);
+
+    let cyber_banner_sub_lbl = Label::new(Some(init_banner_sub));
+    cyber_banner_sub_lbl.add_css_class("studio-cyber-warning-sub");
+    cyber_banner_sub_lbl.set_wrap(true);
+    cyber_banner_sub_lbl.set_xalign(0.0);
+    cyber_banner_sub_lbl.set_halign(gtk4::Align::Start);
+    cyber_warning_banner.append(&cyber_banner_sub_lbl);
+
+    let cyber_banner_chips = GtkBox::new(Orientation::Horizontal, 6);
+    let cyber_chip_scope = Label::new(None);
+    cyber_chip_scope.add_css_class("studio-cyber-chip");
+    let cyber_chip_qemu = Label::new(None);
+    cyber_chip_qemu.add_css_class("studio-cyber-chip");
+    let cyber_chip_local = Label::new(None);
+    cyber_chip_local.add_css_class("studio-cyber-chip");
+    cyber_banner_chips.append(&cyber_chip_scope);
+    cyber_banner_chips.append(&cyber_chip_qemu);
+    cyber_banner_chips.append(&cyber_chip_local);
+    cyber_warning_banner.append(&cyber_banner_chips);
+
+    left_pane.append(&cyber_warning_banner);
+
     // Chat stage: docked top-left live character (active Studio chats) + fluid scrollable stream
     let chat_stage_row = GtkBox::new(Orientation::Horizontal, 14);
     chat_stage_row.set_hexpand(true);
@@ -3580,9 +3661,51 @@ fn build_omnibar_ui_with_studio(
         let stack_priv = studio_stack.clone();
         let gate_host_priv = consent_gate_host.clone();
         let reb_gate_slot = rebuild_consent_gate_slot.clone();
+        let cy_banner = cyber_warning_banner.clone();
+        let cy_title = cyber_banner_title_lbl.clone();
+        let cy_sub = cyber_banner_sub_lbl.clone();
+        let cy_scope = cyber_chip_scope.clone();
+        let cy_qemu = cyber_chip_qemu.clone();
+        let cy_local = cyber_chip_local.clone();
         Rc::new(move || {
             let cfg = SolarConfig::load();
             let secrets = BlazeAiSecrets::load();
+            let cyber_studio = studio_flag.get() && cfg.omnibar.cyber_security.enabled;
+            cy_banner.set_visible(cyber_studio);
+            if cyber_studio {
+                let (b_title, b_sub) = cyber_mode_banner_copy();
+                cy_title.set_text(b_title);
+                cy_sub.set_text(b_sub);
+                cy_scope.set_text(match cfg.omnibar.cyber_security.target_scope {
+                    CyberTargetScope::QemuAndRepoOnly => {
+                        t("Kapsam: QEMU + Repo", "Scope: QEMU + Repo")
+                    }
+                    CyberTargetScope::QemuRepoAndHostReadOnly => {
+                        t("Kapsam: QEMU + Repo + Host R/O", "Scope: QEMU + Repo + Host R/O")
+                    }
+                });
+                let qemu_mode_txt = match cfg.omnibar.cyber_security.qemu_target_mode {
+                    CyberQemuTargetMode::LiveIso => "Live ISO",
+                    CyberQemuTargetMode::InstalledGoldenDisk => "Golden QCOW2",
+                };
+                let qemu_state_txt = if discover_active_qemu_run_dir().is_some() {
+                    t("Aktif", "Active")
+                } else {
+                    t("Hazır", "Standby")
+                };
+                cy_qemu.set_text(&format!("QEMU: {} ({})", qemu_state_txt, qemu_mode_txt));
+                cy_local.set_text(match cfg.omnibar.cyber_security.execution_profile {
+                    CyberExecutionProfile::HotDualVram8Gb => {
+                        t("Profil: Hot-Dual 8GB", "Profile: Hot-Dual 8GB")
+                    }
+                    CyberExecutionProfile::SequentialColdSwap => {
+                        t("Profil: Sıralı Takas", "Profile: Cold Swap")
+                    }
+                    CyberExecutionProfile::SingleModelFallback => {
+                        t("Profil: Tek Model", "Profile: Single Model")
+                    }
+                });
+            }
             if !cfg.omnibar.has_valid_ai_consent() {
                 if stack_priv.visible_child_name().as_deref() != Some("consent")
                     || gate_host_priv.first_child().is_none()
@@ -3652,6 +3775,10 @@ fn build_omnibar_ui_with_studio(
                 for p in &participants_snapshot {
                     let chip = GtkBox::new(Orientation::Horizontal, 5);
                     chip.add_css_class("studio-participant-chip");
+                    if cyber_studio && !p.character.supports_cyber_mode() {
+                        chip.add_css_class("cyber-locked-character");
+                        chip.set_tooltip_text(Some(cyber_character_locked_tooltip()));
+                    }
                     if active_spk.as_ref().is_some_and(|s| s.id == p.id) {
                         chip.add_css_class("studio-participant-speaking");
                     }
@@ -3727,12 +3854,35 @@ fn build_omnibar_ui_with_studio(
                 perm_ic.set_icon_name(Some(first_ic));
             }
             if is_group {
-                let names_hint: Vec<String> = participants_snapshot
-                    .iter()
-                    .take(3)
-                    .map(|p| format!("@{}", p.display_name()))
-                    .collect();
-                b_entry.set_placeholder_text(Some(&if ui_lang().is_tr() {
+                let raw_chars: Vec<CompanionCharacter> =
+                    participants_snapshot.iter().map(|p| p.character).collect();
+                let eligible_cyber = filter_cyber_group_characters(&raw_chars);
+                let names_hint: Vec<String> = if cyber_studio && !eligible_cyber.is_empty() {
+                    eligible_cyber
+                        .iter()
+                        .take(3)
+                        .map(|c| format!("@{}", c.display_name()))
+                        .collect()
+                } else {
+                    participants_snapshot
+                        .iter()
+                        .take(3)
+                        .map(|p| format!("@{}", p.display_name()))
+                        .collect()
+                };
+                b_entry.set_placeholder_text(Some(&if cyber_studio {
+                    if ui_lang().is_tr() {
+                        format!(
+                            "Siber Takım ({}) ile denetim başlatın...",
+                            names_hint.join(" / ")
+                        )
+                    } else {
+                        format!(
+                            "Start Cyber Squad audit ({})...",
+                            names_hint.join(" / ")
+                        )
+                    }
+                } else if ui_lang().is_tr() {
                     format!(
                         "Herkese sor veya {} ile tek kişiyi hedefle...",
                         names_hint.join(" / ")
@@ -3743,6 +3893,11 @@ fn build_omnibar_ui_with_studio(
                         names_hint.join(" / ")
                     )
                 }));
+            } else if cyber_studio {
+                b_entry.set_placeholder_text(Some(t(
+                    "Siber güvenlik denetimi veya VM kanıt görevi yazın...",
+                    "Describe a cybersecurity audit or VM evidence task...",
+                )));
             } else {
                 b_entry.set_placeholder_text(Some(blazeai_placeholder_text(&cfg.omnibar, &secrets)));
             }
@@ -7147,7 +7302,7 @@ fn build_omnibar_ui_with_studio(
     let studio_customizer_popover = {
         let ref_c = on_studio_state_changed.clone();
         let st_trans = store_rc.clone();
-        build_companion_customizer_popover(
+        build_studio_companion_customizer_popover(
             &studio_persona_btn,
             &top_mini_avatar,
             CompanionCustomizerCallbacks {
@@ -7721,6 +7876,7 @@ fn build_omnibar_ui_with_studio(
             let css_c = css_m.clone();
             let on_t = on_ch.clone();
             let cl_t = cl.clone();
+            let cl_char = cl.clone();
             let st_ch = st_c.clone();
             let on_char = on_ch.clone();
             let st_new = st_c.clone();
@@ -7750,6 +7906,14 @@ fn build_omnibar_ui_with_studio(
                     }),
                     on_select_character: Rc::new(move |ch| {
                         let prev = SolarConfig::load();
+                        if prev.omnibar.cyber_security.enabled && !ch.supports_cyber_mode() {
+                            cl_char.pulse(
+                                cyber_character_locked_tooltip(),
+                                FluidCloudTone::Warning,
+                                false,
+                            );
+                            return;
+                        }
                         let from = prev.omnibar.effective_companion_name();
                         let _ = SolarConfig::update(|c| c.omnibar.apply_character_preset(ch));
                         if from != ch.display_name() {
@@ -8350,6 +8514,8 @@ fn build_omnibar_ui_with_studio(
         let bg_dr_d = bg_drawer.clone();
         let stack_d = studio_stack.clone();
         let reb_gate_d = rebuild_consent_gate.clone();
+        let studio_flag_d = is_studio_mode.clone();
+        let open_set_d = open_settings_slot.clone();
 
         Rc::new(move |raw_prompt: String| {
             sug_pop_d.popdown();
@@ -8391,6 +8557,7 @@ fn build_omnibar_ui_with_studio(
             // Enforce KVKK/Privacy consent BEFORE any AI slash command (/temizle, /use*brain) or dispatch!
             let cfg = SolarConfig::load();
             let secrets = BlazeAiSecrets::load();
+            let cyber_studio_active = studio_flag_d.get() && cfg.omnibar.cyber_security.enabled;
             match crate::ai_privacy::check_ai_request_consent(&cfg.omnibar) {
                 crate::ai_privacy::AiConsentVerdict::Allowed => {}
                 crate::ai_privacy::AiConsentVerdict::MissingConsent
@@ -8408,6 +8575,20 @@ fn build_omnibar_ui_with_studio(
                     return;
                 }
                 crate::ai_privacy::AiConsentVerdict::CloudConsentRequired { .. } => {
+                    if cyber_studio_active {
+                        cloud_c.pulse(
+                            t(
+                                "Siber Güvenlik Modu bulut modellere izin vermez — Ayarlar > Siber sekmesinden yerel model seçin",
+                                "Cyber Security Mode forbids cloud models — choose a local model in Settings > Cyber",
+                            ),
+                            FluidCloudTone::Warning,
+                            false,
+                        );
+                        if let Some(ref open_set) = *open_set_d.borrow() {
+                            open_set("cyber");
+                        }
+                        return;
+                    }
                     let ref_up = refresh_c.clone();
                     crate::ai_privacy::open_ai_privacy_notice_modal(
                         win_w.upgrade().as_ref(),
@@ -8483,6 +8664,9 @@ fn build_omnibar_ui_with_studio(
                             grill_cards: Vec::new(),
                             character_learnings: Vec::new(),
                             duration_secs: 0,
+                            cyber_findings: Vec::new(),
+                            cyber_audit_summary: String::new(),
+                            cyber_evidence_count: 0,
                         },
                         cfg_now.omnibar.ai_persist_chat,
                     );
@@ -8524,6 +8708,9 @@ fn build_omnibar_ui_with_studio(
                             grill_cards: Vec::new(),
                             character_learnings: Vec::new(),
                             duration_secs: 0,
+                            cyber_findings: Vec::new(),
+                            cyber_audit_summary: String::new(),
+                            cyber_evidence_count: 0,
                         },
                         cfg.omnibar.ai_persist_chat,
                     );
@@ -8555,6 +8742,9 @@ fn build_omnibar_ui_with_studio(
                                 grill_cards: Vec::new(),
                                 character_learnings: Vec::new(),
                                 duration_secs: 0,
+                                cyber_findings: Vec::new(),
+                                cyber_audit_summary: String::new(),
+                                cyber_evidence_count: 0,
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
@@ -8585,6 +8775,9 @@ fn build_omnibar_ui_with_studio(
                                 grill_cards: Vec::new(),
                                 character_learnings: Vec::new(),
                                 duration_secs: 0,
+                                cyber_findings: Vec::new(),
+                                cyber_audit_summary: String::new(),
+                                cyber_evidence_count: 0,
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
@@ -8605,7 +8798,9 @@ fn build_omnibar_ui_with_studio(
             }
 
             // 1b. Perchance-style Hybrid Image Generation (/gorsel, /imagine, or natural visual request)
-            if parse_image_slash_command(&prompt).is_some() || wants_image_generation(&prompt) {
+            if !cyber_studio_active
+                && (parse_image_slash_command(&prompt).is_some() || wants_image_generation(&prompt))
+            {
                 {
                     let mut st = st_rc.borrow_mut();
                     let _ = st.append_message(
@@ -8630,6 +8825,9 @@ fn build_omnibar_ui_with_studio(
                             grill_cards: Vec::new(),
                             character_learnings: Vec::new(),
                             duration_secs: 0,
+                            cyber_findings: Vec::new(),
+                            cyber_audit_summary: String::new(),
+                            cyber_evidence_count: 0,
                         },
                         cfg.omnibar.ai_persist_chat,
                     );
@@ -8720,6 +8918,9 @@ fn build_omnibar_ui_with_studio(
                                     grill_cards: Vec::new(),
                                     character_learnings: Vec::new(),
                                     duration_secs: 0,
+                                    cyber_findings: Vec::new(),
+                                    cyber_audit_summary: String::new(),
+                                    cyber_evidence_count: 0,
                                 },
                                 latest_cfg.omnibar.ai_persist_chat,
                             );
@@ -8764,6 +8965,9 @@ fn build_omnibar_ui_with_studio(
                                     grill_cards: Vec::new(),
                                     character_learnings: Vec::new(),
                                     duration_secs: 0,
+                                    cyber_findings: Vec::new(),
+                                    cyber_audit_summary: String::new(),
+                                    cyber_evidence_count: 0,
                                 },
                                 latest_cfg.omnibar.ai_persist_chat,
                             );
@@ -8784,10 +8988,236 @@ fn build_omnibar_ui_with_studio(
                 return;
             }
 
+            let dispatch_cyber_async = |cyber_cfg: OmnibarConfig,
+                                        cyber_secrets: BlazeAiSecrets,
+                                        mem_snap: Vec<MemoryFact>,
+                                        hist_snap: Vec<ChatMessage>,
+                                        prompt_for_model: String,
+                                        session_id: String,
+                                        is_squad: bool,
+                                        speaker_title: String,
+                                        lead_char: Option<CompanionCharacter>| {
+                sending_rc.set(true);
+                send_b.set_sensitive(false);
+                av.set_waiting(true);
+                av_dock.set_waiting(true);
+                av_dock.set_idle_gaze(0.86, 0.20);
+                let initial_phase = if is_squad {
+                    t(
+                        "Siber Güvenlik Takımı kanıt topluyor...",
+                        "Cyber Security Squad collecting evidence...",
+                    )
+                } else {
+                    t(
+                        "Siber Güvenlik Denetim Motoru çalışıyor...",
+                        "Cyber Security Audit Engine running...",
+                    )
+                };
+                live_p_d.start_turn(&speaker_title, initial_phase);
+                refresh_c();
+                reb_sb();
+                cloud_c.pulse(initial_phase, FluidCloudTone::Info, false);
+
+                let (live_tx, live_rx) = async_channel::unbounded::<LiveTurnEvent>();
+                let (done_tx, done_rx) =
+                    async_channel::bounded::<Result<CyberTurnOutcome, String>>(1);
+                std::thread::spawn(move || {
+                    let res = dispatch_cyber_studio_turn(
+                        &cyber_cfg,
+                        &cyber_secrets,
+                        &mem_snap,
+                        &hist_snap,
+                        &prompt_for_model,
+                        &session_id,
+                        is_squad,
+                        None,
+                        Some(&live_tx),
+                    );
+                    drop(live_tx);
+                    let _ = done_tx.send_blocking(res);
+                });
+
+                let st_done = st_rc.clone();
+                let sending_done = sending_rc.clone();
+                let send_b_done = send_b.clone();
+                let av_done = av.clone();
+                let av_dock_done = av_dock.clone();
+                let refresh_done = refresh_c.clone();
+                let reb_sb_done = reb_sb.clone();
+                let rebuild_mem_done = rebuild_mem.clone();
+                let cloud_done = cloud_c.clone();
+                let spk_done = spk_d.clone();
+                let stop_b_done = stop_b_d.clone();
+                let vs_done = vs_d.clone();
+                let live_p_done = live_p_d.clone();
+                let diff_dr_done = diff_dr_d.clone();
+                let bg_dr_done = bg_dr_d.clone();
+
+                glib::spawn_future_local(async move {
+                    while let Ok(ev) = live_rx.recv().await {
+                        match ev {
+                            LiveTurnEvent::FileChanged(ref diff) => {
+                                diff_dr_done.record_diff(diff.clone());
+                            }
+                            LiveTurnEvent::BgTaskUpdated(ref snap) => {
+                                bg_dr_done.on_task_snapshot(snap);
+                            }
+                            LiveTurnEvent::Completed(_) => {}
+                            other => live_p_done.apply_event(&other),
+                        }
+                    }
+                    let outcome = done_rx.recv().await.map_err(|_| ());
+                    live_p_done.finish_turn();
+                    sending_done.set(false);
+                    send_b_done.set_sensitive(true);
+                    av_done.set_waiting(false);
+                    av_dock_done.set_waiting(false);
+
+                    let latest_cfg = SolarConfig::load();
+                    match outcome {
+                        Ok(Ok(cyber_out)) => {
+                            let (cleaned_reply, grill_cards) =
+                                extract_grill_cards_from_reply(&cyber_out.reply);
+                            let final_reply = if cleaned_reply.trim().is_empty() {
+                                cyber_out.audit_summary.clone()
+                            } else {
+                                cleaned_reply
+                            };
+                            let findings_len = cyber_out.findings.len();
+                            let poc_len = cyber_out.proposed_pocs.len();
+                            let has_rich =
+                                findings_len > 0 || poc_len > 0 || !grill_cards.is_empty();
+                            let speak_copy = final_reply.clone();
+                            let speaker_for_voice = speaker_title.clone();
+                            {
+                                let _ = st_done.borrow_mut().append_message(
+                                    ChatMessage {
+                                        role: ChatRole::Assistant,
+                                        content: final_reply,
+                                        timestamp: chrono::Local::now().to_rfc3339(),
+                                        speaker_name: speaker_title,
+                                        character_id: lead_char
+                                            .or_else(|| latest_cfg.omnibar.active_character()),
+                                        model_tag: latest_cfg.omnibar.effective_ai_model(),
+                                        grill_cards,
+                                        cyber_findings: cyber_out.findings,
+                                        cyber_audit_summary: cyber_out.audit_summary,
+                                        cyber_evidence_count: cyber_out.evidence_count,
+                                        ..ChatMessage::default()
+                                    },
+                                    latest_cfg.omnibar.ai_persist_chat,
+                                );
+                            }
+                            rebuild_mem_done();
+                            av_done.pulse_temporary_expression(CompanionExpression::Happy, 2500);
+                            av_dock_done
+                                .pulse_temporary_expression(CompanionExpression::Happy, 2500);
+                            av_dock_done.set_idle_gaze(0.75, 0.42);
+                            let status_txt = if ui_lang().is_tr() {
+                                if poc_len > 0 {
+                                    format!(
+                                        "Siber denetim hazır · {} bulgu · {} VM PoC onayı",
+                                        findings_len, poc_len
+                                    )
+                                } else {
+                                    format!("Siber denetim hazır · {} bulgu", findings_len)
+                                }
+                            } else if poc_len > 0 {
+                                format!(
+                                    "Cyber audit ready · {} findings · {} VM PoC approvals",
+                                    findings_len, poc_len
+                                )
+                            } else {
+                                format!("Cyber audit ready · {} findings", findings_len)
+                            };
+                            cloud_done.pulse(&status_txt, FluidCloudTone::Success, false);
+
+                            let voice_handled = vs_done.on_assistant_reply_ready(
+                                &speaker_for_voice,
+                                &speak_copy,
+                                has_rich,
+                            );
+                            if !voice_handled
+                                && latest_cfg.omnibar.ai_voice_tts_auto
+                                && !speak_copy.trim().is_empty()
+                            {
+                                let (stx, srx) = async_channel::bounded::<()>(1);
+                                if spk_done
+                                    .speak_async(
+                                        speak_copy,
+                                        latest_cfg.omnibar.effective_tts_voice(),
+                                        move || {
+                                            let _ = stx.send_blocking(());
+                                        },
+                                    )
+                                    .is_ok()
+                                {
+                                    stop_b_done.set_visible(true);
+                                    let sb_c = stop_b_done.clone();
+                                    glib::spawn_future_local(async move {
+                                        let _ = srx.recv().await;
+                                        sb_c.set_visible(false);
+                                    });
+                                }
+                            }
+                        }
+                        Ok(Err(err_msg)) => {
+                            vs_done.on_error(&err_msg);
+                            let _ = st_done.borrow_mut().append_message(
+                                ChatMessage {
+                                    role: ChatRole::SystemNote,
+                                    content: format!("{}: {}", t("Hata", "Error"), err_msg),
+                                    timestamp: chrono::Local::now().to_rfc3339(),
+                                    speaker_name: speaker_title,
+                                    character_id: lead_char
+                                        .or_else(|| latest_cfg.omnibar.active_character()),
+                                    ..ChatMessage::default()
+                                },
+                                latest_cfg.omnibar.ai_persist_chat,
+                            );
+                            av_done
+                                .pulse_temporary_expression(CompanionExpression::Confused, 2500);
+                            av_dock_done
+                                .pulse_temporary_expression(CompanionExpression::Confused, 2500);
+                            av_dock_done.set_idle_gaze(0.70, 0.35);
+                            cloud_done.pulse(
+                                t("Siber denetim hatası", "Cyber audit error"),
+                                FluidCloudTone::Danger,
+                                false,
+                            );
+                        }
+                        Err(_) => {
+                            av_done
+                                .pulse_temporary_expression(CompanionExpression::Confused, 2500);
+                            av_dock_done
+                                .pulse_temporary_expression(CompanionExpression::Confused, 2500);
+                        }
+                    }
+                    refresh_done();
+                    reb_sb_done();
+                });
+            };
+
             // 2. Multi-Character / Multi-Model Group Chat Room dispatch (round-table + @mentions + Debate)
             let is_group_debate = prompt == "__BLAZE_GROUP_DEBATE__";
             let group_participants_now = st_rc.borrow().active_participants.clone();
             if group_participants_now.len() >= 2 {
+                if cyber_studio_active {
+                    let raw_chars: Vec<CompanionCharacter> =
+                        group_participants_now.iter().map(|p| p.character).collect();
+                    let eligible_chars = filter_cyber_group_characters(&raw_chars);
+                    if eligible_chars.is_empty() {
+                        cloud_c.pulse(
+                            t(
+                                "Siber Güvenlik Modunda yalnızca Persephone, Stolas ve Köz katılabilir",
+                                "Only Persephone, Stolas, and Köz may participate in Cyber Security Mode",
+                            ),
+                            FluidCloudTone::Warning,
+                            false,
+                        );
+                        return;
+                    }
+                }
                 let attached_imgs: Vec<StagedImage> = imgs_d.borrow_mut().drain(..).collect();
                 let attached_files: Vec<StagedTextFile> = files_d.borrow_mut().drain(..).collect();
                 reb_strip_d();
@@ -8814,7 +9244,7 @@ fn build_omnibar_ui_with_studio(
                     ));
                 }
 
-                let (mut history_snapshot, mem_snapshot) = {
+                let (mut history_snapshot, mem_snapshot, cyber_session_id) = {
                     let mut st = st_rc.borrow_mut();
                     if !is_group_debate {
                         if cfg.omnibar.ai_local_memory_enabled {
@@ -8844,16 +9274,49 @@ fn build_omnibar_ui_with_studio(
                                 grill_cards: Vec::new(),
                                 character_learnings: Vec::new(),
                                 duration_secs: 0,
+                                cyber_findings: Vec::new(),
+                                cyber_audit_summary: String::new(),
+                                cyber_evidence_count: 0,
                             },
                             cfg.omnibar.ai_persist_chat,
                         );
                     }
-                    (st.messages.clone(), st.memory_facts.clone())
+                    (
+                        st.messages.clone(),
+                        st.memory_facts.clone(),
+                        st.active_session_id.clone(),
+                    )
                 };
                 if !attached_files.is_empty() {
                     if let Some(last_u) = history_snapshot.last_mut() {
                         last_u.content = model_prompt.clone();
                     }
+                }
+
+                if cyber_studio_active {
+                    let raw_chars: Vec<CompanionCharacter> =
+                        group_participants_now.iter().map(|p| p.character).collect();
+                    let eligible_chars = filter_cyber_group_characters(&raw_chars);
+                    let is_squad = eligible_chars.len() >= 2;
+                    let squad_names: Vec<&'static str> =
+                        eligible_chars.iter().map(|c| c.display_name()).collect();
+                    let speaker_title = if is_squad {
+                        format!("{} ({})", t("Siber Takım", "Cyber Squad"), squad_names.join(" + "))
+                    } else {
+                        eligible_chars[0].display_name().to_string()
+                    };
+                    dispatch_cyber_async(
+                        cfg.omnibar.clone(),
+                        secrets.clone(),
+                        mem_snapshot,
+                        history_snapshot,
+                        model_prompt,
+                        cyber_session_id,
+                        is_squad,
+                        speaker_title,
+                        Some(eligible_chars[0]),
+                    );
+                    return;
                 }
 
                 let targets = if is_group_debate {
@@ -8991,6 +9454,9 @@ fn build_omnibar_ui_with_studio(
                                         grill_cards: Vec::new(),
                                         character_learnings: Vec::new(),
                                         duration_secs: 0,
+                                        cyber_findings: Vec::new(),
+                                        cyber_audit_summary: String::new(),
+                                        cyber_evidence_count: 0,
                                     },
                                     latest_cfg.omnibar.ai_persist_chat,
                                 );
@@ -9017,6 +9483,85 @@ fn build_omnibar_ui_with_studio(
                 return;
             }
             if is_group_debate {
+                return;
+            }
+
+            if cyber_studio_active {
+                let attached_imgs: Vec<StagedImage> = imgs_d.borrow_mut().drain(..).collect();
+                let attached_files: Vec<StagedTextFile> = files_d.borrow_mut().drain(..).collect();
+                reb_strip_d();
+                let img_count = attached_imgs.len();
+                web_t_d.set_active(false);
+
+                let mut model_prompt = prompt.clone();
+                if !attached_files.is_empty() {
+                    for tf in &attached_files {
+                        model_prompt.push_str(&format!(
+                            "\n\n[{}: {}]\n{}",
+                            t("Ekli Dosya", "Attached File"),
+                            tf.display_name,
+                            tf.content
+                        ));
+                    }
+                }
+                let display_prompt = if !attached_files.is_empty() {
+                    let names: Vec<&str> = attached_files
+                        .iter()
+                        .map(|f| f.display_name.as_str())
+                        .collect();
+                    format!(
+                        "[{}: {}] {}",
+                        t("Ekli dosya", "Attached file"),
+                        names.join(", "),
+                        prompt
+                    )
+                } else {
+                    prompt.clone()
+                };
+
+                let (mut history_snapshot, mem_snapshot, active_session_id) = {
+                    let mut st = st_rc.borrow_mut();
+                    if cfg.omnibar.ai_local_memory_enabled {
+                        for auto_fact in extract_implicit_personal_facts(&prompt) {
+                            let _ = st.add_memory_fact(&auto_fact);
+                        }
+                    }
+                    let _ = st.append_message(
+                        ChatMessage {
+                            role: ChatRole::User,
+                            content: display_prompt,
+                            timestamp: chrono::Local::now().to_rfc3339(),
+                            speaker_name: t("Sen", "You").to_string(),
+                            attached_image_count: img_count,
+                            ..ChatMessage::default()
+                        },
+                        cfg.omnibar.ai_persist_chat,
+                    );
+                    (
+                        st.messages.clone(),
+                        st.memory_facts.clone(),
+                        st.active_session_id.clone(),
+                    )
+                };
+                if !attached_files.is_empty() {
+                    if let Some(last_u) = history_snapshot.last_mut() {
+                        last_u.content = model_prompt.clone();
+                    }
+                }
+
+                let active_char = cfg.omnibar.active_character();
+                let speaker_title = cfg.omnibar.effective_companion_name();
+                dispatch_cyber_async(
+                    cfg.omnibar.clone(),
+                    secrets.clone(),
+                    mem_snapshot,
+                    history_snapshot,
+                    model_prompt,
+                    active_session_id,
+                    false,
+                    speaker_title,
+                    active_char,
+                );
                 return;
             }
 
@@ -9057,6 +9602,9 @@ fn build_omnibar_ui_with_studio(
                         grill_cards: Vec::new(),
                         character_learnings: Vec::new(),
                         duration_secs: 0,
+                        cyber_findings: Vec::new(),
+                        cyber_audit_summary: String::new(),
+                        cyber_evidence_count: 0,
                     },
                     cfg.omnibar.ai_persist_chat,
                 );
@@ -9141,6 +9689,9 @@ fn build_omnibar_ui_with_studio(
                         grill_cards: Vec::new(),
                         character_learnings: Vec::new(),
                         duration_secs: 0,
+                        cyber_findings: Vec::new(),
+                        cyber_audit_summary: String::new(),
+                        cyber_evidence_count: 0,
                     },
                     cfg.omnibar.ai_persist_chat,
                 );
@@ -9284,6 +9835,9 @@ fn build_omnibar_ui_with_studio(
                                 grill_cards: Vec::new(),
                                 character_learnings: Vec::new(),
                                 duration_secs: 0,
+                                cyber_findings: Vec::new(),
+                                cyber_audit_summary: String::new(),
+                                cyber_evidence_count: 0,
                             },
                             latest_cfg.omnibar.ai_persist_chat,
                         );
@@ -9381,6 +9935,9 @@ fn build_omnibar_ui_with_studio(
                                     grill_cards,
                                     character_learnings,
                                     duration_secs,
+                                    cyber_findings: Vec::new(),
+                                    cyber_audit_summary: String::new(),
+                                    cyber_evidence_count: 0,
                                 },
                                 latest_cfg.omnibar.ai_persist_chat,
                             );
@@ -9449,6 +10006,9 @@ fn build_omnibar_ui_with_studio(
                                 grill_cards: Vec::new(),
                                 character_learnings: Vec::new(),
                                 duration_secs: 0,
+                                cyber_findings: Vec::new(),
+                                cyber_audit_summary: String::new(),
+                                cyber_evidence_count: 0,
                             },
                             latest_cfg.omnibar.ai_persist_chat,
                         );

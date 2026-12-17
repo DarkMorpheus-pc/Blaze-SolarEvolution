@@ -471,7 +471,7 @@ pub struct SuggestedAction {
     pub command: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChatMessage {
     pub role: ChatRole,
     pub content: String,
@@ -510,6 +510,42 @@ pub struct ChatMessage {
     pub character_learnings: Vec<CharacterLearnedBadge>,
     #[serde(default)]
     pub duration_secs: u64,
+    #[serde(default)]
+    pub cyber_findings: Vec<CyberFinding>,
+    #[serde(default)]
+    pub cyber_audit_summary: String,
+    #[serde(default)]
+    pub cyber_evidence_count: usize,
+}
+
+impl Default for ChatMessage {
+    fn default() -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: String::new(),
+            timestamp: String::new(),
+            speaker_name: String::new(),
+            character_id: None,
+            model_tag: String::new(),
+            suggested_actions: Vec::new(),
+            thinking_text: String::new(),
+            file_proposals: Vec::new(),
+            web_links: Vec::new(),
+            command_proposals: Vec::new(),
+            tool_steps: Vec::new(),
+            plan_cards: Vec::new(),
+            subagent_steps: Vec::new(),
+            generated_images: Vec::new(),
+            attached_image_count: 0,
+            changed_files: Vec::new(),
+            grill_cards: Vec::new(),
+            character_learnings: Vec::new(),
+            duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
+        }
+    }
 }
 
 impl ChatMessage {
@@ -526,20 +562,7 @@ impl ChatMessage {
             speaker_name: speaker_name.to_string(),
             character_id,
             model_tag: model_tag.to_string(),
-            suggested_actions: Vec::new(),
-            thinking_text: String::new(),
-            file_proposals: Vec::new(),
-            web_links: Vec::new(),
-            command_proposals: Vec::new(),
-            tool_steps: Vec::new(),
-            plan_cards: Vec::new(),
-            subagent_steps: Vec::new(),
-            generated_images: Vec::new(),
-            attached_image_count: 0,
-            changed_files: Vec::new(),
-            grill_cards: Vec::new(),
-            character_learnings: Vec::new(),
-            duration_secs: 0,
+            ..Self::default()
         }
     }
 }
@@ -1291,6 +1314,9 @@ impl LocalMemoryStore {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+                cyber_findings: Vec::new(),
+                cyber_audit_summary: String::new(),
+                cyber_evidence_count: 0,
             },
             persist_chat,
         )?;
@@ -4961,6 +4987,9 @@ pub fn ensure_user_turn_in_history(
             grill_cards: Vec::new(),
             character_learnings: Vec::new(),
             duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
         });
     }
     out
@@ -6678,6 +6707,9 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
             });
             loop_history.push(ChatMessage {
                 role: ChatRole::User,
@@ -6700,6 +6732,9 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
             });
 
             if let Some(ref tx) = live_tx {
@@ -7057,6 +7092,9 @@ pub fn send_group_participant_turn(
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
     };
     Ok((msg, extracted_facts))
 }
@@ -7531,7 +7569,7 @@ fn extract_package_hint(prompt: &str) -> Option<String> {
     None
 }
 
-fn discover_active_qemu_run_dir() -> Option<PathBuf> {
+pub(crate) fn discover_active_qemu_run_dir() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
         roots.push(PathBuf::from(xdg));
@@ -8594,6 +8632,9 @@ mod tests {
                         grill_cards: Vec::new(),
                         character_learnings: Vec::new(),
                         duration_secs: 0,
+                        cyber_findings: Vec::new(),
+                        cyber_audit_summary: String::new(),
+                        cyber_evidence_count: 0,
                     },
                     true,
                 )
@@ -8709,6 +8750,9 @@ mod tests {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
             },
             ChatMessage {
                 role: ChatRole::Assistant,
@@ -8731,6 +8775,9 @@ mod tests {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
             },
             ChatMessage {
                 role: ChatRole::User,
@@ -8753,6 +8800,9 @@ mod tests {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
             },
         ];
 
@@ -8943,6 +8993,9 @@ mod tests {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
         }];
 
         let outcome =
@@ -9099,6 +9152,9 @@ mod tests {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
         }];
         let mut o_cfg = OmnibarConfig::default();
         o_cfg.ai_provider = BlazeAiProvider::Ollama;
@@ -9272,6 +9328,9 @@ mod tests {
                     grill_cards: Vec::new(),
                     character_learnings: Vec::new(),
                     duration_secs: 0,
+                    cyber_findings: Vec::new(),
+                    cyber_audit_summary: String::new(),
+                    cyber_evidence_count: 0,
                 },
                 true,
             )
@@ -9299,6 +9358,9 @@ mod tests {
                     grill_cards: Vec::new(),
                     character_learnings: Vec::new(),
                     duration_secs: 0,
+                    cyber_findings: Vec::new(),
+                    cyber_audit_summary: String::new(),
+                    cyber_evidence_count: 0,
                 },
                 true,
             )
@@ -9489,6 +9551,9 @@ mod tests {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
             },
             ChatMessage {
                 role: ChatRole::Assistant,
@@ -9511,6 +9576,9 @@ mod tests {
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
             },
         ];
         let (p_hist, p_dir) = build_group_participant_history(
@@ -9729,6 +9797,9 @@ mod tests {
             grill_cards: Vec::new(),
             character_learnings: Vec::new(),
             duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
         };
         let long_assistant = "A".repeat(900);
         let mut history = Vec::new();
@@ -9936,6 +10007,9 @@ mod tests {
                 grill_cards: Vec::new(),
                 character_learnings: Vec::new(),
                 duration_secs: 0,
+                cyber_findings: Vec::new(),
+                cyber_audit_summary: String::new(),
+                cyber_evidence_count: 0,
             },
             ChatMessage {
                 role: ChatRole::User,
@@ -9958,6 +10032,9 @@ mod tests {
                 grill_cards: Vec::new(),
                 character_learnings: Vec::new(),
                 duration_secs: 0,
+                cyber_findings: Vec::new(),
+                cyber_audit_summary: String::new(),
+                cyber_evidence_count: 0,
             },
         ];
 

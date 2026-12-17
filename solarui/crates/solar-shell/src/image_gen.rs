@@ -246,6 +246,9 @@ CRITICAL RULE: Preserve 100% of the user's exact subjects, objects, colors, acti
             grill_cards: Vec::new(),
             character_learnings: Vec::new(),
             duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
         }];
         if let Ok((expanded, _)) = execute_single_model_call(&art_cfg, secrets, sys, &hist, &[], &[]) {
             let one_line = expanded

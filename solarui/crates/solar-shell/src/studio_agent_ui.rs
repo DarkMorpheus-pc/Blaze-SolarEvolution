@@ -7,9 +7,14 @@
 // ==============================================================================
 
 use crate::agent_stream::{global_bg_tasks, BgTaskSnapshot, LiveTurnEvent};
+use crate::blazeai::discover_active_qemu_run_dir;
 use crate::character_brain::{CharacterBrainStore, CharacterLearnedBadge};
+use crate::cyber_engine::{CyberFinding, CyberVerificationStatus, ProposedVmPoc};
+use crate::cyber_tools::{invoke_qemu_bridge_json, resolve_cyber_qemu_bridge_bin};
 use crate::living_flow::{FluidCloud, FluidCloudTone};
+use crate::sysdebug::redact_sensitive_diagnostics;
 use crate::workspace_agent::{AgentToolStepLog, ChangedFileDiff, GrillQuestionCard};
+use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
@@ -17,6 +22,7 @@ use gtk4::{
 };
 use solar_common::{t, ui_lang};
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -910,4 +916,434 @@ pub fn build_turn_changed_files_widget(diffs: &[ChangedFileDiff]) -> Option<GtkB
     exp.set_child(Some(&inner));
     box_root.append(&exp);
     Some(box_root)
+}
+
+// =============================================================================
+// 7. Blaze Cyber Security Audit Cards & Inline HITL VM PoC Approval Cards
+// =============================================================================
+
+pub fn cyber_severity_css_class(severity: &str) -> &'static str {
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "critical" | "kritik" => "cyber-sev-critical",
+        "high" | "yuksek" | "yüksek" => "cyber-sev-high",
+        "medium" | "orta" => "cyber-sev-medium",
+        "low" | "dusuk" | "düşük" => "cyber-sev-low",
+        _ => "cyber-sev-info",
+    }
+}
+
+pub fn cyber_verification_css_class(status: CyberVerificationStatus) -> &'static str {
+    match status {
+        CyberVerificationStatus::Confirmed => "cyber-status-confirmed",
+        CyberVerificationStatus::Hypothesis => "cyber-status-hypothesis",
+        CyberVerificationStatus::FalsePositive => "cyber-status-false-positive",
+    }
+}
+
+pub fn build_run_approved_poc_request(run_dir: &Path, poc: &ProposedVmPoc) -> serde_json::Value {
+    serde_json::json!({
+        "action": "run_approved_poc",
+        "run_dir": run_dir.to_string_lossy(),
+        "language": poc.language,
+        "script": poc.script,
+        "timeout_secs": poc.timeout_secs.clamp(1, 30),
+        "approved_by_user": true,
+    })
+}
+
+pub fn build_vm_poc_approval_card(
+    finding_id: &str,
+    poc: &ProposedVmPoc,
+    fluid_cloud: FluidCloud,
+) -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 6);
+    card.add_css_class("blazeai-proposal-card");
+    card.add_css_class("cyber-poc-card");
+
+    let clamped_timeout = poc.timeout_secs.clamp(1, 30);
+    let hdr = Label::new(Some(&format!(
+        "{}: {} ({}, {}s)",
+        t("İzole VM PoC Doğrulaması", "Isolated VM PoC Verification"),
+        finding_id,
+        poc.language,
+        clamped_timeout
+    )));
+    hdr.add_css_class("blazeai-msg-speaker");
+    configure_wrap_label(&hdr);
+    card.append(&hdr);
+
+    let safety_note = Label::new(Some(t(
+        "Yalnızca çevrimdışı QEMU anlık görüntüsü içinde çalışır; tamamlandıktan sonra cyber_clean noktasına geri döndürülür. Ana sisteme dokunmaz.",
+        "Runs strictly inside an offline disposable QEMU snapshot and rolls back to cyber_clean afterward. Host filesystem is untouched.",
+    )));
+    safety_note.add_css_class("blazeai-msg-note");
+    configure_wrap_label(&safety_note);
+    card.append(&safety_note);
+
+    let script_lbl = Label::new(Some(&clip_text(&poc.script, 1400)));
+    script_lbl.add_css_class("blazeai-proposal-code");
+    configure_wrap_label(&script_lbl);
+    script_lbl.set_selectable(true);
+    card.append(&script_lbl);
+
+    if !poc.expected_signal.trim().is_empty() {
+        let sig_lbl = Label::new(Some(&format!(
+            "{}: {}",
+            t("Beklenen Sinyal", "Expected Signal"),
+            poc.expected_signal
+        )));
+        sig_lbl.add_css_class("studio-kbd-hint");
+        configure_wrap_label(&sig_lbl);
+        card.append(&sig_lbl);
+    }
+
+    let result_lbl = Label::new(None);
+    result_lbl.add_css_class("blazeai-proposal-code");
+    configure_wrap_label(&result_lbl);
+    result_lbl.set_selectable(true);
+    result_lbl.set_visible(false);
+
+    let btn_row = GtkBox::new(Orientation::Horizontal, 6);
+    let verify_btn = Button::with_label(t("İzole VM'de Doğrula", "Verify in Isolated VM"));
+    verify_btn.add_css_class("studio-accent-btn");
+
+    let bridge_opt = resolve_cyber_qemu_bridge_bin();
+    if bridge_opt.is_none() {
+        verify_btn.set_sensitive(false);
+        verify_btn.set_tooltip_text(Some(t(
+            "blaze-cyber-qemu-bridge ikilisi sistemde bulunamadı",
+            "blaze-cyber-qemu-bridge binary not found on system",
+        )));
+        result_lbl.set_text(t(
+            "QEMU köprüsü (/usr/libexec/blaze-cyber-qemu-bridge) bulunamadığı için VM doğrulaması devre dışı.",
+            "VM verification is disabled because /usr/libexec/blaze-cyber-qemu-bridge was not found.",
+        ));
+        result_lbl.set_visible(true);
+    }
+    btn_row.append(&verify_btn);
+
+    let copy_btn = Button::with_label(t("Betiği Kopyala", "Copy Script"));
+    copy_btn.add_css_class("blazeai-chip-toggle");
+    {
+        let script_cp = poc.script.clone();
+        let cl_cp = fluid_cloud.clone();
+        copy_btn.connect_clicked(move |_| {
+            if let Some(display) = gdk::Display::default() {
+                display.clipboard().set_text(&script_cp);
+            }
+            cl_cp.pulse(
+                t("PoC betiği panoya kopyalandı", "PoC script copied to clipboard"),
+                FluidCloudTone::Info,
+                false,
+            );
+        });
+    }
+    btn_row.append(&copy_btn);
+
+    let reject_btn = Button::with_label(t("Reddet", "Reject"));
+    reject_btn.add_css_class("blazeai-chip-toggle");
+    {
+        let v_ref = verify_btn.clone();
+        let c_ref = card.clone();
+        reject_btn.connect_clicked(move |_| {
+            v_ref.set_sensitive(false);
+            c_ref.set_visible(false);
+        });
+    }
+    btn_row.append(&reject_btn);
+    card.append(&btn_row);
+    card.append(&result_lbl);
+
+    if let Some(bridge_bin) = bridge_opt {
+        let poc_c = poc.clone();
+        let res_l = result_lbl.clone();
+        let cl_c = fluid_cloud;
+        let rej_c = reject_btn;
+        verify_btn.connect_clicked(move |btn| {
+            let Some(run_dir) = discover_active_qemu_run_dir() else {
+                res_l.set_text(t(
+                    "Aktif izole QEMU VM bulunamadı. Ayarlar > Siber Güvenlik sekmesinden VM Başlat'a tıklayın.",
+                    "No active isolated QEMU VM found. Click Start VM in Settings > Cyber Security first.",
+                ));
+                res_l.set_visible(true);
+                cl_c.pulse(
+                    t("Aktif QEMU VM çalışmıyor", "No active QEMU VM running"),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+                return;
+            };
+
+            btn.set_sensitive(false);
+            btn.set_label(t("VM'de Çalıştırılıyor...", "Running in VM..."));
+            res_l.set_text(t(
+                "Anlık görüntü doğrulaması ve cyber_clean geri yüklemesi yürütülüyor...",
+                "Running snapshot verification and cyber_clean rollback...",
+            ));
+            res_l.set_visible(true);
+
+            let req = build_run_approved_poc_request(&run_dir, &poc_c);
+            let wait_secs = clamped_timeout + 75;
+            let bin_c = bridge_bin.clone();
+            let (tx, rx) = async_channel::bounded::<Result<serde_json::Value, String>>(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(invoke_qemu_bridge_json(&bin_c, &req, wait_secs));
+            });
+
+            let btn_u = btn.clone();
+            let res_u = res_l.clone();
+            let cl_u = cl_c.clone();
+            let rej_u = rej_c.clone();
+            glib::spawn_future_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(val)) => {
+                        let exitcode = val.get("exitcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+                        let restored = val
+                            .get("snapshot_restored")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let stdout_raw = val.get("stdout").and_then(|v| v.as_str()).unwrap_or("");
+                        let stderr_raw = val.get("stderr").and_then(|v| v.as_str()).unwrap_or("");
+                        let out_clean = redact_sensitive_diagnostics(stdout_raw);
+                        let err_clean = redact_sensitive_diagnostics(stderr_raw);
+                        let mut lines = vec![format!(
+                            "exitcode={} · snapshot_restored={}",
+                            exitcode, restored
+                        )];
+                        if !out_clean.trim().is_empty() {
+                            lines.push(format!("stdout:\n{}", clip_text(out_clean.trim(), 700)));
+                        }
+                        if !err_clean.trim().is_empty() {
+                            lines.push(format!("stderr:\n{}", clip_text(err_clean.trim(), 400)));
+                        }
+                        res_u.set_text(&lines.join("\n"));
+                        res_u.set_visible(true);
+                        btn_u.set_label(if exitcode == 0 {
+                            t("VM'de Doğrulandı", "Verified in VM")
+                        } else {
+                            t("PoC Tamamlandı", "PoC Completed")
+                        });
+                        rej_u.set_visible(false);
+                        cl_u.pulse(
+                            t(
+                                "VM PoC tamamlandı ve cyber_clean geri yüklendi",
+                                "VM PoC finished and cyber_clean restored",
+                            ),
+                            if exitcode == 0 {
+                                FluidCloudTone::Success
+                            } else {
+                                FluidCloudTone::Info
+                            },
+                            false,
+                        );
+                    }
+                    Ok(Err(err)) => {
+                        btn_u.set_sensitive(true);
+                        btn_u.set_label(t("İzole VM'de Doğrula", "Verify in Isolated VM"));
+                        let clean_err = redact_sensitive_diagnostics(&err);
+                        res_u.set_text(&clip_text(&clean_err, 500));
+                        res_u.set_visible(true);
+                        cl_u.pulse(
+                            t("VM PoC başarısız oldu", "VM PoC failed"),
+                            FluidCloudTone::Danger,
+                            false,
+                        );
+                    }
+                    Err(_) => {
+                        btn_u.set_sensitive(true);
+                        btn_u.set_label(t("İzole VM'de Doğrula", "Verify in Isolated VM"));
+                    }
+                }
+            });
+        });
+    }
+
+    card
+}
+
+pub fn build_cyber_finding_card(finding: &CyberFinding, fluid_cloud: FluidCloud) -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 6);
+    card.add_css_class("blazeai-plan-card");
+    card.add_css_class("cyber-finding-card");
+
+    let top = GtkBox::new(Orientation::Horizontal, 6);
+    let id_lbl = Label::new(Some(&finding.finding_id));
+    id_lbl.add_css_class("studio-kbd-hint");
+    top.append(&id_lbl);
+
+    let sev_lbl = Label::new(Some(&finding.severity.to_ascii_uppercase()));
+    sev_lbl.add_css_class("cyber-badge");
+    sev_lbl.add_css_class(cyber_severity_css_class(&finding.severity));
+    top.append(&sev_lbl);
+
+    let status_lbl = Label::new(Some(&format!(
+        "{} ({}%)",
+        finding.verification_status.localized_label(),
+        (finding.confidence.clamp(0.0, 1.0) * 100.0).round() as u32
+    )));
+    status_lbl.add_css_class("cyber-badge");
+    status_lbl.add_css_class(cyber_verification_css_class(finding.verification_status));
+    top.append(&status_lbl);
+
+    if !finding.category.trim().is_empty() {
+        let cat_lbl = Label::new(Some(&finding.category));
+        cat_lbl.add_css_class("studio-kbd-hint");
+        cat_lbl.set_hexpand(true);
+        cat_lbl.set_halign(gtk4::Align::End);
+        cat_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        top.append(&cat_lbl);
+    }
+    card.append(&top);
+
+    let title_lbl = Label::new(Some(&finding.title));
+    title_lbl.add_css_class("blazeai-msg-speaker");
+    configure_wrap_label(&title_lbl);
+    card.append(&title_lbl);
+
+    if !finding.affected_target.trim().is_empty() {
+        let target_lbl = Label::new(Some(&format!(
+            "{}: {}",
+            t("Hedef", "Target"),
+            finding.affected_target
+        )));
+        target_lbl.add_css_class("studio-kbd-hint");
+        configure_wrap_label(&target_lbl);
+        target_lbl.set_selectable(true);
+        card.append(&target_lbl);
+    }
+
+    if !finding.contradictions.is_empty() {
+        let c_lbl = Label::new(Some(&format!(
+            "{}: {}",
+            t("Çelişki / Doğrulama Notu", "Contradiction / Verifier Note"),
+            finding.contradictions.join(" | ")
+        )));
+        c_lbl.add_css_class("blazeai-msg-note");
+        configure_wrap_label(&c_lbl);
+        card.append(&c_lbl);
+    }
+
+    let ev_title = if ui_lang().is_en() {
+        format!("Verified Evidence ({})", finding.evidence.len())
+    } else {
+        format!("Doğrulanmış Kanıtlar ({})", finding.evidence.len())
+    };
+    let ev_exp = Expander::new(Some(&ev_title));
+    let ev_box = GtkBox::new(Orientation::Vertical, 4);
+    if finding.evidence.is_empty() {
+        let none_lbl = Label::new(Some(t(
+            "Doğrulanmış kanıt kaydı bulunmuyor (hipotez).",
+            "No verified evidence artifact recorded (hypothesis).",
+        )));
+        none_lbl.add_css_class("blazeai-msg-note");
+        configure_wrap_label(&none_lbl);
+        ev_box.append(&none_lbl);
+    } else {
+        for ev in &finding.evidence {
+            let row = GtkBox::new(Orientation::Vertical, 2);
+            row.add_css_class("blazeai-step-row");
+            let meta = Label::new(Some(&format!(
+                "{} · {} · sha256:{}",
+                ev.artifact_id, ev.kind, ev.sha256_prefix
+            )));
+            meta.add_css_class("studio-kbd-hint");
+            configure_wrap_label(&meta);
+            row.append(&meta);
+
+            if !ev.excerpt.trim().is_empty() {
+                let ex_lbl = Label::new(Some(&clip_text(&ev.excerpt, 360)));
+                ex_lbl.add_css_class("blazeai-proposal-code");
+                configure_wrap_label(&ex_lbl);
+                ex_lbl.set_selectable(true);
+                row.append(&ex_lbl);
+            }
+            ev_box.append(&row);
+        }
+    }
+    ev_exp.set_child(Some(&ev_box));
+    card.append(&ev_exp);
+
+    if !finding.reproduction_steps.is_empty() {
+        let rep_exp = Expander::new(Some(&format!(
+            "{} ({})",
+            t("Yeniden Üretim Adımları", "Reproduction Steps"),
+            finding.reproduction_steps.len()
+        )));
+        let rep_box = GtkBox::new(Orientation::Vertical, 3);
+        for (idx, step) in finding.reproduction_steps.iter().enumerate() {
+            let s_lbl = Label::new(Some(&format!("{}. {}", idx + 1, step)));
+            s_lbl.add_css_class("blazeai-msg-note");
+            configure_wrap_label(&s_lbl);
+            rep_box.append(&s_lbl);
+        }
+        rep_exp.set_child(Some(&rep_box));
+        card.append(&rep_exp);
+    }
+
+    if !finding.recommended_fix.trim().is_empty() {
+        let fix_lbl = Label::new(Some(&format!(
+            "{}: {}",
+            t("Önerilen Düzeltme", "Recommended Fix"),
+            finding.recommended_fix
+        )));
+        fix_lbl.add_css_class("blazeai-msg-text");
+        configure_wrap_label(&fix_lbl);
+        fix_lbl.set_selectable(true);
+        card.append(&fix_lbl);
+    }
+
+    if let Some(ref poc) = finding.proposed_vm_poc {
+        card.append(&build_vm_poc_approval_card(
+            &finding.finding_id,
+            poc,
+            fluid_cloud,
+        ));
+    }
+
+    card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cyber_engine::{CyberVerificationStatus, ProposedVmPoc};
+    use std::path::Path;
+
+    #[test]
+    fn build_run_approved_poc_request_enforces_hitl_approval_and_timeout_bounds() {
+        let poc = ProposedVmPoc {
+            language: "sh".to_string(),
+            script: "id && getenforce".to_string(),
+            expected_signal: "Enforcing".to_string(),
+            timeout_secs: 999,
+        };
+        let req = build_run_approved_poc_request(Path::new("/tmp/blaze_cyber_vm_test"), &poc);
+        assert_eq!(req["action"], "run_approved_poc");
+        assert_eq!(req["run_dir"], "/tmp/blaze_cyber_vm_test");
+        assert_eq!(req["language"], "sh");
+        assert_eq!(req["script"], "id && getenforce");
+        assert_eq!(req["timeout_secs"], 30);
+        assert_eq!(req["approved_by_user"], true);
+    }
+
+    #[test]
+    fn cyber_finding_severity_class_maps_known_levels() {
+        assert_eq!(cyber_severity_css_class("CRITICAL"), "cyber-sev-critical");
+        assert_eq!(cyber_severity_css_class("high"), "cyber-sev-high");
+        assert_eq!(cyber_severity_css_class("Medium"), "cyber-sev-medium");
+        assert_eq!(cyber_severity_css_class("low"), "cyber-sev-low");
+        assert_eq!(cyber_severity_css_class("info"), "cyber-sev-info");
+        assert_eq!(
+            cyber_verification_css_class(CyberVerificationStatus::Confirmed),
+            "cyber-status-confirmed"
+        );
+        assert_eq!(
+            cyber_verification_css_class(CyberVerificationStatus::Hypothesis),
+            "cyber-status-hypothesis"
+        );
+        assert_eq!(
+            cyber_verification_css_class(CyberVerificationStatus::FalsePositive),
+            "cyber-status-false-positive"
+        );
+    }
 }

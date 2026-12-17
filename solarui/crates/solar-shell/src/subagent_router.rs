@@ -1495,6 +1495,9 @@ fn run_coder_critic_stages(
         grill_cards: Vec::new(),
         character_learnings: Vec::new(),
         duration_secs: 0,
+        cyber_findings: Vec::new(),
+        cyber_audit_summary: String::new(),
+        cyber_evidence_count: 0,
     }];
     let t_critic = Instant::now();
     let (critic_reply, critic_think) = execute_single_model_call_streaming(
@@ -1573,6 +1576,9 @@ fn run_coder_critic_stages(
             grill_cards: Vec::new(),
             character_learnings: Vec::new(),
             duration_secs: 0,
+            cyber_findings: Vec::new(),
+            cyber_audit_summary: String::new(),
+            cyber_evidence_count: 0,
         }];
         let synth_ctx = if extra_context.trim().is_empty() {
             role_brain_directive(SubagentRole::Synthesizer).to_string()

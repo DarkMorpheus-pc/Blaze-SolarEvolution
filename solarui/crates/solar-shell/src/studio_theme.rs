@@ -1044,6 +1044,105 @@ pub fn generate_studio_gtk4_css(cfg: &BlazeAppearanceConfig) -> String {
     border-color: {accent_border};
     color: {accent};
 }}
+
+/* Blaze Cyber Security Mode — Warning Banner, 3-Character Lock & Audit Cards */
+.studio-cyber-warning-banner {{
+    background-color: rgba(217, 119, 6, 0.14);
+    border: 1.5px solid #d97706;
+    border-radius: {r_card}px;
+    padding: 10px 14px;
+    margin-bottom: 4px;
+    box-shadow: {shadow_card};
+}}
+
+.studio-cyber-warning-title {{
+    color: {tp};
+    font-family: "Plus Jakarta Sans", "DM Sans", sans-serif;
+    font-size: 13.5px;
+    font-weight: 700;
+}}
+
+.studio-cyber-warning-sub {{
+    color: {ts};
+    font-size: 12px;
+    font-weight: 400;
+}}
+
+.studio-cyber-chip {{
+    background-color: {surface_bg};
+    color: {tp};
+    border: 1px solid {border_default};
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.cyber-locked-character {{
+    opacity: 0.36;
+}}
+
+.studio-shell-window .cyber-finding-card {{
+    border-left: 3px solid {accent};
+}}
+
+.studio-shell-window .cyber-poc-card {{
+    border: 1px solid #d97706;
+    background-color: rgba(217, 119, 6, 0.08);
+}}
+
+.cyber-badge {{
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    border: 1px solid {border_subtle};
+    background-color: {raised_bg};
+    color: {tp};
+}}
+
+.cyber-sev-critical {{
+    background-color: rgba(220, 38, 38, 0.18);
+    border-color: #dc2626;
+    color: #fca5a5;
+}}
+
+.cyber-sev-high {{
+    background-color: rgba(234, 88, 12, 0.18);
+    border-color: #ea580c;
+    color: #fdba74;
+}}
+
+.cyber-sev-medium {{
+    background-color: rgba(217, 119, 6, 0.16);
+    border-color: #d97706;
+    color: #fcd34d;
+}}
+
+.cyber-sev-low,
+.cyber-sev-info {{
+    background-color: {accent_soft};
+    border-color: {accent_border};
+    color: {accent};
+}}
+
+.cyber-status-confirmed {{
+    background-color: rgba(16, 185, 129, 0.16);
+    border-color: #10b981;
+    color: #6ee7b7;
+}}
+
+.cyber-status-hypothesis {{
+    background-color: rgba(245, 158, 11, 0.16);
+    border-color: #f59e0b;
+    color: #fde68a;
+}}
+
+.cyber-status-false-positive {{
+    background-color: {raised_bg};
+    border-color: {border_default};
+    color: {tm};
+}}
 "#,
         preset = cfg.preset.id(),
         shell_hex = tk.shell_hex,
@@ -1676,6 +1775,9 @@ mod tests {
                     grill_cards: Vec::new(),
                     character_learnings: Vec::new(),
                     duration_secs: 0,
+                    cyber_findings: Vec::new(),
+                    cyber_audit_summary: String::new(),
+                    cyber_evidence_count: 0,
                 },
                 true,
             )
@@ -1703,6 +1805,9 @@ mod tests {
                     grill_cards: Vec::new(),
                     character_learnings: Vec::new(),
                     duration_secs: 0,
+                    cyber_findings: Vec::new(),
+                    cyber_audit_summary: String::new(),
+                    cyber_evidence_count: 0,
                 },
                 true,
             )
