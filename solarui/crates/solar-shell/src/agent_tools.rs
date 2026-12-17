@@ -309,6 +309,58 @@ pub fn extract_focused_web_query(raw_prompt: &str) -> String {
     }
 }
 
+/// Executes a free, keyless DuckDuckGo HTML search ONLY (no Flathub app discovery)
+/// via `/usr/bin/curl` and extracts clean snippets + verified URLs.
+pub fn execute_duckduckgo_research(
+    query: &str,
+    max_results: usize,
+) -> Result<Vec<WebSearchResult>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ddg_query = if trimmed.split_whitespace().count() > 6 {
+        extract_focused_web_query(trimmed)
+    } else {
+        trimmed.to_string()
+    };
+    let url = format!(
+        "https://html.duckduckgo.com/html/?q={}",
+        url_encode_query(&ddg_query)
+    );
+    let mut results = Vec::new();
+    if let Ok(out) = Command::new("/usr/bin/curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+            "--connect-timeout",
+            "6",
+            "--max-time",
+            "8",
+            "-A",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) BlazeOS/5.05",
+            "--",
+            &url,
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let html = String::from_utf8_lossy(&out.stdout);
+            results = parse_duckduckgo_html(&html, max_results);
+        }
+    }
+
+    results.truncate(max_results.max(4));
+    if results.is_empty() {
+        Err("Web aramasına erişilemedi".to_string())
+    } else {
+        Ok(results)
+    }
+}
+
 /// Executes a free, keyless DuckDuckGo HTML search (plus Flathub API v2 when searching
 /// for Linux apps) via `/usr/bin/curl` and extracts clean snippets + verified URLs.
 pub fn execute_web_research(query: &str, max_results: usize) -> Result<Vec<WebSearchResult>, String> {
@@ -318,42 +370,18 @@ pub fn execute_web_research(query: &str, max_results: usize) -> Result<Vec<WebSe
     }
 
     let mut merged = Vec::new();
-    if looks_like_app_install_query(trimmed) {
+    let ddg_query = if looks_like_app_install_query(trimmed) {
         for fh in search_flathub_apps(trimmed, 2) {
             merged.push(fh);
         }
-    }
-
-    let ddg_query = if looks_like_app_install_query(trimmed) {
         format!("{} linux official download", extract_software_search_term(trimmed))
-    } else if trimmed.split_whitespace().count() > 6 {
-        extract_focused_web_query(trimmed)
     } else {
         trimmed.to_string()
     };
-    let url = format!(
-        "https://html.duckduckgo.com/html/?q={}",
-        url_encode_query(&ddg_query)
-    );
-    if let Ok(out) = Command::new("/usr/bin/curl")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "6",
-            "--max-time",
-            "8",
-            "-A",
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) BlazeOS/5.05",
-            &url,
-        ])
-        .output()
-    {
-        if out.status.success() {
-            let html = String::from_utf8_lossy(&out.stdout);
-            for item in parse_duckduckgo_html(&html, max_results) {
-                if !merged.iter().any(|existing| existing.url == item.url) {
-                    merged.push(item);
-                }
+    if let Ok(ddg_items) = execute_duckduckgo_research(&ddg_query, max_results) {
+        for item in ddg_items {
+            if !merged.iter().any(|existing| existing.url == item.url) {
+                merged.push(item);
             }
         }
     }
@@ -721,6 +749,7 @@ pub fn validate_safe_user_path(raw_path: &str, home_dir: &Path) -> Result<PathBu
         ".gnupg",
         ".blaze-signing",
         ".pki",
+        ".aws/credentials",
         ".local/share/keyrings",
         ".config/autostart",
         ".config/systemd",
@@ -1232,6 +1261,7 @@ mod tests {
         assert!(validate_safe_user_path("~/.ssh/authorized_keys", home).is_err());
         assert!(validate_safe_user_path("~/.blaze-signing/key", home).is_err());
         assert!(validate_safe_user_path("~/.config/solarui/blazeai_secrets.json", home).is_err());
+        assert!(validate_safe_user_path("~/.aws/credentials", home).is_err());
         assert!(validate_safe_user_path("~/.bashrc", home).is_err());
 
         let saved = apply_approved_file_proposal(&props[0], home).unwrap();

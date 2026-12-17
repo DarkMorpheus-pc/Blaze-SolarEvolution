@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 pub const CYBER_TRACE_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 const EVIDENCE_GATE_DOWNGRADE_NOTE: &str = "evidence_gate: unverified_evidence_downgraded";
+const EVIDENCE_GATE_NON_EVIDENCE_NOTE: &str = "evidence_gate: non_evidence_artifact_kind";
 const MAX_CONFIDENCE_UNVERIFIED: f64 = 0.45;
 const MIN_SHA256_PREFIX_LEN: usize = 8;
 const MIN_EXCERPT_CHARS: usize = 4;
@@ -286,10 +287,26 @@ fn normalize_evidence_text(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn is_non_evidence_artifact_kind(kind: &str) -> bool {
+    let low = kind.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "source_access_blocked"
+            | "qemu_capabilities_error"
+            | "qemu_probe_error"
+            | "qemu_vm_status"
+    ) || low.ends_with("_error")
+        || low.ends_with("_blocked")
+        || low.ends_with("_skipped")
+}
+
 fn is_valid_evidence_ref(ev: &CyberEvidenceRef, vault: &EvidenceVault) -> bool {
     let Some(artifact) = vault.get(&ev.artifact_id) else {
         return false;
     };
+    if is_non_evidence_artifact_kind(&artifact.kind) || is_non_evidence_artifact_kind(&ev.kind) {
+        return false;
+    }
 
     let pref = ev.sha256_prefix.trim();
     let norm_excerpt = normalize_evidence_text(&ev.excerpt);
@@ -334,7 +351,7 @@ fn clamp_confidence(val: f64, max: f64) -> f64 {
     if val.is_finite() {
         val.clamp(0.0, max)
     } else {
-        max
+        0.0
     }
 }
 
@@ -345,13 +362,21 @@ pub struct EvidenceGate;
 #[allow(dead_code)]
 impl EvidenceGate {
     /// Validates every finding in `output` against `vault`.
-    /// Any `Confirmed` finding with empty or failing evidence is downgraded to `Hypothesis`
+    /// Any `Confirmed` finding with empty, non-evidence, or failing evidence is downgraded to `Hypothesis`
     /// with `confidence <= 0.45` and an audit note appended to `contradictions`.
     pub fn validate(mut output: CyberSpecialistOutput, vault: &EvidenceVault) -> CyberSpecialistOutput {
         for finding in &mut output.findings {
             finding.confidence = clamp_confidence(finding.confidence, 1.0);
             if finding.verification_status == CyberVerificationStatus::Confirmed {
-                let all_backed = !finding.evidence.is_empty()
+                let uses_non_evidence_kind = !finding.evidence.is_empty()
+                    && finding.evidence.iter().any(|ev| {
+                        is_non_evidence_artifact_kind(&ev.kind)
+                            || vault
+                                .get(&ev.artifact_id)
+                                .is_some_and(|a| is_non_evidence_artifact_kind(&a.kind))
+                    });
+                let all_backed = !uses_non_evidence_kind
+                    && !finding.evidence.is_empty()
                     && finding
                         .evidence
                         .iter()
@@ -360,14 +385,13 @@ impl EvidenceGate {
                     finding.verification_status = CyberVerificationStatus::Hypothesis;
                     finding.confidence =
                         clamp_confidence(finding.confidence, MAX_CONFIDENCE_UNVERIFIED);
-                    if !finding
-                        .contradictions
-                        .iter()
-                        .any(|c| c == EVIDENCE_GATE_DOWNGRADE_NOTE)
-                    {
-                        finding
-                            .contradictions
-                            .push(EVIDENCE_GATE_DOWNGRADE_NOTE.to_string());
+                    let note = if uses_non_evidence_kind {
+                        EVIDENCE_GATE_NON_EVIDENCE_NOTE
+                    } else {
+                        EVIDENCE_GATE_DOWNGRADE_NOTE
+                    };
+                    if !finding.contradictions.iter().any(|c| c == note) {
+                        finding.contradictions.push(note.to_string());
                     }
                 }
             }
@@ -1570,5 +1594,61 @@ mod tests {
         assert!(scrubbed.contains("/sysroot/<HOME>/file"), "got: {}", scrubbed);
         assert!(scrubbed.contains("/mnt/btrfs/<HOME>/.bashrc"), "got: {}", scrubbed);
         assert!(scrubbed.contains(&https_url), "URL altered: {}", scrubbed);
+    }
+
+    #[test]
+    fn evidence_gate_rejects_non_evidence_error_status_artifacts_and_non_finite_confidence() {
+        let mut vault = EvidenceVault::new();
+        for kind in [
+            "source_access_blocked",
+            "qemu_capabilities_error",
+            "qemu_probe_error",
+            "qemu_vm_status",
+            "custom_tool_error",
+            "sandbox_check_blocked",
+        ] {
+            let art_id = vault.register_artifact(kind, "tool cmd", "Access denied or VM offline");
+            let hash = vault.get(&art_id).unwrap().sha256[..12].to_string();
+            let mut finding = sample_finding(
+                &format!("BLZ-NON-EV-{}", kind),
+                &art_id,
+                &hash,
+                "Access denied or VM offline",
+                CyberVerificationStatus::Confirmed,
+                f64::NAN,
+            );
+            finding.evidence[0].kind = kind.to_string();
+
+            let out = EvidenceGate::validate(
+                CyberSpecialistOutput {
+                    specialist: "sast_code".into(),
+                    brief_reasoning: "checked non-evidence artifact kind".into(),
+                    scope_summary: "test".into(),
+                    findings: vec![finding],
+                },
+                &vault,
+            );
+            assert_eq!(
+                out.findings[0].verification_status,
+                CyberVerificationStatus::Hypothesis,
+                "kind '{}' must not back Confirmed",
+                kind
+            );
+            assert!(out.findings[0].confidence.is_finite());
+            assert_eq!(out.findings[0].confidence, 0.0);
+            assert!(
+                out.findings[0]
+                    .contradictions
+                    .iter()
+                    .any(|c| c == "evidence_gate: non_evidence_artifact_kind"),
+                "missing non_evidence_artifact_kind note for {}",
+                kind
+            );
+        }
+
+        assert_eq!(clamp_confidence(f64::NAN, 1.0), 0.0);
+        assert_eq!(clamp_confidence(f64::INFINITY, 0.45), 0.0);
+        assert_eq!(clamp_confidence(f64::NEG_INFINITY, 0.45), 0.0);
+        assert_eq!(clamp_confidence(0.75, 0.45), 0.45);
     }
 }

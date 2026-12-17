@@ -1025,6 +1025,84 @@ class TestManagedRunDirAndQmpQgaSockets(unittest.TestCase):
                     import shutil as _shutil
                     _shutil.rmtree(run_dir_created, ignore_errors=True)
 
+    def test_qga_read_json_line_rejects_frames_exceeding_4mib(self):
+        bridge = load_bridge_module()
+        s_client, s_server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        qga = bridge.QgaClient(Path("/tmp/unused.sock"), timeout=3.0)
+        qga.sock = s_client
+        oversized = b'{"return":"' + b"A" * (4 * 1024 * 1024 + 128) + b'"}\n'
+
+        def feeder():
+            try:
+                view = memoryview(oversized)
+                sent = 0
+                while sent < len(oversized):
+                    n = s_server.send(view[sent : sent + 65536])
+                    if n <= 0:
+                        break
+                    sent += n
+            except OSError:
+                pass
+            finally:
+                s_server.close()
+
+        t = threading.Thread(target=feeder, daemon=True)
+        t.start()
+        try:
+            with self.assertRaises(bridge.QgaError) as ctx:
+                qga._read_json_line()
+            self.assertIn("4 MiB", str(ctx.exception))
+        finally:
+            qga.close()
+            t.join(timeout=2.0)
+
+    def test_action_start_early_exit_includes_last_1024_bytes_of_qemu_stderr_before_cleanup(self):
+        bridge = load_bridge_module()
+        with tempfile.TemporaryDirectory(prefix="blaze_bridge_stderr_") as td:
+            tmp_path = Path(td)
+            iso = tmp_path / "blaze.iso"
+            iso.write_bytes(b"iso")
+            captured_run_dirs: list[Path] = []
+
+            class EarlyExitProc:
+                def __init__(self, cmd, **kwargs):
+                    self.pid = 999999
+                    self.returncode = 1
+                    qmp_idx = cmd.index("-qmp") + 1
+                    qmp_path = Path(cmd[qmp_idx].split("unix:")[1].split(",")[0])
+                    captured_run_dirs.append(qmp_path.parent)
+                    fh = kwargs.get("stderr")
+                    if fh is not None:
+                        fh.write("HEAD_MARKER_UNIQUE" + ("X" * 1500))
+                        fh.write("TAIL_MARKER_QEMU_CRASH: kvm init failed\n")
+                        fh.flush()
+
+                def poll(self):
+                    return 1
+
+            with (
+                mock.patch.object(bridge, "find_qemu_binary", return_value="/usr/bin/qemu-system-x86_64"),
+                mock.patch.object(bridge, "find_qemu_img_binary", return_value="/usr/bin/qemu-img"),
+                mock.patch.object(bridge, "prepare_scratch_disk", return_value=tmp_path / "scratch.qcow2"),
+                mock.patch.object(bridge, "_spawn_watchdog", return_value=None),
+                mock.patch.object(subprocess, "Popen", side_effect=EarlyExitProc),
+            ):
+                with self.assertRaises(Exception) as ctx:
+                    bridge.action_start(
+                        {
+                            "action": "start",
+                            "mode": "live_iso",
+                            "iso_path": str(iso),
+                            "firmware": "bios",
+                        }
+                    )
+
+            err_txt = str(ctx.exception)
+            self.assertIn("TAIL_MARKER_QEMU_CRASH: kvm init failed", err_txt)
+            self.assertNotIn("HEAD_MARKER_UNIQUE", err_txt)
+            self.assertEqual(len(captured_run_dirs), 1)
+            self.assertFalse(captured_run_dirs[0].exists())
+
 
 class TestCliInvocation(unittest.TestCase):
     def test_cli_capabilities_and_invalid_start_fail_cleanly(self):

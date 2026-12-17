@@ -105,6 +105,68 @@ pub fn generate_studio_gtk4_css(cfg: &BlazeAppearanceConfig) -> String {
     } else {
         "rgba(239, 68, 68, 0.38)"
     };
+    let (
+        cyber_crit_bg,
+        cyber_crit_bd,
+        cyber_crit_fg,
+        cyber_high_bg,
+        cyber_high_bd,
+        cyber_high_fg,
+        cyber_med_bg,
+        cyber_med_bd,
+        cyber_med_fg,
+        cyber_low_bg,
+        cyber_low_bd,
+        cyber_low_fg,
+        cyber_conf_bg,
+        cyber_conf_bd,
+        cyber_conf_fg,
+        cyber_hyp_bg,
+        cyber_hyp_bd,
+        cyber_hyp_fg,
+    ) = if tk.is_light {
+        (
+            "rgba(220, 38, 38, 0.12)",
+            "#b91c1c",
+            "#991b1b",
+            "rgba(234, 88, 12, 0.12)",
+            "#c2410c",
+            "#9a3412",
+            "rgba(202, 138, 4, 0.14)",
+            "#a16207",
+            "#854d0e",
+            "rgba(37, 99, 235, 0.10)",
+            "#2563eb",
+            "#1e40af",
+            "rgba(5, 150, 105, 0.12)",
+            "#059669",
+            "#065f46",
+            "rgba(202, 138, 4, 0.14)",
+            "#a16207",
+            "#854d0e",
+        )
+    } else {
+        (
+            "rgba(220, 38, 38, 0.18)",
+            "#dc2626",
+            "#fca5a5",
+            "rgba(234, 88, 12, 0.18)",
+            "#ea580c",
+            "#fdba74",
+            "rgba(217, 119, 6, 0.16)",
+            "#d97706",
+            "#fcd34d",
+            tk.accent_soft_bg.as_str(),
+            tk.accent_border.as_str(),
+            tk.accent_hex.as_str(),
+            "rgba(16, 185, 129, 0.16)",
+            "#10b981",
+            "#6ee7b7",
+            "rgba(245, 158, 11, 0.16)",
+            "#f59e0b",
+            "#fde68a",
+        )
+    };
 
     format!(
         r#"/* Blaze AI Motion — Live GTK4 Theme ({preset}) */
@@ -1102,40 +1164,40 @@ pub fn generate_studio_gtk4_css(cfg: &BlazeAppearanceConfig) -> String {
 }}
 
 .cyber-sev-critical {{
-    background-color: rgba(220, 38, 38, 0.18);
-    border-color: #dc2626;
-    color: #fca5a5;
+    background-color: {cyber_crit_bg};
+    border-color: {cyber_crit_bd};
+    color: {cyber_crit_fg};
 }}
 
 .cyber-sev-high {{
-    background-color: rgba(234, 88, 12, 0.18);
-    border-color: #ea580c;
-    color: #fdba74;
+    background-color: {cyber_high_bg};
+    border-color: {cyber_high_bd};
+    color: {cyber_high_fg};
 }}
 
 .cyber-sev-medium {{
-    background-color: rgba(217, 119, 6, 0.16);
-    border-color: #d97706;
-    color: #fcd34d;
+    background-color: {cyber_med_bg};
+    border-color: {cyber_med_bd};
+    color: {cyber_med_fg};
 }}
 
 .cyber-sev-low,
 .cyber-sev-info {{
-    background-color: {accent_soft};
-    border-color: {accent_border};
-    color: {accent};
+    background-color: {cyber_low_bg};
+    border-color: {cyber_low_bd};
+    color: {cyber_low_fg};
 }}
 
 .cyber-status-confirmed {{
-    background-color: rgba(16, 185, 129, 0.16);
-    border-color: #10b981;
-    color: #6ee7b7;
+    background-color: {cyber_conf_bg};
+    border-color: {cyber_conf_bd};
+    color: {cyber_conf_fg};
 }}
 
 .cyber-status-hypothesis {{
-    background-color: rgba(245, 158, 11, 0.16);
-    border-color: #f59e0b;
-    color: #fde68a;
+    background-color: {cyber_hyp_bg};
+    border-color: {cyber_hyp_bd};
+    color: {cyber_hyp_fg};
 }}
 
 .cyber-status-false-positive {{
@@ -1144,6 +1206,24 @@ pub fn generate_studio_gtk4_css(cfg: &BlazeAppearanceConfig) -> String {
     color: {tm};
 }}
 "#,
+        cyber_crit_bg = cyber_crit_bg,
+        cyber_crit_bd = cyber_crit_bd,
+        cyber_crit_fg = cyber_crit_fg,
+        cyber_high_bg = cyber_high_bg,
+        cyber_high_bd = cyber_high_bd,
+        cyber_high_fg = cyber_high_fg,
+        cyber_med_bg = cyber_med_bg,
+        cyber_med_bd = cyber_med_bd,
+        cyber_med_fg = cyber_med_fg,
+        cyber_low_bg = cyber_low_bg,
+        cyber_low_bd = cyber_low_bd,
+        cyber_low_fg = cyber_low_fg,
+        cyber_conf_bg = cyber_conf_bg,
+        cyber_conf_bd = cyber_conf_bd,
+        cyber_conf_fg = cyber_conf_fg,
+        cyber_hyp_bg = cyber_hyp_bg,
+        cyber_hyp_bd = cyber_hyp_bd,
+        cyber_hyp_fg = cyber_hyp_fg,
         preset = cfg.preset.id(),
         shell_hex = tk.shell_hex,
         canvas_hex = tk.canvas_hex,
@@ -1712,6 +1792,13 @@ mod tests {
         let css_light = generate_studio_gtk4_css(&cfg);
         assert!(css_light.contains("#09090b"));
         assert!(css_light.contains("border: 1px solid transparent;"));
+        assert!(css_light.contains("#991b1b"));
+        assert!(css_light.contains("#9a3412"));
+        assert!(css_light.contains("#854d0e"));
+        assert!(css_light.contains("#065f46"));
+        assert!(css_light.contains("#1e40af"));
+        assert!(!css_light.contains("#fca5a5"));
+        assert!(!css_light.contains("#6ee7b7"));
 
         cfg.preset = BlazeThemePreset::FrostedDark;
         cfg.glass_opacity_pct = 74;

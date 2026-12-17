@@ -1022,6 +1022,7 @@ pub fn launch_omnibar_window_with_view(
     );
     main_loop.run();
 
+    crate::studio_views::stop_managed_llama_server_if_running();
     let _ = std::fs::remove_file(&pid_file);
 }
 
@@ -2443,6 +2444,24 @@ fn rebuild_chat_view(
     scroll_chat_to_bottom(chat_scroll);
 }
 
+pub(crate) fn is_cloud_provider_blocked_in_cyber_mode(
+    cyber_enabled: bool,
+    prov: BlazeAiProvider,
+) -> bool {
+    cyber_enabled
+        && matches!(
+            prov,
+            BlazeAiProvider::Gemini | BlazeAiProvider::OpenAi | BlazeAiProvider::Anthropic
+        )
+}
+
+pub(crate) fn cyber_image_attachments_ignored_notice() -> &'static str {
+    t(
+        "Siber Güvenlik Modu şu an görsel ekleri işlemez; yalnızca metin/kod analizi yürütüldü",
+        "Cyber Security Mode does not process image attachments yet; text and code analysis only",
+    )
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResolvedCyberGroupDispatchPlan {
     pub cfg: OmnibarConfig,
@@ -2548,6 +2567,7 @@ fn build_omnibar_ui_with_studio(
             vs.cancel_active_capture();
         }
         if !OMNIBAR_REBUILDING_FOR_LANG.load(Ordering::SeqCst) {
+            crate::studio_views::stop_managed_llama_server_if_running();
             let _ = std::fs::remove_file(omnibar_pid_file());
             loop_quit.quit();
         }
@@ -7437,6 +7457,7 @@ fn build_omnibar_ui_with_studio(
             hdr1.append(&mg1);
             pbox.append(&hdr1);
 
+            let cyber_active = cfg.omnibar.cyber_security.enabled;
             for prov in [
                 BlazeAiProvider::Gemini,
                 BlazeAiProvider::OpenAi,
@@ -7463,17 +7484,25 @@ fn build_omnibar_ui_with_studio(
                 col.append(&l1);
                 col.append(&l2);
                 b.set_child(Some(&col));
-                let pop_c = pop.clone();
-                let on_c = on_ch.clone();
-                let m_sel = m_id.clone();
-                b.connect_clicked(move |_| {
-                    let _ = SolarConfig::update(|c| {
-                        c.omnibar.ai_provider = prov;
-                        c.omnibar.ai_model = m_sel.clone();
+                if is_cloud_provider_blocked_in_cyber_mode(cyber_active, prov) {
+                    b.set_sensitive(false);
+                    b.set_tooltip_text(Some(t(
+                        "Siber Güvenlik Modunda bulut API sağlayıcıları devre dışıdır (yalnızca yerel 127.0.0.1 / Ollama)",
+                        "Cloud API providers are disabled in Cyber Security Mode (local 127.0.0.1 / Ollama only)",
+                    )));
+                } else {
+                    let pop_c = pop.clone();
+                    let on_c = on_ch.clone();
+                    let m_sel = m_id.clone();
+                    b.connect_clicked(move |_| {
+                        let _ = SolarConfig::update(|c| {
+                            c.omnibar.ai_provider = prov;
+                            c.omnibar.ai_model = m_sel.clone();
+                        });
+                        pop_c.popdown();
+                        on_c();
                     });
-                    pop_c.popdown();
-                    on_c();
-                });
+                }
                 pbox.append(&b);
             }
 
@@ -9309,7 +9338,7 @@ fn build_omnibar_ui_with_studio(
                                 plan_cards: Vec::new(),
                                 subagent_steps: Vec::new(),
                                 generated_images: Vec::new(),
-                                attached_image_count: img_count,
+                                attached_image_count: if cyber_studio_active { 0 } else { img_count },
                                 changed_files: Vec::new(),
                                 grill_cards: Vec::new(),
                                 character_learnings: Vec::new(),
@@ -9334,6 +9363,19 @@ fn build_omnibar_ui_with_studio(
                 }
 
                 if cyber_studio_active {
+                    if img_count > 0 {
+                        let _ = st_rc.borrow_mut().append_message(
+                            ChatMessage {
+                                role: ChatRole::SystemNote,
+                                content: cyber_image_attachments_ignored_notice().to_string(),
+                                timestamp: chrono::Local::now().to_rfc3339(),
+                                speaker_name: cfg.omnibar.effective_companion_name(),
+                                character_id: cfg.omnibar.active_character(),
+                                ..ChatMessage::default()
+                            },
+                            cfg.omnibar.ai_persist_chat,
+                        );
+                    }
                     let raw_chars: Vec<CompanionCharacter> =
                         group_participants_now.iter().map(|p| p.character).collect();
                     if let Some(cyber_plan) =
@@ -9350,6 +9392,13 @@ fn build_omnibar_ui_with_studio(
                             cyber_plan.speaker_title,
                             Some(cyber_plan.lead_char),
                         );
+                        if img_count > 0 {
+                            cloud_c.pulse(
+                                cyber_image_attachments_ignored_notice(),
+                                FluidCloudTone::Info,
+                                false,
+                            );
+                        }
                     }
                     return;
                 }
@@ -9567,13 +9616,27 @@ fn build_omnibar_ui_with_studio(
                             content: display_prompt,
                             timestamp: chrono::Local::now().to_rfc3339(),
                             speaker_name: t("Sen", "You").to_string(),
-                            attached_image_count: img_count,
+                            attached_image_count: 0,
                             ..ChatMessage::default()
                         },
                         cfg.omnibar.ai_persist_chat,
                     );
+                    let hist_snap = st.messages.clone();
+                    if img_count > 0 {
+                        let _ = st.append_message(
+                            ChatMessage {
+                                role: ChatRole::SystemNote,
+                                content: cyber_image_attachments_ignored_notice().to_string(),
+                                timestamp: chrono::Local::now().to_rfc3339(),
+                                speaker_name: cfg.omnibar.effective_companion_name(),
+                                character_id: cfg.omnibar.active_character(),
+                                ..ChatMessage::default()
+                            },
+                            cfg.omnibar.ai_persist_chat,
+                        );
+                    }
                     (
-                        st.messages.clone(),
+                        hist_snap,
                         st.memory_facts.clone(),
                         st.active_session_id.clone(),
                     )
@@ -9597,6 +9660,13 @@ fn build_omnibar_ui_with_studio(
                     speaker_title,
                     active_char,
                 );
+                if img_count > 0 {
+                    cloud_c.pulse(
+                        cyber_image_attachments_ignored_notice(),
+                        FluidCloudTone::Info,
+                        false,
+                    );
+                }
                 return;
             }
 
@@ -11642,5 +11712,22 @@ mod tests {
         assert!(squad_plan.is_squad);
         assert_eq!(squad_plan.lead_char, CompanionCharacter::Persephone);
         assert!(squad_plan.speaker_title.contains("Persephone + Stolas"));
+    }
+
+    #[test]
+    fn cyber_mode_composer_blocks_cloud_providers_and_provides_image_drop_notice() {
+        assert!(is_cloud_provider_blocked_in_cyber_mode(true, BlazeAiProvider::Gemini));
+        assert!(is_cloud_provider_blocked_in_cyber_mode(true, BlazeAiProvider::OpenAi));
+        assert!(is_cloud_provider_blocked_in_cyber_mode(true, BlazeAiProvider::Anthropic));
+        assert!(!is_cloud_provider_blocked_in_cyber_mode(true, BlazeAiProvider::Ollama));
+        assert!(!is_cloud_provider_blocked_in_cyber_mode(true, BlazeAiProvider::OpenAiCompatible));
+        assert!(!is_cloud_provider_blocked_in_cyber_mode(false, BlazeAiProvider::Gemini));
+
+        for lang in [solar_common::UiLang::Tr, solar_common::UiLang::En] {
+            let _g = crate::blazeai::UiLangTestGuard::set(lang);
+            let msg = cyber_image_attachments_ignored_notice();
+            assert!(!msg.is_empty());
+            assert!(!msg.contains("/home/"));
+        }
     }
 }

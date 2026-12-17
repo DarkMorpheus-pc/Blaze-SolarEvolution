@@ -43,6 +43,7 @@ MAX_POC_SCRIPT_BYTES = 8192
 MIN_POC_TIMEOUT_SECS = 1
 MAX_POC_TIMEOUT_SECS = 30
 MAX_QGA_OUTPUT_BYTES = 16 * 1024
+MAX_QGA_LINE_BYTES = 4 * 1024 * 1024
 MAX_STDIN_BYTES = 1024 * 1024
 MIN_OVMF_VARS_BYTES = 64 * 1024
 OVMF_VARS_ALIGN_BYTES = 4096
@@ -817,11 +818,17 @@ class QgaClient:
     def _read_json_line(self) -> Any:
         assert self.sock is not None
         while b"\n" not in self._buf:
+            if len(self._buf) > MAX_QGA_LINE_BYTES:
+                raise QgaError("QGA response frame exceeded 4 MiB limit")
             chunk = self.sock.recv(4096)
             if not chunk:
                 raise QgaError("QGA socket closed unexpectedly")
             self._buf += chunk
+            if len(self._buf) > MAX_QGA_LINE_BYTES and b"\n" not in self._buf:
+                raise QgaError("QGA response frame exceeded 4 MiB limit")
         line, self._buf = self._buf.split(b"\n", 1)
+        if len(line) > MAX_QGA_LINE_BYTES:
+            raise QgaError("QGA response frame exceeded 4 MiB limit")
         return json.loads(line.decode("utf-8"))
 
     def sync(self, timeout: Optional[float] = None) -> int:
@@ -1383,7 +1390,7 @@ def action_start(req: dict[str, Any]) -> dict[str, Any]:
             "qga_ready": qga_ready,
             "baseline_snapshot": state["baseline_snapshot"],
         }
-    except Exception:
+    except Exception as exc:
         if qmp is not None:
             try:
                 qmp.quit()
@@ -1397,7 +1404,24 @@ def action_start(req: dict[str, Any]) -> dict[str, Any]:
                 pass
         if proc is not None and proc.poll() is None:
             _terminate_pid(proc.pid, "qemu-system-x86_64", wait_secs=2.0)
+        stderr_tail = ""
+        if stderr_log.is_file():
+            try:
+                with open(stderr_log, "rb") as tail_fh:
+                    tail_fh.seek(0, os.SEEK_END)
+                    size = tail_fh.tell()
+                    tail_fh.seek(max(0, size - 1024))
+                    stderr_tail = (
+                        tail_fh.read(1024).decode("utf-8", errors="replace").strip()
+                    )
+            except OSError:
+                stderr_tail = ""
         shutil.rmtree(run_dir, ignore_errors=True)
+        if stderr_tail:
+            err_msg = f"{exc}; qemu_stderr tail: {stderr_tail}"
+            if isinstance(exc, QmpError):
+                raise QmpError(err_msg) from exc
+            raise RuntimeError(err_msg) from exc
         raise
 
 

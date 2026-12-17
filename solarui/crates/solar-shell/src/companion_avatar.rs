@@ -1336,6 +1336,73 @@ fn default_character_btn_tooltip(ch: CompanionCharacter) -> String {
     )
 }
 
+fn default_expression_btn_tooltip(expr: CompanionExpression) -> String {
+    format!(
+        "{} ({}) — {}",
+        localized_expression_title(expr),
+        expr.default_name(),
+        localized_expression_meaning(expr)
+    )
+}
+
+pub(crate) fn cyber_locked_expression_allowed(expr: CompanionExpression) -> bool {
+    CompanionCharacter::from_name(expr.default_name())
+        .is_some_and(|ch| ch.supports_cyber_mode())
+}
+
+pub(crate) fn apply_cyber_locked_expression_change(
+    cfg: &mut OmnibarConfig,
+    studio_cyber_lock: bool,
+    expr: CompanionExpression,
+) -> bool {
+    if studio_cyber_lock && cfg.cyber_security.enabled && !cyber_locked_expression_allowed(expr) {
+        return false;
+    }
+    cfg.set_companion_expression(expr);
+    true
+}
+
+pub(crate) fn apply_cyber_locked_name_reset(cfg: &mut OmnibarConfig, studio_cyber_lock: bool) {
+    if studio_cyber_lock && cfg.cyber_security.enabled {
+        if !cyber_locked_expression_allowed(cfg.companion_expression) {
+            let fallback_expr = cfg
+                .active_character()
+                .filter(|ch| ch.supports_cyber_mode())
+                .map(|ch| ch.default_expression())
+                .unwrap_or(CompanionExpression::Attentive);
+            cfg.companion_expression = fallback_expr;
+        }
+        cfg.reset_companion_name();
+        if !cfg
+            .active_character()
+            .is_some_and(|ch| ch.supports_cyber_mode())
+        {
+            cfg.apply_character_preset(CompanionCharacter::Persephone);
+        }
+    } else {
+        cfg.reset_companion_name();
+    }
+}
+
+pub(crate) fn apply_cyber_locked_name_entry(
+    cfg: &mut OmnibarConfig,
+    studio_cyber_lock: bool,
+    text: &str,
+) -> bool {
+    if text.trim().is_empty() {
+        apply_cyber_locked_name_reset(cfg, studio_cyber_lock);
+        return true;
+    }
+    if studio_cyber_lock
+        && cfg.cyber_security.enabled
+        && CompanionCharacter::from_name(text).is_some_and(|ch| !ch.supports_cyber_mode())
+    {
+        return false;
+    }
+    cfg.set_custom_companion_name(text);
+    true
+}
+
 fn build_companion_customizer_popover_impl(
     parent_btn: &Button,
     avatar: &CompanionAvatarWidget,
@@ -1557,12 +1624,7 @@ fn build_companion_customizer_popover_impl(
     for (idx, expr) in CompanionExpression::ALL.iter().copied().enumerate() {
         let btn = Button::new();
         btn.add_css_class("companion-opt-btn");
-        btn.set_tooltip_text(Some(&format!(
-            "{} ({}) — {}",
-            localized_expression_title(expr),
-            expr.default_name(),
-            localized_expression_meaning(expr)
-        )));
+        btn.set_tooltip_text(Some(&default_expression_btn_tooltip(expr)));
         if expr == active_expr.get() {
             btn.add_css_class("companion-opt-active");
         }
@@ -1612,19 +1674,25 @@ fn build_companion_customizer_popover_impl(
         let on_change = callbacks.on_appearance_changed.clone();
         let on_trans = callbacks.on_persona_transition.clone();
         btn.connect_clicked(move |_| {
-            ex_state.set(expr);
-            av.set_expression(expr);
             let mut prev_name = String::new();
             let mut prev_expr = expr;
             let mut next_name = String::new();
             let mut updated = None;
+            let mut changed = false;
             let _ = SolarConfig::update(|c| {
                 prev_name = c.omnibar.effective_companion_name();
                 prev_expr = c.omnibar.companion_expression;
-                c.omnibar.set_companion_expression(expr);
-                next_name = c.omnibar.effective_companion_name();
-                updated = Some(c.omnibar.clone());
+                if apply_cyber_locked_expression_change(&mut c.omnibar, studio_cyber_lock, expr) {
+                    next_name = c.omnibar.effective_companion_name();
+                    updated = Some(c.omnibar.clone());
+                    changed = true;
+                }
             });
+            if !changed {
+                return;
+            }
+            ex_state.set(expr);
+            av.set_expression(expr);
 
             if let Some(ref c) = updated {
                 let wears = c.wears_round_glasses();
@@ -1851,20 +1919,28 @@ fn build_companion_customizer_popover_impl(
     let cb_roster_name = char_buttons.clone();
     let sb_name = shape_buttons.clone();
     let eb_name = expr_buttons.clone();
+    let prog_edit_chg_re = programmatic_name_edit.clone();
     name_entry.connect_changed(move |entry| {
         if prog_edit_chg.get() {
             return;
         }
         let text = entry.text().to_string();
         let mut updated = None;
+        let mut accepted = false;
+        let mut fallback_name = String::new();
         let _ = SolarConfig::update(|c| {
-            if text.trim().is_empty() {
-                c.omnibar.reset_companion_name();
-            } else {
-                c.omnibar.set_custom_companion_name(&text);
+            fallback_name = c.omnibar.effective_companion_name();
+            if apply_cyber_locked_name_entry(&mut c.omnibar, studio_cyber_lock, &text) {
+                accepted = true;
+                updated = Some(c.omnibar.clone());
             }
-            updated = Some(c.omnibar.clone());
         });
+        if !accepted {
+            prog_edit_chg_re.set(true);
+            entry.set_text(&fallback_name);
+            prog_edit_chg_re.set(false);
+            return;
+        }
         if let Some(ref c) = updated {
             let wears = c.wears_round_glasses();
             gl_name.set(wears);
@@ -1897,6 +1973,9 @@ fn build_companion_customizer_popover_impl(
     let n_entry_rst = name_entry.clone();
     let on_change_rst = callbacks.on_appearance_changed.clone();
     let av_rst = avatar.clone();
+    let ex_rst = active_expr.clone();
+    let sh_rst = active_shape.clone();
+    let col_rst = active_color.clone();
     let gl_rst = active_glasses.clone();
     let bt_rst = banner_title.clone();
     let bd_rst = banner_desc.clone();
@@ -1907,7 +1986,7 @@ fn build_companion_customizer_popover_impl(
         let mut next_name = String::new();
         let mut updated = None;
         let _ = SolarConfig::update(|c| {
-            c.omnibar.reset_companion_name();
+            apply_cyber_locked_name_reset(&mut c.omnibar, studio_cyber_lock);
             next_name = c.omnibar.effective_companion_name();
             updated = Some(c.omnibar.clone());
         });
@@ -1915,8 +1994,14 @@ fn build_companion_customizer_popover_impl(
         n_entry_rst.set_text(&next_name);
         prog_edit_rst.set(false);
         if let Some(ref c) = updated {
+            sh_rst.set(c.companion_shape);
+            ex_rst.set(c.companion_expression);
+            *col_rst.borrow_mut() = c.companion_color.clone();
             let wears = c.wears_round_glasses();
             gl_rst.set(wears);
+            av_rst.set_shape(c.companion_shape);
+            av_rst.set_expression(c.companion_expression);
+            av_rst.set_color(&c.companion_color);
             av_rst.set_glasses(wears);
             bt_rst.set_text(&format!(
                 "{} · {}",
@@ -1932,10 +2017,20 @@ fn build_companion_customizer_popover_impl(
                     cb_btn.remove_css_class("companion-opt-active");
                 }
             }
-            for (_, _, d) in sb_rst.borrow().iter() {
+            for (s, b, d) in sb_rst.borrow().iter() {
+                if *s == c.companion_shape {
+                    b.add_css_class("companion-opt-active");
+                } else {
+                    b.remove_css_class("companion-opt-active");
+                }
                 d.queue_draw();
             }
-            for (_, _, d) in eb_rst.borrow().iter() {
+            for (e, b, d) in eb_rst.borrow().iter() {
+                if *e == c.companion_expression {
+                    b.add_css_class("companion-opt-active");
+                } else {
+                    b.remove_css_class("companion-opt-active");
+                }
                 d.queue_draw();
             }
             on_change_rst(c);
@@ -2000,6 +2095,15 @@ fn build_companion_customizer_popover_impl(
                 d.queue_draw();
             }
             for (e, b, d) in eb_lock.borrow().iter() {
+                if cyber_on && !cyber_locked_expression_allowed(*e) {
+                    b.set_sensitive(false);
+                    b.add_css_class("cyber-locked-character");
+                    b.set_tooltip_text(Some(crate::studio_views::cyber_character_locked_tooltip()));
+                } else {
+                    b.set_sensitive(true);
+                    b.remove_css_class("cyber-locked-character");
+                    b.set_tooltip_text(Some(&default_expression_btn_tooltip(*e)));
+                }
                 if *e == live_cfg.omnibar.companion_expression {
                     b.add_css_class("companion-opt-active");
                 } else {
@@ -2296,5 +2400,44 @@ mod tests {
         assert_eq!(p_shape, CompanionCharacter::Persephone.default_shape());
         assert_eq!(p_color, CompanionCharacter::Persephone.default_color());
         assert!(!p_glasses);
+    }
+
+    #[test]
+    fn cyber_lock_blocks_non_cyber_expressions_name_entry_and_reset_name() {
+        assert!(!cyber_locked_expression_allowed(CompanionExpression::Neutral));
+        assert!(!cyber_locked_expression_allowed(CompanionExpression::Excited));
+        assert!(!cyber_locked_expression_allowed(CompanionExpression::Laughing));
+        assert!(cyber_locked_expression_allowed(CompanionExpression::Attentive));
+        assert!(cyber_locked_expression_allowed(CompanionExpression::Curious));
+        assert!(cyber_locked_expression_allowed(CompanionExpression::Angry));
+
+        let mut cfg = OmnibarConfig::default();
+        cfg.cyber_security.enabled = true;
+        cfg.apply_character_preset(CompanionCharacter::Persephone);
+
+        // Expression click for Neutral (Solar) / Excited (Kıvılcım) / Laughing (Sis) must be blocked
+        assert!(!apply_cyber_locked_expression_change(
+            &mut cfg,
+            true,
+            CompanionExpression::Neutral
+        ));
+        assert_eq!(cfg.active_character(), Some(CompanionCharacter::Persephone));
+
+        // Typing an ineligible character name must not switch companion_name to Solar/Kıvılcım/Sis
+        assert!(!apply_cyber_locked_name_entry(&mut cfg, true, "Solar"));
+        assert_eq!(cfg.active_character(), Some(CompanionCharacter::Persephone));
+        assert!(!apply_cyber_locked_name_entry(&mut cfg, true, "Sis"));
+        assert_eq!(cfg.active_character(), Some(CompanionCharacter::Persephone));
+
+        // Resetting name even if companion_expression were somehow non-cyber stays on eligible character
+        cfg.companion_expression = CompanionExpression::Neutral;
+        cfg.companion_name = "CustomAlias".to_string();
+        cfg.companion_name_custom = true;
+        apply_cyber_locked_name_reset(&mut cfg, true);
+        assert!(
+            cfg.active_character().is_some_and(|ch| ch.supports_cyber_mode()),
+            "reset under Cyber lock must never switch to ineligible character, got {:?}",
+            cfg.effective_companion_name()
+        );
     }
 }

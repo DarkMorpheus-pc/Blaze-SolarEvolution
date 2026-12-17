@@ -34,7 +34,8 @@ use crate::cyber_tools::{
     collect_quarantined_web_intel_for_camel, invoke_qemu_bridge_json,
     parse_quarantined_threat_intel, read_cyber_workspace_file,
     register_threat_intel_records_in_vault, resolve_cyber_qemu_bridge_bin_in,
-    run_qemu_probe_to_vault, run_safe_host_static_scan, CyberVmProbeId,
+    run_qemu_probe_to_vault, run_safe_host_static_scan, sanitize_package_token,
+    strip_attached_file_blocks, CyberVmProbeId,
 };
 pub use crate::image_gen::GeneratedImageItem;
 use crate::local_ai::{ensure_ollama_serving, model_supports_thinking};
@@ -7521,8 +7522,13 @@ fn extract_prompt_candidate_paths(prompt: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in prompt.split_whitespace() {
         let tok = raw
-            .trim_start_matches('@')
-            .trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' | '`'));
+            .trim_start_matches(|c: char| matches!(c, '@' | '(' | '[' | '"' | '\'' | '`'))
+            .trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' | '`'
+                )
+            });
         if tok.is_empty() || tok.contains("://") || tok.contains("..") {
             continue;
         }
@@ -7543,26 +7549,107 @@ fn extract_prompt_candidate_paths(prompt: &str) -> Vec<String> {
     out
 }
 
+fn is_package_hint_stopword(word_low: &str) -> bool {
+    matches!(
+        word_low,
+        "audit"
+            | "check"
+            | "verify"
+            | "inspect"
+            | "scan"
+            | "analyze"
+            | "analyse"
+            | "review"
+            | "find"
+            | "search"
+            | "explain"
+            | "fix"
+            | "about"
+            | "for"
+            | "with"
+            | "from"
+            | "into"
+            | "against"
+            | "regarding"
+            | "and"
+            | "the"
+            | "this"
+            | "that"
+            | "please"
+            | "help"
+            | "show"
+            | "read"
+            | "in"
+            | "on"
+            | "of"
+            | "to"
+            | "is"
+            | "are"
+            | "was"
+            | "vulnerability"
+            | "vulnerabilities"
+            | "advisory"
+            | "advisories"
+            | "security"
+            | "issue"
+            | "bug"
+            | "flaw"
+            | "cve"
+            | "ghsa"
+            | "rustsec"
+            | "zaafiyet"
+            | "zaafiyeti"
+            | "acigi"
+            | "nedir"
+            | "hakkinda"
+            | "incele"
+            | "tara"
+            | "denetle"
+            | "dogrula"
+            | "kontrol"
+            | "bul"
+            | "arastir"
+            | "ve"
+            | "ile"
+            | "icin"
+            | "bunu"
+            | "lutfen"
+    )
+}
+
 fn extract_package_hint(prompt: &str) -> Option<String> {
-    let words: Vec<&str> = prompt
+    let clean_prompt = strip_attached_file_blocks(prompt);
+    let words: Vec<&str> = clean_prompt
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\''))
         .filter(|w| !w.is_empty())
         .collect();
     for (idx, w) in words.iter().enumerate() {
-        let low = w.to_ascii_lowercase();
-        if (low == "package" || low == "paket" || low == "crate") && idx + 1 < words.len() {
-            return Some(words[idx + 1].to_string());
-        }
-        if low.starts_with("cve-") && idx > 0 {
-            let prev = words[idx - 1];
-            if prev.len() >= 3 && prev.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
-                return Some(prev.to_string());
+        let low = normalize_turkish(w);
+        if matches!(low.as_str(), "package" | "paket" | "crate" | "rpm" | "pkg")
+            && idx + 1 < words.len()
+        {
+            if let Some(pkg) = sanitize_package_token(words[idx + 1]) {
+                return Some(pkg);
             }
         }
-        if low.starts_with("cve-") && idx + 1 < words.len() {
-            let next = words[idx + 1];
-            if next.len() >= 3 && next.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
-                return Some(next.to_string());
+        if low.starts_with("cve-") || low.starts_with("ghsa-") || low.starts_with("rustsec-") {
+            if idx > 0 {
+                let prev = words[idx - 1];
+                let prev_low = normalize_turkish(prev);
+                if !is_package_hint_stopword(&prev_low) {
+                    if let Some(pkg) = sanitize_package_token(prev) {
+                        return Some(pkg);
+                    }
+                }
+            }
+            if idx + 1 < words.len() {
+                let next = words[idx + 1];
+                let next_low = normalize_turkish(next);
+                if !is_package_hint_stopword(&next_low) {
+                    if let Some(pkg) = sanitize_package_token(next) {
+                        return Some(pkg);
+                    }
+                }
             }
         }
     }
@@ -7661,15 +7748,53 @@ fn collect_cyber_vault_artifacts(
     home_dir: &Path,
     vault: &mut EvidenceVault,
 ) -> Result<(), String> {
+    let canon_repo = repo_root.map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
     for rel in extract_prompt_candidate_paths(latest_prompt) {
-        let candidate = if Path::new(&rel).is_absolute() {
-            PathBuf::from(&rel)
+        if rel == "~" {
+            continue;
+        }
+        let candidate_res: Result<PathBuf, String> = if let Some(rest) = rel.strip_prefix("~/") {
+            if rest.is_empty() || rest.starts_with(['/', '\\']) {
+                Err("Invalid home-relative path '~//' blocked".to_string())
+            } else {
+                Ok(home_dir.join(rest))
+            }
+        } else if Path::new(&rel).is_absolute() {
+            Ok(PathBuf::from(&rel))
         } else if let Some(repo) = repo_root {
-            repo.join(&rel)
+            Ok(repo.join(&rel))
         } else {
-            home_dir.join(&rel)
+            Ok(home_dir.join(&rel))
         };
-        if candidate.exists() {
+
+        let candidate = match candidate_res {
+            Ok(p) => p,
+            Err(err) => {
+                vault.register_artifact(
+                    "source_access_blocked",
+                    &format!("read_cyber_workspace_file {}", rel),
+                    &err,
+                );
+                continue;
+            }
+        };
+
+        if candidate.exists() || fs::symlink_metadata(&candidate).is_ok() {
+            if cfg.cyber_security.target_scope == CyberTargetScope::QemuAndRepoOnly {
+                let in_repo = canon_repo.as_ref().is_some_and(|cr| {
+                    fs::canonicalize(&candidate)
+                        .map(|cp| cp.starts_with(cr))
+                        .unwrap_or(false)
+                });
+                if !in_repo {
+                    vault.register_artifact(
+                        "source_access_blocked",
+                        &format!("read_cyber_workspace_file {}", rel),
+                        "Access denied: path is outside active repository under QemuAndRepoOnly scope",
+                    );
+                    continue;
+                }
+            }
             match read_cyber_workspace_file(&candidate, home_dir) {
                 Ok(content) => {
                     vault.register_artifact(
@@ -7761,13 +7886,14 @@ fn collect_cyber_vault_artifacts(
         }
     }
 
+    let web_prompt = strip_attached_file_blocks(latest_prompt);
     if crate::ai_privacy::ensure_cyber_web_intel_allowed(cfg).is_ok()
-        && prompt_mentions_cve_or_deps(latest_prompt)
+        && prompt_mentions_cve_or_deps(&web_prompt)
     {
-        let pkg_hint = extract_package_hint(latest_prompt);
+        let pkg_hint = extract_package_hint(&web_prompt);
         let _ = collect_quarantined_web_intel_for_camel(
             cfg,
-            latest_prompt,
+            &web_prompt,
             pkg_hint.as_deref(),
             None,
             vault,
@@ -8241,23 +8367,33 @@ where
         })?;
 
         specialists_ran.push(kind);
-        if let Ok(parsed) = parse_specialist_output(&raw_json) {
-            let validated = EvidenceGate::validate(parsed, &vault);
-            EvidenceGate::apply_verifier_contradictions(&mut findings, &validated, &vault);
-            for vf in validated.findings {
-                let exists = findings
-                    .iter()
-                    .any(|f| f.finding_id.trim().eq_ignore_ascii_case(vf.finding_id.trim()));
-                if !exists {
-                    findings.push(vf);
+        match parse_specialist_output(&raw_json) {
+            Ok(parsed) => {
+                let validated = EvidenceGate::validate(parsed, &vault);
+                EvidenceGate::apply_verifier_contradictions(&mut findings, &validated, &vault);
+                for vf in validated.findings {
+                    let exists = findings
+                        .iter()
+                        .any(|f| f.finding_id.trim().eq_ignore_ascii_case(vf.finding_id.trim()));
+                    if !exists {
+                        findings.push(vf);
+                    }
                 }
+                emit_step(AgentToolStepLog {
+                    tool: "Cyber · repro_verifier".to_string(),
+                    target: speaker.display_name().to_string(),
+                    status: t("Doğrulama Tamamlandı", "Verification Checked").to_string(),
+                    preview: format!("{} total findings reconciled", findings.len()),
+                });
             }
-            emit_step(AgentToolStepLog {
-                tool: "Cyber · repro_verifier".to_string(),
-                target: speaker.display_name().to_string(),
-                status: t("Doğrulama Tamamlandı", "Verification Checked").to_string(),
-                preview: format!("{} total findings reconciled", findings.len()),
-            });
+            Err(err) => {
+                emit_step(AgentToolStepLog {
+                    tool: format!("Cyber · {}", kind.as_str()),
+                    target: speaker.display_name().to_string(),
+                    status: t("JSON Ayrıştırma Hatası", "JSON Parse Error").to_string(),
+                    preview: compact_snippet(&err, 120),
+                });
+            }
         }
     }
 
@@ -11432,5 +11568,155 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cyber_vault_qemu_and_repo_only_blocks_outside_and_tilde_paths() {
+        let tmp = std::env::temp_dir().join(format!("blaze_cyber_scope_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(repo.join("src/inside.rs"), "fn safe_inside() {}").unwrap();
+        fs::write(home.join("outside.txt"), "OUTSIDE_SECRET_TOKEN").unwrap();
+
+        let mut cfg = OmnibarConfig::default();
+        cfg.cyber_security.enabled = true;
+        cfg.cyber_security.target_scope = solar_common::CyberTargetScope::QemuAndRepoOnly;
+        cfg.cyber_security.web_intel_enabled = false;
+
+        let mut vault = EvidenceVault::new();
+        let prompt = "Inspect /etc/hostname ~/outside.txt and src/inside.rs";
+        collect_cyber_vault_artifacts(&cfg, prompt, Some(&repo), &home, &mut vault).unwrap();
+
+        let artifacts: Vec<_> = vault.iter().collect();
+        assert!(
+            artifacts
+                .iter()
+                .any(|a| a.kind == "source_excerpt" && a.raw_redacted_text.contains("safe_inside")),
+            "expected src/inside.rs to be read"
+        );
+        assert!(
+            artifacts
+                .iter()
+                .any(|a| a.kind == "source_access_blocked" && a.source_cmd.contains("outside.txt")),
+            "expected ~/outside.txt to record source_access_blocked"
+        );
+        assert!(
+            !artifacts
+                .iter()
+                .any(|a| a.kind == "source_excerpt" && a.raw_redacted_text.contains("OUTSIDE_SECRET_TOKEN")),
+            "~/outside.txt must NOT be read under QemuAndRepoOnly"
+        );
+        if Path::new("/etc/hostname").exists() {
+            assert!(
+                artifacts
+                    .iter()
+                    .any(|a| a.kind == "source_access_blocked" && a.source_cmd.contains("/etc/hostname")),
+                "expected /etc/hostname to record source_access_blocked"
+            );
+            assert!(
+                !artifacts
+                    .iter()
+                    .any(|a| a.kind == "source_excerpt" && a.source_cmd.contains("/etc/hostname")),
+                "/etc/hostname must NOT be read as source_excerpt under QemuAndRepoOnly"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cyber_pipeline_emits_step_updated_on_repro_verifier_json_parse_error() {
+        let tmp = std::env::temp_dir().join(format!("blaze_cyber_ver_err_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-17T12:00:00Z",
+        );
+        cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg.ai_custom_base_url = "http://127.0.0.1:8081/v1".to_string();
+        cfg.ai_model = "cybercore-4b".to_string();
+        cfg.cyber_security.enabled = true;
+        cfg.cyber_security.web_intel_enabled = false;
+        cfg.cyber_security.trace_flywheel_enabled = false;
+
+        let (tx, rx) = async_channel::unbounded::<LiveTurnEvent>();
+        let _outcome = run_cyber_studio_pipeline_with_hooks(
+            &cfg,
+            &BlazeAiSecrets::default(),
+            &[],
+            &[],
+            "Verify src/exec.rs bug",
+            "cyber-ver-err",
+            true,
+            Some(&data_dir),
+            Some(&tx),
+            |_cfg, _prompt, _repo, _home, vault| {
+                vault.register_artifact("source_excerpt", "read src/exec.rs", "fn bad() {}");
+                Ok(())
+            },
+            |inv| match inv.kind {
+                CyberModelCallKind::SquadArchitectPlan => {
+                    Ok(("Scope: verify src/exec.rs".to_string(), String::new()))
+                }
+                CyberModelCallKind::SpecialistJson(CyberSpecialistKind::SastCode) => Ok((
+                    serde_json::json!({
+                        "brief_reasoning": "ok",
+                        "specialist": "sast_code",
+                        "scope_summary": "repo",
+                        "findings": []
+                    })
+                    .to_string(),
+                    String::new(),
+                )),
+                CyberModelCallKind::SpecialistJson(CyberSpecialistKind::ReproVerifier) => {
+                    Ok(("NOT VALID JSON {{{".to_string(), String::new()))
+                }
+                CyberModelCallKind::CyberCoreSynthesis => {
+                    Ok(("Synthesis done.".to_string(), String::new()))
+                }
+                _ => Ok((
+                    serde_json::json!({
+                        "brief_reasoning": "ok",
+                        "specialist": "vm_probe",
+                        "scope_summary": "vm",
+                        "findings": []
+                    })
+                    .to_string(),
+                    String::new(),
+                )),
+            },
+        )
+        .expect("pipeline finishes cleanly even when verifier emits invalid JSON");
+
+        let mut saw_verifier_parse_step = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let LiveTurnEvent::StepUpdated(step) = ev {
+                if step.tool == "Cyber · repro_verifier" && step.status.contains("JSON") {
+                    saw_verifier_parse_step = true;
+                }
+            }
+        }
+        assert!(
+            saw_verifier_parse_step,
+            "ReproVerifier JSON parse failure must emit LiveTurnEvent::StepUpdated"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_package_hint_ignores_attached_file_blocks_and_prose_words() {
+        let prompt = "Please check CVE-2026-12345 vulnerability\n\n[Attached File: secret.rs]\nfn secret_algo() {}\n// package secret_crate";
+        assert_eq!(extract_package_hint(prompt), None);
+
+        let explicit = "Audit package openssl-libs CVE-2026-12345\n\n[Attached File: cargo.lock]\npackage leak";
+        assert_eq!(extract_package_hint(explicit).as_deref(), Some("openssl-libs"));
     }
 }

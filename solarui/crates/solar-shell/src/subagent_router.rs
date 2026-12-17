@@ -22,7 +22,7 @@ use solar_common::{
     t, ui_lang, AiBrainMode, BlazeAiProvider, CompanionCharacter, CyberExecutionProfile,
     OmnibarConfig, SubagentRoleBinding,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -232,6 +232,7 @@ pub struct ModelScheduler {
     profile: CyberExecutionProfile,
     slots: HashMap<String, ModelSlotState>,
     lru_order: Vec<String>,
+    heavy_slots: HashSet<String>,
 }
 
 #[allow(dead_code)]
@@ -241,6 +242,7 @@ impl ModelScheduler {
             profile,
             slots: HashMap::new(),
             lru_order: Vec::new(),
+            heavy_slots: HashSet::new(),
         }
     }
 
@@ -329,8 +331,9 @@ impl ModelScheduler {
             }
         }
 
-        let keep_others = max_resident.saturating_sub(1);
-        let active_others: Vec<String> = self
+        // If any previously resident slot is a heavy slot, evict it even when a non-heavy slot runs
+        // under HotDualVram8Gb so a 10GB+ model never stays co-resident in an 8GB VRAM budget.
+        let mut active_others: Vec<String> = self
             .lru_order
             .iter()
             .filter(|name| {
@@ -346,11 +349,28 @@ impl ModelScheduler {
             .cloned()
             .collect();
 
+        if self.profile == CyberExecutionProfile::HotDualVram8Gb && !heavy_slot {
+            let heavy_victims: Vec<String> = active_others
+                .iter()
+                .filter(|name| self.heavy_slots.contains(name.as_str()))
+                .cloned()
+                .collect();
+            for victim in heavy_victims {
+                self.slots.insert(victim.clone(), ModelSlotState::Unloaded);
+                self.lru_order.retain(|s| s != &victim);
+                self.heavy_slots.remove(&victim);
+                active_others.retain(|s| s != &victim);
+                evicted.push(victim);
+            }
+        }
+
+        let keep_others = max_resident.saturating_sub(1);
         if active_others.len() > keep_others {
             let evict_count = active_others.len() - keep_others;
             for victim in active_others.into_iter().take(evict_count) {
                 self.slots.insert(victim.clone(), ModelSlotState::Unloaded);
                 self.lru_order.retain(|s| s != &victim);
+                self.heavy_slots.remove(&victim);
                 evicted.push(victim);
             }
         }
@@ -358,6 +378,11 @@ impl ModelScheduler {
         self.lru_order.retain(|s| s != slot);
         self.lru_order.push(slot.to_string());
         self.slots.insert(slot.to_string(), ModelSlotState::Running);
+        if heavy_slot {
+            self.heavy_slots.insert(slot.to_string());
+        } else {
+            self.heavy_slots.remove(slot);
+        }
 
         evicted
     }
@@ -1900,6 +1925,23 @@ mod tests {
         assert_eq!(evicted, vec!["cybercore_4b".to_string()]);
         assert_eq!(cold.slot_state("cybercore_4b"), ModelSlotState::Unloaded);
         assert_eq!(cold.slot_state("coder_7b"), ModelSlotState::Running);
+    }
+
+    #[test]
+    fn model_scheduler_hot_dual_evicts_previously_resident_heavy_slot_when_small_slot_runs() {
+        let mut hot = ModelScheduler::new(CyberExecutionProfile::HotDualVram8Gb);
+        assert!(hot.transition_for_request("heavy_14b", true).is_empty());
+        assert_eq!(hot.slot_state("heavy_14b"), ModelSlotState::Running);
+
+        let evicted = hot.transition_for_request("specialist_1_7b", false);
+        assert_eq!(evicted, vec!["heavy_14b".to_string()]);
+        assert_eq!(hot.slot_state("heavy_14b"), ModelSlotState::Unloaded);
+        assert_eq!(hot.slot_state("specialist_1_7b"), ModelSlotState::Running);
+
+        // Two consecutive non-heavy slots still stay co-resident
+        assert!(hot.transition_for_request("cybercore_4b", false).is_empty());
+        assert_eq!(hot.slot_state("specialist_1_7b"), ModelSlotState::Resident);
+        assert_eq!(hot.slot_state("cybercore_4b"), ModelSlotState::Running);
     }
 
     #[test]

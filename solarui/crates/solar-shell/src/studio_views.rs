@@ -65,6 +65,7 @@ use solar_common::{
     SubtitleEngineMode, SubtitleOverlayMode, UiLanguagePref, BLAZE_ACCENT_SWATCHES,
 };
 use std::cell::{Cell, RefCell};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::rc::Rc;
@@ -8808,22 +8809,71 @@ fn managed_llama_server_slot() -> &'static Mutex<Option<Child>> {
     MANAGED_LLAMA_SERVER.get_or_init(|| Mutex::new(None))
 }
 
+/// Terminates and reaps any managed `llama-server` child process started from Studio Cyber Settings.
+pub fn stop_managed_llama_server_if_running() {
+    if let Ok(mut guard) = managed_llama_server_slot().lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub(crate) fn is_executable_binary_file(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+pub(crate) fn find_llama_server_binary_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        let cand = dir.join("llama-server");
+        if is_executable_binary_file(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 fn find_llama_server_binary() -> Option<PathBuf> {
     for fixed in ["/usr/bin/llama-server", "/usr/local/bin/llama-server"] {
         let p = PathBuf::from(fixed);
-        if p.is_file() {
+        if is_executable_binary_file(&p) {
             return Some(p);
         }
     }
     if let Some(path_env) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_env) {
-            let cand = dir.join("llama-server");
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path_env).collect();
+        return find_llama_server_binary_in(&dirs);
     }
     None
+}
+
+pub(crate) fn ovmf_vars_filter_suffixes() -> &'static [&'static str] {
+    &["fd", "qcow2"]
+}
+
+pub(crate) fn build_managed_llama_server_args(
+    preset: &str,
+    port: u16,
+    profile: CyberExecutionProfile,
+) -> Vec<String> {
+    let models_max = match profile {
+        CyberExecutionProfile::SequentialColdSwap
+        | CyberExecutionProfile::SingleModelFallback => "1",
+        CyberExecutionProfile::HotDualVram8Gb => "2",
+    };
+    vec![
+        "--models-preset".to_string(),
+        preset.to_string(),
+        "--models-max".to_string(),
+        models_max.to_string(),
+        "--lora-init-without-apply".to_string(),
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        port.to_string(),
+    ]
 }
 
 fn parse_loopback_port_from_url(url: &str) -> u16 {
@@ -9227,7 +9277,7 @@ fn build_cyber_settings_tab(
                                 label_txt: &str,
                                 placeholder: &str,
                                 initial_val: &str,
-                                filter_ext: &'static str,
+                                filter_exts: &'static [&'static str],
                                 modal_ref: &Window,
                                 on_save: Rc<dyn Fn(String)>|
      -> Entry {
@@ -9254,7 +9304,9 @@ fn build_cyber_settings_tab(
                     return;
                 };
                 let filter = FileFilter::new();
-                filter.add_suffix(filter_ext);
+                for ext in filter_exts {
+                    filter.add_suffix(ext);
+                }
                 let filters = gio::ListStore::new::<FileFilter>();
                 filters.append(&filter);
                 let dlg = FileDialog::builder()
@@ -9284,7 +9336,7 @@ fn build_cyber_settings_tab(
         t("Canlı ISO Yolu", "Live ISO Path"),
         t("Boş = otomatik workspace/BLAZE_E2E_ISO keşfi", "Empty = auto-discover ISO"),
         &c_cfg0.qemu_iso_path,
-        "iso",
+        &["iso"],
         modal,
         Rc::new(|val| {
             let _ = SolarConfig::update(|c| c.omnibar.cyber_security.qemu_iso_path = val);
@@ -9296,7 +9348,7 @@ fn build_cyber_settings_tab(
         t("Altın Disk (.qcow2)", "Golden Disk (.qcow2)"),
         "BlazeOS-installed-golden.qcow2",
         &c_cfg0.qemu_golden_disk_path,
-        "qcow2",
+        &["qcow2"],
         modal,
         Rc::new(|val| {
             let _ = SolarConfig::update(|c| c.omnibar.cyber_security.qemu_golden_disk_path = val);
@@ -9308,7 +9360,7 @@ fn build_cyber_settings_tab(
         "OVMF_VARS",
         "OVMF_VARS.4m.fd / OVMF_VARS.qcow2",
         &c_cfg0.qemu_golden_ovmf_vars_path,
-        "fd",
+        ovmf_vars_filter_suffixes(),
         modal,
         Rc::new(|val| {
             let _ = SolarConfig::update(|c| {
@@ -9744,12 +9796,7 @@ fn build_cyber_settings_tab(
         let cl = fluid_cloud.clone();
         llama_toggle_btn.connect_clicked(move |_| {
             if is_managed_llama_running() {
-                if let Ok(mut guard) = managed_llama_server_slot().lock() {
-                    if let Some(mut child) = guard.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                }
+                stop_managed_llama_server_if_running();
                 sync_ll();
                 cl.pulse(
                     t("Yerel llama-server durduruldu", "Local llama-server stopped"),
@@ -9769,18 +9816,9 @@ fn build_cyber_settings_tab(
                 return;
             }
             let port = parse_loopback_port_from_url(&cur.specialist_base.base_url);
+            let args = build_managed_llama_server_args(&preset, port, cur.execution_profile);
             match Command::new(&bin_path)
-                .args([
-                    "--models-preset",
-                    &preset,
-                    "--models-max",
-                    "2",
-                    "--lora-init-without-apply",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    &port.to_string(),
-                ])
+                .args(&args)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -10766,5 +10804,50 @@ mod tests {
             "",
         )
         .is_ok());
+    }
+
+    #[test]
+    fn managed_llama_server_helpers_enforce_exec_bits_models_max_and_ovmf_patterns() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_nonexec = tmp.path().join("nonexec");
+        let dir_exec = tmp.path().join("exec");
+        std::fs::create_dir_all(&dir_nonexec).unwrap();
+        std::fs::create_dir_all(&dir_exec).unwrap();
+
+        let bad_bin = dir_nonexec.join("llama-server");
+        std::fs::write(&bad_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bad_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let good_bin = dir_exec.join("llama-server");
+        std::fs::write(&good_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&good_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            find_llama_server_binary_in(&[dir_nonexec.clone()]),
+            None,
+            "non-executable file must not be treated as llama-server binary"
+        );
+        assert_eq!(
+            find_llama_server_binary_in(&[dir_nonexec, dir_exec]),
+            Some(good_bin)
+        );
+
+        let cold_args = build_managed_llama_server_args(
+            "/etc/cyber_models.ini",
+            8081,
+            CyberExecutionProfile::SequentialColdSwap,
+        );
+        assert!(cold_args.windows(2).any(|w| w == ["--models-max", "1"]));
+
+        let hot_args = build_managed_llama_server_args(
+            "/etc/cyber_models.ini",
+            8081,
+            CyberExecutionProfile::HotDualVram8Gb,
+        );
+        assert!(hot_args.windows(2).any(|w| w == ["--models-max", "2"]));
+
+        assert_eq!(ovmf_vars_filter_suffixes(), &["fd", "qcow2"]);
+        stop_managed_llama_server_if_running();
     }
 }

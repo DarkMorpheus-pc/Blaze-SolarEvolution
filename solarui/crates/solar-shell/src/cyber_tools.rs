@@ -9,7 +9,7 @@
 // ==============================================================================
 
 use crate::agent_tools::{
-    execute_web_research, is_safe_web_url, strip_html_blocks_and_extract_readable,
+    execute_duckduckgo_research, is_safe_web_url, strip_html_blocks_and_extract_readable,
     validate_safe_user_path,
 };
 use crate::brain_store::normalize_turkish;
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use solar_common::{CyberTargetScope, OmnibarConfig};
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -431,10 +431,19 @@ fn check_forbidden_cyber_path(path: &Path) -> Result<(), String> {
             || lower_path.starts_with("/etc/ssh/")
             || lower_path.starts_with("/etc/ssl/private/")
             || lower_path.starts_with("/etc/pki/")
+            || lower_path == "/etc/wireguard"
+            || lower_path.starts_with("/etc/wireguard/")
             || lower_path.starts_with("/root/")
         {
             return Err("Access denied: forbidden host credential file".to_string());
         }
+    }
+
+    if lower_path == ".aws/credentials"
+        || lower_path.ends_with("/.aws/credentials")
+        || lower_path.contains("/.aws/credentials/")
+    {
+        return Err("Access denied: forbidden credential path '.aws/credentials'".to_string());
     }
 
     for sub in [
@@ -591,12 +600,21 @@ pub fn read_cyber_workspace_file(path: &Path, home_dir: &Path) -> Result<String,
         ));
     }
 
-    let file = fs::File::open(&canon_target)
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&canon_target)
         .map_err(|e| format!("Cannot open '{}': {}", canon_target.display(), e))?;
     let mut buf = Vec::new();
     file.take(MAX_CYBER_FILE_READ_BYTES as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(|e| format!("Cannot read '{}': {}", canon_target.display(), e))?;
+    if buf.contains(&0u8) {
+        return Err(format!(
+            "Access denied: binary/NUL-byte file '{}' cannot be inspected as source",
+            canon_target.display()
+        ));
+    }
 
     let text = String::from_utf8_lossy(&buf);
     let redacted = redact_sensitive_diagnostics(&text);
@@ -733,8 +751,8 @@ fn collect_diff_hunter_artifacts_with_git(
                 repo_root,
                 git_bin,
                 "diff_hunter_stat",
-                &["diff", "--stat", "HEAD"],
-                Some(&["diff", "--stat"]),
+                &["diff", "--stat", "HEAD", "--"],
+                Some(&["diff", "--stat", "--"]),
                 vault,
             ) {
                 ids.push(id);
@@ -743,8 +761,8 @@ fn collect_diff_hunter_artifacts_with_git(
                 repo_root,
                 git_bin,
                 "diff_hunter_hunks",
-                &["diff", "--unified=3", "HEAD"],
-                Some(&["diff", "--unified=3"]),
+                &["diff", "--unified=3", "HEAD", "--"],
+                Some(&["diff", "--unified=3", "--"]),
                 vault,
             ) {
                 ids.push(id);
@@ -753,7 +771,7 @@ fn collect_diff_hunter_artifacts_with_git(
                 repo_root,
                 git_bin,
                 "diff_hunter_staged",
-                &["diff", "--cached", "--unified=3"],
+                &["diff", "--cached", "--unified=3", "--"],
                 None,
                 vault,
             ) {
@@ -857,6 +875,17 @@ fn record_bounded_scan_result(
 /// any unavailable binary or missing project manifest in `vault`.
 #[allow(dead_code)]
 pub fn run_safe_host_static_scan(repo_root: &Path, vault: &mut EvidenceVault) -> Vec<String> {
+    run_safe_host_static_scan_with_resolver(repo_root, vault, resolve_binary_in_path)
+}
+
+pub(crate) fn run_safe_host_static_scan_with_resolver<F>(
+    repo_root: &Path,
+    vault: &mut EvidenceVault,
+    mut resolve_bin: F,
+) -> Vec<String>
+where
+    F: FnMut(&str) -> Option<PathBuf>,
+{
     let mut ids = Vec::new();
     if !repo_root.is_dir() {
         ids.push(vault.register_artifact(
@@ -876,7 +905,7 @@ pub fn run_safe_host_static_scan(repo_root: &Path, vault: &mut EvidenceVault) ->
     };
 
     // 1. cargo audit
-    match (resolve_binary_in_path("cargo-audit"), cargo_dir.as_ref()) {
+    match (resolve_bin("cargo-audit"), cargo_dir.as_ref()) {
         (Some(audit_bin), Some(cdir)) if cdir.join("Cargo.lock").is_file() => {
             let lock_path = cdir.join("Cargo.lock");
             let lock_arg = lock_path.to_string_lossy().to_string();
@@ -913,12 +942,12 @@ pub fn run_safe_host_static_scan(repo_root: &Path, vault: &mut EvidenceVault) ->
     }
 
     // 2. cargo clippy
-    match (resolve_binary_in_path("cargo"), cargo_dir.as_ref()) {
+    match (resolve_bin("cargo"), cargo_dir.as_ref()) {
         (Some(cargo_bin), Some(cdir)) => {
             let manifest_path = cdir.join("Cargo.toml");
             let manifest_str = manifest_path.to_string_lossy().to_string();
-            let has_clippy = resolve_binary_in_path("cargo-clippy").is_some()
-                || resolve_binary_in_path("clippy-driver").is_some();
+            let has_clippy = resolve_bin("cargo-clippy").is_some()
+                || resolve_bin("clippy-driver").is_some();
             if has_clippy {
                 let res = run_bounded_command(
                     &cargo_bin,
@@ -965,44 +994,42 @@ pub fn run_safe_host_static_scan(repo_root: &Path, vault: &mut EvidenceVault) ->
         }
     }
 
-    // 3. semgrep
-    if let Some(semgrep_bin) = resolve_binary_in_path("semgrep") {
+    // 3. semgrep (strictly offline: only run when a local ruleset exists in repo_root)
+    if let Some(semgrep_bin) = resolve_bin("semgrep") {
         let local_cfg = if repo_root.join(".semgrep.yml").is_file() {
             Some(repo_root.join(".semgrep.yml"))
+        } else if repo_root.join(".semgrep.yaml").is_file() {
+            Some(repo_root.join(".semgrep.yaml"))
         } else if repo_root.join(".semgrep").is_dir() {
             Some(repo_root.join(".semgrep"))
         } else {
             None
         };
-        let repo_str = repo_root.to_string_lossy().to_string();
-        let res = if let Some(cfg_path) = local_cfg {
+        if let Some(cfg_path) = local_cfg {
+            let repo_str = repo_root.to_string_lossy().to_string();
             let cfg_str = cfg_path.to_string_lossy().to_string();
-            run_bounded_command(
+            let res = run_bounded_command(
                 &semgrep_bin,
-                &["--json", "--metrics=off", "--config", &cfg_str, &repo_str],
+                &["--json", "--metrics=off", "--config", &cfg_str, "--", &repo_str],
                 Some(repo_root),
                 None,
                 &[],
                 20,
                 MAX_CYBER_ARTIFACT_BYTES,
-            )
+            );
+            ids.push(record_bounded_scan_result(
+                vault,
+                "static_scan_semgrep",
+                "semgrep --json --metrics=off",
+                res,
+            ));
         } else {
-            run_bounded_command(
-                &semgrep_bin,
-                &["--json", "--metrics=off", "--config", "auto", &repo_str],
-                Some(repo_root),
-                None,
-                &[],
-                15,
-                MAX_CYBER_ARTIFACT_BYTES,
-            )
-        };
-        ids.push(record_bounded_scan_result(
-            vault,
-            "static_scan_semgrep",
-            "semgrep --json --metrics=off",
-            res,
-        ));
+            ids.push(vault.register_artifact(
+                "static_scan_skipped",
+                "semgrep",
+                "semgrep skipped: no local ruleset (offline-safe)",
+            ));
+        }
     } else {
         ids.push(vault.register_artifact(
             "static_scan_skipped",
@@ -1012,7 +1039,7 @@ pub fn run_safe_host_static_scan(repo_root: &Path, vault: &mut EvidenceVault) ->
     }
 
     // 4. shellcheck
-    if let Some(sc_bin) = resolve_binary_in_path("shellcheck") {
+    if let Some(sc_bin) = resolve_bin("shellcheck") {
         let scripts = collect_shell_scripts_bounded(repo_root, 25);
         if scripts.is_empty() {
             ids.push(vault.register_artifact(
@@ -1025,9 +1052,10 @@ pub fn run_safe_host_static_scan(repo_root: &Path, vault: &mut EvidenceVault) ->
                 .iter()
                 .map(|p| p.to_string_lossy().to_string())
                 .collect();
-            let mut argv: Vec<&str> = Vec::with_capacity(script_strs.len() + 2);
+            let mut argv: Vec<&str> = Vec::with_capacity(script_strs.len() + 3);
             argv.push("-f");
             argv.push("json");
+            argv.push("--");
             for s in &script_strs {
                 argv.push(s.as_str());
             }
@@ -1055,15 +1083,18 @@ pub fn run_safe_host_static_scan(repo_root: &Path, vault: &mut EvidenceVault) ->
         ));
     }
 
-    // 5. grype
-    if let Some(grype_bin) = resolve_binary_in_path("grype") {
+    // 5. grype (strictly offline: disable both DB auto-update and app update checks)
+    if let Some(grype_bin) = resolve_bin("grype") {
         let target = format!("dir:{}", repo_root.display());
         let res = run_bounded_command(
             &grype_bin,
             &[&target, "-o", "json"],
             Some(repo_root),
             None,
-            &[("GRYPE_CHECK_FOR_APP_UPDATE", "false")],
+            &[
+                ("GRYPE_DB_AUTO_UPDATE", "false"),
+                ("GRYPE_CHECK_FOR_APP_UPDATE", "false"),
+            ],
             20,
             MAX_CYBER_ARTIFACT_BYTES,
         );
@@ -1592,19 +1623,145 @@ pub fn fetch_sanitized_web_url_for_camel(cfg: &OmnibarConfig, url: &str) -> Resu
     Ok(sanitize_untrusted_web_payload_for_camel(&readable, url))
 }
 
+/// Strips any `[Attached File: ...]` or `[Ekli Dosya: ...]` content blocks before extracting
+/// outbound advisory/package search hints so local file/source contents never leak over HTTPS.
+#[allow(dead_code)]
+pub fn strip_attached_file_blocks(prompt: &str) -> String {
+    let low = prompt.to_ascii_lowercase();
+    let en_idx = low.find("[attached file:");
+    let tr_idx = low.find("[ekli dosya:");
+    let cut = match (en_idx, tr_idx) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    match cut {
+        Some(idx) => prompt[..idx].trim_end().to_string(),
+        None => prompt.to_string(),
+    }
+}
+
+fn is_valid_advisory_id(up: &str) -> bool {
+    if let Some(rest) = up.strip_prefix("CVE-") {
+        if let Some((year, num)) = rest.split_once('-') {
+            return year.len() == 4
+                && year.bytes().all(|b| b.is_ascii_digit())
+                && num.len() >= 4
+                && num.bytes().all(|b| b.is_ascii_digit());
+        }
+        return false;
+    }
+    if let Some(rest) = up.strip_prefix("RUSTSEC-") {
+        if let Some((year, num)) = rest.split_once('-') {
+            return year.len() == 4
+                && year.bytes().all(|b| b.is_ascii_digit())
+                && num.len() >= 4
+                && num.bytes().all(|b| b.is_ascii_digit());
+        }
+        return false;
+    }
+    if let Some(rest) = up.strip_prefix("GHSA-") {
+        let parts: Vec<&str> = rest.split('-').collect();
+        return parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    }
+    false
+}
+
 fn extract_advisory_id_token(query: &str) -> Option<String> {
-    for tok in query.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']')) {
-        let up = tok.trim().to_ascii_uppercase();
-        if (up.starts_with("CVE-") || up.starts_with("GHSA-") || up.starts_with("RUSTSEC-"))
-            && up.len() >= 9
-            && up
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
+    let stripped = strip_attached_file_blocks(query);
+    for tok in stripped
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']'))
+    {
+        let clean = tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\'' | '`'
+            )
+        });
+        let up = clean.to_ascii_uppercase();
+        if is_valid_advisory_id(&up) {
             return Some(up);
         }
     }
     None
+}
+
+/// Validates an explicit package token (`[A-Za-z0-9._+-]{2,64}`) for safe outbound CVE/OSV lookup.
+#[allow(dead_code)]
+pub fn sanitize_package_token(raw: &str) -> Option<String> {
+    let clean = raw
+        .trim()
+        .trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\'' | '`'
+            )
+        });
+    if clean.len() < 2 || clean.len() > 64 || clean.contains("..") {
+        return None;
+    }
+    let first = clean.as_bytes()[0];
+    if !first.is_ascii_alphanumeric() {
+        return None;
+    }
+    if !clean
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return None;
+    }
+    if is_valid_advisory_id(&clean.to_ascii_uppercase()) {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+fn extract_optional_version_token(clean_query: &str) -> Option<String> {
+    for tok in clean_query
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']'))
+    {
+        let clean = tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\'' | '`'
+            )
+        });
+        if clean.len() >= 3
+            && clean.len() <= 32
+            && clean.contains('.')
+            && clean.as_bytes()[0].is_ascii_digit()
+            && clean
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+        {
+            return Some(clean.to_string());
+        }
+    }
+    None
+}
+
+/// Builds a strictly sanitized DuckDuckGo advisory query from validated advisory IDs and/or an
+/// explicit package hint after stripping any `[Attached File: ...]` blocks. Returns `None` when
+/// neither a validated advisory ID nor a sanitized package hint is present so raw prompt prose
+/// and source code never leave the workstation.
+#[allow(dead_code)]
+pub fn build_camel_sanitized_web_query(
+    prompt: &str,
+    package_hint: Option<&str>,
+) -> Option<String> {
+    let clean = strip_attached_file_blocks(prompt);
+    let adv = extract_advisory_id_token(&clean);
+    let pkg = package_hint.and_then(sanitize_package_token);
+    match (pkg, adv) {
+        (Some(p), Some(a)) => Some(format!("{} {} security advisory", p, a)),
+        (None, Some(a)) => Some(format!("{} security advisory", a)),
+        (Some(p), None) => Some(format!("{} CVE security advisory", p)),
+        (None, None) => None,
+    }
 }
 
 /// Queries OSV.dev, NVD, RustSec, and sanitized DuckDuckGo research (strictly gated by
@@ -1619,15 +1776,24 @@ pub fn collect_quarantined_web_intel_for_camel(
     vault: &mut EvidenceVault,
 ) -> Result<Vec<String>, String> {
     crate::ai_privacy::ensure_cyber_web_intel_allowed(cfg)?;
-    let trimmed = query.trim();
-    if trimmed.is_empty() && package_hint.map(str::trim).unwrap_or("").is_empty() {
-        return Ok(Vec::new());
-    }
+    let clean_query = strip_attached_file_blocks(query);
+    let adv_opt = extract_advisory_id_token(&clean_query);
+    let pkg_opt = package_hint.and_then(sanitize_package_token);
+    let Some(sanitized_ddg_query) =
+        build_camel_sanitized_web_query(&clean_query, pkg_opt.as_deref())
+    else {
+        let note_id = vault.register_artifact(
+            "web_intel_skipped",
+            "camel_web_intel",
+            "web_intel: no_advisory_or_package_token",
+        );
+        return Ok(vec![note_id]);
+    };
 
     let mut ids = Vec::new();
 
-    if let Some(adv_id) = extract_advisory_id_token(trimmed) {
-        let osv_url = format!("https://api.osv.dev/v1/vulns/{}", url_encode_component(&adv_id));
+    if let Some(ref adv_id) = adv_opt {
+        let osv_url = format!("https://api.osv.dev/v1/vulns/{}", url_encode_component(adv_id));
         if let Ok(raw) = fetch_curl_bounded(&osv_url, Some("application/json"), None) {
             let wrapped = sanitize_untrusted_web_payload_for_camel(&raw, &osv_url);
             ids.push(vault.register_artifact(
@@ -1640,7 +1806,7 @@ pub fn collect_quarantined_web_intel_for_camel(
         if adv_id.starts_with("CVE-") {
             let nvd_url = format!(
                 "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={}",
-                url_encode_component(&adv_id)
+                url_encode_component(adv_id)
             );
             if let Ok(raw) = fetch_curl_bounded(&nvd_url, Some("application/json"), None) {
                 let wrapped = sanitize_untrusted_web_payload_for_camel(&raw, &nvd_url);
@@ -1653,7 +1819,7 @@ pub fn collect_quarantined_web_intel_for_camel(
         } else if adv_id.starts_with("RUSTSEC-") {
             let rustsec_url = format!(
                 "https://rustsec.org/advisories/{}.html",
-                url_encode_component(&adv_id)
+                url_encode_component(adv_id)
             );
             if let Ok(wrapped) = fetch_sanitized_web_url_for_camel(cfg, &rustsec_url) {
                 ids.push(vault.register_artifact(
@@ -1665,9 +1831,14 @@ pub fn collect_quarantined_web_intel_for_camel(
         }
     }
 
-    if let Some(pkg) = package_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        let body = serde_json::to_vec(&build_osv_query_payload(pkg, ecosystem_hint, None))
-            .unwrap_or_default();
+    if let Some(ref pkg) = pkg_opt {
+        let ver_opt = extract_optional_version_token(&clean_query);
+        let body = serde_json::to_vec(&build_osv_query_payload(
+            pkg,
+            ecosystem_hint,
+            ver_opt.as_deref(),
+        ))
+        .unwrap_or_default();
         let osv_query_url = "https://api.osv.dev/v1/query";
         if let Ok(raw) = fetch_curl_bounded(osv_query_url, Some("application/json"), Some(&body)) {
             let wrapped = sanitize_untrusted_web_payload_for_camel(&raw, osv_query_url);
@@ -1679,17 +1850,15 @@ pub fn collect_quarantined_web_intel_for_camel(
         }
     }
 
-    if !trimmed.is_empty() {
-        if let Ok(results) = execute_web_research(trimmed, 4) {
-            for item in results.into_iter().filter(|r| is_safe_web_url(&r.url)) {
-                let combined = format!("{}\n{}", item.title, item.snippet);
-                let wrapped = sanitize_untrusted_web_payload_for_camel(&combined, &item.url);
-                ids.push(vault.register_artifact(
-                    "web_intel_quarantined",
-                    &format!("web_research {}", item.url),
-                    &wrapped,
-                ));
-            }
+    if let Ok(results) = execute_duckduckgo_research(&sanitized_ddg_query, 4) {
+        for item in results.into_iter().filter(|r| is_safe_web_url(&r.url)) {
+            let combined = format!("{}\n{}", item.title, item.snippet);
+            let wrapped = sanitize_untrusted_web_payload_for_camel(&combined, &item.url);
+            ids.push(vault.register_artifact(
+                "web_intel_quarantined",
+                &format!("web_research {}", item.url),
+                &wrapped,
+            ));
         }
     }
 
@@ -2493,5 +2662,175 @@ mod tests {
         );
         assert!(!contains_blaze_action_tag(&wrapped_split));
         assert!(!wrapped_split.contains("KOMUT_CALISTIR"));
+    }
+
+    #[test]
+    fn static_file_reader_blocks_aws_credentials_wireguard_and_nul_binaries() {
+        let root = unique_tmp_dir("blaze_sec_extra");
+        let home = root.join("home");
+        let repo = root.join("repo");
+        fs::create_dir_all(home.join(".aws")).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+
+        let aws_creds = home.join(".aws/credentials");
+        fs::write(&aws_creds, "[default]\naws_access_key_id = AKIAEXAMPLE\n").unwrap();
+        assert!(read_cyber_workspace_file(&aws_creds, &home).is_err());
+        assert!(read_cyber_workspace_file(Path::new("~/.aws/credentials"), &home).is_err());
+
+        assert!(check_forbidden_cyber_path(Path::new("/etc/wireguard/wg0.conf")).is_err());
+
+        let bin_file = repo.join("payload.bin");
+        fs::write(&bin_file, b"\x7fELF\x00\x01\x02").unwrap();
+        let bin_err = read_cyber_workspace_file(&bin_file, &home).unwrap_err();
+        assert!(
+            bin_err.to_ascii_lowercase().contains("binary")
+                || bin_err.to_ascii_lowercase().contains("nul"),
+            "unexpected binary rejection msg: {}",
+            bin_err
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn camel_web_query_builder_strips_attached_files_and_skips_generic_prompts() {
+        let prompt_with_secret = "Check CVE-2026-12345 please\n\n[Attached File: secret.rs]\nfn secret_algo() {}\n// package supersecret";
+        let q = build_camel_sanitized_web_query(prompt_with_secret, None)
+            .expect("advisory query should be constructed");
+        assert_eq!(q, "CVE-2026-12345 security advisory");
+        assert!(!q.contains("secret_algo"));
+        assert!(!q.contains("secret.rs"));
+        assert!(!q.contains("supersecret"));
+
+        let tr_attached = "Bunu incele GHSA-ab12-cd34-ef56\n\n[Ekli Dosya: gizli.rs]\nfn gizli_fonk() {}";
+        assert_eq!(
+            build_camel_sanitized_web_query(tr_attached, Some("openssl")),
+            Some("openssl GHSA-AB12-CD34-EF56 security advisory".to_string())
+        );
+
+        assert_eq!(
+            build_camel_sanitized_web_query("Audit this repository for logic flaws", None),
+            None
+        );
+        assert_eq!(
+            build_camel_sanitized_web_query(
+                "Audit\n\n[Attached File: secret.rs]\n// CVE-2026-99999\nfn secret_algo() {}",
+                None
+            ),
+            None
+        );
+
+        // No advisory or package token -> skips web search cleanly with vault note
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(AiPrivacyConsentScope::LocalOnly, "2026-12-17T12:00:00Z");
+        cfg.cyber_security.enabled = true;
+        cfg.cyber_security.web_intel_enabled = true;
+        let mut vault = EvidenceVault::new();
+        let ids = collect_quarantined_web_intel_for_camel(
+            &cfg,
+            "Audit my source code for bugs",
+            None,
+            None,
+            &mut vault,
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 1);
+        let art = vault.get(&ids[0]).unwrap();
+        assert_eq!(art.raw_redacted_text, "web_intel: no_advisory_or_package_token");
+    }
+
+    #[test]
+    fn offline_static_scan_skips_semgrep_without_local_config_and_uses_offline_flags_and_separators() {
+        let root = unique_tmp_dir("blaze_offline_scan");
+        let repo = root.join("repo");
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::write(repo.join("script.sh"), "#!/bin/sh\necho ok\n").unwrap();
+
+        let log_file = root.join("invocations.log");
+        let mk_stub = |name: &str, body: &str| {
+            let p = bin_dir.join(name);
+            fs::write(&p, body).unwrap();
+            let mut perms = fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let semgrep_stub = mk_stub(
+            "semgrep",
+            &format!(
+                "#!/bin/sh\nprintf 'semgrep:%s\\n' \"$*\" >> '{}'\nprintf '{{\"results\":[]}}\\n'\n",
+                log_file.display()
+            ),
+        );
+        let shellcheck_stub = mk_stub(
+            "shellcheck",
+            &format!(
+                "#!/bin/sh\nprintf 'shellcheck:%s\\n' \"$*\" >> '{}'\nprintf '[]\\n'\n",
+                log_file.display()
+            ),
+        );
+        let grype_stub = mk_stub(
+            "grype",
+            &format!(
+                "#!/bin/sh\nprintf 'grype:AUTO=%s:APP=%s:%s\\n' \"$GRYPE_DB_AUTO_UPDATE\" \"$GRYPE_CHECK_FOR_APP_UPDATE\" \"$*\" >> '{}'\nprintf '{{\"matches\":[]}}\\n'\n",
+                log_file.display()
+            ),
+        );
+
+        let resolver = |name: &str| -> Option<PathBuf> {
+            match name {
+                "semgrep" => Some(semgrep_stub.clone()),
+                "shellcheck" => Some(shellcheck_stub.clone()),
+                "grype" => Some(grype_stub.clone()),
+                _ => None,
+            }
+        };
+
+        // 1. Without .semgrep.yml / .semgrep.yaml / .semgrep/ -> semgrep skipped offline-safe!
+        let mut vault = EvidenceVault::new();
+        let ids = run_safe_host_static_scan_with_resolver(&repo, &mut vault, resolver);
+        assert!(
+            ids.iter().any(|id| {
+                vault.get(id).is_some_and(|a| {
+                    a.kind == "static_scan_skipped"
+                        && a.raw_redacted_text == "semgrep skipped: no local ruleset (offline-safe)"
+                })
+            }),
+            "semgrep must skip cleanly when no local ruleset exists"
+        );
+        let logged = fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(!logged.contains("semgrep:"), "semgrep must not run without local ruleset: {}", logged);
+        assert!(!logged.contains("--config auto"), "semgrep must never use --config auto");
+        assert!(logged.contains("shellcheck:-f json -- "), "shellcheck must pass '--' before files: {}", logged);
+        assert!(logged.contains("grype:AUTO=false:APP=false:"), "grype must set both offline update env vars: {}", logged);
+
+        // 2. With .semgrep.yaml -> semgrep runs using local config (not auto) and '--'
+        fs::write(repo.join(".semgrep.yaml"), "rules: []\n").unwrap();
+        let mut vault2 = EvidenceVault::new();
+        let _ = run_safe_host_static_scan_with_resolver(&repo, &mut vault2, resolver);
+        let logged2 = fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(logged2.contains("semgrep:--json --metrics=off --config"), "got: {}", logged2);
+        assert!(!logged2.contains("--config auto"));
+
+        // 3. Diff-hunter git diff commands pass '--'
+        let git_log = root.join("git.log");
+        let fake_git = mk_stub(
+            "git",
+            &format!(
+                "#!/bin/sh\nprintf 'git:%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  rev-parse) printf 'true\\n' ;;\n  status) printf ' M a.rs\\n' ;;\n  diff) printf 'diff output\\n' ;;\n  *) exit 1 ;;\nesac\n",
+                git_log.display()
+            ),
+        );
+        let mut vault3 = EvidenceVault::new();
+        let _ = collect_diff_hunter_artifacts_with_git(&repo, Some(&fake_git), &mut vault3);
+        let git_logged = fs::read_to_string(&git_log).unwrap_or_default();
+        assert!(git_logged.contains("git:diff --stat HEAD --"));
+        assert!(git_logged.contains("git:diff --unified=3 HEAD --"));
+        assert!(git_logged.contains("git:diff --cached --unified=3 --"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
