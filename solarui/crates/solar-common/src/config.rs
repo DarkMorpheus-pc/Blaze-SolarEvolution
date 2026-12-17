@@ -1279,6 +1279,22 @@ impl CompanionCharacter {
         CompanionCharacter::Sis,
     ];
 
+    pub const CYBER_ELIGIBLE: [CompanionCharacter; 3] = [
+        CompanionCharacter::Persephone,
+        CompanionCharacter::Stolas,
+        CompanionCharacter::Koz,
+    ];
+
+    /// Returns true if this companion persona is eligible for Cyber Security Mode.
+    pub fn supports_cyber_mode(&self) -> bool {
+        matches!(
+            self,
+            CompanionCharacter::Persephone
+                | CompanionCharacter::Stolas
+                | CompanionCharacter::Koz
+        )
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CompanionCharacter::Persephone => "persephone",
@@ -1753,6 +1769,9 @@ pub struct SubagentRoleBinding {
     /// Empty -> automatically picks the best installed local model for this role, or falls back to active model
     #[serde(default)]
     pub model: String,
+    /// Optional explicit base URL for this role (e.g. local Ollama or llama-server Router Mode endpoint)
+    #[serde(default)]
+    pub base_url: String,
     /// Optional llama-server LoRA adapter ID or path for OpenAI-compatible hot-swap endpoints
     #[serde(default)]
     pub lora_adapter: String,
@@ -1766,6 +1785,7 @@ impl Default for SubagentRoleBinding {
         Self {
             provider: None,
             model: String::new(),
+            base_url: String::new(),
             lora_adapter: String::new(),
             lora_scale_pct: default_lora_scale_pct(),
         }
@@ -2122,6 +2142,162 @@ pub struct OmnibarConfig {
     /// Context-aware proactive AI startup greeting settings (strictly opt-in, disabled by default).
     #[serde(default)]
     pub proactive_ai: ProactiveAiConfig,
+    /// Blaze Cyber Security Mode settings (strictly opt-in, disabled by default).
+    #[serde(default)]
+    pub cyber_security: CyberSecurityConfig,
+}
+
+/// Allowed target scope for Cyber Security Mode audits.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CyberTargetScope {
+    #[default]
+    QemuAndRepoOnly,
+    QemuRepoAndHostReadOnly,
+}
+
+/// Target VM execution mode for the standalone headless QEMU bridge.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CyberQemuTargetMode {
+    #[default]
+    LiveIso,
+    InstalledGoldenDisk,
+}
+
+/// VRAM lifecycle and model scheduling strategy for Cyber Mode.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CyberExecutionProfile {
+    #[default]
+    HotDualVram8Gb,
+    SequentialColdSwap,
+    SingleModelFallback,
+}
+
+fn default_cyber_qemu_memory_mb() -> u32 {
+    3072
+}
+
+fn default_cyber_qemu_firmware() -> String {
+    "uefi".to_string()
+}
+
+fn default_cyber_qemu_idle_timeout_secs() -> u64 {
+    900
+}
+
+fn default_lora_binding(adapter: &str) -> SubagentRoleBinding {
+    SubagentRoleBinding {
+        lora_adapter: adapter.to_string(),
+        ..SubagentRoleBinding::default()
+    }
+}
+
+fn default_cyber_lora_sast() -> SubagentRoleBinding {
+    default_lora_binding("cyber_sast.gguf")
+}
+
+fn default_cyber_lora_vm_probe() -> SubagentRoleBinding {
+    default_lora_binding("cyber_vm_probe.gguf")
+}
+
+fn default_cyber_lora_cve_web() -> SubagentRoleBinding {
+    default_lora_binding("cyber_cve_web.gguf")
+}
+
+fn default_cyber_lora_verifier() -> SubagentRoleBinding {
+    default_lora_binding("cyber_verifier.gguf")
+}
+
+/// Configuration for Blaze Cyber Security Mode inside Blaze AI Motion Studio.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CyberSecurityConfig {
+    /// Strictly disabled by default; mutated only from Blaze AI Motion Settings.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Saved ineligible character before enabling Cyber Mode so disabling restores it cleanly.
+    #[serde(default)]
+    pub previous_non_cyber_character: Option<CompanionCharacter>,
+    #[serde(default)]
+    pub target_scope: CyberTargetScope,
+    #[serde(default)]
+    pub execution_profile: CyberExecutionProfile,
+    #[serde(default)]
+    pub qemu_target_mode: CyberQemuTargetMode,
+    /// Optional explicit ISO path; empty falls back to runtime discovery.
+    #[serde(default)]
+    pub qemu_iso_path: String,
+    /// Optional pre-installed BlazeOS Btrfs .qcow2 base image for InstalledGoldenDisk mode.
+    #[serde(default)]
+    pub qemu_golden_disk_path: String,
+    /// Optional matching OVMF_VARS.fd or OVMF_VARS.qcow2 template for InstalledGoldenDisk mode.
+    #[serde(default)]
+    pub qemu_golden_ovmf_vars_path: String,
+    /// QEMU guest RAM in MiB (clamped to 2048..=8192 via `clamp_qemu_memory_mb`).
+    #[serde(default = "default_cyber_qemu_memory_mb")]
+    pub qemu_memory_mb: u32,
+    /// Firmware mode: "uefi" (default) or "bios".
+    #[serde(default = "default_cyber_qemu_firmware")]
+    pub qemu_firmware: String,
+    /// Idle timeout in seconds before the headless QEMU VM shuts down cleanly.
+    #[serde(default = "default_cyber_qemu_idle_timeout_secs")]
+    pub qemu_idle_timeout_secs: u64,
+    /// Independent CaMeL-quarantined read-only web/CVE lookup consent toggle.
+    #[serde(default = "default_true")]
+    pub web_intel_enabled: bool,
+    /// Capture redacted local GRPO traces during Cyber Mode audits.
+    #[serde(default = "default_true")]
+    pub trace_flywheel_enabled: bool,
+    /// Optional imported llama-server Router Mode preset path (cyber_models.ini).
+    #[serde(default)]
+    pub llama_server_preset_path: String,
+    #[serde(default)]
+    pub orchestrator: SubagentRoleBinding,
+    #[serde(default)]
+    pub specialist_base: SubagentRoleBinding,
+    #[serde(default = "default_cyber_lora_sast")]
+    pub lora_sast: SubagentRoleBinding,
+    #[serde(default = "default_cyber_lora_vm_probe")]
+    pub lora_vm_probe: SubagentRoleBinding,
+    #[serde(default = "default_cyber_lora_cve_web")]
+    pub lora_cve_web: SubagentRoleBinding,
+    #[serde(default = "default_cyber_lora_verifier")]
+    pub lora_verifier: SubagentRoleBinding,
+}
+
+impl Default for CyberSecurityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            previous_non_cyber_character: None,
+            target_scope: CyberTargetScope::default(),
+            execution_profile: CyberExecutionProfile::default(),
+            qemu_target_mode: CyberQemuTargetMode::default(),
+            qemu_iso_path: String::new(),
+            qemu_golden_disk_path: String::new(),
+            qemu_golden_ovmf_vars_path: String::new(),
+            qemu_memory_mb: default_cyber_qemu_memory_mb(),
+            qemu_firmware: default_cyber_qemu_firmware(),
+            qemu_idle_timeout_secs: default_cyber_qemu_idle_timeout_secs(),
+            web_intel_enabled: true,
+            trace_flywheel_enabled: true,
+            llama_server_preset_path: String::new(),
+            orchestrator: SubagentRoleBinding::default(),
+            specialist_base: SubagentRoleBinding::default(),
+            lora_sast: default_cyber_lora_sast(),
+            lora_vm_probe: default_cyber_lora_vm_probe(),
+            lora_cve_web: default_cyber_lora_cve_web(),
+            lora_verifier: default_cyber_lora_verifier(),
+        }
+    }
+}
+
+impl CyberSecurityConfig {
+    /// Clamps `qemu_memory_mb` to the supported `2048..=8192` MiB range.
+    pub fn clamp_qemu_memory_mb(&mut self) {
+        self.qemu_memory_mb = self.qemu_memory_mb.clamp(2048, 8192);
+    }
 }
 
 /// Cadence for periodic read-only AI digest synthesis.
@@ -2653,6 +2829,7 @@ impl Default for OmnibarConfig {
             wake_word_enrolled: false,
             ai_digest: AiDigestConfig::default(),
             proactive_ai: ProactiveAiConfig::default(),
+            cyber_security: CyberSecurityConfig::default(),
         }
     }
 }
@@ -3553,5 +3730,76 @@ enable_web_search = false
         let parsed: SolarConfig = toml::from_str(&encoded).expect("deserialize config");
         assert_eq!(parsed.omnibar.ai_digest, custom.omnibar.ai_digest);
         assert_eq!(parsed.omnibar.proactive_ai, custom.omnibar.proactive_ai);
+    }
+
+    #[test]
+    fn cyber_mode_character_eligibility_only_allows_persephone_stolas_koz() {
+        assert!(CompanionCharacter::Persephone.supports_cyber_mode());
+        assert!(CompanionCharacter::Stolas.supports_cyber_mode());
+        assert!(CompanionCharacter::Koz.supports_cyber_mode());
+        assert!(!CompanionCharacter::Solar.supports_cyber_mode());
+        assert!(!CompanionCharacter::Kivilcim.supports_cyber_mode());
+        assert!(!CompanionCharacter::Sis.supports_cyber_mode());
+        assert_eq!(CompanionCharacter::CYBER_ELIGIBLE.len(), 3);
+    }
+
+    #[test]
+    fn legacy_omnibar_json_deserializes_with_safe_cyber_defaults() {
+        let cfg: OmnibarConfig = serde_json::from_str("{}").expect("default omnibar");
+        assert!(!cfg.cyber_security.enabled);
+        assert_eq!(
+            cfg.cyber_security.target_scope,
+            CyberTargetScope::QemuAndRepoOnly
+        );
+        assert_eq!(
+            cfg.cyber_security.qemu_target_mode,
+            CyberQemuTargetMode::LiveIso
+        );
+        assert_eq!(
+            cfg.cyber_security.execution_profile,
+            CyberExecutionProfile::HotDualVram8Gb
+        );
+        assert_eq!(cfg.cyber_security.qemu_memory_mb, 3072);
+        assert_eq!(cfg.cyber_security.qemu_firmware, "uefi");
+        assert_eq!(cfg.cyber_security.qemu_idle_timeout_secs, 900);
+        assert!(cfg.cyber_security.web_intel_enabled);
+        assert!(cfg.cyber_security.trace_flywheel_enabled);
+        assert!(cfg.cyber_security.previous_non_cyber_character.is_none());
+        assert!(cfg.cyber_security.qemu_iso_path.is_empty());
+        assert!(cfg.cyber_security.qemu_golden_disk_path.is_empty());
+        assert!(cfg.cyber_security.qemu_golden_ovmf_vars_path.is_empty());
+        assert!(cfg.cyber_security.llama_server_preset_path.is_empty());
+        assert!(cfg.cyber_security.orchestrator.base_url.is_empty());
+        assert!(cfg.cyber_security.specialist_base.base_url.is_empty());
+        assert_eq!(cfg.cyber_security.lora_sast.lora_adapter, "cyber_sast.gguf");
+        assert_eq!(
+            cfg.cyber_security.lora_vm_probe.lora_adapter,
+            "cyber_vm_probe.gguf"
+        );
+        assert_eq!(
+            cfg.cyber_security.lora_cve_web.lora_adapter,
+            "cyber_cve_web.gguf"
+        );
+        assert_eq!(
+            cfg.cyber_security.lora_verifier.lora_adapter,
+            "cyber_verifier.gguf"
+        );
+        assert!(cfg.subagent_router.orchestrator.base_url.is_empty());
+    }
+
+    #[test]
+    fn cyber_security_clamp_qemu_memory_mb_bounds() {
+        let mut cyber = CyberSecurityConfig::default();
+        cyber.qemu_memory_mb = 512;
+        cyber.clamp_qemu_memory_mb();
+        assert_eq!(cyber.qemu_memory_mb, 2048);
+
+        cyber.qemu_memory_mb = 16384;
+        cyber.clamp_qemu_memory_mb();
+        assert_eq!(cyber.qemu_memory_mb, 8192);
+
+        cyber.qemu_memory_mb = 4096;
+        cyber.clamp_qemu_memory_mb();
+        assert_eq!(cyber.qemu_memory_mb, 4096);
     }
 }
