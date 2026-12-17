@@ -115,3 +115,4 @@ firebond-android/.idea/
 solarui/.cargo/
 solarui/.config/
 solarui/.local/
+.worktrees/
