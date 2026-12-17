@@ -16,6 +16,7 @@ pub mod clipboard_media;
 pub mod clock_preview_ui;
 pub mod coding_bridge;
 pub mod companion_avatar;
+pub mod cyber_engine;
 pub mod workspace_agent;
 pub mod engine;
 pub mod firebond_gui;
