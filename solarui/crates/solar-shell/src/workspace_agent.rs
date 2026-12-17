@@ -247,26 +247,30 @@ pub fn localize_safety_shield_reason(reason: String) -> String {
     }
 }
 
-/// Evaluates tool permissions with an immutable hard read-only lock when `/plan` is active.
-pub fn evaluate_permission_with_plan(
+fn is_mutating_tool_action(kind: ToolActionKind) -> bool {
+    matches!(
+        kind,
+        ToolActionKind::WorkspaceWrite
+            | ToolActionKind::SafeShellCommand
+            | ToolActionKind::SensitiveShellCommand
+            | ToolActionKind::BrowserInteract
+            | ToolActionKind::McpMutation
+            | ToolActionKind::ExternalAgentDelegate
+            | ToolActionKind::SystemRepair
+    )
+}
+
+/// Evaluates tool permissions enforcing both the `/plan` hard read-only lock and Cyber Mode's
+/// mandatory host-mutation approval lock (forcing `RequireApproval` even under `Auto`/`Turbo`).
+pub fn evaluate_permission_with_cyber(
     mode: AgentPermissionMode,
     kind: ToolActionKind,
     target_detail: &str,
     within_project: bool,
     is_plan_mode: bool,
+    cyber_mode_enabled: bool,
 ) -> PermissionDecision {
-    if is_plan_mode
-        && matches!(
-            kind,
-            ToolActionKind::WorkspaceWrite
-                | ToolActionKind::SafeShellCommand
-                | ToolActionKind::SensitiveShellCommand
-                | ToolActionKind::BrowserInteract
-                | ToolActionKind::McpMutation
-                | ToolActionKind::ExternalAgentDelegate
-                | ToolActionKind::SystemRepair
-        )
-    {
+    if is_plan_mode && is_mutating_tool_action(kind) {
         return PermissionDecision::Deny(
             t(
                 "/plan modu kilitli: plan onaylanmadan hiçbir dosyaya veya komuta dokunulamaz",
@@ -275,7 +279,41 @@ pub fn evaluate_permission_with_plan(
             .to_string(),
         );
     }
-    evaluate_permission(mode, kind, target_detail, within_project)
+    let base = evaluate_permission(mode, kind, target_detail, within_project);
+    if cyber_mode_enabled && is_mutating_tool_action(kind) {
+        match base {
+            PermissionDecision::Deny(reason) => PermissionDecision::Deny(reason),
+            PermissionDecision::AllowAuto | PermissionDecision::RequireApproval(_) => {
+                PermissionDecision::RequireApproval(
+                    t(
+                        "Siber Güvenlik Modu kilidi: host dosya yazma, düzenleme ve komut yürütme işlemleri her zaman açık kullanıcı onayı gerektirir",
+                        "Cyber Security Mode lock: host writes, edits, and command execution always require explicit user approval",
+                    )
+                    .to_string(),
+                )
+            }
+        }
+    } else {
+        base
+    }
+}
+
+/// Evaluates tool permissions with an immutable hard read-only lock when `/plan` is active.
+pub fn evaluate_permission_with_plan(
+    mode: AgentPermissionMode,
+    kind: ToolActionKind,
+    target_detail: &str,
+    within_project: bool,
+    is_plan_mode: bool,
+) -> PermissionDecision {
+    evaluate_permission_with_cyber(
+        mode,
+        kind,
+        target_detail,
+        within_project,
+        is_plan_mode,
+        false,
+    )
 }
 
 /// Evaluates whether a tool action can run automatically under the active Antigravity permission
@@ -3275,5 +3313,97 @@ Soru: Arayuz modu ne olsun?\n\
             assert!(tool_git_inspect("push", ".", Some(&repo), home).is_err());
             assert!(tool_git_inspect("status; rm -rf /", ".", Some(&repo), home).is_err());
         }
+    }
+
+    #[test]
+    fn cyber_mode_forces_approval_on_host_mutations_even_in_turbo() {
+        for mode in [AgentPermissionMode::Auto, AgentPermissionMode::Turbo] {
+            for (kind, detail) in [
+                (ToolActionKind::WorkspaceWrite, "src/main.rs"),
+                (ToolActionKind::SafeShellCommand, "cargo test"),
+                (ToolActionKind::SensitiveShellCommand, "sudo dnf5 check"),
+                (ToolActionKind::BrowserInteract, "click"),
+                (ToolActionKind::McpMutation, "github.create_issue"),
+                (ToolActionKind::ExternalAgentDelegate, "claude"),
+                (ToolActionKind::SystemRepair, "systemctl --user restart pipewire.service"),
+            ] {
+                let decision = evaluate_permission_with_cyber(
+                    mode,
+                    kind,
+                    detail,
+                    true,  // within_project
+                    false, // is_plan_mode
+                    true,  // cyber_mode_enabled
+                );
+                assert!(
+                    matches!(decision, PermissionDecision::RequireApproval(_)),
+                    "expected RequireApproval in Cyber Mode for {:?} under {:?}, got {:?}",
+                    kind,
+                    mode,
+                    decision
+                );
+            }
+
+            // Read-only actions stay AutoAllowed in Auto/Turbo when Cyber Mode is active
+            for (kind, detail) in [
+                (ToolActionKind::ReadOnly, "src/lib.rs"),
+                (ToolActionKind::BrowserRead, "https://osv.dev"),
+                (ToolActionKind::McpRead, "github.list_issues"),
+            ] {
+                assert_eq!(
+                    evaluate_permission_with_cyber(mode, kind, detail, true, false, true),
+                    PermissionDecision::AllowAuto
+                );
+            }
+        }
+
+        // /plan hard-deny still takes precedence over Cyber Mode RequireApproval
+        assert!(matches!(
+            evaluate_permission_with_cyber(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::WorkspaceWrite,
+                "src/main.rs",
+                true,
+                true, // is_plan_mode
+                true, // cyber_mode_enabled
+            ),
+            PermissionDecision::Deny(_)
+        ));
+
+        // Core Safety Shield & secret shield still hard-deny even in Cyber Mode
+        assert!(matches!(
+            evaluate_permission_with_cyber(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::SafeShellCommand,
+                "rm -rf /",
+                true,
+                false,
+                true,
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_permission_with_cyber(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::ReadOnly,
+                "~/.config/solarui/blazeai_secrets.json",
+                true,
+                false,
+                true,
+            ),
+            PermissionDecision::Deny(_)
+        ));
+
+        // evaluate_permission_with_plan continues delegating with cyber_mode_enabled=false
+        assert_eq!(
+            evaluate_permission_with_plan(
+                AgentPermissionMode::Turbo,
+                ToolActionKind::WorkspaceWrite,
+                "src/main.rs",
+                true,
+                false,
+            ),
+            PermissionDecision::AllowAuto
+        );
     }
 }
