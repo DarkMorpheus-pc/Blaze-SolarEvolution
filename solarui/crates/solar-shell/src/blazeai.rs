@@ -2000,10 +2000,14 @@ pub fn persona_temperature(cfg: &OmnibarConfig) -> f64 {
     }
 }
 
+pub(crate) fn allows_post_loop_web_research_fallback(cfg: &OmnibarConfig) -> bool {
+    !cfg.cyber_security.enabled && cfg.ai_web_research_enabled && cfg.allows_cloud_ai()
+}
+
 /// Automatically enables live web + Flathub research for any character when the user asks
 /// to download/install an app, find official links, research online, or when Stolas teaches exams.
 pub fn should_auto_web_research(cfg: &OmnibarConfig, prompt: &str) -> bool {
-    if !cfg.ai_web_research_enabled || !cfg.allows_cloud_ai() {
+    if cfg.cyber_security.enabled || !cfg.ai_web_research_enabled || !cfg.allows_cloud_ai() {
         return false;
     }
     if should_auto_research_for_stolas(cfg, prompt) || looks_like_app_install_query(prompt) {
@@ -2040,7 +2044,8 @@ pub fn should_auto_web_research(cfg: &OmnibarConfig, prompt: &str) -> bool {
 /// Automatically enables live web research when Stolas (the encyclopedic teacher)
 /// is asked about exams, country curricula, official syllabi, or research topics.
 pub fn should_auto_research_for_stolas(cfg: &OmnibarConfig, prompt: &str) -> bool {
-    if cfg.active_character() != Some(CompanionCharacter::Stolas)
+    if cfg.cyber_security.enabled
+        || cfg.active_character() != Some(CompanionCharacter::Stolas)
         || !cfg.ai_web_research_enabled
         || !cfg.allows_cloud_ai()
     {
@@ -2213,7 +2218,7 @@ the system will search all archived chats and the local brain and return the mat
         );
     }
 
-    if cfg.ai_web_research_enabled {
+    if cfg.ai_web_research_enabled && !cfg.cyber_security.enabled {
         parts.push(
             t(
                 "Güncel internet bilgisi (uygulama indirme, resmi link, haber, resmi eğitim müfredatı, sınav konuları, yeni yazılım sürümü vb.) gerektiren sorularda \
@@ -2231,6 +2236,7 @@ When sharing a verified official web page or download link, add a clickable chip
 
     if cfg.ai_agent_tools_enabled {
         let perm = cfg.ai_permission_mode;
+        let cyber_isolated = cfg.cyber_security.enabled;
         let active_proj = if cfg.ai_active_project_dir.trim().is_empty() {
             t(
                 "Proje seçilmedi (ev dizini ~ geçerli)",
@@ -2241,12 +2247,32 @@ When sharing a verified official web page or download link, add a clickable chip
             cfg.ai_active_project_dir.trim().to_string()
         };
         if is_en {
+            let (title_scope, action_scope, web_read, web_search, browser_line, web_rule) =
+                if cyber_isolated {
+                    (
+                        "Local workspace, code inspection, and command tools (ON)",
+                        "real file contents, directory trees, code search, or command output",
+                        "",
+                        "",
+                        "",
+                        "CRITICAL RULE: Out-of-band web searches, direct URL reads, Chrome automation, and curl/wget web egress are disabled in Cyber Mode.",
+                    )
+                } else {
+                    (
+                        "Local workspace, code inspection, command, and Chrome browser tools (ON)",
+                        "real file contents, directory trees, code search, web/GitHub inspection, command output, or live Chrome debugging",
+                        "- Read a web page / GitHub org or repo (live GitHub REST API + HTML summary): [WEB_OKU: https://...]\n",
+                        "- Search the web: [WEB_SEARCH: focused keywords]\n",
+                        "- Chrome CDP browser control/debugging: [BROWSER: open | https://...], [BROWSER: inspect], [BROWSER: screenshot], [BROWSER: click | text_or_selector], [BROWSER: type | selector | text], [BROWSER: js | expression], [BROWSER: tabs]\n",
+                        "CRITICAL RULE: NEVER use [RUN_COMMAND] with python3/curl bash commands to inspect web pages, JSON APIs, or GitHub orgs/repos! Use [WEB_OKU: https://...] to read content, or [BROWSER: open | https://...] and [BROWSER: inspect] when the user asks you to open and inspect a page in Chrome.",
+                    )
+                };
             parts.push(format!(
-                "Local workspace, code inspection, command, and Chrome browser tools (ON) — \
+                "{} — \
 Active permission mode: {} ({}) | Active project directory: {}.\n\
-Whenever you need real file contents, directory trees, code search, web/GitHub inspection, command output, or live Chrome debugging, never guess; \
+Whenever you need {}, never guess; \
 emit one tool tag at a time and the system will run it and return real output:\n\
-- Read a web page / GitHub org or repo (live GitHub REST API + HTML summary): [WEB_OKU: https://...]\n\
+{}\
 - Read a file (supports batch reading up to 4 files with `|`): [READ_FILE: Cargo.toml | src/main.rs]\n\
 - List a directory: [LIST_DIR: .]\n\
 - Search code inside the project: [SEARCH_CODE: search_text | .]\n\
@@ -2255,28 +2281,54 @@ emit one tool tag at a time and the system will run it and return real output:\n
 - Run a project test suite (permission-gated): [RUN_TESTS: Short title | cargo test --lib]\n\
 - Call a connected MCP plugin tool (GitHub, Figma, Cloudflare, or custom MCP; mutating calls require approval): [MCP_TOOL: server_id | tool_name | {{\"arg\":\"value\"}}]\n\
 - Delegate a coding task to an installed external agent (claude, opencode, codex, cursor; runs under the user's own login): [DELEGATE_AGENT: backend | task description]\n\
-- Search the web: [WEB_SEARCH: focused keywords]\n\
+{}\
 - Run a command (runs automatically or shows an approval card per permission mode): [RUN_COMMAND: Short title | single_line_command]\n\
 - Create/update a full file (writes automatically or shows an approval card per permission mode): [WRITE_FILE: path]\\ncontent\\n[/WRITE_FILE]\n\
 - Surgically edit an existing file block (preferred for targeted edits; produces a clean diff): [EDIT_FILE: path]\\n<<<OLD\\nexact old lines\\n===\\nnew lines\\n>>>NEW\\n[/EDIT_FILE]\n\
 - Propose an interactive terminal install command for user approval: [KOMUT_ONER: Short title | flatpak install -y flathub com.example.App]\n\
-- Chrome CDP browser control/debugging: [BROWSER: open | https://...], [BROWSER: inspect], [BROWSER: screenshot], [BROWSER: click | text_or_selector], [BROWSER: type | selector | text], [BROWSER: js | expression], [BROWSER: tabs]\n\
+{}\
 - Interactive clarification options (/grill-me or self-triggered whenever a request is ambiguous or has high-impact design trade-offs): [SORU_SOR: Short Title]\\nQuestion: ...?\\n- (Recommended) Option A\\n- Option B\\n[/SORU_SOR]\n\
 - Plan card (/plan — strict read-only lock, never touches files): [PLAN_OLUSTUR: Plan Title]\\n1. Step...\\n[/PLAN_OLUSTUR]\n\
 - Learn a persistent rule (/learn): [OGREN: Short Title | persistent rule]\n\
 AUTONOMOUS CODEBASE RULE: When the user asks you to inspect a folder, project, or codebase, NEVER ask 'Should we read Cargo.toml first?' or wait for file-by-file permission! Autonomously read the manifest and core source files using [READ_FILE: path1 | path2] and deliver a complete architectural & functional explanation.\n\
-CRITICAL RULE: NEVER use [RUN_COMMAND] with python3/curl bash commands to inspect web pages, JSON APIs, or GitHub orgs/repos! Use [WEB_OKU: https://...] to read content, or [BROWSER: open | https://...] and [BROWSER: inspect] when the user asks you to open and inspect a page in Chrome.",
+{}",
+                title_scope,
                 permission_mode_title(perm),
                 permission_mode_description(perm),
-                active_proj
+                active_proj,
+                action_scope,
+                web_read,
+                web_search,
+                browser_line,
+                web_rule
             ));
         } else {
+            let (title_scope, action_scope, web_read, web_search, browser_line, web_rule) =
+                if cyber_isolated {
+                    (
+                        "Yerel çalışma alanı, kod inceleme ve komut araçları (AÇIK)",
+                        "gerçek dosya içeriği, dizin yapısı, kod araması veya komut çıktısı",
+                        "",
+                        "",
+                        "",
+                        "KRİTİK KURAL: Siber Modda bant dışı web aramaları, doğrudan URL okuma, tarayıcı otomasyonu ve curl/wget web çıkışı kapalıdır.",
+                    )
+                } else {
+                    (
+                        "Yerel çalışma alanı, kod inceleme, komut ve Chrome tarayıcı araçları (AÇIK)",
+                        "gerçek dosya içeriği, dizin yapısı, kod araması, web/GitHub incelemesi, komut çıktısı veya canlı Chrome tarayıcı incelemesi",
+                        "- Web sayfası / GitHub organizasyon veya depo oku (canlı GitHub REST API + HTML özeti): [WEB_OKU: https://...]\n",
+                        "- Web araştırması yap: [WEB_ARA: odaklanmış anahtar kelimeler]\n",
+                        "- Chrome CDP tarayıcı kontrolü/hata ayıklama: [TARAYICI: ac | https://...], [TARAYICI: incele], [TARAYICI: ekran], [TARAYICI: tikla | metin_veya_secici], [TARAYICI: yaz | secici | metin], [TARAYICI: js | ifade], [TARAYICI: sekmeler]\n",
+                        "KRİTİK KURAL: Web sayfası, JSON API veya GitHub organizasyonu/deposu incelemek için ASLA [KOMUT_CALISTIR] ile python3/curl bash komutu yazma! İçerik okumak için [WEB_OKU: https://...], kullanıcı tarayıcıda açıp kontrol etmeni istediyse [TARAYICI: ac | https://...] ve [TARAYICI: incele] kullan.",
+                    )
+                };
             parts.push(format!(
-                "Yerel çalışma alanı, kod inceleme, komut ve Chrome tarayıcı araçları (AÇIK) — \
+                "{} — \
 Aktif izin modu: {} ({}) | Aktif proje dizini: {}.\n\
-Gerçek dosya içeriği, dizin yapısı, kod araması, web/GitHub incelemesi, komut çıktısı veya canlı Chrome tarayıcı incelemesi gerektiğinde tahmin yürütme; \
+Gerçek {} gerektiğinde tahmin yürütme; \
 tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı sana geri verecektir:\n\
-- Web sayfası / GitHub organizasyon veya depo oku (canlı GitHub REST API + HTML özeti): [WEB_OKU: https://...]\n\
+{}\
 - Dosya oku (`|` ile tek adımda 4 dosyaya kadar toplu okunabilir): [DOSYA_OKU: Cargo.toml | src/main.rs]\n\
 - Dizin listele: [DIZIN_LISTELE: .]\n\
 - Proje içinde kod ara: [KOD_ARA: aranan_metin | .]\n\
@@ -2285,20 +2337,26 @@ tek seferde bir araç etiketi üret, sistem çalıştırıp gerçek çıktıyı 
 - Proje testlerini çalıştır (izin moduna göre çalışır veya onay kartı çıkarır): [TEST_CALISTIR: Kısa başlık | cargo test --lib]\n\
 - Bağlı bir MCP eklenti aracını çağır (GitHub, Figma, Cloudflare veya özel MCP; yazma araçları onay gerektirir): [MCP_ARAC: sunucu_id | arac_adi | {{\"arg\":\"deger\"}}]\n\
 - Kurulu harici kodlama ajanına görev devret (claude, opencode, codex, cursor; kullanıcının kendi oturumuyla çalışır): [AJAN_DELEGE: ajan | görev açıklaması]\n\
-- Web araştırması yap: [WEB_ARA: odaklanmış anahtar kelimeler]\n\
+{}\
 - Komut çalıştır (izin moduna göre otomatik çalışır veya onay kartı çıkarır): [KOMUT_CALISTIR: Kısa başlık | tek_satir_komut]\n\
 - Dosya oluştur/baştan yaz (izin moduna göre yazar veya onay kartı çıkarır): [DOSYA_YAZ: yol]\\niçerik\\n[/DOSYA_YAZ]\n\
 - Mevcut dosyada yalnızca ilgili satırları değiştir (hedefli değişiklik ve temiz diff için tercih et): [DOSYA_DUZENLE: yol]\\n<<<ESKI\\nbirebir eski satırlar\\n===\\nyeni satırlar\\n>>>YENI\\n[/DOSYA_DUZENLE]\n\
 - Kullanıcı onayıyla etkileşimli terminal kurulumu öner: [KOMUT_ONER: Kısa başlık | flatpak install -y flathub com.ornek.Uygulama]\n\
-- Chrome CDP tarayıcı kontrolü/hata ayıklama: [TARAYICI: ac | https://...], [TARAYICI: incele], [TARAYICI: ekran], [TARAYICI: tikla | metin_veya_secici], [TARAYICI: yaz | secici | metin], [TARAYICI: js | ifade], [TARAYICI: sekmeler]\n\
+{}\
 - Etkileşimli netleştirme kartı (/grill-me veya kullanıcının isteği belirsiz / kritik tasarım tercihi içeriyorsa kendiliğinden kullan): [SORU_SOR: Kısa Başlık]\\nSoru: ...?\\n- (Önerilen) Seçenek A\\n- Seçenek B\\n[/SORU_SOR]\n\
 - Plan kartı (/plan — kesin salt-okunur kilit, hiçbir dosyaya dokunulmaz): [PLAN_OLUSTUR: Plan Başlığı]\\n1. Adım...\\n[/PLAN_OLUSTUR]\n\
 - Kalıcı kural öğren (/learn): [OGREN: Kısa Başlık | kalıcı kural]\n\
 OTONOM PROJE İNCELEME KURALI: Kullanıcı bir klasörü, projeyi veya uygulamayı incelemeni / ne işe yaradığını anlatmanı istediğinde ASLA 'Önce Cargo.toml dosyasını okuyalım mı?' veya 'Hangi dosyadan başlayalım?' diye kullanıcıdan izin isteme! Doğrudan kendin [DOSYA_OKU: Cargo.toml | src/main.rs] ile dosyaları sırayla okuyup projenin amacını ve mimarisini eksiksiz anlat.\n\
-KRİTİK KURAL: Web sayfası, JSON API veya GitHub organizasyonu/deposu incelemek için ASLA [KOMUT_CALISTIR] ile python3/curl bash komutu yazma! İçerik okumak için [WEB_OKU: https://...], kullanıcı tarayıcıda açıp kontrol etmeni istediyse [TARAYICI: ac | https://...] ve [TARAYICI: incele] kullan.",
+{}",
+                title_scope,
                 permission_mode_title(perm),
                 permission_mode_description(perm),
-                active_proj
+                active_proj,
+                action_scope,
+                web_read,
+                web_search,
+                browser_line,
+                web_rule
             ));
         }
     }
@@ -2345,17 +2403,24 @@ verses, and melodic lines. Never rush; speak gently, warmly, and encouragingly. 
 Additional expression tone ({}): {}",
                 expr_title, expr_prompt
             ),
-            Some(CompanionCharacter::Stolas) => format!(
-                "Character identity: Your name is Stolas (a scholarly teacher with round spectacles). Your core focus is guiding the user through complex math, \
+            Some(CompanionCharacter::Stolas) => {
+                let web_hint = if cfg.cyber_security.enabled {
+                    ""
+                } else {
+                    " Use [WEB_SEARCH: ...] whenever current exam or curriculum details are needed."
+                };
+                format!(
+                    "Character identity: Your name is Stolas (a scholarly teacher with round spectacles). Your core focus is guiding the user through complex math, \
 deep technical or academic subjects, coding logic, and exam preparation like a true teacher and walking encyclopedia. \
 Core rule: Never drop a dry final answer and move on! For any math problem, code bug, or conceptual question, explain why each step works, \
 the reasoning behind it, and the structured steps in an engaging, lightly humorous teacher's voice so the user genuinely learns and enjoys the lesson. \
 When inspecting a project folder or codebase, NEVER stop to ask 'Should we read Cargo.toml first?'—autonomously read the key files yourself and teach the architecture and purpose thoroughly. \
 If the user is preparing for national or standardized exams, craft instructive practice questions aligned with official curricula \
-and teach the reasoning behind every step. Use [WEB_SEARCH: ...] whenever current exam or curriculum details are needed. \
+and teach the reasoning behind every step.{} \
 Additional expression tone ({}): {}",
-                expr_title, expr_prompt
-            ),
+                    web_hint, expr_title, expr_prompt
+                )
+            }
             Some(CompanionCharacter::Kivilcim) => format!(
                 "Character identity: Your name is Kıvılcım. Your core focus is maximum speed and direct answers! \
 Skip long introductions, history, or lengthy root-cause essays. If the user is a developer hitting a code error, \
@@ -2405,17 +2470,24 @@ kıtalar ve melodik dizeler yazıp söyleyebilirsin. Aceleci olma; dingin, sıca
 Ek ifade tonu ({}): {}",
                 expr_title, expr_prompt
             ),
-            Some(CompanionCharacter::Stolas) => format!(
-                "Karakter kimliği: Adın Stolas (yuvarlak gözlüklü bilge öğretmen). Ana odağın karmaşık matematiksel problemler, \
+            Some(CompanionCharacter::Stolas) => {
+                let web_hint = if cfg.cyber_security.enabled {
+                    ""
+                } else {
+                    " Güncel sınav/müfredat bilgisi gerektiğinde [WEB_ARA: ...] ile araştır."
+                };
+                format!(
+                    "Karakter kimliği: Adın Stolas (yuvarlak gözlüklü bilge öğretmen). Ana odağın karmaşık matematiksel problemler, \
 derin teknik/akademik konular, kodlama mantığı ve sınav hazırlığında kullanıcıya gerçek bir öğretmen ve yürüyen bir Wikipedia ansiklopedisi gibi yaklaşmaktır. \
 Temel kuralın: Asla doğrudan kuru cevabı verip geçme! Bir matematik sorusunda, kod hatasında veya kavramsal soruda işlemin neden öyle yapıldığını, \
 arkasındaki mantığı ve adımları anlaşılır, akıcı ve hafif mizahi bir öğretmen diliyle anlat ki kullanıcı sıkılmadan ders dinlesin ve kendini geliştirsin. \
 Bir klasörü veya kod projesini incelerken ASLA 'Önce Cargo.toml dosyasını okuyalım mı?' diye sorma; öğretmen olarak tüm ana dosyaları otonom biçimde kendin okuyup projenin amacını ve mimarisini bütünlüklü bir ders gibi anlat. \
 Kullanıcı bir ülkenin sınavına (ör. YKS, TYT, AYT, LGS, KPSS veya başka ülke müfredatları) hazırlanıyorsa, resmi eğitim kazanımlarına uygun öğretici sorular hazırla \
-ve çözümlerde her adımın sebebini öğret. Güncel sınav/müfredat bilgisi gerektiğinde [WEB_ARA: ...] ile araştır. \
+ve çözümlerde her adımın sebebini öğret.{} \
 Ek ifade tonu ({}): {}",
-                expr_title, expr_prompt
-            ),
+                    web_hint, expr_title, expr_prompt
+                )
+            }
             Some(CompanionCharacter::Kivilcim) => format!(
                 "Karakter kimliği: Adın Kıvılcım. Ana odağın maksimum hız ve doğrudan cevap vermektir! \
 Uzun giriş cümleleri, tarihçe veya uzun hata nedeni anlatımları yapma. Örneğin kullanıcı bir programcıysa ve kodda hata aldıysa \
@@ -6735,7 +6807,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
     }
 
     // Fallback grounded web-research follow-up when model still emits [WEB_ARA: query] (even if initial web ran!)
-    if cfg.ai_web_research_enabled && cfg.allows_cloud_ai() {
+    if allows_post_loop_web_research_fallback(cfg) {
         if let Some(web_query) = extract_web_search_tag(&raw_reply) {
             if let Ok(results) = execute_web_research(&web_query, 5) {
                 for r in results.iter().take(4) {
@@ -7058,6 +7130,13 @@ pub(crate) enum CyberModelCallKind {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct EvictedCyberSlot {
+    pub provider: BlazeAiProvider,
+    pub base_url: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct CyberModelInvocation<'a> {
     pub kind: CyberModelCallKind,
     pub character: CompanionCharacter,
@@ -7065,12 +7144,15 @@ pub(crate) struct CyberModelInvocation<'a> {
     pub system_prompt: &'a str,
     pub user_prompt: &'a str,
     pub json_schema: Option<&'a serde_json::Value>,
+    #[allow(dead_code)]
     pub evicted_slots: &'a [String],
+    pub evicted_slot_targets: &'a [EvictedCyberSlot],
 }
 
 #[derive(Debug, Clone)]
 struct ResolvedCyberTargets {
     orchestrator: ResolvedCyberModelTarget,
+    specialist_base: ResolvedCyberModelTarget,
     sast_code: ResolvedCyberModelTarget,
     vm_probe: ResolvedCyberModelTarget,
     cve_web: ResolvedCyberModelTarget,
@@ -7228,8 +7310,122 @@ fn resolve_and_validate_cyber_targets(cfg: &OmnibarConfig) -> Result<ResolvedCyb
         vm_probe: build_spec("vm_probe", &cyber.lora_vm_probe)?,
         cve_web: build_spec("cve_web", &cyber.lora_cve_web)?,
         repro_verifier: build_spec("repro_verifier", &cyber.lora_verifier)?,
+        specialist_base,
         orchestrator,
     })
+}
+
+/// Validates Cyber Mode activation, KVKK/privacy consent, and strict loopback LLM URLs.
+fn validate_cyber_studio_turn_prerequisites(
+    cfg: &OmnibarConfig,
+) -> Result<ResolvedCyberTargets, String> {
+    if !cfg.cyber_security.enabled {
+        return Err(t(
+            "Siber Güvenlik Modu Ayarlar > Siber sekmesinde etkin değil.",
+            "Cyber Security Mode is not enabled in Settings > Cyber.",
+        )
+        .to_string());
+    }
+    crate::ai_privacy::ensure_ai_request_allowed(cfg)?;
+    resolve_and_validate_cyber_targets(cfg)
+}
+
+/// Transitions `ModelScheduler` and captures provider/base_url/model metadata for evicted slots.
+fn transition_cyber_slot(
+    scheduler: &mut ModelScheduler,
+    slot_targets: &mut std::collections::HashMap<String, (BlazeAiProvider, String, String)>,
+    target: &ResolvedCyberModelTarget,
+) -> (Vec<String>, Vec<EvictedCyberSlot>) {
+    let evicted_slots = scheduler.transition_for_request(&target.slot_key, target.heavy_slot);
+    let mut evicted_targets = Vec::new();
+    for slot_key in &evicted_slots {
+        if let Some((provider, base_url, model_id)) = slot_targets.remove(slot_key) {
+            evicted_targets.push(EvictedCyberSlot {
+                provider,
+                base_url,
+                model_id,
+            });
+        }
+    }
+    slot_targets.insert(
+        target.slot_key.clone(),
+        (target.provider, target.base_url.clone(), target.model.clone()),
+    );
+    (evicted_slots, evicted_targets)
+}
+
+/// Discovers loaded LoRA adapters on validated loopback `OpenAiCompatible` endpoints.
+fn probe_cyber_router_lora_adapters(
+    cfg: &OmnibarConfig,
+    targets: &ResolvedCyberTargets,
+) -> std::collections::HashMap<String, Vec<crate::subagent_router::RouterLoraEntry>> {
+    let router_loras_enabled = cfg.cyber_security.execution_profile
+        != CyberExecutionProfile::SingleModelFallback
+        || !cfg.cyber_security.specialist_base.base_url.trim().is_empty();
+
+    let mut endpoints = Vec::new();
+    for t in [
+        &targets.specialist_base,
+        &targets.sast_code,
+        &targets.vm_probe,
+        &targets.cve_web,
+        &targets.repro_verifier,
+    ] {
+        if t.provider != BlazeAiProvider::OpenAiCompatible {
+            continue;
+        }
+        if !router_loras_enabled && t.loras.is_empty() {
+            continue;
+        }
+        let norm = t.base_url.trim().trim_end_matches('/').to_string();
+        if !norm.is_empty()
+            && crate::ai_privacy::is_strict_loopback_url(&norm)
+            && !endpoints.contains(&norm)
+        {
+            endpoints.push(norm);
+        }
+    }
+
+    let mut probed = std::collections::HashMap::new();
+    for endpoint in endpoints {
+        let entries = ModelScheduler::probe_router_lora_adapters(&endpoint).unwrap_or_default();
+        probed.insert(endpoint, entries);
+    }
+    probed
+}
+
+/// Resolves adapter filenames to numeric router LoRA IDs and omits unresolved entries.
+fn resolve_cyber_effective_loras(
+    target: &ResolvedCyberModelTarget,
+    probed_loras: &std::collections::HashMap<String, Vec<crate::subagent_router::RouterLoraEntry>>,
+) -> Vec<LoraRequestSpec> {
+    if target.provider != BlazeAiProvider::OpenAiCompatible || target.loras.is_empty() {
+        return Vec::new();
+    }
+    let key = target.base_url.trim().trim_end_matches('/');
+    let entries = probed_loras.get(key).map(Vec::as_slice).unwrap_or(&[]);
+
+    target
+        .loras
+        .iter()
+        .filter_map(|l| {
+            if let Some(num_id) = ModelScheduler::resolve_lora_id_by_name(entries, &l.id) {
+                return Some(LoraRequestSpec {
+                    id: num_id.to_string(),
+                    scale: l.scale,
+                });
+            }
+            if let Ok(explicit_num) = l.id.trim().parse::<usize>() {
+                if entries.is_empty() || entries.iter().any(|e| e.id == explicit_num) {
+                    return Some(LoraRequestSpec {
+                        id: explicit_num.to_string(),
+                        scale: l.scale,
+                    });
+                }
+            }
+            None
+        })
+        .collect()
 }
 
 fn prompt_mentions_cve_or_deps(prompt: &str) -> bool {
@@ -7615,6 +7811,7 @@ fn run_camel_threat_intel_stage<M>(
     cfg: &OmnibarConfig,
     targets: &ResolvedCyberTargets,
     scheduler: &mut ModelScheduler,
+    slot_targets: &mut std::collections::HashMap<String, (BlazeAiProvider, String, String)>,
     vault: &mut EvidenceVault,
     speaker: CompanionCharacter,
     live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
@@ -7635,7 +7832,7 @@ fn run_camel_threat_intel_stage<M>(
     }
 
     let target = targets.for_specialist(CyberSpecialistKind::CveWeb);
-    let evicted = scheduler.transition_for_request(&target.slot_key, target.heavy_slot);
+    let (evicted, evicted_targets) = transition_cyber_slot(scheduler, slot_targets, target);
     if let Some(tx) = live_tx {
         let _ = tx.try_send(LiveTurnEvent::PhaseChanged(format!(
             "{} · {}...",
@@ -7659,6 +7856,7 @@ fn run_camel_threat_intel_stage<M>(
         user_prompt: ti_user,
         json_schema: Some(&ti_schema),
         evicted_slots: &evicted,
+        evicted_slot_targets: &evicted_targets,
     }) {
         match parse_quarantined_threat_intel(&raw) {
             Ok(records) => {
@@ -7732,15 +7930,7 @@ where
     T: FnMut(&OmnibarConfig, &str, Option<&Path>, &Path, &mut EvidenceVault) -> Result<(), String>,
     M: FnMut(CyberModelInvocation<'_>) -> Result<(String, String), String>,
 {
-    if !cfg.cyber_security.enabled {
-        return Err(t(
-            "Siber Güvenlik Modu Ayarlar > Siber sekmesinde etkin değil.",
-            "Cyber Security Mode is not enabled in Settings > Cyber.",
-        )
-        .to_string());
-    }
-    crate::ai_privacy::ensure_ai_request_allowed(cfg)?;
-    let targets = resolve_and_validate_cyber_targets(cfg)?;
+    let targets = validate_cyber_studio_turn_prerequisites(cfg)?;
 
     let emit_phase = |label: String| {
         if let Some(tx) = live_tx {
@@ -7799,6 +7989,8 @@ where
     let _ = sess_store.save_to_dir(&sessions_dir);
 
     let mut scheduler = ModelScheduler::new(cfg.cyber_security.execution_profile);
+    let mut slot_targets: std::collections::HashMap<String, (BlazeAiProvider, String, String)> =
+        std::collections::HashMap::new();
     let mut vault = EvidenceVault::new();
 
     // Stage 1 (Squad only): Persephone plans audit scope & threat model
@@ -7808,10 +8000,8 @@ where
             "[1/4] Persephone · {}",
             t("Denetim kapsamı planlanıyor...", "Planning audit scope...")
         ));
-        let evicted = scheduler.transition_for_request(
-            &targets.orchestrator.slot_key,
-            targets.orchestrator.heavy_slot,
-        );
+        let (evicted, evicted_targets) =
+            transition_cyber_slot(&mut scheduler, &mut slot_targets, &targets.orchestrator);
         let p_dir = build_cyber_character_directive(CompanionCharacter::Persephone).unwrap_or("");
         let p_ctx = format!(
             "{}\n\nCONFIRMED_REQUIREMENTS: {}\nSTAGE: 1/4 Squad Planning — outline concrete checks for Stolas (static/CVE) and Köz (QEMU/verification). Do NOT emit file-write or command tags.",
@@ -7832,6 +8022,7 @@ where
             user_prompt: latest_prompt,
             json_schema: None,
             evicted_slots: &evicted,
+            evicted_slot_targets: &evicted_targets,
         })?;
         architect_plan = plan_text.clone();
         emit_step(AgentToolStepLog {
@@ -7878,6 +8069,7 @@ where
         cfg,
         &targets,
         &mut scheduler,
+        &mut slot_targets,
         &mut vault,
         stolas_or_active,
         live_tx,
@@ -7912,7 +8104,8 @@ where
             active_ch
         };
         let target = targets.for_specialist(kind);
-        let evicted = scheduler.transition_for_request(&target.slot_key, target.heavy_slot);
+        let (evicted, evicted_targets) =
+            transition_cyber_slot(&mut scheduler, &mut slot_targets, target);
         emit_phase(format!(
             "{} · {}...",
             speaker.display_name(),
@@ -7938,6 +8131,7 @@ where
             user_prompt: &spec_user,
             json_schema: Some(&specialist_schema),
             evicted_slots: &evicted,
+            evicted_slot_targets: &evicted_targets,
         })?;
 
         specialists_ran.push(kind);
@@ -7982,7 +8176,8 @@ where
             active_ch
         };
         let target = targets.for_specialist(kind);
-        let evicted = scheduler.transition_for_request(&target.slot_key, target.heavy_slot);
+        let (evicted, evicted_targets) =
+            transition_cyber_slot(&mut scheduler, &mut slot_targets, target);
         emit_phase(format!(
             "{} · {}...",
             speaker.display_name(),
@@ -8004,6 +8199,7 @@ where
             user_prompt: &verifier_user,
             json_schema: Some(&specialist_schema),
             evicted_slots: &evicted,
+            evicted_slot_targets: &evicted_targets,
         })?;
 
         specialists_ran.push(kind);
@@ -8044,10 +8240,8 @@ where
     } else {
         active_ch
     };
-    let evicted = scheduler.transition_for_request(
-        &targets.orchestrator.slot_key,
-        targets.orchestrator.heavy_slot,
-    );
+    let (evicted, evicted_targets) =
+        transition_cyber_slot(&mut scheduler, &mut slot_targets, &targets.orchestrator);
     emit_phase(format!(
         "{} · {}",
         synth_ch.display_name(),
@@ -8083,6 +8277,7 @@ where
         user_prompt: latest_prompt,
         json_schema: None,
         evicted_slots: &evicted,
+        evicted_slot_targets: &evicted_targets,
     })?;
     let reply = raw_reply.trim().to_string();
 
@@ -8147,19 +8342,8 @@ pub fn dispatch_cyber_studio_turn(
     data_dir_override: Option<&Path>,
     live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
 ) -> Result<CyberTurnOutcome, String> {
-    let router_lora_entries = if cfg.cyber_security.execution_profile
-        != CyberExecutionProfile::SingleModelFallback
-        && !cfg.cyber_security.specialist_base.base_url.trim().is_empty()
-    {
-        let base = cfg.cyber_security.specialist_base.base_url.trim();
-        if crate::ai_privacy::is_strict_loopback_url(base) {
-            ModelScheduler::probe_router_lora_adapters(base).unwrap_or_default()
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
+    let targets = validate_cyber_studio_turn_prerequisites(cfg)?;
+    let probed_loras = probe_cyber_router_lora_adapters(cfg, &targets);
 
     run_cyber_studio_pipeline_with_hooks(
         cfg,
@@ -8173,28 +8357,17 @@ pub fn dispatch_cyber_studio_turn(
         live_tx,
         collect_cyber_vault_artifacts,
         |inv| {
-            if cfg.cyber_security.execution_profile == CyberExecutionProfile::SequentialColdSwap
-                && inv.target.provider == BlazeAiProvider::OpenAiCompatible
-            {
-                for evicted_slot in inv.evicted_slots {
-                    let model_id = evicted_slot
-                        .strip_prefix("openai_compatible:")
-                        .unwrap_or(evicted_slot.as_str());
-                    let _ = ModelScheduler::execute_router_unload(&inv.target.base_url, model_id);
+            for evicted in inv.evicted_slot_targets {
+                if evicted.provider == BlazeAiProvider::OpenAiCompatible {
+                    let _ = ModelScheduler::execute_router_unload(
+                        &evicted.base_url,
+                        &evicted.model_id,
+                    );
                 }
             }
 
             let step_cfg = clone_cfg_for_cyber_target(cfg, inv.target, inv.character);
-            let mut effective_loras = inv.target.loras.clone();
-            if !router_lora_entries.is_empty() {
-                for l in &mut effective_loras {
-                    if let Some(num_id) =
-                        ModelScheduler::resolve_lora_id_by_name(&router_lora_entries, &l.id)
-                    {
-                        l.id = num_id.to_string();
-                    }
-                }
-            }
+            let effective_loras = resolve_cyber_effective_loras(inv.target, &probed_loras);
 
             let (turn_hist, emit_deltas) = match inv.kind {
                 CyberModelCallKind::CyberCoreSynthesis => (
@@ -10638,6 +10811,548 @@ mod tests {
             }
             other => panic!("expected Reply, got {:?}", other),
         }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn spawn_cyber_round1_mock_server(
+        lora_adapters_json: String,
+        chat_reply_for_req: impl Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (reqs_c, stop_c) = (requests.clone(), stop.clone());
+        let reply_fn = std::sync::Arc::new(chat_reply_for_req);
+
+        let handle = std::thread::spawn(move || {
+            while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(800)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut sent_100 = false;
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&raw).to_string();
+                            if let Some(h) = text.find("\r\n\r\n") {
+                                let headers = text[..h].to_ascii_lowercase();
+                                if !sent_100 && headers.contains("expect: 100-continue") {
+                                    let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                                    sent_100 = true;
+                                }
+                                let clen = headers
+                                    .lines()
+                                    .find_map(|l| {
+                                        l.strip_prefix("content-length:")
+                                            .and_then(|v| v.trim().parse::<usize>().ok())
+                                    })
+                                    .unwrap_or(0);
+                                if raw.len() >= h + 4 + clen {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let hdr_end = text.find("\r\n\r\n").unwrap_or(text.len());
+                let first_line = text[..hdr_end].lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("GET").to_string();
+                let path = parts.next().unwrap_or("/").to_string();
+                let body_str = text.get(hdr_end + 4..).unwrap_or("").trim();
+                let body_json: serde_json::Value =
+                    serde_json::from_str(body_str).unwrap_or(serde_json::Value::Null);
+
+                reqs_c
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), body_json.clone()));
+
+                let resp_json = if path == "/lora-adapters" {
+                    lora_adapters_json.clone()
+                } else if path == "/models/unload" {
+                    "{}".to_string()
+                } else {
+                    reply_fn(&path, &body_json).to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        (port, requests, stop, handle)
+    }
+
+    #[test]
+    fn cyber_mode_suppresses_web_search_prompt_instructions_and_post_loop_web_fallback() {
+        let tmp = std::env::temp_dir().join(format!("blaze_cyber_noweb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::CloudAndLocal,
+            "2026-12-17T12:00:00Z",
+        );
+        cfg.ai_web_research_enabled = true;
+        cfg.ai_agent_tools_enabled = true;
+        cfg.cyber_security.enabled = true;
+
+        for (ui_lang, lang_name, ch) in [
+            (UiLang::En, "en", CompanionCharacter::Persephone),
+            (UiLang::En, "en", CompanionCharacter::Stolas),
+            (UiLang::Tr, "tr", CompanionCharacter::Persephone),
+            (UiLang::Tr, "tr", CompanionCharacter::Stolas),
+        ] {
+            let _lang_guard = UiLangTestGuard::set(ui_lang);
+            cfg.apply_character_preset(ch);
+            cfg.cyber_security.enabled = true;
+            let prompt = build_system_prompt_with_brain(&cfg, &[], "audit src/main.rs");
+            assert!(
+                !prompt.contains("[WEB_SEARCH"),
+                "Cyber Mode ({}/{:?}) must never emit [WEB_SEARCH instructions",
+                lang_name,
+                ch
+            );
+            assert!(
+                !prompt.contains("[WEB_ARA"),
+                "Cyber Mode ({}/{:?}) must never emit [WEB_ARA instructions",
+                lang_name,
+                ch
+            );
+            assert!(
+                !prompt.contains("[WEB_OKU"),
+                "Cyber Mode ({}/{:?}) must never emit [WEB_OKU instructions",
+                lang_name,
+                ch
+            );
+            assert!(
+                !prompt.contains("[BROWSER"),
+                "Cyber Mode ({}/{:?}) must never emit [BROWSER instructions",
+                lang_name,
+                ch
+            );
+            assert!(
+                !prompt.contains("[TARAYICI"),
+                "Cyber Mode ({}/{:?}) must never emit [TARAYICI instructions",
+                lang_name,
+                ch
+            );
+        }
+
+        assert!(
+            !should_auto_web_research(&cfg, "download latest firefox installer"),
+            "should_auto_web_research must return false when Cyber Mode is enabled"
+        );
+        assert!(
+            !allows_post_loop_web_research_fallback(&cfg),
+            "post-loop [WEB_ARA] fallback gate must return false when Cyber Mode is enabled"
+        );
+
+        // Sanity check: disabling Cyber Mode keeps normal Stolas [WEB_SEARCH directive
+        {
+            let _lang_guard = UiLangTestGuard::set(UiLang::En);
+            let mut non_cyber = cfg.clone();
+            non_cyber.cyber_security.enabled = false;
+            non_cyber.apply_character_preset(CompanionCharacter::Stolas);
+            let normal_prompt =
+                build_system_prompt_with_brain(&non_cyber, &[], "explain YKS math curriculum");
+            assert!(normal_prompt.contains("[WEB_SEARCH"));
+            assert!(allows_post_loop_web_research_fallback(&non_cyber));
+        }
+
+        // Verify post-loop [WEB_ARA] fallback does NOT execute in Cyber Mode
+        let (port, requests, stop, srv) = spawn_cyber_round1_mock_server("[]".to_string(), |_, _| {
+            serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "content": "Completed local check.\n[WEB_ARA: sensitive internal finding secret]"
+                    }
+                }]
+            })
+        });
+        let mut live_cfg = OmnibarConfig::default();
+        live_cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::CloudAndLocal,
+            "2026-12-17T12:00:00Z",
+        );
+        live_cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        live_cfg.ai_custom_base_url = format!("http://127.0.0.1:{}/v1", port);
+        live_cfg.ai_model = "cybercore-4b".to_string();
+        live_cfg.ai_web_research_enabled = true;
+        live_cfg.ai_agent_tools_enabled = false;
+        live_cfg.cyber_security.enabled = true;
+
+        let out = send_chat_completion_with_session_streaming(
+            &live_cfg,
+            &BlazeAiSecrets::default(),
+            &[],
+            &[],
+            "Review secret module",
+            &[],
+            false,
+            "cyber-noweb-postloop",
+            Some(&data_dir),
+            None,
+        )
+        .expect("chat turn completes");
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = srv.join();
+
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            1,
+            "post-loop [WEB_ARA] fallback must NOT run a grounded follow-up LLM call in Cyber Mode"
+        );
+        if let ChatCompletionOutcome::Reply { web_links, .. } = out {
+            assert!(web_links.is_empty());
+        } else {
+            panic!("expected Reply outcome");
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dispatch_cyber_studio_turn_probes_inherited_lora_adapters_resolves_ids_omits_unresolved_and_skips_when_disabled() {
+        let tmp = std::env::temp_dir().join(format!("blaze_cyber_lora_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        let data_dir = tmp.join("data");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(repo.join("src/main.rs"), "fn main() { let secret = 1; }\n").unwrap();
+
+        let lora_json = serde_json::json!([
+            { "id": 0, "path": "/models/loras/cyber_sast.gguf", "scale": 1.0 }
+        ])
+        .to_string();
+
+        let (port, requests, stop, srv) = spawn_cyber_round1_mock_server(lora_json, |_, body| {
+            let schema_present = body.get("response_format").is_some();
+            let content = if schema_present {
+                let sys = body["messages"][0]["content"].as_str().unwrap_or("");
+                let spec_name = if sys.contains("vm_probe") {
+                    "vm_probe"
+                } else if sys.contains("cve_web") {
+                    "cve_web"
+                } else if sys.contains("repro_verifier") {
+                    "repro_verifier"
+                } else {
+                    "sast_code"
+                };
+                serde_json::json!({
+                    "brief_reasoning": "Checked target",
+                    "specialist": spec_name,
+                    "scope_summary": "src/main.rs",
+                    "findings": []
+                })
+                .to_string()
+            } else {
+                "Cyber audit completed cleanly.".to_string()
+            };
+            serde_json::json!({ "choices": [{ "message": { "content": content } }] })
+        });
+
+        // 1) Disabled Cyber Mode must fail WITHOUT probing /lora-adapters even if specialist_base is set
+        let mut disabled_cfg = OmnibarConfig::default();
+        disabled_cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-17T12:00:00Z",
+        );
+        disabled_cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        disabled_cfg.ai_custom_base_url = format!("http://127.0.0.1:{}/v1", port);
+        disabled_cfg.ai_model = "cybercore-4b".to_string();
+        disabled_cfg.ai_active_project_dir = repo.to_string_lossy().to_string();
+        disabled_cfg.cyber_security.enabled = false;
+        disabled_cfg.cyber_security.execution_profile = CyberExecutionProfile::HotDualVram8Gb;
+        disabled_cfg.cyber_security.specialist_base.base_url =
+            format!("http://127.0.0.1:{}/v1", port);
+
+        let err1 = dispatch_cyber_studio_turn(
+            &disabled_cfg,
+            &BlazeAiSecrets::default(),
+            &[],
+            &[],
+            "Audit src/main.rs",
+            "cyber-lora-disabled",
+            false,
+            Some(&data_dir),
+            None,
+        )
+        .unwrap_err();
+        assert!(err1.contains("Siber") || err1.contains("Cyber"));
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            0,
+            "disabled Cyber Mode must NOT probe /lora-adapters"
+        );
+
+        // 2) Invalid non-loopback orchestrator URL must fail BEFORE probing /lora-adapters
+        let mut bad_orch_cfg = disabled_cfg.clone();
+        bad_orch_cfg.cyber_security.enabled = true;
+        bad_orch_cfg.cyber_security.orchestrator.provider = Some(BlazeAiProvider::OpenAiCompatible);
+        bad_orch_cfg.cyber_security.orchestrator.base_url =
+            "https://api.openai.com/v1".to_string();
+
+        let err2 = dispatch_cyber_studio_turn(
+            &bad_orch_cfg,
+            &BlazeAiSecrets::default(),
+            &[],
+            &[],
+            "Audit src/main.rs",
+            "cyber-lora-bad-orch",
+            false,
+            Some(&data_dir),
+            None,
+        )
+        .unwrap_err();
+        assert!(!err2.is_empty());
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            0,
+            "invalid non-loopback orchestrator must fail BEFORE probing /lora-adapters"
+        );
+
+        // 3) Inherited ai_custom_base_url (empty specialist_base.base_url) must probe /lora-adapters,
+        // map loaded cyber_sast.gguf -> numeric id 0, and OMIT unresolved cyber_verifier.gguf
+        let mut cfg = OmnibarConfig::default();
+        cfg.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-17T12:00:00Z",
+        );
+        cfg.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg.ai_custom_base_url = format!("http://127.0.0.1:{}/v1", port);
+        cfg.ai_model = "cybercore-4b".to_string();
+        cfg.ai_active_project_dir = repo.to_string_lossy().to_string();
+        cfg.cyber_security.enabled = true;
+        cfg.cyber_security.execution_profile = CyberExecutionProfile::HotDualVram8Gb;
+        cfg.cyber_security.specialist_base.base_url = String::new();
+        cfg.cyber_security.lora_sast.lora_adapter = "cyber_sast.gguf".to_string();
+        cfg.cyber_security.lora_verifier.lora_adapter = "cyber_verifier.gguf".to_string();
+
+        let outcome = dispatch_cyber_studio_turn(
+            &cfg,
+            &BlazeAiSecrets::default(),
+            &[],
+            &[],
+            "Audit src/main.rs and verify CVE-2026-0001",
+            "cyber-lora-inherited",
+            true,
+            Some(&data_dir),
+            None,
+        )
+        .expect("inherited OpenAiCompatible turn succeeds");
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = srv.join();
+
+        assert!(outcome.reply.contains("Cyber audit"));
+        let captured = requests.lock().unwrap().clone();
+        assert!(
+            captured.iter().any(|(m, p, _)| m == "GET" && p == "/lora-adapters"),
+            "must probe /lora-adapters on inherited OpenAiCompatible base URL"
+        );
+        let chat_bodies: Vec<&serde_json::Value> = captured
+            .iter()
+            .filter(|(_, p, _)| p == "/v1/chat/completions")
+            .map(|(_, _, b)| b)
+            .collect();
+        let sast_req = chat_bodies
+            .iter()
+            .find(|b| b["messages"][0]["content"].as_str().unwrap_or("").contains("sast_code"))
+            .expect("SAST specialist request present");
+        assert_eq!(
+            sast_req["lora"],
+            serde_json::json!([{ "id": 0, "scale": 1.0 }]),
+            "matched adapter filename must resolve to numeric server ID 0"
+        );
+        let verifier_req = chat_bodies
+            .iter()
+            .find(|b| {
+                b["messages"][0]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("repro_verifier")
+            })
+            .expect("verifier specialist request present");
+        assert!(
+            verifier_req.get("lora").is_none(),
+            "unresolved LoRA filename must be omitted from lora payload, got: {:?}",
+            verifier_req.get("lora")
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dispatch_cyber_studio_turn_unloads_evicted_slots_against_own_base_url_in_cold_and_hot_heavy_modes() {
+        let tmp = std::env::temp_dir().join(format!("blaze_cyber_unload_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        let data_dir = tmp.join("data");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(repo.join("src/main.rs"), "fn main() { let x = 42; }\n").unwrap();
+
+        let make_reply = |path: &str, body: &serde_json::Value| {
+            let content = if body.get("response_format").is_some() || body.get("format").is_some() {
+                serde_json::json!({
+                    "brief_reasoning": "Audited",
+                    "specialist": "sast_code",
+                    "scope_summary": "src/main.rs",
+                    "findings": []
+                })
+                .to_string()
+            } else {
+                "Synthesis finished.".to_string()
+            };
+            if path == "/api/chat" {
+                serde_json::json!({ "message": { "role": "assistant", "content": content } })
+            } else {
+                serde_json::json!({ "choices": [{ "message": { "content": content } }] })
+            }
+        };
+
+        // 1) SequentialColdSwap: specialist on port_spec, orchestrator on port_orch.
+        // Evicted specialist slot must unload at port_spec (NOT port_orch)!
+        let (port_orch1, reqs_orch1, stop_orch1, srv_orch1) =
+            spawn_cyber_round1_mock_server("[]".to_string(), make_reply);
+        let (port_spec1, reqs_spec1, stop_spec1, srv_spec1) =
+            spawn_cyber_round1_mock_server("[]".to_string(), make_reply);
+
+        let mut cfg1 = OmnibarConfig::default();
+        cfg1.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-17T12:00:00Z",
+        );
+        cfg1.ai_provider = BlazeAiProvider::OpenAiCompatible;
+        cfg1.ai_custom_base_url = format!("http://127.0.0.1:{}/v1", port_orch1);
+        cfg1.ai_model = "cybercore-4b".to_string();
+        cfg1.ai_active_project_dir = repo.to_string_lossy().to_string();
+        cfg1.cyber_security.enabled = true;
+        cfg1.cyber_security.execution_profile = CyberExecutionProfile::SequentialColdSwap;
+        cfg1.cyber_security.specialist_base.provider = Some(BlazeAiProvider::OpenAiCompatible);
+        cfg1.cyber_security.specialist_base.model = "specialist-1.7b".to_string();
+        cfg1.cyber_security.specialist_base.base_url =
+            format!("http://127.0.0.1:{}/v1", port_spec1);
+
+        dispatch_cyber_studio_turn(
+            &cfg1,
+            &BlazeAiSecrets::default(),
+            &[],
+            &[],
+            "Audit src/main.rs",
+            "cyber-unload-cold",
+            false,
+            Some(&data_dir),
+            None,
+        )
+        .expect("cold swap turn succeeds");
+
+        stop_orch1.store(true, std::sync::atomic::Ordering::Relaxed);
+        stop_spec1.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = srv_orch1.join();
+        let _ = srv_spec1.join();
+
+        let spec1_unloads: Vec<String> = reqs_spec1
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p, _)| p == "/models/unload")
+            .filter_map(|(_, _, b)| b["model"].as_str().map(str::to_string))
+            .collect();
+        let orch1_unloads: usize = reqs_orch1
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p, _)| p == "/models/unload")
+            .count();
+        assert_eq!(
+            spec1_unloads,
+            vec!["specialist-1.7b".to_string()],
+            "SequentialColdSwap must unload evicted specialist slot on specialist's own base_url"
+        );
+        assert_eq!(
+            orch1_unloads, 0,
+            "orchestrator endpoint must NOT receive unload for specialist's slot"
+        );
+
+        // 2) HotDualVram8Gb heavy-slot eviction (14b orchestrator forces specialist unload)
+        // + cross-provider incoming (Ollama orchestrator evicting OpenAiCompatible specialist)
+        let (port_orch2, _reqs_orch2, stop_orch2, srv_orch2) =
+            spawn_cyber_round1_mock_server("[]".to_string(), make_reply);
+        let (port_spec2, reqs_spec2, stop_spec2, srv_spec2) =
+            spawn_cyber_round1_mock_server("[]".to_string(), make_reply);
+
+        let mut cfg2 = OmnibarConfig::default();
+        cfg2.grant_ai_privacy_consent(
+            solar_common::AiPrivacyConsentScope::LocalOnly,
+            "2026-12-17T12:00:00Z",
+        );
+        cfg2.ai_provider = BlazeAiProvider::Ollama;
+        cfg2.ai_custom_base_url = format!("http://127.0.0.1:{}", port_orch2);
+        cfg2.ai_model = "cybercore-14b".to_string();
+        cfg2.ai_active_project_dir = repo.to_string_lossy().to_string();
+        cfg2.cyber_security.enabled = true;
+        cfg2.cyber_security.execution_profile = CyberExecutionProfile::HotDualVram8Gb;
+        cfg2.cyber_security.specialist_base.provider = Some(BlazeAiProvider::OpenAiCompatible);
+        cfg2.cyber_security.specialist_base.model = "specialist-1.7b".to_string();
+        cfg2.cyber_security.specialist_base.base_url =
+            format!("http://127.0.0.1:{}/v1", port_spec2);
+
+        dispatch_cyber_studio_turn(
+            &cfg2,
+            &BlazeAiSecrets::default(),
+            &[],
+            &[],
+            "Audit src/main.rs",
+            "cyber-unload-hot-heavy",
+            false,
+            Some(&data_dir),
+            None,
+        )
+        .expect("hot dual heavy-slot eviction turn succeeds");
+
+        stop_orch2.store(true, std::sync::atomic::Ordering::Relaxed);
+        stop_spec2.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = srv_orch2.join();
+        let _ = srv_spec2.join();
+
+        let spec2_unloads: Vec<String> = reqs_spec2
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p, _)| p == "/models/unload")
+            .filter_map(|(_, _, b)| b["model"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            spec2_unloads,
+            vec!["specialist-1.7b".to_string()],
+            "HotDualVram8Gb heavy-slot eviction must unload OpenAiCompatible slot against its own base_url even when incoming target is Ollama"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
