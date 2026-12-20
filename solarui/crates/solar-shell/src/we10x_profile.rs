@@ -545,6 +545,9 @@ binds {{
     Mod+Shift+E allow-inhibiting=false {{ quit; }}
 }}
 
+// Blaze Motion global replay/bookmark hotkeys (per-user, seeded from /etc/solarui/blaze-motion.kdl)
+include optional=true "blaze-motion.kdl"
+
 {env_block}"##,
         marker = WE10X_PROFILE_MARKER,
         input_block = input_block,

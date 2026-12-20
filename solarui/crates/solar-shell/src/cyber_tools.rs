@@ -416,6 +416,13 @@ fn check_forbidden_cyber_path(path: &Path) -> Result<(), String> {
         }
     }
 
+    let mut root_comps = path.components();
+    if matches!(root_comps.next(), Some(Component::RootDir))
+        && matches!(root_comps.next(), Some(Component::Normal(seg)) if seg.eq_ignore_ascii_case("root"))
+    {
+        return Err("Access denied: forbidden host credential file".to_string());
+    }
+
     for exact_sys in [
         "/etc/shadow",
         "/etc/shadow-",
@@ -433,7 +440,6 @@ fn check_forbidden_cyber_path(path: &Path) -> Result<(), String> {
             || lower_path.starts_with("/etc/pki/")
             || lower_path == "/etc/wireguard"
             || lower_path.starts_with("/etc/wireguard/")
-            || lower_path.starts_with("/root/")
         {
             return Err("Access denied: forbidden host credential file".to_string());
         }

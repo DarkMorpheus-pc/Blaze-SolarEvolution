@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 fn print_usage() {
     println!(
-        "Portadora AUR Bridge & Rootless CIL (Blaze SolarEvolution 5.10.4 / Fedora 45)\n\n\
+        "Portadora AUR Bridge & Rootless CIL (Blaze SolarEvolution 5.11.0 / Fedora 45)\n\n\
          Usage:\n\
            portadora search <query> [--limit N] [--json]\n\
            portadora inspect <pkg> [--profile cli-strict|cli-net|gui-standard] [--local-snapshot DIR] [--ai off|assisted|advanced] [--json]\n\

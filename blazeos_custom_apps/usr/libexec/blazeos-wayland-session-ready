@@ -36,6 +36,27 @@ systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gnome.servic
 # Start Blaze Freeze-Guard watchdog cleanly inside the user session
 systemctl --user start blaze-freeze-guard.service 2>/dev/null || :
 
+# Seed per-user Blaze Motion Niri hotkeys once from system template so users can freely remap/unbind F8/F10
+_bm_state="${XDG_STATE_HOME:-$HOME/.local/state}/blazeos/blaze-motion-kdl-seeded"
+_bm_cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/solarui"
+_bm_user_kdl="${_bm_cfg_dir}/blaze-motion.kdl"
+if [ -f /etc/solarui/blaze-motion.kdl ] && [ ! -e "$_bm_state" ]; then
+    mkdir -p "$_bm_cfg_dir" "$(dirname "$_bm_state")"
+    if [ -e "$_bm_user_kdl" ]; then
+        : > "$_bm_state" 2>/dev/null || :
+    elif install -m 0600 /etc/solarui/blaze-motion.kdl "$_bm_user_kdl" 2>/dev/null; then
+        : > "$_bm_state" 2>/dev/null || :
+        if [ -x /usr/bin/niri ] && [ -n "${NIRI_SOCKET:-}" ]; then
+            /usr/bin/niri msg action load-config-file >/dev/null 2>&1 || :
+        fi
+    fi
+fi
+
+# Refresh blaze-motiond after NIRI_SOCKET & WAYLAND_DISPLAY are imported (skipped on Live ISO)
+if [ ! -d /run/initramfs/live ] && systemctl --user is-enabled -q blaze-motiond.service 2>/dev/null; then
+    systemctl --user restart blaze-motiond.service 2>/dev/null || :
+fi
+
 # Play gentle BlazeOS startup chime once per graphical session (skip on Freeze-Guard revival)
 if [ -x /usr/bin/solar-shell ]; then
     /usr/bin/solar-shell sync-wallpaper >/dev/null 2>&1 &

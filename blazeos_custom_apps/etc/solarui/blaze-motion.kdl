@@ -1,0 +1,7 @@
+// Blaze Motion default global replay & bookmark hotkeys for BlazeOS SolarUI.
+// Seeded once to ~/.config/solarui/blaze-motion.kdl; customize or unbind freely via Blaze Motion UI or `blazectl install-binds`.
+binds {
+    F8 allow-inhibiting=false { spawn "blazectl" "save-clip"; }
+    Shift+F8 allow-inhibiting=false { spawn "blazectl" "save-clip" "--long"; }
+    F10 allow-inhibiting=false { spawn "blazectl" "bookmark"; }
+}

@@ -416,7 +416,79 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.10.4", p.stdout)
+        self.assertIn("5.11.0", p.stdout)
+
+
+    def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
+        """5.11.0 integration invariants: BlazeMotion Live-ISO guard & SolarUI Niri includes,
+        UniverseStudio & BlazeMotion zero-home-path stripped binaries, and Cyber QEMU bridge."""
+        import ast
+        import os
+
+        svc = (OVERLAY / "usr/lib/systemd/user/blaze-motiond.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/bin/blaze-motiond", svc)
+        self.assertIn("ConditionPathExists=!/run/initramfs/live", svc)
+        wants_link = OVERLAY / "usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service"
+        self.assertTrue(wants_link.is_symlink(), "blaze-motiond.service wants symlink missing")
+        self.assertEqual(os.readlink(wants_link), "../blaze-motiond.service")
+
+        bm_kdl = (OVERLAY / "etc/solarui/blaze-motion.kdl").read_text(encoding="utf-8")
+        self.assertIn("allow-inhibiting=false", bm_kdl)
+        self.assertIn('"blazectl"', bm_kdl)
+        for rel in (
+            "etc/solarui/niri.kdl",
+            "etc/skel/.config/solarui/niri.kdl",
+            "etc/skel/.config/niri/config.kdl",
+            "usr/share/solarui/niri.kdl",
+            "usr/share/solarui/defaults/niri.kdl",
+        ):
+            txt = (OVERLAY / rel).read_text(encoding="utf-8")
+            self.assertIn('include optional=true "blaze-motion.kdl"', txt, rel)
+            self.assertNotIn('include optional=true "/etc/solarui/blaze-motion.kdl"', txt, rel)
+        data_niri = (ROOT / "solarui/data/niri.kdl").read_text(encoding="utf-8")
+        self.assertIn('include optional=true "blaze-motion.kdl"', data_niri)
+        self.assertNotIn('include optional=true "/etc/solarui/blaze-motion.kdl"', data_niri)
+        we10x = (ROOT / "solarui/crates/solar-shell/src/we10x_profile.rs").read_text(encoding="utf-8")
+        self.assertIn('include optional=true "blaze-motion.kdl"', we10x)
+        self.assertNotIn('include optional=true "/etc/solarui/blaze-motion.kdl"', we10x)
+
+        session_ready = (OVERLAY / "usr/libexec/blazeos-wayland-session-ready").read_text(encoding="utf-8")
+        self.assertIn("blaze-motion-kdl-seeded", session_ready)
+        self.assertIn("systemctl --user restart blaze-motiond.service", session_ready)
+        self.assertIn("[ ! -d /run/initramfs/live ]", session_ready)
+
+        cpe_xml = (OVERLAY / "usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml").read_text(encoding="utf-8")
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.11.0", cpe_xml)
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.10.4", cpe_xml)
+        scap_py = (OVERLAY / "usr/bin/blazeos-scap-adapt").read_text(encoding="utf-8")
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.11.0", scap_py)
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.10.4", scap_py)
+
+        bridge_path = OVERLAY / "usr/libexec/blaze-cyber-qemu-bridge"
+        bridge_src = bridge_path.read_text(encoding="utf-8")
+        ast.parse(bridge_src, filename=str(bridge_path))
+        self.assertNotIn("/home/darkmorpheus", bridge_src)
+
+        for spec_name in ("blaze-motion.spec", "universe-motion-studio.spec"):
+            spec_p = ROOT / "packaging/specs" / spec_name
+            self.assertTrue(spec_p.is_file(), f"Missing RPM spec: {spec_name}")
+
+        for bin_name in (
+            "blaze-motion",
+            "blaze-motiond",
+            "blaze-capture",
+            "blazectl",
+            "universe-motion-studio",
+            "solar-shell",
+            "solar-settings",
+            "blaze-recovery",
+            "portadora",
+        ):
+            bp = OVERLAY / "usr/bin" / bin_name
+            self.assertTrue(bp.is_file(), f"Missing integrated binary: {bp}")
+            raw = bp.read_bytes()
+            self.assertTrue(raw.startswith(b"\x7fELF"), f"{bin_name} is not an ELF binary")
+            self.assertNotIn(b"/home/darkmorpheus", raw, f"Developer home path leaked in {bin_name}")
 
 
 if __name__ == "__main__":

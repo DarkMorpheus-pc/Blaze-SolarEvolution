@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
-Version:        5.10.4
+Version:        5.11.0
 Release:        1%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
@@ -65,6 +65,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Fri Dec 18 2026 Blaze Release <release@blazeos.com.tr> - 5.11.0-1
+- Bump Blaze SolarEvolution 5.11.0 helper tools version
 * Wed Dec 16 2026 Blaze Release <release@blazeos.com.tr> - 5.10.4-1
 - Align blaze-tools with Blaze SolarEvolution 5.10.4 release series
 

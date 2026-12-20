@@ -29,7 +29,7 @@
  },
  {
   "name": "blaze-recovery",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "BlazeOS BERP/BERE emergency recovery environment",
   "desc": "Graphical recovery environment (BERE) with swipe-to-confirm actions, recovery backend and the terminal Screen of Death.",
   "lic": "GPL-3.0-or-later",
@@ -81,7 +81,7 @@
  },
  {
   "name": "blaze-tools",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "BlazeOS helper tools and installers",
   "desc": "Post-install, desktop provisioning, NVIDIA/Waydroid/Limine helpers, bootloader switcher, optimizer, session diagnostics and the solar-torture soak test.",
   "lic": "GPL-3.0-or-later",
@@ -125,9 +125,9 @@
  },
  {
   "name": "solarui",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "SolarUI desktop shell manager, session and settings",
-  "desc": "Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/ii-p3drovfx/We10X), Pixel lock/SDDM clock styles, Portadora AUR Bridge & Rootless CIL, Blaze Freeze-Guard watchdog, Blaze AI Motion studio, game subtitle auto-translator, omnibar and settings GUI.",
+  "desc": "Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/ii-p3drovfx/We10X), Pixel lock/SDDM clock styles, Portadora AUR Bridge & Rootless CIL, Blaze Freeze-Guard watchdog, Blaze AI Motion & Cyber Intelligence Audit Engine, game subtitle auto-translator, omnibar and settings GUI.",
   "lic": "GPL-3.0-or-later AND Apache-2.0",
   "files": [
    "/usr/bin/niri",
@@ -174,7 +174,7 @@
  },
  {
   "name": "solarui-config",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "SolarUI and BlazeOS system, compositor, skeleton, and service configurations",
   "desc": "Blaze-authored system, Niri compositor, NetworkManager, sysctl, systemd unit, Plymouth theme, Wayland session, and skeleton configuration defaults.",
   "lic": "GPL-3.0-or-later AND MIT AND OFL-1.1",
@@ -321,7 +321,7 @@
  },
  {
   "name": "blaze-oobe",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "BlazeOS Out-Of-Box Experience first-boot wizard",
   "desc": "Token-authenticated first-boot setup assistant, SDDM OOBE session configuration and post-OOBE hygiene helper.",
   "lic": "GPL-3.0-or-later",
@@ -361,7 +361,7 @@
  },
  {
   "name": "blaze-scap-compat",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "Blaze SolarEvolution CPE/OVAL compatibility adapter for OpenSCAP SSG",
   "desc": "Preserves upstream Fedora scap-security-guide files untouched while providing a CPE/OVAL applicability adapter for Blaze SolarEvolution.",
   "lic": "GPL-3.0-or-later",
@@ -409,9 +409,9 @@
  },
  {
   "name": "blaze-release",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "Blaze repository definition, GPG key and OS identity guard",
-  "desc": "Installs Blaze repo/GPG key, DNF5 releasever=45 pinning, excludepkgs protections, kernel-install hooks, and Blaze SolarEvolution 5.10.4 identity guard.",
+  "desc": "Installs Blaze repo/GPG key, DNF5 releasever=45 pinning, excludepkgs protections, kernel-install hooks, and Blaze SolarEvolution 5.11.0 identity guard.",
   "lic": "GPL-3.0-or-later",
   "noarch": true,
   "files": [
@@ -451,7 +451,7 @@
  },
  {
   "name": "solarui-shells",
-  "ver": "5.10.4",
+  "ver": "5.11.0",
   "sum": "SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack",
   "desc": "Packaged BlazeOS Niri ports of end4-pC and ii-p3drovfx Quickshell shells, plus Material You dynamic ii-icon-pack generator and pre-rendered Squircle icon theme.",
   "lic": "GPL-3.0-or-later",
@@ -467,6 +467,49 @@
   "req": [
    "solarui",
    "python3"
+  ]
+ },
+ {
+  "name": "blaze-motion",
+  "ver": "0.1.0",
+  "sum": "Blaze Motion game clip recorder and desktop studio",
+  "desc": "Zero-polling Wayland, PipeWire, and VA-API game clip recorder and native Tauri 2 desktop studio for BlazeOS SolarUI (Niri).",
+  "lic": "Apache-2.0",
+  "files": [
+   "/usr/bin/blaze-motion",
+   "/usr/bin/blaze-motiond",
+   "/usr/bin/blaze-capture",
+   "/usr/bin/blazectl",
+   "/etc/solarui/blaze-motion.kdl",
+   "/usr/lib/systemd/user/blaze-motiond.service",
+   "/usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service",
+   "/usr/share/applications/blaze-motion.desktop",
+   "/usr/share/icons/hicolor/scalable/apps/blaze-motion.svg"
+  ],
+  "req": [
+   "webkit2gtk4.1",
+   "gtk3",
+   "pipewire-libs",
+   "libva",
+   "/usr/bin/ffmpeg"
+  ]
+ },
+ {
+  "name": "universe-motion-studio",
+  "ver": "0.1.0",
+  "sum": "Universe Motion Studio (Blaze Studio) local multi-language IDE",
+  "desc": "Offline-first local IDE built with Rust, Tauri 2, Monaco Editor, Tree-sitter, LSP, GDB/MI, and Blaze AI Motion integration.",
+  "lic": "MIT",
+  "files": [
+   "/usr/bin/universe-motion-studio",
+   "/usr/share/applications/com.blazeos.universemotionstudio.desktop",
+   "/usr/share/icons/hicolor/512x512/apps/com.blazeos.universemotionstudio.png",
+   "/usr/share/licenses/universe-motion-studio/LICENSE"
+  ],
+  "req": [
+   "webkit2gtk4.1",
+   "gtk3",
+   "git"
   ]
  }
 ]

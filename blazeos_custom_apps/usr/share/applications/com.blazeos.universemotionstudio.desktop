@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Universe Motion Studio
+GenericName=BlazeOS IDE
+Comment=Rust, Tauri 2, Monaco, Tree-sitter, LSP, GDB ve BlazeAI Motion destekli yerel IDE
+Exec=/usr/bin/universe-motion-studio %F
+Icon=com.blazeos.universemotionstudio
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+StartupWMClass=universe-studio-tauri
+Keywords=IDE;Rust;TypeScript;GTK4;Qt;BlazeOS;BlazeAI;

@@ -27,8 +27,12 @@ OVAL_LIN_NS = "http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
 XCCDF_12_NS = "http://checklists.nist.gov/xccdf/1.2"
 XCCDF_11_NS = "http://checklists.nist.gov/xccdf/1.1"
 BLAZE_CPE_NAMES = (
+    ("cpe:/o:blazeos:solarevolution:5.11.0", "Blaze SolarEvolution 5.11.0 (Fedora 45 Base)"),
+    ("cpe:/o:blazeos:solarevolution:5.11", "Blaze SolarEvolution 5.11 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.10.4", "Blaze SolarEvolution 5.10.4 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.10.3", "Blaze SolarEvolution 5.10.3 (Fedora 45 Base)"),
+    ("cpe:/o:blazeos:solarevolution:5.10.2", "Blaze SolarEvolution 5.10.2 (Fedora 45 Base)"),
+    ("cpe:/o:blazeos:solarevolution:5.10.1", "Blaze SolarEvolution 5.10.1 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.10", "Blaze SolarEvolution 5.10 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.09.4", "Blaze SolarEvolution 5.09.4 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.09.3", "Blaze SolarEvolution 5.09.3 (Fedora 45 Base)"),
@@ -112,7 +116,7 @@ def adapt_fedora_datastream(src: Path, dst: Path) -> None:
                 aff = ET.SubElement(meta, f"{{{OVAL_DEF_NS}}}affected", {"family": "unix"})
                 ET.SubElement(aff, f"{{{OVAL_DEF_NS}}}platform").text = "Fedora"
                 ET.SubElement(meta, f"{{{OVAL_DEF_NS}}}reference", {
-                    "ref_id": "cpe:/o:blazeos:solarevolution:5.10.4",
+                    "ref_id": "cpe:/o:blazeos:solarevolution:5.11.0",
                     "source": "CPE",
                 })
                 ET.SubElement(meta, f"{{{OVAL_DEF_NS}}}description").text = (

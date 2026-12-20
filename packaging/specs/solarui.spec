@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.10.4
+Version:        5.11.0
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -83,6 +83,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Fri Dec 18 2026 Blaze Release <release@blazeos.com.tr> - 5.11.0-1
+- Integrate Blaze Cyber Intelligence Phase 1 (Settings-only Cyber Mode, 3-character lock, Router Mode ModelScheduler, pure-JSON specialists, Rust EvidenceGate, CaMeL web intel firewall, and headless blaze-cyber-qemu-bridge)
 * Wed Dec 16 2026 Blaze Release <release@blazeos.com.tr> - 5.10.4-1
 - Ship Portadora P2 Build Intelligence (ccache/sccache detection, cgroup v2 desktop-safe parallelism, BuildFingerprint content-addressed cache), real Fedora 45 Mock --clean-chroot and --verify-reproducible bit-for-bit verification, and align SolarUI 5.10.4
 

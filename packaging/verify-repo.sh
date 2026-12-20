@@ -15,9 +15,9 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///repo/RPM-GPG-KEY-blaze
 REPO
-  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep 2>&1 | tail -8
+  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep 2>&1 | tail -8
   echo "--- installed:"
-  rpm -q blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui
+  rpm -q blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui
   echo "--- sentinel & akrep smoke test:"
   blaze-sentinel status | head -6
   blaze-gen --help >/dev/null 2>&1
@@ -84,13 +84,30 @@ REPO
   test -f /usr/share/akrep/profiles/public-network.toml
   echo "--- blaze.repo shipped by blaze-release:"
   cat /usr/share/dnf5/repos.d/blaze.repo
-  echo "--- 5.10.4 Pixel clock, Portadora & Freeze-Guard smoke checks:"
+  echo "--- 5.11.0 Pixel clock, Portadora, Freeze-Guard, Cyber AI, BlazeMotion & UniverseStudio smoke checks:"
   test -f /usr/share/blazeos/clock-styles/BlazeClockFace.qml
   test -f /usr/share/fonts/blazeos/CherryBombOne.ttf
   test -f /usr/share/fonts/blazeos/DynaPuff.ttf
   test -f /usr/share/applications/blaze-portadora.desktop
   test -f /usr/lib/systemd/user/blaze-freeze-guard.service
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-freeze-guard.service
+  test -x /usr/libexec/blaze-cyber-qemu-bridge
+  /usr/libexec/blaze-cyber-qemu-bridge --help >/dev/null 2>&1
+  test -x /usr/bin/blaze-motion
+  test -x /usr/bin/blaze-motiond
+  test -x /usr/bin/blaze-capture
+  test -x /usr/bin/blazectl
+  test -f /etc/solarui/blaze-motion.kdl
+  grep -q "allow-inhibiting=false" /etc/solarui/blaze-motion.kdl
+  grep -q "ConditionPathExists=!/run/initramfs/live" /usr/lib/systemd/user/blaze-motiond.service
+  test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
+  grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
+  if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
+  grep -q "cpe:/o:blazeos:solarevolution:5.11.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.10.4" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  test -x /usr/bin/universe-motion-studio
+  test -f /usr/share/applications/com.blazeos.universemotionstudio.desktop
+  test -f /usr/share/icons/hicolor/512x512/apps/com.blazeos.universemotionstudio.png
   if portadora --help >/tmp/portadora-root.log 2>&1; then
     echo "FATAL: portadora MUST reject root execution (ROOT_EXECUTION_BLOCKED)" >&2
     exit 1
@@ -103,8 +120,8 @@ REPO
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.10.4\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.10.4 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.11.0\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.11.0 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release
@@ -113,7 +130,7 @@ REPO
   grep -qF "excludepkgs=fedora-release*" /etc/dnf/libdnf5.conf.d/10-blaze-identity.conf
   dnf5 check --dependencies
   echo "--- rpm -V first-party suite:"
-  rpm -V blaze-sentinel blaze-continuum blaze-house blaze-recovery blaze-tools solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-release
+  rpm -V blaze-sentinel blaze-continuum blaze-house blaze-motion universe-motion-studio blaze-recovery blaze-tools solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-release
   echo "--- blaze-akrep upgrade/remove/reinstall roundtrip:"
   rpm -V blaze-akrep-daemon blaze-akrep-ui
   dnf -y -q remove blaze-akrep blaze-akrep-ui blaze-akrep-daemon >/dev/null
