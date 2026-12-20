@@ -1,0 +1,1020 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Blaze Subsystem for macOS (BSM / Portadora macOS) — WebKitGTK 6.0 Host & Live API.
+
+Serves the macOS Sequoia/Tahoe React UI from /usr/share/blaze-bsm-ui over a
+loopback-only ThreadingHTTPServer protected by a per-launch random token, and
+routes every UI action directly to the real rootless `bsm` / `blaze-bsm-fullscreen`
+backend. Never runs as root (`ROOT_EXECUTION_BLOCKED`).
+"""
+
+import argparse
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+
+def require_non_root() -> None:
+    if os.geteuid() == 0:
+        sys.stderr.write(
+            "Portadora macOS (BSM): ROOT_EXECUTION_BLOCKED — "
+            "BSM is strictly rootless. Do not run with sudo or as root.\n"
+        )
+        sys.exit(1)
+
+
+def _xdg_data_home() -> Path:
+    val = os.environ.get("XDG_DATA_HOME", "").strip()
+    return Path(val) if val else Path.home() / ".local" / "share"
+
+
+def _xdg_config_home() -> Path:
+    val = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return Path(val) if val else Path.home() / ".config"
+
+
+def _bsm_bin() -> str:
+    env_bin = os.environ.get("BLAZE_BSM_BIN", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    sibling = Path(__file__).resolve().parent.parent / "bin" / "bsm"
+    if sibling.is_file():
+        return str(sibling)
+    found = shutil.which("bsm")
+    return found or "/usr/bin/bsm"
+
+
+def _bsm_ui_dir() -> Path:
+    env_dir = os.environ.get("BLAZE_BSM_UI_DIR", "").strip()
+    if env_dir and Path(env_dir).is_dir():
+        return Path(env_dir)
+    return Path("/usr/share/blaze-bsm-ui")
+
+
+def _config_path() -> Path:
+    return _xdg_config_home() / "bsm" / "config.toml"
+
+
+def _prefs_path() -> Path:
+    return _xdg_config_home() / "bsm" / "webui-prefs.json"
+
+
+def _load_prefs() -> Dict[str, Any]:
+    p = _prefs_path()
+    try:
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {"theme": "dark"}
+
+
+def _save_prefs(prefs: Dict[str, Any]) -> None:
+    p = _prefs_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _run_bsm(args: List[str], timeout: float = 60.0) -> Tuple[int, Any, str]:
+    cmd = [_bsm_bin(), *args]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, "LC_ALL": "C.UTF-8"},
+        )
+    except subprocess.TimeoutExpired:
+        return 124, None, f"Command timed out after {timeout:.0f}s: {' '.join(cmd)}"
+    except OSError as exc:
+        return 127, None, str(exc)
+
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    parsed: Any = None
+    if stdout:
+        try:
+            parsed = json.loads(stdout)
+        except json.JSONDecodeError:
+            parsed = None
+    err_msg = ""
+    if isinstance(parsed, dict) and parsed.get("ok") is False and parsed.get("error"):
+        err_msg = str(parsed["error"])
+    elif proc.returncode != 0:
+        err_msg = stderr or stdout or f"bsm exited with code {proc.returncode}"
+    return proc.returncode, parsed, err_msg
+
+
+def _read_bsm_toml() -> Dict[str, Any]:
+    p = _config_path()
+    if p.is_file():
+        try:
+            return tomllib.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def _effective_data_root(cfg: Dict[str, Any]) -> Path:
+    sr = cfg.get("storage_root")
+    if isinstance(sr, str) and sr.strip():
+        return Path(sr.strip())
+    return _xdg_data_home() / "bsm"
+
+
+def _snapshots_root(cfg: Dict[str, Any]) -> Path:
+    return _effective_data_root(cfg) / "snapshots"
+
+
+def _list_snapshots(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    snap_root = _snapshots_root(cfg)
+    if not snap_root.is_dir():
+        return []
+    vm_name = str(cfg.get("vm_name") or "macOS-Tahoe")
+    items: List[Dict[str, Any]] = []
+    try:
+        entries = sorted(snap_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        name = entry.name
+        label = name
+        prefix = f"{vm_name}-"
+        if name.startswith(prefix):
+            label = name[len(prefix) :]
+        # Strip trailing -YYYYMMDD-HHMMSS if present for display
+        m = re.match(r"^(.+)-(\d{8}-\d{6})$", label)
+        if m:
+            label = m.group(1)
+        try:
+            st = entry.stat()
+            created = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+        except OSError:
+            created = "—"
+        # Fast apparent size estimate (avoid slow deep walk on huge VM images)
+        size_mib = 0
+        try:
+            for child in entry.iterdir():
+                if child.is_file():
+                    size_mib += child.stat().st_size // (1024 * 1024)
+        except OSError:
+            pass
+        items.append(
+            {
+                "id": name,
+                "label": label,
+                "createdAt": created,
+                "sizeMib": size_mib,
+                "subvolume": str(entry),
+            }
+        )
+    return items
+
+
+def _rpm_version(pkg: str) -> str:
+    try:
+        r = subprocess.run(
+            ["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", pkg],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return "kurulu değil"
+
+
+def _map_graphics_to_ui(raw: str) -> str:
+    val = (raw or "").strip().lower()
+    if "vmware" in val or "virtio" in val or "2d" in val:
+        return "virtio-gpu (2D)"
+    if "vfio" in val:
+        return "VFIO Passthrough"
+    return "reims-vgpu (Vulkan)"
+
+
+def _map_graphics_to_cli(ui_val: str) -> str:
+    val = (ui_val or "").strip().lower()
+    if "2d" in val or "virtio" in val or "vmware" in val:
+        return "vmware-svga"
+    return "reims-vgpu"
+
+
+def _map_app_category(bundle_id: str, is_system: bool) -> str:
+    bid = (bundle_id or "").lower()
+    if any(k in bid for k in ("xcode", "terminal", "console", "automator", "dt.")):
+        return "developer"
+    if is_system or any(k in bid for k in ("finder", "systempreferences", "activitymonitor", "diskutility", "keychain")):
+        return "system"
+    return "productivity"
+
+
+def _map_app_icon(bundle_id: str, name: str) -> str:
+    s = f"{bundle_id} {name}".lower()
+    if "finder" in s:
+        return "folder"
+    if "safari" in s:
+        return "compass"
+    if "terminal" in s:
+        return "terminal"
+    if "systempreferences" in s or "settings" in s:
+        return "sliders"
+    if "activity" in s:
+        return "activity"
+    if "console" in s:
+        return "scroll"
+    if "disk" in s:
+        return "harddrive"
+    if "calc" in s:
+        return "calculator"
+    if "xcode" in s:
+        return "code"
+    if "preview" in s:
+        return "eye"
+    if "notes" in s:
+        return "filetext"
+    if "textedit" in s:
+        return "edit"
+    if "keychain" in s:
+        return "key"
+    if "automator" in s:
+        return "cpu"
+    return "layers"
+
+
+def _count_desktop_shortcuts() -> int:
+    app_dir = _xdg_data_home() / "applications"
+    if not app_dir.is_dir():
+        return 0
+    return sum(
+        1
+        for p in app_dir.glob("*.desktop")
+        if p.name.startswith("bsm-") or p.name.startswith("portadora-macos-")
+    )
+
+
+def _format_toml_value(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, str):
+        escaped = v.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return json.dumps(v)
+
+
+def _write_bsm_toml(data: Dict[str, Any]) -> None:
+    p = _config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lines: List[str] = []
+    scalar_keys = [k for k, v in data.items() if not isinstance(v, (list, dict))]
+    for k in scalar_keys:
+        lines.append(f"{k} = {_format_toml_value(data[k])}")
+    for k, v in data.items():
+        if isinstance(v, list):
+            for item in v:
+                if isinstance(item, dict):
+                    lines.append("")
+                    lines.append(f"[[{k}]]")
+                    for sk, sv in item.items():
+                        lines.append(f"{sk} = {_format_toml_value(sv)}")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def collect_state(status_message: Optional[str] = None) -> Dict[str, Any]:
+    _, status_raw, status_err = _run_bsm(["status", "--json"], timeout=10.0)
+    _, apps_raw, _ = _run_bsm(["apps", "list", "--json"], timeout=10.0)
+    _, doctor_raw, _ = _run_bsm(["doctor", "--json"], timeout=10.0)
+    _, webdav_raw, _ = _run_bsm(["webdav", "status", "--json"], timeout=10.0)
+
+    status_obj = status_raw if isinstance(status_raw, dict) else {}
+    runtime = status_obj.get("runtime") if isinstance(status_obj.get("runtime"), dict) else {}
+    toolchain = status_obj.get("toolchain") if isinstance(status_obj.get("toolchain"), dict) else {}
+    setup = status_obj.get("setup") if isinstance(status_obj.get("setup"), dict) else {}
+    cfg = status_obj.get("config") if isinstance(status_obj.get("config"), dict) else _read_bsm_toml()
+
+    raw_vm_state = str(runtime.get("state") or "Stopped").lower()
+    if "run" in raw_vm_state:
+        vm_state = "running"
+    elif "paus" in raw_vm_state:
+        vm_state = "paused"
+    else:
+        vm_state = "stopped"
+
+    res_str = str(cfg.get("display_resolution") or "1920x1080")
+    if res_str not in ("1920x1080", "2560x1440", "2880x1800", "3840x2160"):
+        res_str = "1920x1080"
+
+    apps_list: List[Dict[str, Any]] = []
+    if isinstance(apps_raw, list):
+        for idx, item in enumerate(apps_raw):
+            if not isinstance(item, dict):
+                continue
+            bid = str(item.get("bundle_id") or f"app-{idx}")
+            name = str(item.get("name") or bid)
+            is_sys = bool(item.get("is_system", False))
+            apps_list.append(
+                {
+                    "id": bid,
+                    "name": name,
+                    "bundleId": bid,
+                    "category": _map_app_category(bid, is_sys),
+                    "iconKey": _map_app_icon(bid, name),
+                    "isRunning": bool(item.get("running", False)),
+                    "version": str(item.get("version") or "—"),
+                }
+            )
+
+    doc_obj = doctor_raw if isinstance(doctor_raw, dict) else {}
+    doc_checks: List[Dict[str, Any]] = []
+    for idx, c in enumerate(doc_obj.get("checks") or []):
+        if not isinstance(c, dict):
+            continue
+        st = str(c.get("status") or "Warn").lower()
+        sev = "pass" if st == "pass" else ("fail" if st == "fail" else "warn")
+        label = str(c.get("label") or f"check-{idx}")
+        item: Dict[str, Any] = {
+            "id": str(c.get("id") or re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or f"check-{idx}"),
+            "title": label,
+            "detail": str(c.get("detail") or ""),
+            "severity": sev,
+        }
+        if sev != "pass":
+            item["remediationLabel"] = "Performans / Sistem İyileştir"
+        doc_checks.append(item)
+
+    wd_obj = webdav_raw if isinstance(webdav_raw, dict) else {}
+    shared_folders = wd_obj.get("shared_folders")
+    if not isinstance(shared_folders, list):
+        shared_folders = cfg.get("shared_folders") if isinstance(cfg.get("shared_folders"), list) else []
+
+    mappings: List[Dict[str, Any]] = []
+    for idx, sf in enumerate(shared_folders):
+        if not isinstance(sf, dict):
+            continue
+        alias = str(sf.get("alias") or f"share-{idx}")
+        host_path = str(sf.get("host_path") or "")
+        mappings.append(
+            {
+                "id": f"map-{idx}-{alias}",
+                "guestPath": f"/Volumes/BlazeShared/{alias}",
+                "hostPath": host_path,
+                "enabled": not bool(sf.get("disabled", False)),
+            }
+        )
+
+    tc_installed = bool(toolchain.get("installed", False))
+    tc_ver = str(toolchain.get("version") or "bsm-toolchain")
+    tc_sha = bool(toolchain.get("sha256_verified", tc_installed))
+    tc_note = str(toolchain.get("note") or toolchain.get("bin_dir") or "Hazır toolchain durumu sorgulandı.")
+
+    qemu_ver = _rpm_version("qemu-system-x86-core")
+    solar_ver = _rpm_version("solarui")
+    niri_ver = _rpm_version("niri")
+    spice_ver = _rpm_version("spice-server")
+
+    aur_packages = [
+        {
+            "id": "bsm-toolchain",
+            "pkgName": "bsm-toolchain",
+            "installedVersion": tc_ver if tc_installed else "kurulu değil",
+            "latestVersion": tc_ver,
+            "description": "reims-vgpu / QEMU macOS ikili araç takımı",
+            "repo": "BSM-Repo",
+            "synced": tc_installed,
+        },
+        {
+            "id": "qemu-system-x86-core",
+            "pkgName": "qemu-system-x86-core",
+            "installedVersion": qemu_ver,
+            "latestVersion": qemu_ver,
+            "description": "Fedora 45 KVM + x86_64 öykünücü çekirdeği",
+            "repo": "BSM-Repo",
+            "synced": qemu_ver != "kurulu değil",
+        },
+        {
+            "id": "solarui",
+            "pkgName": "solarui",
+            "installedVersion": solar_ver,
+            "latestVersion": solar_ver,
+            "description": "BlazeOS BSM, Niri pencere köprüsü ve masaüstü kabuğu",
+            "repo": "BSM-Repo",
+            "synced": solar_ver != "kurulu değil",
+        },
+        {
+            "id": "niri",
+            "pkgName": "niri",
+            "installedVersion": niri_ver,
+            "latestVersion": niri_ver,
+            "description": "BlazeOS Wayland dizgici (Tam macOS Modu & yüzer kurallar)",
+            "repo": "BSM-Repo",
+            "synced": niri_ver != "kurulu değil",
+        },
+        {
+            "id": "spice-server",
+            "pkgName": "spice-server",
+            "installedVersion": spice_ver,
+            "latestVersion": spice_ver,
+            "description": "Yüksek hızlı görüntü ve pano köprüsü",
+            "repo": "BSM-Repo",
+            "synced": spice_ver != "kurulu değil",
+        },
+    ]
+
+    wd_port = int(cfg.get("webdav_port") or 18080)
+    data_root = _effective_data_root(cfg)
+    setup_pct = int(setup.get("progress_percent") or setup.get("percent") or 0)
+    setup_stage = str(setup.get("stage_label") or setup.get("stage") or "Kuruluma hazır")
+    local_img = setup.get("installer_img") or setup.get("local_image_path")
+
+    return {
+        "activeSection": "general",
+        "vmName": str(cfg.get("vm_name") or "macOS-Tahoe"),
+        "vmState": vm_state,
+        "displayMode": "full_macos" if bool(cfg.get("dedicated_fullscreen", False)) else "seamless",
+        "sshPort": int(cfg.get("ssh_port") or 10022),
+        "vncPort": 5900 + int(cfg.get("vnc_display") or 0),
+        "rssMib": int(runtime.get("rss_mib") or 0),
+        "resources": {
+            "vcpu": int(cfg.get("cpus") or 4),
+            "ramMib": int(cfg.get("memory_mib") or 8192),
+            "resolution": res_str,
+            "gpuBackend": _map_graphics_to_ui(str(cfg.get("graphics_mode") or "reims-vgpu")),
+        },
+        "toolchain": {
+            "version": tc_ver,
+            "installed": tc_installed,
+            "verifiedSha256": tc_sha,
+            "scriptPrepared": bool((data_root / "build-toolchain.sh").is_file()),
+            "lastActionNote": tc_note,
+        },
+        "setup": {
+            "percent": setup_pct,
+            "stageLabel": setup_stage,
+            "localImagePath": str(local_img) if local_img else None,
+            "storageDir": str(data_root),
+            "mediaMounted": bool(setup.get("media_mounted", False)),
+            "adminPasswordUpdatedAt": setup.get("admin_password_updated_at"),
+        },
+        "apps": apps_list,
+        "desktopShortcutsSynced": _count_desktop_shortcuts(),
+        "webdavEnabled": bool(wd_obj.get("enabled", cfg.get("webdav_enabled", True))),
+        "webdavGuestUrl": f"http://10.0.2.2:{wd_port}",
+        "webdavHostBind": f"127.0.0.1:{wd_port}",
+        "webdavMappings": mappings,
+        "snapshots": _list_snapshots(cfg),
+        "doctorOverall": str(doc_obj.get("overall_status") or "Bilinmiyor"),
+        "selinuxMode": str(doc_obj.get("selinux_mode") or "enforcing"),
+        "doctorChecks": doc_checks,
+        "aurPackages": aur_packages,
+        "statusMessage": status_message or status_err or "Portadora macOS (BSM) hazır.",
+    }
+
+
+def _safe_snapshot_path(cfg: Dict[str, Any], snap_id: str) -> Path:
+    if not snap_id or "/" in snap_id or "\\" in snap_id or snap_id in (".", ".."):
+        raise ValueError("Geçersiz snapshot kimliği")
+    snap_root = _snapshots_root(cfg).resolve()
+    candidate = (snap_root / snap_id).resolve()
+    if candidate.parent != snap_root or not candidate.is_dir():
+        raise ValueError(f"Snapshot bulunamadı: {snap_id}")
+    return candidate
+
+
+def execute_action(action: str, payload: Dict[str, Any], gtk_picker_fn=None) -> Dict[str, Any]:
+    cfg = _read_bsm_toml()
+    msg = ""
+
+    if action == "vm_start":
+        rc, _, err = _run_bsm(["start", "--json"], timeout=45.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "macOS sanal makinesi başlatıldı."
+    elif action == "vm_stop":
+        force = bool(payload.get("force", False))
+        args = ["stop", "--json"] + (["--force"] if force else [])
+        rc, _, err = _run_bsm(args, timeout=30.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "macOS sanal makinesi durduruldu."
+    elif action == "vm_pause":
+        rc, _, err = _run_bsm(["pause", "--json"], timeout=15.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "macOS sanal makinesi duraklatıldı."
+    elif action == "vm_resume":
+        rc, _, err = _run_bsm(["resume", "--json"], timeout=15.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "macOS sanal makinesi devam ettirildi."
+    elif action == "toggle_display_mode":
+        cur = bool(cfg.get("dedicated_fullscreen", False))
+        next_full = not cur
+        if next_full:
+            subprocess.Popen(
+                [_bsm_bin(), "fullscreen"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            msg = "Tam macOS masaüstü oturumu başlatıldı."
+        else:
+            cfg["dedicated_fullscreen"] = False
+            _write_bsm_toml(cfg)
+            msg = "Wayland / Niri bütünleşik pencere moduna dönüldü."
+    elif action == "refresh":
+        msg = "Çalışma zamanı durumu yenilendi."
+    elif action == "toolchain_install":
+        rc, _, err = _run_bsm(["toolchain", "install", "--json"], timeout=180.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "bsm-toolchain doğrulandı ve kuruldu."
+    elif action == "toolchain_script":
+        rc, parsed, err = _run_bsm(["toolchain", "build-patched", "--json"], timeout=30.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        script_path = parsed.get("script") if isinstance(parsed, dict) else ""
+        msg = f"Derleme betiği hazırlandı: {script_path}"
+    elif action == "save_resources":
+        vcpu = int(payload.get("vcpu") or 4)
+        ram_mib = int(payload.get("ramMib") or 8192)
+        res = str(payload.get("resolution") or "1920x1080")
+        gpu_cli = _map_graphics_to_cli(str(payload.get("gpuBackend") or "reims-vgpu"))
+        rc, _, err = _run_bsm(
+            [
+                "config",
+                "set",
+                "--cpus",
+                str(vcpu),
+                "--memory-mib",
+                str(ram_mib),
+                "--resolution",
+                res,
+                "--graphics",
+                gpu_cli,
+                "--json",
+            ],
+            timeout=15.0,
+        )
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = f"Donanım ayarları kaydedildi ({vcpu} vCPU · {ram_mib} MiB · {res})."
+    elif action == "optimize":
+        rc, _, err = _run_bsm(["optimize", "--json"], timeout=20.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "Maksimum performans ön ayarı uygulandı."
+    elif action == "setup_start":
+        args = ["setup", "--json"]
+        img = str(payload.get("installerImg") or "").strip()
+        sdir = str(payload.get("storageDir") or "").strip()
+        if img:
+            args.extend(["--installer-img", img])
+        if sdir:
+            args.extend(["--storage-dir", sdir])
+        rc, _, err = _run_bsm(args, timeout=120.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "macOS kurulum hazırlığı / aşaması başlatıldı."
+    elif action == "select_storage_dir":
+        sdir = str(payload.get("storageDir") or "").strip()
+        if not sdir or not sdir.startswith("/"):
+            return {"ok": False, "error": "Geçerli bir mutlak dizin yolu girin."}
+        Path(sdir).mkdir(parents=True, exist_ok=True)
+        cfg["storage_root"] = sdir
+        _write_bsm_toml(cfg)
+        msg = f"Depolama klasörü güncellendi: {sdir}"
+    elif action == "eject_media":
+        rc, parsed, err = _run_bsm(["eject", "--json"], timeout=15.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = str((parsed or {}).get("message") or "Kurulum imajı çıkarıldı.")
+    elif action == "set_password":
+        pw = str(payload.get("password") or "")
+        if len(pw) < 4:
+            return {"ok": False, "error": "Parola en az 4 karakter olmalıdır."}
+        rc, _, err = _run_bsm(["password", "set", pw, "--json"], timeout=15.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "macOS yönetici parolası güncellendi."
+    elif action == "apps_launch":
+        app_id = str(payload.get("appId") or "").strip()
+        if not app_id:
+            return {"ok": False, "error": "Uygulama kimliği eksik."}
+        rc, _, err = _run_bsm(["apps", "launch", app_id, "--json"], timeout=20.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = f"{app_id} başlatıldı."
+    elif action == "apps_sync":
+        rc, parsed, err = _run_bsm(["apps", "sync", "--json"], timeout=20.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        written = (parsed or {}).get("written", 0)
+        pruned = (parsed or {}).get("pruned", 0)
+        msg = f"{written} .desktop kısayolu yazıldı, {pruned} eski kayıt temizlendi."
+    elif action == "apps_install":
+        pkg_path = str(payload.get("path") or "").strip()
+        if not pkg_path:
+            return {"ok": False, "error": "Paket dosya yolu gerekli."}
+        rc, _, err = _run_bsm(["apps", "install", pkg_path, "--json"], timeout=180.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = f"Paket kuruldu: {Path(pkg_path).name}"
+    elif action == "toggle_webdav":
+        cur = bool(cfg.get("webdav_enabled", True))
+        nxt = "false" if cur else "true"
+        rc, _, err = _run_bsm(["config", "set", "--webdav", nxt, "--json"], timeout=15.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "WebDAV dosya paylaşımı etkinleştirildi." if not cur else "WebDAV dosya paylaşımı durduruldu."
+    elif action == "add_mapping":
+        guest_path = str(payload.get("guestPath") or "").strip()
+        host_path = str(payload.get("hostPath") or "").strip()
+        if not guest_path.startswith("/") or not host_path.startswith("/"):
+            return {"ok": False, "error": "Misafir ve Linux yolları '/' ile başlamalıdır."}
+        alias = Path(guest_path).name or "Share"
+        folders = list(cfg.get("shared_folders") or [])
+        if any(str(f.get("alias", "")).lower() == alias.lower() for f in folders if isinstance(f, dict)):
+            return {"ok": False, "error": f"{alias} paylaşım adı zaten mevcut."}
+        folders.append({"alias": alias, "host_path": host_path, "read_only": False})
+        cfg["shared_folders"] = folders
+        _write_bsm_toml(cfg)
+        msg = f"Yeni WebDAV dizini eklendi: {alias} -> {host_path}"
+    elif action == "toggle_mapping":
+        mapping_id = str(payload.get("mappingId") or "")
+        folders = list(cfg.get("shared_folders") or [])
+        updated = False
+        for idx, sf in enumerate(folders):
+            if isinstance(sf, dict) and f"map-{idx}-{sf.get('alias', '')}" == mapping_id:
+                sf["disabled"] = not bool(sf.get("disabled", False))
+                updated = True
+                break
+        if not updated:
+            return {"ok": False, "error": "Paylaşım eşlemesi bulunamadı."}
+        cfg["shared_folders"] = folders
+        _write_bsm_toml(cfg)
+        msg = "Paylaşım dizini durumu güncellendi."
+    elif action == "create_snapshot":
+        label = str(payload.get("label") or "").strip()
+        if not label:
+            return {"ok": False, "error": "Snapshot etiketi boş olamaz."}
+        rc, _, err = _run_bsm(["snapshot", label, "--json"], timeout=60.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = f"Btrfs CoW anlık görüntüsü oluşturuldu: {label}"
+    elif action == "delete_snapshot":
+        snap_id = str(payload.get("snapshotId") or "")
+        try:
+            target = _safe_snapshot_path(cfg, snap_id)
+            shutil.rmtree(target)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        msg = f"Anlık görüntü silindi: {snap_id}"
+    elif action == "restore_snapshot":
+        snap_id = str(payload.get("snapshotId") or "")
+        try:
+            target = _safe_snapshot_path(cfg, snap_id)
+            vm_name = str(cfg.get("vm_name") or "macOS-Tahoe")
+            vm_dir = (_effective_data_root(cfg) / "vms" / vm_name).resolve()
+            if vm_dir.exists():
+                backup_dir = vm_dir.with_name(f"{vm_name}.pre-restore-{int(time.time())}")
+                vm_dir.rename(backup_dir)
+            r = subprocess.run(
+                ["cp", "-a", "--reflink=always", str(target), str(vm_dir)],
+                capture_output=True,
+                text=True,
+                timeout=60.0,
+            )
+            if r.returncode != 0:
+                return {"ok": False, "error": r.stderr.strip() or "cp --reflink geri yüklemesi başarısız."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        msg = f"Anlık görüntü geri yüklendi: {snap_id}"
+    elif action == "doctor_rescan":
+        msg = "Sistem doktoru taraması tamamlandı."
+    elif action == "doctor_remediate":
+        rc, _, err = _run_bsm(["optimize", "--json"], timeout=20.0)
+        if rc != 0:
+            return {"ok": False, "error": err}
+        msg = "Sistem performans ve bellek iyileştirmesi uygulandı."
+    elif action == "aur_sync":
+        pkg_id = str(payload.get("pkgId") or "bsm-toolchain")
+        if pkg_id in ("bsm-toolchain", "all"):
+            rc, _, err = _run_bsm(["toolchain", "install", "--json"], timeout=180.0)
+            if rc != 0:
+                return {"ok": False, "error": err}
+            msg = "bsm-toolchain güncellendi ve sistem paket durumları yenilendi."
+        else:
+            msg = f"{pkg_id} durumu RPM veritabanından doğrulandı."
+    elif action == "set_theme":
+        theme = "light" if payload.get("theme") == "light" else "dark"
+        prefs = _load_prefs()
+        prefs["theme"] = theme
+        _save_prefs(prefs)
+        return {"ok": True, "theme": theme}
+    elif action in ("pick_file", "pick_dir"):
+        if gtk_picker_fn is None:
+            return {"ok": False, "error": "Yerel dosya seçici başsız (headless) modda kullanılamaz."}
+        selected = gtk_picker_fn(is_dir=(action == "pick_dir"), title=str(payload.get("title") or "Seç"))
+        return {"ok": True, "path": selected}
+    else:
+        return {"ok": False, "error": f"Bilinmeyen işlem: {action}"}
+
+    return {"ok": True, "state": collect_state(status_message=msg)}
+
+
+def _peer_uid_matches(client_addr: Tuple[str, int], server_port: int) -> bool:
+    """Fail-closed /proc/net/tcp peer UID check ensuring same-UID loopback caller."""
+    try:
+        ip_str, cli_port = client_addr[0], int(client_addr[1])
+        if ip_str != "127.0.0.1":
+            return False
+        cli_hex = f"0100007F:{cli_port:04X}"
+        srv_hex = f"0100007F:{int(server_port):04X}"
+        my_uid = os.getuid()
+        with open("/proc/net/tcp", "r", encoding="utf-8") as fh:
+            next(fh, None)
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 8 and parts[1] == cli_hex and parts[2] == srv_hex:
+                    return int(parts[7]) == my_uid
+    except Exception:
+        return False
+    return False
+
+
+def make_handler(
+    ui_dir: Path,
+    api_token: str,
+    initial_section: str,
+    gtk_picker_fn=None,
+    boot_nonce: Optional[str] = None,
+):
+    ui_root = ui_dir.resolve()
+    nonce_lock = threading.Lock()
+    nonce_state = {"used": False}
+
+    class BsmWebHandler(SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(ui_dir), **kwargs)
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            pass
+
+        def _is_loopback_origin(self) -> bool:
+            host = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host not in ("127.0.0.1", "localhost", "[::1]", ""):
+                return False
+            origin = self.headers.get("Origin") or ""
+            if origin:
+                p = urlparse(origin)
+                if (p.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+                    return False
+            return True
+
+        def _authorized(self) -> bool:
+            if not self._is_loopback_origin():
+                return False
+            tok = self.headers.get("X-BSM-Token") or ""
+            return hmac.compare_digest(tok, api_token)
+
+        def _send_json(self, code: int, data: Any) -> None:
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/bootstrap":
+                if not self._is_loopback_origin():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden origin"})
+                    return
+                if not _peer_uid_matches(self.client_address, self.server.server_address[1]):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Peer UID mismatch"})
+                    return
+                if boot_nonce is not None:
+                    qs = parse_qs(parsed.query)
+                    supplied = (qs.get("boot") or [self.headers.get("X-BSM-Boot") or ""])[0]
+                    with nonce_lock:
+                        if nonce_state["used"] or not hmac.compare_digest(supplied, boot_nonce):
+                            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid or consumed boot nonce"})
+                            return
+                        nonce_state["used"] = True
+                prefs = _load_prefs()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "token": api_token,
+                        "initialSection": initial_section,
+                        "theme": prefs.get("theme", "dark"),
+                    },
+                )
+                return
+
+            if parsed.path == "/api/state":
+                if not self._authorized():
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Unauthorized"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "state": collect_state()})
+                return
+
+            if parsed.path.startswith("/api/"):
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+                return
+
+            # Serve static Vite bundle cleanly (SPA fallback to index.html)
+            rel = parsed.path.lstrip("/") or "index.html"
+            target = (ui_root / rel).resolve()
+            if not target.is_relative_to(ui_root) or not target.is_file():
+                target = ui_root / "index.html"
+            if not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "UI bundle not found")
+                return
+            mime, _ = mimetypes.guess_type(str(target))
+            data = target.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", f"{mime or 'application/octet-stream'}")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/action":
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+                return
+            if not self._authorized():
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Unauthorized"})
+                return
+            try:
+                clen = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length"})
+                return
+            if clen < 0 or clen > 1024 * 1024:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Payload too large"})
+                return
+            raw = self.rfile.read(clen) if clen > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid JSON"})
+                return
+            action = str(body.get("action") or "")
+            payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+            res = execute_action(action, payload, gtk_picker_fn=gtk_picker_fn)
+            code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+            self._send_json(code, res)
+
+    return BsmWebHandler
+
+
+def main() -> int:
+    require_non_root()
+
+    parser = argparse.ArgumentParser(description="Portadora macOS (BSM) WebKitGTK 6.0 UI")
+    parser.add_argument("--page", default="general", help="Initial section (general|apps|sharing|doctor|aur)")
+    parser.add_argument("--headless-api", action="store_true", help="Run HTTP API server only (no GTK window)")
+    parser.add_argument("--port", type=int, default=0, help="Port to bind on 127.0.0.1 (0=ephemeral)")
+    args = parser.parse_args()
+
+    section = args.page if args.page in ("general", "apps", "sharing", "doctor", "aur") else "general"
+    ui_dir = _bsm_ui_dir()
+    if not (ui_dir / "index.html").is_file():
+        sys.stderr.write(f"blaze-bsm-webui: UI bundle not found at {ui_dir}\n")
+        return 1
+
+    api_token = secrets.token_urlsafe(32)
+    boot_nonce = secrets.token_urlsafe(24)
+
+    if args.headless_api:
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", args.port),
+            make_handler(ui_dir, api_token, section, boot_nonce=boot_nonce),
+        )
+        server.daemon_threads = True
+        actual_port = server.server_address[1]
+        print(
+            json.dumps(
+                {
+                    "url": f"http://127.0.0.1:{actual_port}/?boot={boot_nonce}",
+                    "port": actual_port,
+                    "boot_nonce": boot_nonce,
+                }
+            ),
+            flush=True,
+        )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.shutdown()
+            server.server_close()
+        return 0
+
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("WebKit", "6.0")
+    from gi.repository import Gio, GLib, Gtk, WebKit
+
+    window_ref: Dict[str, Any] = {"win": None}
+
+    def gtk_picker(is_dir: bool = False, title: str = "Seç") -> Optional[str]:
+        win = window_ref.get("win")
+        if win is None:
+            return None
+        done = threading.Event()
+        result_box: Dict[str, Optional[str]] = {"path": None}
+
+        def _open_on_main() -> bool:
+            dlg = Gtk.FileDialog.new()
+            dlg.set_title(title)
+
+            def _cb(d, res):
+                try:
+                    f = d.select_folder_finish(res) if is_dir else d.open_finish(res)
+                    if f is not None:
+                        result_box["path"] = f.get_path()
+                except Exception:
+                    result_box["path"] = None
+                finally:
+                    done.set()
+
+            if is_dir:
+                dlg.select_folder(win, None, _cb)
+            else:
+                dlg.open(win, None, _cb)
+            return False
+
+        GLib.idle_add(_open_on_main)
+        done.wait(timeout=120.0)
+        return result_box["path"]
+
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", args.port),
+        make_handler(ui_dir, api_token, section, gtk_picker, boot_nonce=boot_nonce),
+    )
+    server.daemon_threads = True
+    actual_port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    app = Gtk.Application(application_id="tr.com.blazeos.bsm", flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def on_activate(gtk_app: Gtk.Application) -> None:
+        win = Gtk.ApplicationWindow(application=gtk_app)
+        win.set_title("Portadora macOS — BSM")
+        win.set_default_size(1120, 740)
+        window_ref["win"] = win
+
+        webview = WebKit.WebView()
+        settings = webview.get_settings()
+        settings.set_enable_developer_extras(False)
+        webview.load_uri(f"http://127.0.0.1:{actual_port}/?boot={boot_nonce}")
+        win.set_child(webview)
+        win.present()
+
+    app.connect("activate", on_activate)
+    try:
+        return app.run(None)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

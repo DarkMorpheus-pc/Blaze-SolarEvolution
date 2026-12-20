@@ -602,7 +602,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.12.1", p.stdout)
+        self.assertIn("5.12.2", p.stdout)
 
 
     def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
@@ -749,9 +749,110 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
             "/usr/share/applications/blaze-bsm-fullscreen.desktop",
             "/usr/share/applications/blaze-bsm-installer.desktop",
             "/usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg",
+            "/usr/libexec/blaze-bsm-webui",
+            "/usr/share/blaze-bsm-ui",
         ):
             self.assertIn(expected, solarui_files, f"packages.json solarui missing {expected}")
             self.assertIn(expected, spec_txt, f"solarui.spec missing {expected}")
+
+    def test_bsm_macos_webui_integration_and_security(self):
+        """BSM macOS Sequoia/Tahoe WebUI bundle, solar-shell launcher, token auth, and rootless guard."""
+        import http.client
+        import importlib.machinery
+        import importlib.util
+        import json
+        import os
+        import sys
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        webui = OVERLAY / "usr/libexec/blaze-bsm-webui"
+        self.assertTrue(webui.is_file(), "Missing blaze-bsm-webui")
+        self.assertTrue(os.access(webui, os.X_OK), "blaze-bsm-webui must be executable")
+        webui_src = webui.read_text(encoding="utf-8")
+        self.assertIn("ROOT_EXECUTION_BLOCKED", webui_src)
+        self.assertNotIn("/home/darkmorpheus", webui_src)
+
+        ui_dir = OVERLAY / "usr/share/blaze-bsm-ui"
+        self.assertTrue((ui_dir / "index.html").is_file(), "Missing blaze-bsm-ui/index.html")
+        js_files = list((ui_dir / "assets").glob("*.js"))
+        self.assertTrue(js_files, "Missing built JS bundle in blaze-bsm-ui/assets")
+        for f in js_files:
+            self.assertNotIn(b"/home/darkmorpheus", f.read_bytes())
+
+        bsm_gui_rs = (ROOT / "solarui/crates/solar-shell/src/bsm_gui.rs").read_text(encoding="utf-8")
+        self.assertIn("blaze-bsm-webui", bsm_gui_rs)
+
+        prev_dont_write = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            loader = importlib.machinery.SourceFileLoader("blaze_bsm_webui_mod", str(webui))
+            spec = importlib.util.spec_from_loader("blaze_bsm_webui_mod", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = prev_dont_write
+
+        token = "test-bsm-token-12345"
+        boot_nonce = "test-boot-nonce-abc"
+        srv = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            mod.make_handler(ui_dir, token, "general", boot_nonce=boot_nonce),
+        )
+        srv.daemon_threads = True
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/state")
+            r_unauth = conn.getresponse()
+            r_unauth.read()
+            self.assertEqual(r_unauth.status, 401)
+
+            # Missing boot nonce must be rejected (403)
+            conn.request("GET", "/api/bootstrap")
+            r_no_nonce = conn.getresponse()
+            r_no_nonce.read()
+            self.assertEqual(r_no_nonce.status, 403)
+
+            # Valid single-use boot nonce succeeds once (200), replay fails (403)
+            conn.request("GET", f"/api/bootstrap?boot={boot_nonce}")
+            r_boot = conn.getresponse()
+            boot_data = json.loads(r_boot.read().decode("utf-8"))
+            self.assertEqual(r_boot.status, 200)
+            self.assertEqual(boot_data["token"], token)
+
+            conn.request("GET", f"/api/bootstrap?boot={boot_nonce}")
+            r_replay = conn.getresponse()
+            r_replay.read()
+            self.assertEqual(r_replay.status, 403)
+
+            conn.request(
+                "POST",
+                "/api/action",
+                body=json.dumps({"action": "doctor_rescan"}),
+                headers={"Content-Type": "application/json", "X-BSM-Token": "wrong"},
+            )
+            r_bad_tok = conn.getresponse()
+            r_bad_tok.read()
+            self.assertEqual(r_bad_tok.status, 401)
+
+            conn.request(
+                "POST",
+                "/api/action",
+                body=json.dumps({"action": "doctor_rescan"}),
+                headers={"Content-Type": "application/json", "X-BSM-Token": token},
+            )
+            r_ok = conn.getresponse()
+            ok_data = json.loads(r_ok.read().decode("utf-8"))
+            self.assertEqual(r_ok.status, 200)
+            self.assertTrue(ok_data.get("ok"))
+            self.assertIsInstance(ok_data["state"]["doctorChecks"], list)
+            conn.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 

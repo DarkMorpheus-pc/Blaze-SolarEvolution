@@ -19,7 +19,7 @@ pub const ROOT_EXECUTION_BLOCKED_MSG: &str =
     "Portadora: ROOT_EXECUTION_BLOCKED — Portadora is designed to run rootless. Do not use sudo. Run: portadora <command>";
 
 /// Version identifier of the deterministic Portadora Security Engine included in every `AuditFingerprint`.
-pub const SECURITY_ENGINE_VERSION: &str = "portadora-sec-5.12.1";
+pub const SECURITY_ENGINE_VERSION: &str = "portadora-sec-5.12.2";
 
 /// Pure testable helper verifying an effective UID is non-root.
 pub fn check_euid_not_root(euid: u32) -> Result<(), String> {

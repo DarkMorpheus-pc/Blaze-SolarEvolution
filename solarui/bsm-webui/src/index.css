@@ -1,0 +1,371 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Authentic macOS Sequoia / Tahoe Human Interface Guidelines Tokens
+ * Mapped from AppKit NSColor & SwiftUI GroupedFormStyle specifications:
+ * - windowBackgroundColor (detail pane background)
+ * - controlBackgroundColor / grouped NSBox surface
+ * - NSVisualEffectView.Material.sidebar & headerView
+ * - NSButton.BezelStyle.push (6px continuous curve, specular top edge, subtle shadow)
+ * - NSPopUpButton, NSSwitch (regular & mini), NSSegmentedControl, Help Button (?)
+ */
+
+:root {
+  color-scheme: light;
+
+  /* AppKit Window & Grouped Form Surfaces (Light Mode) */
+  --window-bg: #f1f1f4;
+  --group-bg: #ffffff;
+  --group-row-hover: rgba(0, 0, 0, 0.024);
+  --sidebar-glass: rgba(233, 233, 238, 0.82);
+  --toolbar-glass: rgba(241, 241, 244, 0.82);
+  --split-divider: rgba(0, 0, 0, 0.13);
+
+  /* Typography & Hairlines */
+  --label: #1d1d1f;
+  --label-2: rgba(60, 60, 67, 0.74);
+  --label-3: rgba(60, 60, 67, 0.46);
+  --placeholder: rgba(60, 60, 67, 0.56);
+  --separator: rgba(60, 60, 67, 0.13);
+  --group-border: rgba(0, 0, 0, 0.09);
+  --group-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+
+  /* macOS Push Button Bezels (Normal Role) */
+  --push-bg: #ffffff;
+  --push-bg-hover: #f7f7f9;
+  --push-bg-active: #ebebef;
+  --push-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.13);
+
+  /* macOS Input / Field & Segmented Track */
+  --field-bg: #ffffff;
+  --field-border: rgba(0, 0, 0, 0.16);
+  --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  --sidebar-search-bg: rgba(0, 0, 0, 0.06);
+  --segment-track: rgba(0, 0, 0, 0.07);
+  --segment-thumb: #ffffff;
+  --segment-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --switch-off: rgba(120, 120, 128, 0.24);
+  --toolbar-hover: rgba(0, 0, 0, 0.06);
+
+  /* macOS Unified System Colors (WCAG >= 4.5:1 verified where paired with text) */
+  --sys-blue: #007aff;
+  --sys-blue-solid: #0071ec;
+  --sys-blue-gradient: linear-gradient(180deg, #1988ff 0%, #006ee6 100%);
+  --sys-blue-gradient-active: linear-gradient(180deg, #0068db 0%, #005bc2 100%);
+  --sys-blue-text: #0062ce;
+  --sys-blue-soft: rgba(0, 113, 236, 0.1);
+
+  --sys-indigo: #5856d6;
+  --sys-cyan: #0090d9;
+  --sys-green: #1d9a43;
+  --sys-green-tile: #28cd41;
+  --sys-orange: #c96a00;
+  --sys-orange-tile: #ff9500;
+  --sys-red: #d70015;
+  --sys-red-soft: rgba(215, 0, 21, 0.09);
+  --sys-gray: #8e8e93;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --ease-macos: cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* AppKit Window & Grouped Form Surfaces (Dark Mode — True macOS Charcoal, NEVER OLED #000) */
+  --window-bg: #1e1e20;
+  --group-bg: #28282b;
+  --group-row-hover: rgba(255, 255, 255, 0.03);
+  --sidebar-glass: rgba(36, 36, 39, 0.8);
+  --toolbar-glass: rgba(30, 30, 32, 0.8);
+  --split-divider: rgba(0, 0, 0, 0.55);
+
+  /* Typography & Hairlines */
+  --label: #f5f5f7;
+  --label-2: rgba(235, 235, 245, 0.66);
+  --label-3: rgba(235, 235, 245, 0.4);
+  --placeholder: rgba(235, 235, 245, 0.46);
+  --separator: rgba(255, 255, 255, 0.085);
+  --group-border: rgba(255, 255, 255, 0.085);
+  --group-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.06);
+
+  /* macOS Push Button Bezels (Normal Role — Elevated Gray with Top Specular Edge) */
+  --push-bg: #46464b;
+  --push-bg-hover: #525258;
+  --push-bg-active: #3c3c41;
+  --push-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.18), 0 0.5px 1.5px rgba(0, 0, 0, 0.4);
+
+  /* macOS Input / Field & Segmented Track */
+  --field-bg: rgba(255, 255, 255, 0.07);
+  --field-border: rgba(255, 255, 255, 0.14);
+  --field-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.2);
+  --sidebar-search-bg: rgba(255, 255, 255, 0.08);
+  --segment-track: rgba(0, 0, 0, 0.28);
+  --segment-thumb: #525257;
+  --segment-thumb-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --switch-off: rgba(255, 255, 255, 0.2);
+  --toolbar-hover: rgba(255, 255, 255, 0.08);
+
+  /* macOS Unified System Colors (Dark Mode) */
+  --sys-blue: #0a84ff;
+  --sys-blue-solid: #0974df;
+  --sys-blue-gradient: linear-gradient(180deg, #1d8eff 0%, #0870db 100%);
+  --sys-blue-gradient-active: linear-gradient(180deg, #0972de 0%, #065cb8 100%);
+  --sys-blue-text: #4ca3ff;
+  --sys-blue-soft: rgba(10, 132, 255, 0.18);
+
+  --sys-indigo: #5e5ce6;
+  --sys-cyan: #64d2ff;
+  --sys-green: #30d158;
+  --sys-green-tile: #30d158;
+  --sys-orange: #ff9f0a;
+  --sys-orange-tile: #ff9f0a;
+  --sys-red: #ff453a;
+  --sys-red-soft: rgba(255, 69, 58, 0.16);
+  --sys-gray: #98989d;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--window-bg);
+  color: var(--label);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Functional Layer Materials (Sidebar & Unified Titlebar/Toolbar ONLY) */
+.macos-sidebar {
+  background-color: var(--sidebar-glass);
+  backdrop-filter: blur(28px) saturate(1.45);
+  -webkit-backdrop-filter: blur(28px) saturate(1.45);
+  border-right: 1px solid var(--split-divider);
+}
+
+.macos-toolbar {
+  background-color: var(--toolbar-glass);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border-bottom: 1px solid var(--separator);
+}
+
+/* Content Layer: SwiftUI Form(.grouped) / AppKit NSBox (10px radius, opaque) */
+.macos-group-box {
+  background-color: var(--group-bg);
+  border: 1px solid var(--group-border);
+  box-shadow: var(--group-shadow);
+  border-radius: 10px;
+}
+
+/* Inset form row hairline divider aligned with leading content */
+.macos-form-row {
+  position: relative;
+}
+.macos-form-row + .macos-form-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 0;
+  height: 1px;
+  background-color: var(--separator);
+}
+
+@layer components {
+  /*
+   * Authentic macOS Push Buttons (NSButton.BezelStyle.push)
+   * - 6px continuous corner radius
+   * - Compact 28px control height (with accessible hit comfort)
+   * - Top specular highlight + crisp press state
+   */
+  .macos-push-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 450;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: var(--push-bg);
+    color: var(--label);
+    box-shadow: var(--push-shadow);
+    transition: background-color 110ms var(--ease-macos), transform 80ms var(--ease-macos);
+  }
+  .macos-push-btn:hover:not(:disabled) {
+    background: var(--push-bg-hover);
+  }
+  .macos-push-btn:active:not(:disabled) {
+    background: var(--push-bg-active);
+    transform: scale(0.99);
+  }
+  .macos-push-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  /* Primary Default Push Button (Accent Blue Gradient Bezel) */
+  .macos-push-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 4px 13px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: var(--sys-blue-gradient);
+    color: #ffffff;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.3), 0 0.5px 1.5px rgba(0, 0, 0, 0.3);
+    transition: filter 110ms var(--ease-macos), transform 80ms var(--ease-macos);
+  }
+  .macos-push-btn-primary:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+  .macos-push-btn-primary:active:not(:disabled) {
+    background: var(--sys-blue-gradient-active);
+    transform: scale(0.99);
+  }
+  .macos-push-btn-primary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Destructive Role Push Button */
+  .macos-push-btn-destructive {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: var(--push-bg);
+    color: var(--sys-red);
+    box-shadow: var(--push-shadow);
+    transition: background-color 110ms var(--ease-macos);
+  }
+  .macos-push-btn-destructive:hover:not(:disabled) {
+    background: var(--sys-red-soft);
+  }
+
+  /* Borderless Toolbar Item Button */
+  .macos-toolbar-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    color: var(--label-2);
+    transition: background-color 110ms var(--ease-macos), color 110ms var(--ease-macos);
+  }
+  .macos-toolbar-item:hover:not(:disabled) {
+    background-color: var(--toolbar-hover);
+    color: var(--label);
+  }
+  .macos-toolbar-item:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+
+  /* Text Fields & Steppers */
+  .macos-text-field {
+    min-height: 26px;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 13px;
+    background-color: var(--field-bg);
+    color: var(--label);
+    border: 1px solid var(--field-border);
+    box-shadow: var(--field-shadow);
+    transition: border-color 120ms var(--ease-macos);
+  }
+  .macos-text-field::placeholder {
+    color: var(--placeholder);
+  }
+
+  /* Circular macOS Help Button (?) */
+  .macos-help-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--push-bg);
+    color: var(--label);
+    box-shadow: var(--push-shadow);
+    transition: background-color 110ms var(--ease-macos);
+  }
+  .macos-help-btn:hover {
+    background: var(--push-bg-hover);
+  }
+}
+
+/* Accessibility accommodations */
+@media (prefers-reduced-transparency: reduce) {
+  .macos-sidebar,
+  .macos-toolbar {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: var(--group-bg);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  .dark {
+    --group-border: currentColor;
+    --separator: rgba(128, 128, 128, 0.45);
+    --field-border: currentColor;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:focus-visible {
+  outline: 2.5px solid var(--sys-blue);
+  outline-offset: 1px;
+}

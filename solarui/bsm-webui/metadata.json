@@ -1,0 +1,6 @@
+{
+  "name": "Portadora macOS",
+  "description": "Apple HIG tasarım diline sadık, minimalist ve modern Portadora macOS (BSM - Blaze Subsystem for macOS) yönetim arayüzü.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

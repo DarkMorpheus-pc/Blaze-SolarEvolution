@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.12.1
+Version:        5.12.2
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.2-1
+- Align blaze-recovery with Blaze SolarEvolution 5.12.2
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.1-1
 - Fix BERE GUI 100% CPU MutationObserver microtask freeze, upgrade RecoveryAPIHandler to ThreadingHTTPServer with mount locks, deduplicate app.js bootstrap token fetches, and bump to 5.12.1
 * Fri Dec 18 2026 Blaze Release <release@blazeos.com.tr> - 5.11.0-1

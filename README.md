@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.12.1
+# Blaze SolarEvolution 5.12.2
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,15 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.1
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.2
+
+Bu ince ayar surumu (`5.12.2`, `+0.00.1`, Fedora 45 tabanli), **Portadora macOS (BSM)** icin Apple HIG / macOS Sequoia-Tahoe tasarim diline sahip yeni WebKitGTK 6.0 yonetim arayuzunu canli `bsm` arka ucuyla birlestirir:
+
+- **Yeni Portadora macOS (BSM) Arayuzu (`solarui-5.12.2-1.blaze`):** `solarui/bsm-webui` (React + TypeScript + Tailwind) arayuzu `/usr/share/blaze-bsm-ui` altina derlenerek kok-haklari gerektirmeyen `WebKitGTK 6.0` ana bilgisayari (`/usr/libexec/blaze-bsm-webui`) uzerinden `/usr/bin/blaze-bsm` (`solar-shell bsm`) ile entegre edildi. Koyu/acik tema kaliciligi, kenar cubugu arama ve geri/ileri gezintisi, gercek `bsm` calisma zamani/doktor/uygulama/WebDAV/Btrfs CoW snapshot islemleri ve yerel `X-BSM-Token` guvenlik dogrulamasi ile calisir (`BLAZE_BSM_FORCE_GTK=1` ile GTK4 yedegi korunur).
+
+---
+
+## Onceki Ozellik & Kararlilik Surumu — Blaze SolarEvolution 5.12.1
 
 Bu ozellik ve kararlilik surumu (`5.12.1`, `+0.01` yeni alt sistem + `+0.00.1` BERE duzeltmesi, Fedora 45 tabanli), **Portadora macOS (BSM)** yerel macOS alt sistemini, **Tam macOS Modu** performans optimizasyonunu ve **BERE grafik kurtarma ortamindaki (WebKitGTK 6.0) yuzde 100 CPU donma duzeltmesini** bir arada sunar:
 
@@ -160,7 +168,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.12.1** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
+**Blaze SolarEvolution 5.12.2** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
 
 The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -193,7 +201,7 @@ The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offlin
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.12.1
+Blaze-SolarEvolution 5.12.2
 |-- build_f45_final.sh          # Online ISO build script (Squashfs + xorriso + SELinux)
 |-- build_f45_offline.sh        # Offline ISO build script
 |-- blazeos_custom_apps/        # Custom-developed system tools and desktop configurations
@@ -216,8 +224,8 @@ Blaze-SolarEvolution 5.12.1
 |-- solarui/                    # SolarUI Rust crates (solar-shell, session, common, portadora, freeze-guard)
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit & regression verification suite
-|-- Blaze-SolarEvolution-5.12.1-RC-x86_64.iso.sha256 # Official build checksum
-`-- README.md                   # Release documentation (5.12.1)
+|-- Blaze-SolarEvolution-5.12.2-RC-x86_64.iso.sha256 # Official build checksum
+`-- README.md                   # Release documentation (5.12.2)
 ```
 
 ---
@@ -266,7 +274,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.12.1-RC-x86_64.iso.sha256`.
+Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.12.2-RC-x86_64.iso.sha256`.
 
 ---
 

@@ -144,6 +144,29 @@ pub fn launch_bsm_window_with_page(initial_page: Option<String>) {
         std::process::exit(1);
     }
 
+    if std::env::var_os("BLAZE_BSM_FORCE_GTK").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        let webui_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().and_then(|d| d.parent()).map(|p| p.join("libexec/blaze-bsm-webui")))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("/usr/libexec/blaze-bsm-webui"));
+        let ui_bundle = PathBuf::from("/usr/share/blaze-bsm-ui/index.html");
+        if webui_path.is_file() && (ui_bundle.is_file() || std::env::var_os("BLAZE_BSM_UI_DIR").is_some()) {
+            let web_section = match initial_page.as_deref() {
+                Some("apps") => "apps",
+                Some("storage") | Some("sharing") => "sharing",
+                Some("doctor") => "doctor",
+                Some("aur") => "aur",
+                _ => "general",
+            };
+            match Command::new(&webui_path).arg("--page").arg(web_section).status() {
+                Ok(st) if st.success() => return,
+                Ok(st) => eprintln!("blaze-bsm-webui exited with {st}, falling back to GTK4 manager"),
+                Err(err) => eprintln!("blaze-bsm-webui launch failed ({err}), falling back to GTK4 manager"),
+            }
+        }
+    }
+
     let valid_page = match initial_page.as_deref() {
         Some("overview" | "apps" | "storage" | "doctor") => initial_page,
         _ => None,

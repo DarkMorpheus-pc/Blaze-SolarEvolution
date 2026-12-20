@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.12.1
+Version:        5.12.2
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -12,6 +12,8 @@ Source0:        %{name}-%{version}.tar
 ExclusiveArch:  x86_64
 Requires:       gtk4
 Requires:       qt6-qtmultimedia
+Requires:       python3-gobject
+Requires:       webkitgtk6.0
 Recommends:     bubblewrap
 Recommends:     podman
 Recommends:     libnotify
@@ -57,6 +59,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-freeze-guard
 /usr/libexec/blaze-subtitle-worker
 /usr/libexec/blaze-cyber-qemu-bridge
+/usr/libexec/blaze-bsm-webui
 %config(noreplace) /etc/solarui/blaze-bsm.kdl
 /usr/lib/systemd/user/bsmd.service
 /usr/share/applications/blaze-ai-motion.desktop
@@ -71,6 +74,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg
 /usr/share/portadora
 /usr/share/solarui
+/usr/share/blaze-bsm-ui
 /usr/share/quickshell/blaze-live
 /usr/share/quickshell/blaze-lock
 /usr/share/quickshell/blaze-firebond
@@ -96,6 +100,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.2-1
+- Replace BSM GTK4 manager with macOS Sequoia/Tahoe WebKitGTK 6.0 WebUI (blaze-bsm-webui + /usr/share/blaze-bsm-ui) wired to live bsm backend
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.1-1
 - Add Portadora macOS (BSM) rootless KVM + reims-vgpu + Wayland/Niri macOS subsystem (bsm, bsmd, bsmlaunch, blaze-bsm, bsm-compositor, SO_PEERCRED IPC, ROOT_EXECUTION_BLOCKED, Btrfs nocow reflink snapshots, GTK4 manager, Portadora header bridge, Recommends: spice-server)
 - Add Tam macOS Modu (blaze-bsm-fullscreen) with active SolarUI shell suspension, watchdog respawn guard, Niri fullscreen focus, and automatic shell restoration on VM exit

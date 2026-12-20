@@ -118,3 +118,7 @@ solarui/.cargo/
 solarui/.config/
 solarui/.local/
 .worktrees/
+
+# BSM WebUI build artifacts
+solarui/bsm-webui/node_modules/
+solarui/bsm-webui/dist/
