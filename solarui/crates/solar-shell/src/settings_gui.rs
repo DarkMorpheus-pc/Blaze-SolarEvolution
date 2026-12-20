@@ -1030,95 +1030,8 @@ fn populate_settings_window(
     let magic_pointer_tab = build_magic_pointer_tab(fluid_cloud.clone());
     let lock_motion_tab = build_lock_motion_tab(fluid_cloud.clone());
 
-    // Shortcuts & Welcome HUD Page
-    let hud_tab = GtkBox::new(Orientation::Vertical, 8);
-    hud_tab.append(&build_page_header(
-        t("Kısayollar", "Shortcuts"),
-        t(
-            "Başlangıç karşılama penceresi ve sistem klavye kısayolları",
-            "Startup welcome window and system keyboard shortcuts",
-        ),
-    ));
-
-    let h_sec = GtkBox::new(Orientation::Vertical, 12);
-    h_sec.add_css_class("section-box");
-
-    let h_title = Label::new(Some(t(
-        "Karşılama ve kısayol rehberi",
-        "Welcome & shortcuts guide",
-    )));
-    h_title.add_css_class("section-title");
-    h_title.set_halign(gtk4::Align::Start);
-    h_sec.append(&h_title);
-
-    let h_sub = Label::new(Some(t(
-        "Klavye kısayol özetini ve ilk kurulum rehberini istediğiniz zaman açabilirsiniz",
-        "Open the keyboard shortcut overview and setup guide at any time",
-    )));
-    h_sub.add_css_class("setting-subtext");
-    h_sub.set_wrap(true);
-    h_sub.set_xalign(0.0);
-    h_sub.set_halign(gtk4::Align::Start);
-    h_sec.append(&h_sub);
-
-    let open_welcome_btn = Button::with_label(t("Rehberi aç", "Open guide"));
-    open_welcome_btn.add_css_class("action-btn");
-    open_welcome_btn.set_halign(gtk4::Align::Start);
-    open_welcome_btn.connect_clicked(|_| {
-        let _ = Command::new("solar-shell").arg("welcome").spawn();
-    });
-    h_sec.append(&open_welcome_btn);
-
-    let cfg = SolarConfig::load();
-    let chk_startup = CheckButton::with_label(t(
-        "Oturum açılışında karşılama penceresini göster",
-        "Show welcome window on session startup",
-    ));
-    chk_startup.set_active(cfg.shortcuts_hud.show_at_startup);
-    let cloud_hud = fluid_cloud.clone();
-    chk_startup.connect_toggled(move |cb| {
-        let mut c = SolarConfig::load();
-        c.shortcuts_hud.show_at_startup = cb.is_active();
-        let _ = c.save();
-        cloud_hud.pulse(
-            t("Karşılama tercihi kaydedildi", "Welcome preference saved"),
-            FluidCloudTone::Success,
-            false,
-        );
-    });
-    h_sec.append(&chk_startup);
-
-    let chime_row = GtkBox::new(Orientation::Horizontal, 10);
-    chime_row.set_margin_top(6);
-    let chk_chime = CheckButton::with_label(t(
-        "Oturum açılışında yumuşak açılış sesini çal",
-        "Play soft startup chime on login",
-    ));
-    chk_chime.set_active(cfg.acoustic.startup_chime_enabled);
-    chk_chime.set_hexpand(true);
-    let cloud_chime = fluid_cloud.clone();
-    chk_chime.connect_toggled(move |cb| {
-        let mut c = SolarConfig::load();
-        c.acoustic.startup_chime_enabled = cb.is_active();
-        let _ = c.save();
-        cloud_chime.pulse(
-            t("Açılış sesi tercihi kaydedildi", "Startup chime preference saved"),
-            FluidCloudTone::Success,
-            false,
-        );
-    });
-    let btn_chime_preview = Button::with_label(t("Önizle", "Preview"));
-    btn_chime_preview.add_css_class("action-btn");
-    btn_chime_preview.connect_clicked(|_| {
-        let _ = Command::new("solar-shell")
-            .args(["play-startup-chime", "--force"])
-            .spawn();
-    });
-    chime_row.append(&chk_chime);
-    chime_row.append(&btn_chime_preview);
-    h_sec.append(&chime_row);
-
-    hud_tab.append(&h_sec);
+    // Shortcuts & Welcome HUD Page (Interactive Keyboard Shortcuts Center)
+    let hud_tab = build_shortcuts_center_tab(fluid_cloud.clone());
 
     // About Page
     let about_tab = GtkBox::new(Orientation::Vertical, 8);
@@ -1148,8 +1061,8 @@ fn populate_settings_window(
     about_titles.append(&a_name);
 
     let a_sig = Label::new(Some(t(
-        "Blaze SolarEvolution 5.12.3 masaüstü ortamı",
-        "Blaze SolarEvolution 5.12.3 desktop environment",
+        "Blaze SolarEvolution 5.12.4 masaüstü ortamı",
+        "Blaze SolarEvolution 5.12.4 desktop environment",
     )));
     a_sig.add_css_class("setting-subtext");
     a_sig.set_halign(gtk4::Align::Start);
@@ -1172,7 +1085,7 @@ fn populate_settings_window(
                 .map(|v| v.trim().trim_matches('"').to_string())
         })
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "5.12.3".to_string());
+        .unwrap_or_else(|| "5.12.4".to_string());
 
     a_sec.append(&build_kv_row(t("Sürüm", "Version"), &os_ver));
     a_sec.append(&build_kv_row(t("Çekirdek", "Kernel"), &format!("Linux {}", kern_ver)));
@@ -8140,6 +8053,17 @@ fn gdk_key_to_niri_token(key: gdk::Key) -> Option<String> {
         "Return" | "KP_Enter" => Some("Return".to_string()),
         "Tab" | "ISO_Left_Tab" => Some("Tab".to_string()),
         "Escape" => Some("Escape".to_string()),
+        "BackSpace" => Some("BackSpace".to_string()),
+        "Delete" => Some("Delete".to_string()),
+        "Insert" => Some("Insert".to_string()),
+        "Home" => Some("Home".to_string()),
+        "End" => Some("End".to_string()),
+        "Page_Up" | "Prior" => Some("Page_Up".to_string()),
+        "Page_Down" | "Next" => Some("Page_Down".to_string()),
+        "Left" => Some("Left".to_string()),
+        "Right" => Some("Right".to_string()),
+        "Up" => Some("Up".to_string()),
+        "Down" => Some("Down".to_string()),
         "Print" => Some("Print".to_string()),
         "comma" => Some("Comma".to_string()),
         "period" => Some("Period".to_string()),
@@ -9900,6 +9824,401 @@ fn build_sddm_tab(fluid_cloud: FluidCloud) -> GtkBox {
     }
 
     tab.append(&opt_sec);
+    tab
+}
+
+fn build_shortcuts_center_tab(fluid_cloud: FluidCloud) -> GtkBox {
+    use crate::shortcuts_center::{
+        apply_preset, apply_shortcut, current_combo_for, pretty_combo, KeyboardPreset,
+        ShortcutCategory, SHORTCUT_CATALOG,
+    };
+
+    let tab = GtkBox::new(Orientation::Vertical, 10);
+    tab.append(&build_page_header(
+        t("Kısayol Merkezi", "Keyboard Shortcuts Center"),
+        t(
+            "Standart veya %65 kompakt klavye düzeni seçin, tüm sistem ve Blaze Motion kısayollarını çakışma denetimiyle canlı düzenleyin",
+            "Choose a Standard or 65% compact keyboard layout, and customize all system and Blaze Motion shortcuts live with conflict detection",
+        ),
+    ));
+
+    // ── Card 1: Keyboard Layout Presets (Standard vs 65% Compact) ────────
+    let preset_sec = GtkBox::new(Orientation::Vertical, 10);
+    preset_sec.add_css_class("section-box");
+
+    let p_title = Label::new(Some(t(
+        "Klavye Form Faktörü Profili",
+        "Keyboard Form-Factor Preset",
+    )));
+    p_title.add_css_class("section-title");
+    p_title.set_halign(gtk4::Align::Start);
+    preset_sec.append(&p_title);
+
+    let p_sub = Label::new(Some(t(
+        "%65 / kompakt klavyelerde F1–F12, PrintScreen ve ok tuşları Fn katmanında olduğu için tek tıkla ergonomik alternatifler atanır (ör. Ekran görüntüsü: Win+Shift+P, Klip: Win+Shift+C).",
+        "On 65% / compact keyboards without dedicated F-keys, PrintScreen, or arrows, apply ergonomic alternatives in one click (e.g. Screenshot: Win+Shift+P, Clip: Win+Shift+C).",
+    )));
+    p_sub.add_css_class("setting-subtext");
+    p_sub.set_wrap(true);
+    p_sub.set_xalign(0.0);
+    p_sub.set_halign(gtk4::Align::Start);
+    preset_sec.append(&p_sub);
+
+    let preset_btns = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_std = Button::with_label(t("Standart (Tam Boy)", "Standard (Full-Size)"));
+    btn_std.add_css_class("secondary-btn");
+    let btn_65 = Button::with_label(t("%65 / Kompakt Profili Uygula", "Apply 65% / Compact Preset"));
+    btn_65.add_css_class("action-btn");
+    preset_btns.append(&btn_std);
+    preset_btns.append(&btn_65);
+    preset_sec.append(&preset_btns);
+
+    let preset_status = Label::new(None);
+    preset_status.add_css_class("setting-subtext");
+    preset_status.set_wrap(true);
+    preset_status.set_xalign(0.0);
+    preset_status.set_halign(gtk4::Align::Start);
+    preset_sec.append(&preset_status);
+
+    tab.append(&preset_sec);
+
+    // ── Card 2: Filter & Editable Shortcuts Table ────────────────────────
+    let list_sec = GtkBox::new(Orientation::Vertical, 10);
+    list_sec.add_css_class("section-box");
+
+    let filter_row = GtkBox::new(Orientation::Horizontal, 8);
+    let search_entry = Entry::new();
+    search_entry.set_hexpand(true);
+    search_entry.set_placeholder_text(Some(t(
+        "Kısayol veya eylem ara (ör. klip, ekran, pencere, F8)...",
+        "Search shortcuts or actions (e.g. clip, screen, window, F8)...",
+    )));
+    filter_row.append(&search_entry);
+
+    let cat_combo = gtk4::ComboBoxText::new();
+    cat_combo.append(Some("all"), t("Tümü", "All"));
+    cat_combo.append(Some("window"), ShortcutCategory::Window.label(ui_lang().is_tr()));
+    cat_combo.append(Some("shell"), ShortcutCategory::Shell.label(ui_lang().is_tr()));
+    cat_combo.append(Some("apps"), ShortcutCategory::Apps.label(ui_lang().is_tr()));
+    cat_combo.append(
+        Some("blazemotion"),
+        ShortcutCategory::BlazeMotion.label(ui_lang().is_tr()),
+    );
+    cat_combo.set_active_id(Some("all"));
+    filter_row.append(&cat_combo);
+    list_sec.append(&filter_row);
+
+    let rows_box = GtkBox::new(Orientation::Vertical, 6);
+    list_sec.append(&rows_box);
+
+    let global_fb = Label::new(None);
+    global_fb.add_css_class("setting-subtext");
+    global_fb.set_wrap(true);
+    global_fb.set_xalign(0.0);
+    global_fb.set_halign(gtk4::Align::Start);
+    list_sec.append(&global_fb);
+
+    let badges: std::rc::Rc<std::cell::RefCell<Vec<(usize, Label, GtkBox)>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+
+    let is_tr = ui_lang().is_tr();
+    for (idx, spec) in SHORTCUT_CATALOG.iter().enumerate() {
+        let row = GtkBox::new(Orientation::Horizontal, 8);
+        row.set_margin_top(2);
+        row.set_margin_bottom(2);
+
+        let info_col = GtkBox::new(Orientation::Vertical, 2);
+        info_col.set_hexpand(true);
+        let title_lbl = Label::new(Some(if is_tr { spec.title_tr } else { spec.title_en }));
+        title_lbl.set_halign(gtk4::Align::Start);
+        title_lbl.set_xalign(0.0);
+        let cat_lbl = Label::new(Some(spec.category.label(is_tr)));
+        cat_lbl.add_css_class("setting-subtext");
+        cat_lbl.set_halign(gtk4::Align::Start);
+        cat_lbl.set_xalign(0.0);
+        info_col.append(&title_lbl);
+        info_col.append(&cat_lbl);
+        row.append(&info_col);
+
+        let cur = current_combo_for(spec);
+        let key_badge = Label::new(Some(&pretty_combo(&cur, is_tr)));
+        key_badge.add_css_class("lf-keycap");
+        key_badge.set_valign(gtk4::Align::Center);
+        row.append(&key_badge);
+
+        let cap_btn = gtk4::ToggleButton::with_label(t("Değiştir", "Remap"));
+        cap_btn.add_css_class("secondary-btn");
+        cap_btn.set_valign(gtk4::Align::Center);
+        row.append(&cap_btn);
+
+        let rst_btn = Button::with_label(t("Sıfırla", "Reset"));
+        rst_btn.add_css_class("secondary-btn");
+        rst_btn.set_valign(gtk4::Align::Center);
+        row.append(&rst_btn);
+
+        // Toggle prompt label on Capture
+        {
+            let cap_c = cap_btn.clone();
+            cap_btn.connect_toggled(move |b| {
+                if b.is_active() {
+                    b.set_label(t("Tuşa basın (Esc iptal)...", "Press keys (Esc cancel)..."));
+                } else {
+                    b.set_label(t("Değiştir", "Remap"));
+                }
+                let _ = &cap_c;
+            });
+        }
+
+        // Live EventControllerKey capture on the Remap button
+        {
+            let cap_ctrl = gtk4::EventControllerKey::new();
+            let cap_c = cap_btn.clone();
+            let badge_c = key_badge.clone();
+            let fb_c = global_fb.clone();
+            let cloud_c = fluid_cloud.clone();
+            cap_ctrl.connect_key_pressed(move |_, key, _, state| {
+                if !cap_c.is_active() {
+                    return glib::Propagation::Proceed;
+                }
+                if key == gdk::Key::Escape {
+                    cap_c.set_active(false);
+                    return glib::Propagation::Stop;
+                }
+                let Some(k_tok) = gdk_key_to_niri_token(key) else {
+                    return glib::Propagation::Stop;
+                };
+                let mut parts: Vec<String> = Vec::new();
+                if state.contains(gdk::ModifierType::SUPER_MASK)
+                    || state.contains(gdk::ModifierType::META_MASK)
+                {
+                    parts.push("Win".to_string());
+                }
+                if state.contains(gdk::ModifierType::CONTROL_MASK) {
+                    parts.push("Ctrl".to_string());
+                }
+                if state.contains(gdk::ModifierType::ALT_MASK) {
+                    parts.push("Alt".to_string());
+                }
+                if state.contains(gdk::ModifierType::SHIFT_MASK) {
+                    parts.push("Shift".to_string());
+                }
+                parts.push(k_tok);
+                let combo = parts.join("+");
+                cap_c.set_active(false);
+
+                match apply_shortcut(spec, &combo) {
+                    Ok(canon) => {
+                        let disp = pretty_combo(&canon, is_tr);
+                        badge_c.set_text(&disp);
+                        fb_c.remove_css_class("status-err");
+                        fb_c.add_css_class("status-ok");
+                        let msg = if is_tr {
+                            format!("{} -> {} kaydedildi ve Niri yenilendi.", spec.title_tr, disp)
+                        } else {
+                            format!("{} -> {} saved and Niri reloaded.", spec.title_en, disp)
+                        };
+                        fb_c.set_text(&msg);
+                        cloud_c.pulse(&msg, FluidCloudTone::Success, false);
+                    }
+                    Err((err_tr, err_en)) => {
+                        fb_c.remove_css_class("status-ok");
+                        fb_c.add_css_class("status-err");
+                        let msg = if is_tr { err_tr } else { err_en };
+                        fb_c.set_text(&msg);
+                        cloud_c.pulse(&msg, FluidCloudTone::Warning, false);
+                    }
+                }
+                glib::Propagation::Stop
+            });
+            cap_btn.add_controller(cap_ctrl);
+        }
+
+        // Reset to standard default
+        {
+            let badge_c = key_badge.clone();
+            let fb_c = global_fb.clone();
+            let cloud_c = fluid_cloud.clone();
+            rst_btn.connect_clicked(move |_| {
+                match apply_shortcut(spec, spec.standard_combo) {
+                    Ok(canon) => {
+                        let disp = pretty_combo(&canon, is_tr);
+                        badge_c.set_text(&disp);
+                        fb_c.remove_css_class("status-err");
+                        fb_c.add_css_class("status-ok");
+                        let msg = if is_tr {
+                            format!("Varsayılana döndürüldü: {}", disp)
+                        } else {
+                            format!("Reset to default: {}", disp)
+                        };
+                        fb_c.set_text(&msg);
+                        cloud_c.pulse(&msg, FluidCloudTone::Success, false);
+                    }
+                    Err((err_tr, err_en)) => {
+                        fb_c.remove_css_class("status-ok");
+                        fb_c.add_css_class("status-err");
+                        let msg = if is_tr { err_tr } else { err_en };
+                        fb_c.set_text(&msg);
+                        cloud_c.pulse(&msg, FluidCloudTone::Warning, false);
+                    }
+                }
+            });
+        }
+
+        rows_box.append(&row);
+        badges.borrow_mut().push((idx, key_badge, row));
+    }
+
+    // Search + category filter wiring
+    let apply_filter = {
+        let badges_c = badges.clone();
+        let search_c = search_entry.clone();
+        let cat_c = cat_combo.clone();
+        std::rc::Rc::new(move || {
+            let q = search_c.text().to_string().to_lowercase();
+            let cat_id = cat_c
+                .active_id()
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| "all".to_string());
+            for (idx, badge, row) in badges_c.borrow().iter() {
+                let spec = &SHORTCUT_CATALOG[*idx];
+                let cat_match = match cat_id.as_str() {
+                    "window" => spec.category == ShortcutCategory::Window,
+                    "shell" => spec.category == ShortcutCategory::Shell,
+                    "apps" => spec.category == ShortcutCategory::Apps,
+                    "blazemotion" => spec.category == ShortcutCategory::BlazeMotion,
+                    _ => true,
+                };
+                let q_match = q.is_empty()
+                    || spec.title_tr.to_lowercase().contains(&q)
+                    || spec.title_en.to_lowercase().contains(&q)
+                    || badge.text().to_lowercase().contains(&q);
+                row.set_visible(cat_match && q_match);
+            }
+        })
+    };
+    {
+        let f = apply_filter.clone();
+        search_entry.connect_changed(move |_| f());
+    }
+    {
+        let f = apply_filter.clone();
+        cat_combo.connect_changed(move |_| f());
+    }
+
+    // Preset apply buttons refresh all badges
+    let wire_preset = |btn: &Button, preset: KeyboardPreset| {
+        let badges_c = badges.clone();
+        let status_c = preset_status.clone();
+        let cloud_c = fluid_cloud.clone();
+        btn.connect_clicked(move |_| match apply_preset(preset) {
+            Ok(()) => {
+                for (idx, badge, _) in badges_c.borrow().iter() {
+                    let cur = current_combo_for(&SHORTCUT_CATALOG[*idx]);
+                    badge.set_text(&pretty_combo(&cur, is_tr));
+                }
+                status_c.remove_css_class("status-err");
+                status_c.add_css_class("status-ok");
+                let msg = match (preset, is_tr) {
+                    (KeyboardPreset::Standard, true) => {
+                        "Standart (Tam Boy) kısayol düzeni uygulandı ve Niri yenilendi."
+                    }
+                    (KeyboardPreset::Standard, false) => {
+                        "Standard (Full-Size) shortcut preset applied and Niri reloaded."
+                    }
+                    (KeyboardPreset::Compact65, true) => {
+                        "%65 / Kompakt klavye kısayol düzeni uygulandı ve Niri yenilendi."
+                    }
+                    (KeyboardPreset::Compact65, false) => {
+                        "65% / Compact keyboard shortcut preset applied and Niri reloaded."
+                    }
+                };
+                status_c.set_text(msg);
+                cloud_c.pulse(msg, FluidCloudTone::Success, false);
+            }
+            Err((err_tr, err_en)) => {
+                status_c.remove_css_class("status-ok");
+                status_c.add_css_class("status-err");
+                let msg = if is_tr { err_tr } else { err_en };
+                status_c.set_text(&msg);
+                cloud_c.pulse(&msg, FluidCloudTone::Warning, false);
+            }
+        });
+    };
+    wire_preset(&btn_std, KeyboardPreset::Standard);
+    wire_preset(&btn_65, KeyboardPreset::Compact65);
+
+    tab.append(&list_sec);
+
+    // ── Card 3: Welcome Guide & Startup Chime ────────────────────────────
+    let h_sec = GtkBox::new(Orientation::Vertical, 12);
+    h_sec.add_css_class("section-box");
+
+    let h_title = Label::new(Some(t(
+        "Karşılama ve açılış deneyimi",
+        "Welcome guide & startup",
+    )));
+    h_title.add_css_class("section-title");
+    h_title.set_halign(gtk4::Align::Start);
+    h_sec.append(&h_title);
+
+    let open_welcome_btn = Button::with_label(t("Karşılama rehberini aç", "Open welcome guide"));
+    open_welcome_btn.add_css_class("action-btn");
+    open_welcome_btn.set_halign(gtk4::Align::Start);
+    open_welcome_btn.connect_clicked(|_| {
+        let _ = Command::new("solar-shell").arg("welcome").spawn();
+    });
+    h_sec.append(&open_welcome_btn);
+
+    let cfg = SolarConfig::load();
+    let chk_startup = CheckButton::with_label(t(
+        "Oturum açılışında karşılama penceresini göster",
+        "Show welcome window on session startup",
+    ));
+    chk_startup.set_active(cfg.shortcuts_hud.show_at_startup);
+    let cloud_hud = fluid_cloud.clone();
+    chk_startup.connect_toggled(move |cb| {
+        let mut c = SolarConfig::load();
+        c.shortcuts_hud.show_at_startup = cb.is_active();
+        let _ = c.save();
+        cloud_hud.pulse(
+            t("Karşılama tercihi kaydedildi", "Welcome preference saved"),
+            FluidCloudTone::Success,
+            false,
+        );
+    });
+    h_sec.append(&chk_startup);
+
+    let chime_row = GtkBox::new(Orientation::Horizontal, 10);
+    chime_row.set_margin_top(4);
+    let chk_chime = CheckButton::with_label(t(
+        "Oturum açılışında yumuşak açılış sesini çal",
+        "Play soft startup chime on login",
+    ));
+    chk_chime.set_active(cfg.acoustic.startup_chime_enabled);
+    chk_chime.set_hexpand(true);
+    let cloud_chime = fluid_cloud.clone();
+    chk_chime.connect_toggled(move |cb| {
+        let mut c = SolarConfig::load();
+        c.acoustic.startup_chime_enabled = cb.is_active();
+        let _ = c.save();
+        cloud_chime.pulse(
+            t("Açılış sesi tercihi kaydedildi", "Startup chime preference saved"),
+            FluidCloudTone::Success,
+            false,
+        );
+    });
+    let btn_chime_preview = Button::with_label(t("Önizle", "Preview"));
+    btn_chime_preview.add_css_class("action-btn");
+    btn_chime_preview.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["play-startup-chime", "--force"])
+            .spawn();
+    });
+    chime_row.append(&chk_chime);
+    chime_row.append(&btn_chime_preview);
+    h_sec.append(&chime_row);
+
+    tab.append(&h_sec);
     tab
 }
 

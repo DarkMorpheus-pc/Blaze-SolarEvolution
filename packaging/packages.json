@@ -29,7 +29,7 @@
  },
  {
   "name": "blaze-recovery",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "BlazeOS BERP/BERE emergency recovery environment",
   "desc": "Graphical recovery environment (BERE) with swipe-to-confirm actions, recovery backend and the terminal Screen of Death.",
   "lic": "GPL-3.0-or-later",
@@ -81,7 +81,7 @@
  },
  {
   "name": "blaze-tools",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "BlazeOS helper tools and installers",
   "desc": "Post-install, desktop provisioning, NVIDIA/Waydroid/Limine helpers, bootloader switcher, optimizer, session diagnostics and the solar-torture soak test.",
   "lic": "GPL-3.0-or-later",
@@ -125,7 +125,7 @@
  },
  {
   "name": "solarui",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "SolarUI desktop shell manager, session and settings",
   "desc": "Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/ii-p3drovfx/We10X), Pixel lock/SDDM clock styles, Portadora AUR Bridge & Rootless CIL, Portadora macOS (BSM) & Tam macOS Modu, Blaze Freeze-Guard watchdog, Blaze AI Motion & Cyber Intelligence Audit Engine, game subtitle auto-translator, omnibar and settings GUI.",
   "lic": "GPL-3.0-or-later AND Apache-2.0",
@@ -190,7 +190,7 @@
  },
  {
   "name": "solarui-config",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "SolarUI and BlazeOS system, compositor, skeleton, and service configurations",
   "desc": "Blaze-authored system, Niri compositor, NetworkManager, sysctl, systemd unit, Plymouth theme, Wayland session, and skeleton configuration defaults.",
   "lic": "GPL-3.0-or-later AND MIT AND OFL-1.1",
@@ -337,7 +337,7 @@
  },
  {
   "name": "blaze-oobe",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "BlazeOS Out-Of-Box Experience first-boot wizard",
   "desc": "Token-authenticated first-boot setup assistant, SDDM OOBE session configuration and post-OOBE hygiene helper.",
   "lic": "GPL-3.0-or-later",
@@ -377,7 +377,7 @@
  },
  {
   "name": "blaze-scap-compat",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "Blaze SolarEvolution CPE/OVAL compatibility adapter for OpenSCAP SSG",
   "desc": "Preserves upstream Fedora scap-security-guide files untouched while providing a CPE/OVAL applicability adapter for Blaze SolarEvolution.",
   "lic": "GPL-3.0-or-later",
@@ -425,9 +425,9 @@
  },
  {
   "name": "blaze-release",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "Blaze repository definition, GPG key and OS identity guard",
-  "desc": "Installs Blaze repo/GPG key, DNF5 releasever=45 pinning, excludepkgs protections, kernel-install hooks, and Blaze SolarEvolution 5.12.3 identity guard.",
+  "desc": "Installs Blaze repo/GPG key, DNF5 releasever=45 pinning, excludepkgs protections, kernel-install hooks, and Blaze SolarEvolution 5.12.4 identity guard.",
   "lic": "GPL-3.0-or-later",
   "noarch": true,
   "files": [
@@ -467,7 +467,7 @@
  },
  {
   "name": "solarui-shells",
-  "ver": "5.12.3",
+  "ver": "5.12.4",
   "sum": "SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack",
   "desc": "Packaged BlazeOS Niri ports of end4-pC and ii-p3drovfx Quickshell shells, plus Material You dynamic ii-icon-pack generator and pre-rendered Squircle icon theme.",
   "lic": "GPL-3.0-or-later",

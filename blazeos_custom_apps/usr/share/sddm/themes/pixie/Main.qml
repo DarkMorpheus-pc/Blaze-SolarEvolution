@@ -330,7 +330,7 @@ Rectangle {
         var raw = (config.clockStyle !== undefined && config.clockStyle !== null)
             ? config.clockStyle.toString().trim().toLowerCase()
             : "classic";
-        if (raw === "dynamic" || raw === "small" || raw === "overlap" || raw === "inflate" || raw === "puff")
+        if (raw === "dynamic" || raw === "small" || raw === "overlap" || raw === "inflate" || raw === "puff" || raw === "liquid" || raw === "frosted")
             return raw;
         return "classic";
     }

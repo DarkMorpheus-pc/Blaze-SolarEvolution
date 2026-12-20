@@ -68,6 +68,20 @@ pub const CLOCK_STYLE_OPTIONS: &[ClockStyleOption] = &[
         subtitle_tr: "Esnek yuvarlak balon stili",
         subtitle_en: "Playful variable puff style",
     },
+    ClockStyleOption {
+        id: "liquid",
+        label_tr: "Liquid Glass (macOS)",
+        label_en: "Liquid Glass (macOS)",
+        subtitle_tr: "Yarı saydam sıvı cam ve ışık kırılımı",
+        subtitle_en: "Translucent liquid glass with specular bevel",
+    },
+    ClockStyleOption {
+        id: "frosted",
+        label_tr: "Frosted Glass (macOS)",
+        label_en: "Frosted Glass (macOS)",
+        subtitle_tr: "Yumuşak buzlu cam parlaklığı",
+        subtitle_en: "Soft luminous frosted glass numerals",
+    },
 ];
 
 pub fn sddm_clock_fields_from_kv(kv: &HashMap<String, String>) -> (String, String) {
@@ -249,6 +263,15 @@ fn draw_clock_preview(cr: &Context, width: i32, height: i32, style: &str, accent
             draw_centered_glyph(cr, "3", f, w * 0.42, h * 0.67, -3.0, slate, Some(((0.97, 0.98, 1.0), 3.2)));
             draw_centered_glyph(cr, "7", f, w * 0.59, h * 0.68, 6.0, soft_alt, Some((dark_stroke, 3.2)));
         }
+        "liquid" => {
+            let f = "Google Sans Flex Bold 26";
+            draw_centered_glyph(cr, "12:21", f, w * 0.495, h * 0.49, 0.0, (0.95, 0.98, 1.0), None);
+            draw_centered_glyph(cr, "12:21", f, w * 0.505, h * 0.51, 0.0, (0.76, 0.86, 0.98), None);
+        }
+        "frosted" => {
+            let f = "Google Sans Flex SemiBold 26";
+            draw_centered_glyph(cr, "10:55", f, w * 0.50, h * 0.50, 0.0, (0.90, 0.94, 1.0), Some(((1.0, 1.0, 1.0), 1.4)));
+        }
         _ => {
             let f = "Sans SemiBold 22";
             draw_centered_glyph(cr, "17", f, w * 0.50, h * 0.34, 0.0, bright, None);
@@ -354,7 +377,7 @@ mod tests {
         let ids: Vec<&str> = CLOCK_STYLE_OPTIONS.iter().map(|o| o.id).collect();
         assert_eq!(
             ids,
-            vec!["classic", "dynamic", "small", "overlap", "inflate", "puff"]
+            vec!["classic", "dynamic", "small", "overlap", "inflate", "puff", "liquid", "frosted"]
         );
         for opt in CLOCK_STYLE_OPTIONS {
             assert!(!opt.label_tr.is_empty());

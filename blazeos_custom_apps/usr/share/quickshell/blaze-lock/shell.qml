@@ -28,7 +28,7 @@ ShellRoot {
 
     function normalizeClockStyle(raw) {
         const s = (raw || "classic").toString().trim().toLowerCase();
-        if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff")
+        if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff" || s === "liquid" || s === "frosted")
             return s;
         return "classic";
     }

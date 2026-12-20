@@ -37,6 +37,7 @@ pub mod mcp_oauth;
 pub mod mcp_vault;
 pub mod noctalia_config;
 pub mod pixel_clock;
+pub mod shortcuts_center;
 pub mod bsm_compositor;
 pub mod bsm_fullscreen;
 pub mod bsm_gui;

@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 pub const VALID_LOCK_CLOCK_STYLES: &[&str] =
-    &["classic", "dynamic", "small", "overlap", "inflate", "puff"];
+    &["classic", "dynamic", "small", "overlap", "inflate", "puff", "liquid", "frosted"];
 
 pub const MAX_CLOCK_FONT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -56,6 +56,8 @@ pub fn normalize_clock_style(raw: &str) -> &'static str {
         "overlap" => "overlap",
         "inflate" => "inflate",
         "puff" => "puff",
+        "liquid" => "liquid",
+        "frosted" => "frosted",
         _ => "classic",
     }
 }
@@ -319,6 +321,8 @@ mod tests {
         assert_eq!(normalize_clock_style("overlap"), "overlap");
         assert_eq!(normalize_clock_style("Inflate"), "inflate");
         assert_eq!(normalize_clock_style("puff"), "puff");
+        assert_eq!(normalize_clock_style("Liquid"), "liquid");
+        assert_eq!(normalize_clock_style("FROSTED"), "frosted");
         assert_eq!(normalize_clock_style("unknown"), "classic");
         assert_eq!(normalize_clock_style(""), "classic");
     }

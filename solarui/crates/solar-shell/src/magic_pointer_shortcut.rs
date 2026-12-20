@@ -187,10 +187,10 @@ pub fn display_shortcut_label(canonical: &str, is_tr: bool) -> String {
 }
 
 #[derive(Debug, Clone)]
-struct ParsedBind {
-    raw_trigger: String,
-    canonical_trigger: Option<String>,
-    action: String,
+pub(crate) struct ParsedBind {
+    pub(crate) raw_trigger: String,
+    pub(crate) canonical_trigger: Option<String>,
+    pub(crate) action: String,
 }
 
 fn strip_line_comment(line: &str) -> &str {
@@ -213,7 +213,7 @@ fn is_magic_pointer_action(action: &str) -> bool {
 }
 
 /// Extracts all top-level keybinds inside Niri's `binds { ... }` block.
-fn parse_niri_binds(kdl_content: &str) -> Vec<ParsedBind> {
+pub(crate) fn parse_niri_binds(kdl_content: &str) -> Vec<ParsedBind> {
     let mut binds = Vec::new();
     let mut in_binds = false;
     let mut depth: i32 = 0;

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from https://github.com/DarkMorpheus-pc/BlazeMotion
 Name:           blaze-motion
 Version:        0.1.0
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Blaze Motion game clip recorder and desktop studio
 License:        Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/BlazeMotion

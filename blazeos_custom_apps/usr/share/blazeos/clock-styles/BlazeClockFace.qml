@@ -13,7 +13,7 @@ Item {
     id: root
 
     // Public API
-    property string clockStyle: "classic" // "classic" | "dynamic" | "small" | "overlap" | "inflate" | "puff"
+    property string clockStyle: "classic" // "classic" | "dynamic" | "small" | "overlap" | "inflate" | "puff" | "liquid" | "frosted"
     property string hoursText: "17"
     property string minutesText: "39"
     property string amPmText: ""
@@ -25,7 +25,7 @@ Item {
 
     readonly property string normalizedStyle: {
         const s = (root.clockStyle || "classic").trim().toLowerCase();
-        if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff")
+        if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff" || s === "liquid" || s === "frosted")
             return s;
         return "classic";
     }
@@ -147,6 +147,8 @@ Item {
     implicitWidth: {
         if (root.normalizedStyle === "small")
             return Math.round(smallRow.implicitWidth + 16 * root.safeScale);
+        if (root.normalizedStyle === "liquid" || root.normalizedStyle === "frosted")
+            return Math.round(520 * root.safeScale);
         if (root.normalizedStyle === "classic")
             return 0;
         return Math.round(332 * root.safeScale);
@@ -154,32 +156,42 @@ Item {
     implicitHeight: {
         if (root.normalizedStyle === "small")
             return Math.round(smallRow.implicitHeight + 12 * root.safeScale);
+        if (root.normalizedStyle === "liquid" || root.normalizedStyle === "frosted")
+            return Math.round(180 * root.safeScale);
         if (root.normalizedStyle === "classic")
             return 0;
         return Math.round(360 * root.safeScale);
     }
 
-    // 16-angle unit circle offsets for smooth circular outline strokes & die-cut masks
+    // 24-angle unit circle offsets for silky-smooth circular outline strokes & die-cut masks
     readonly property var circleOffsets: [
         { dx:  1.000, dy:  0.000 },
-        { dx:  0.924, dy:  0.383 },
+        { dx:  0.966, dy:  0.259 },
+        { dx:  0.866, dy:  0.500 },
         { dx:  0.707, dy:  0.707 },
-        { dx:  0.383, dy:  0.924 },
+        { dx:  0.500, dy:  0.866 },
+        { dx:  0.259, dy:  0.966 },
         { dx:  0.000, dy:  1.000 },
-        { dx: -0.383, dy:  0.924 },
+        { dx: -0.259, dy:  0.966 },
+        { dx: -0.500, dy:  0.866 },
         { dx: -0.707, dy:  0.707 },
-        { dx: -0.924, dy:  0.383 },
+        { dx: -0.866, dy:  0.500 },
+        { dx: -0.966, dy:  0.259 },
         { dx: -1.000, dy:  0.000 },
-        { dx: -0.924, dy: -0.383 },
+        { dx: -0.966, dy: -0.259 },
+        { dx: -0.866, dy: -0.500 },
         { dx: -0.707, dy: -0.707 },
-        { dx: -0.383, dy: -0.924 },
+        { dx: -0.500, dy: -0.866 },
+        { dx: -0.259, dy: -0.966 },
         { dx:  0.000, dy: -1.000 },
-        { dx:  0.383, dy: -0.924 },
+        { dx:  0.259, dy: -0.966 },
+        { dx:  0.500, dy: -0.866 },
         { dx:  0.707, dy: -0.707 },
-        { dx:  0.924, dy: -0.383 }
+        { dx:  0.866, dy: -0.500 },
+        { dx:  0.966, dy: -0.259 }
     ]
 
-    // Reusable thick sticker-outlined balloon digit (layer-cached for 0% idle GPU)
+    // Reusable thick sticker-outlined balloon digit (2x supersampled + 4x MSAA for crisp edges)
     component OutlinedBalloonDigit: Item {
         id: bDigit
         property string glyph: "0"
@@ -195,8 +207,11 @@ Item {
         height: Math.round(212 * root.safeScale)
         rotation: bDigit.tiltAngle
         transformOrigin: Item.Center
+        antialiasing: true
         layer.enabled: true
         layer.smooth: true
+        layer.samples: 4
+        layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
 
         Repeater {
             model: root.circleOffsets
@@ -212,6 +227,7 @@ Item {
                 font.pixelSize: bDigit.glyphSize
                 font.bold: true
                 font.variableAxes: bDigit.varAxes
+                renderType: Text.QtRendering
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 antialiasing: true
@@ -226,6 +242,7 @@ Item {
             font.pixelSize: bDigit.glyphSize
             font.bold: true
             font.variableAxes: bDigit.varAxes
+            renderType: Text.QtRendering
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             antialiasing: true
@@ -244,6 +261,7 @@ Item {
         font.variableAxes: root.customFontReady
             ? ({})
             : ({ "wght": 1000, "ROND": fDigit.roundAxis, "wdth": fDigit.widthAxis })
+        renderType: Text.QtRendering
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         antialiasing: true
@@ -262,6 +280,8 @@ Item {
             anchors.fill: parent
             layer.enabled: dynamicView.visible
             layer.smooth: true
+            layer.samples: 4
+            layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
             layer.effect: MultiEffect {
                 shadowEnabled: !root.aodMode
                 shadowBlur: 0.45
@@ -354,6 +374,8 @@ Item {
         spacing: Math.round(-4 * root.safeScale)
         layer.enabled: visible
         layer.smooth: true
+        layer.samples: 4
+        layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
         layer.effect: MultiEffect {
             shadowEnabled: !root.aodMode
             shadowBlur: 0.35
@@ -442,6 +464,8 @@ Item {
                 visible: false
                 layer.enabled: true
                 layer.smooth: true
+                layer.samples: 4
+                layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
 
                 FlexDigit {
                     x: overlapView.col0X
@@ -461,6 +485,8 @@ Item {
                 visible: false
                 layer.enabled: true
                 layer.smooth: true
+                layer.samples: 4
+                layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
 
                 Repeater {
                     model: root.circleOffsets
@@ -510,6 +536,8 @@ Item {
                 visible: false
                 layer.enabled: true
                 layer.smooth: true
+                layer.samples: 4
+                layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
 
                 FlexDigit {
                     x: overlapView.col1X
@@ -529,6 +557,8 @@ Item {
                 visible: false
                 layer.enabled: true
                 layer.smooth: true
+                layer.samples: 4
+                layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
 
                 Repeater {
                     model: root.circleOffsets
@@ -571,6 +601,8 @@ Item {
                 visible: false
                 layer.enabled: true
                 layer.smooth: true
+                layer.samples: 4
+                layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
 
                 FlexDigit {
                     x: overlapView.col0X
@@ -590,6 +622,8 @@ Item {
                 visible: false
                 layer.enabled: true
                 layer.smooth: true
+                layer.samples: 4
+                layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
 
                 Repeater {
                     model: root.circleOffsets
@@ -825,6 +859,220 @@ Item {
                 font.family: root.puffFamily
                 font.pixelSize: Math.max(11, Math.round(18 * root.safeScale))
                 font.bold: true
+                renderType: Text.QtRendering
+            }
+        }
+    }
+
+    // =========================================================================
+    // 6. LIQUID GLASS (macOS Liquid Glass Translucent Specular Numerals)
+    // =========================================================================
+    Item {
+        id: liquidView
+        anchors.fill: parent
+        visible: root.normalizedStyle === "liquid"
+
+        readonly property string clockText: root.d0 + root.d1 + ":" + root.d2 + root.d3
+
+        // High-DPI vector glyph mask
+        Item {
+            id: liquidMask
+            anchors.fill: parent
+            visible: false
+            layer.enabled: liquidView.visible
+            layer.smooth: true
+            layer.samples: 4
+            layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
+
+            Text {
+                anchors.centerIn: parent
+                text: liquidView.clockText
+                color: "#FFFFFF"
+                font.family: root.flexFamily
+                font.pixelSize: Math.round(152 * root.safeScale)
+                font.weight: Font.Bold
+                font.variableAxes: root.customFontReady
+                    ? ({})
+                    : ({ "wght": 780, "ROND": 18, "wdth": 112 })
+                renderType: Text.QtRendering
+                antialiasing: true
+            }
+        }
+
+        // Top-left specular refraction rim (offset -1.5px, -1.5px)
+        Item {
+            id: liquidRimSrc
+            anchors.fill: parent
+            visible: false
+            layer.enabled: liquidView.visible
+            layer.smooth: true
+            layer.samples: 4
+            layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
+
+            Text {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: -1.5 * root.safeScale
+                anchors.verticalCenterOffset: -1.5 * root.safeScale
+                text: liquidView.clockText
+                color: Qt.rgba(1, 1, 1, root.aodMode ? 0.55 : 0.88)
+                font.family: root.flexFamily
+                font.pixelSize: Math.round(152 * root.safeScale)
+                font.weight: Font.Bold
+                font.variableAxes: root.customFontReady
+                    ? ({})
+                    : ({ "wght": 780, "ROND": 18, "wdth": 112 })
+                renderType: Text.QtRendering
+                antialiasing: true
+            }
+        }
+
+        // Translucent liquid glass body gradient
+        Rectangle {
+            id: liquidGradientBody
+            anchors.fill: parent
+            visible: false
+            layer.enabled: liquidView.visible
+            layer.smooth: true
+            gradient: Gradient {
+                orientation: Gradient.Vertical
+                GradientStop { position: 0.0; color: Qt.rgba(1.0, 1.0, 1.0, root.aodMode ? 0.35 : 0.62) }
+                GradientStop { position: 0.45; color: Qt.rgba(0.84, 0.91, 1.0, root.aodMode ? 0.20 : 0.34) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.72, 0.84, 0.98, root.aodMode ? 0.28 : 0.50) }
+            }
+        }
+
+        // Specular bevel highlight behind body
+        MultiEffect {
+            anchors.fill: parent
+            source: liquidRimSrc
+            maskEnabled: true
+            maskSource: liquidMask
+            maskInverted: false
+            opacity: 0.92
+            z: 1
+        }
+
+        // Masked liquid glass body + soft ambient refraction shadow
+        MultiEffect {
+            anchors.fill: parent
+            source: liquidGradientBody
+            maskEnabled: true
+            maskSource: liquidMask
+            shadowEnabled: !root.aodMode
+            shadowBlur: 0.55
+            shadowColor: Qt.rgba(0.05, 0.10, 0.20, 0.38)
+            shadowVerticalOffset: Math.round(4 * root.safeScale)
+            z: 2
+        }
+
+        Rectangle {
+            visible: root.amPmText.length > 0
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: Math.round(8 * root.safeScale)
+            anchors.bottomMargin: Math.round(8 * root.safeScale)
+            radius: Math.round(10 * root.safeScale)
+            color: Qt.rgba(1, 1, 1, 0.18)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.45)
+            implicitWidth: liqAmPm.implicitWidth + Math.round(14 * root.safeScale)
+            implicitHeight: liqAmPm.implicitHeight + Math.round(6 * root.safeScale)
+            z: 3
+
+            Text {
+                id: liqAmPm
+                anchors.centerIn: parent
+                text: root.amPmText
+                color: "#FFFFFF"
+                font.family: root.flexFamily
+                font.pixelSize: Math.max(11, Math.round(16 * root.safeScale))
+                font.bold: true
+                renderType: Text.QtRendering
+            }
+        }
+    }
+
+    // =========================================================================
+    // 7. FROSTED GLASS (macOS Frosted Translucent Luminous Numerals)
+    // =========================================================================
+    Item {
+        id: frostedView
+        anchors.fill: parent
+        visible: root.normalizedStyle === "frosted"
+
+        readonly property string clockText: root.d0 + root.d1 + ":" + root.d2 + root.d3
+
+        Item {
+            id: frostedMask
+            anchors.fill: parent
+            visible: false
+            layer.enabled: frostedView.visible
+            layer.smooth: true
+            layer.samples: 4
+            layer.textureSize: Qt.size(Math.max(1, Math.round(width * 2)), Math.max(1, Math.round(height * 2)))
+
+            Text {
+                anchors.centerIn: parent
+                text: frostedView.clockText
+                color: "#FFFFFF"
+                font.family: root.flexFamily
+                font.pixelSize: Math.round(150 * root.safeScale)
+                font.weight: Font.DemiBold
+                font.variableAxes: root.customFontReady
+                    ? ({})
+                    : ({ "wght": 660, "ROND": 28, "wdth": 108 })
+                renderType: Text.QtRendering
+                antialiasing: true
+            }
+        }
+
+        Rectangle {
+            id: frostedGradientBody
+            anchors.fill: parent
+            visible: false
+            layer.enabled: frostedView.visible
+            layer.smooth: true
+            gradient: Gradient {
+                orientation: Gradient.Vertical
+                GradientStop { position: 0.0; color: Qt.rgba(1.0, 1.0, 1.0, root.aodMode ? 0.60 : 0.94) }
+                GradientStop { position: 0.55; color: Qt.rgba(0.86, 0.92, 1.0, root.aodMode ? 0.44 : 0.72) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.94, 0.97, 1.0, root.aodMode ? 0.52 : 0.84) }
+            }
+        }
+
+        MultiEffect {
+            anchors.fill: parent
+            source: frostedGradientBody
+            maskEnabled: true
+            maskSource: frostedMask
+            shadowEnabled: !root.aodMode
+            shadowBlur: 0.70
+            shadowColor: Qt.rgba(0.06, 0.12, 0.24, 0.30)
+            shadowVerticalOffset: Math.round(3 * root.safeScale)
+        }
+
+        Rectangle {
+            visible: root.amPmText.length > 0
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: Math.round(8 * root.safeScale)
+            anchors.bottomMargin: Math.round(8 * root.safeScale)
+            radius: Math.round(10 * root.safeScale)
+            color: Qt.rgba(1, 1, 1, 0.22)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.48)
+            implicitWidth: frAmPm.implicitWidth + Math.round(14 * root.safeScale)
+            implicitHeight: frAmPm.implicitHeight + Math.round(6 * root.safeScale)
+
+            Text {
+                id: frAmPm
+                anchors.centerIn: parent
+                text: root.amPmText
+                color: "#FFFFFF"
+                font.family: root.flexFamily
+                font.pixelSize: Math.max(11, Math.round(16 * root.safeScale))
+                font.bold: true
+                renderType: Text.QtRendering
             }
         }
     }
