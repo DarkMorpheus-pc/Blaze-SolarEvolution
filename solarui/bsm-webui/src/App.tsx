@@ -7,11 +7,13 @@ import React, { useEffect, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Cpu,
   Moon,
   PanelLeft,
   Sun,
   X,
 } from 'lucide-react';
+import { Locale, TRANSLATIONS } from './i18n/translations';
 import {
   bootstrapBsm,
   fetchBsmState,
@@ -31,41 +33,23 @@ import { DoctorView } from './components/DoctorView';
 import { AurBridgeView } from './components/AurBridgeView';
 import { ConfirmDialog } from './components/ConfirmDialog';
 
-const SECTION_META: Record<SectionId, { title: string; helpText: string }> = {
-  general: {
-    title: 'Genel & Kurulum',
-    helpText:
-      'KVM + reims-vgpu (Vulkan) sanal makinesini başlatır, vCPU/RAM sınırlarını düzenler ve macOS Tahoe kurtarma imajını yönetir. Hızlı geçiş: Alt+1.',
-  },
-  apps: {
-    title: 'Uygulamalar',
-    helpText:
-      'Misafir /Applications içindeki uygulamaları Wayland / Niri üzerinde ayrı pencereler halinde çalıştırır ve Linux .desktop kısayollarıyla eşitler. Hızlı geçiş: Alt+2.',
-  },
-  sharing: {
-    title: 'Paylaşım & Disk',
-    helpText:
-      '127.0.0.1 üzerinden misafir http://10.0.2.2 adresine düşük gecikmeli WebDAV köprüsü kurar ve Btrfs alt birimlerinde sıfır kopyalı CoW anlık görüntü alır. Hızlı geçiş: Alt+3.',
-  },
-  doctor: {
-    title: 'Doktor',
-    helpText:
-      '/dev/kvm, /dev/udmabuf, Vulkan 1.3+ sürücüleri ve vm.lru_gen.min_ttl_ms erken OOM koruma parametrelerini denetler. Hızlı geçiş: Alt+4.',
-  },
-  aur: {
-    title: 'Paket Köprüsü',
-    helpText:
-      'bsm-toolchain, qemu-system-x86-core, solarui, niri ve spice-server bileşenlerinin kurulu sürümlerini ve bütünlüğünü denetler. Hızlı geçiş: Alt+5.',
-  },
-};
-
-const NAV_TABS: { id: SectionId; label: string }[] = [
-  { id: 'general', label: 'Genel & Kurulum' },
-  { id: 'apps', label: 'Uygulamalar' },
-  { id: 'sharing', label: 'Paylaşım & Disk' },
-  { id: 'doctor', label: 'Doktor' },
-  { id: 'aur', label: 'Paket Köprüsü' },
+const SECTION_ORDER: SectionId[] = [
+  'general',
+  'apps',
+  'sharing',
+  'doctor',
+  'aur',
 ];
+
+function getInitialLocale(): Locale {
+  try {
+    const saved = window.localStorage.getItem('portadora_locale');
+    if (saved === 'en' || saved === 'tr') return saved;
+  } catch {
+    // Ignore storage read errors in restricted frames
+  }
+  return 'tr';
+}
 
 const EMPTY_STATE: PortadoraState = {
   activeSection: 'general',
@@ -86,11 +70,11 @@ const EMPTY_STATE: PortadoraState = {
     installed: false,
     verifiedSha256: false,
     scriptPrepared: false,
-    lastActionNote: 'Yükleniyor…',
+    lastActionNote: '…',
   },
   setup: {
     percent: 0,
-    stageLabel: 'Durum okunuyor…',
+    stageLabel: '…',
     localImagePath: null,
     storageDir: '~/.local/share/bsm',
     mediaMounted: false,
@@ -103,17 +87,24 @@ const EMPTY_STATE: PortadoraState = {
   webdavHostBind: '127.0.0.1:18080',
   webdavMappings: [],
   snapshots: [],
-  doctorOverall: 'Denetleniyor…',
+  doctorOverall: '…',
   selinuxMode: 'enforcing',
   doctorChecks: [],
   aurPackages: [],
-  statusMessage: 'Portadora macOS (BSM) arka ucuna bağlanılıyor…',
+  statusMessage: '',
 };
 
 export default function App() {
-  const [state, setState] = useState<PortadoraState>(EMPTY_STATE);
+  const [locale, setLocale] = useState<Locale>(getInitialLocale);
+  const t = TRANSLATIONS[locale];
+
+  const [state, setState] = useState<PortadoraState>(() => ({
+    ...EMPTY_STATE,
+    statusMessage: TRANSLATIONS[getInitialLocale()].messages.initialReady,
+  }));
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileLogoFailed, setMobileLogoFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -135,6 +126,15 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.lang = locale;
+    try {
+      window.localStorage.setItem('portadora_locale', locale);
+    } catch {
+      // Ignore storage write errors in restricted frames
+    }
+  }, [locale]);
+
+  useEffect(() => {
     let active = true;
     (async () => {
       try {
@@ -151,7 +151,7 @@ export default function App() {
       } catch (err) {
         if (!active) return;
         setActionError(
-          err instanceof Error ? err.message : 'BSM arka ucuna bağlanılamadı.'
+          err instanceof Error ? err.message : 'BSM backend unavailable.'
         );
       }
     })();
@@ -169,7 +169,7 @@ export default function App() {
     try {
       const res = await runBsmAction(action, payload);
       if (!res.ok) {
-        const msg = res.error || 'İşlem başarısız oldu.';
+        const msg = res.error || 'Action failed.';
         setActionError(msg);
         return { ok: false, error: msg };
       }
@@ -182,12 +182,21 @@ export default function App() {
       }
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Bağlantı hatası.';
+      const msg = err instanceof Error ? err.message : 'Connection error.';
       setActionError(msg);
       return { ok: false, error: msg };
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSelectLocale = (nextLocale: Locale) => {
+    if (nextLocale === locale) return;
+    setLocale(nextLocale);
+    setState((prev) => ({
+      ...prev,
+      statusMessage: TRANSLATIONS[nextLocale].messages.initialReady,
+    }));
   };
 
   const navigateToSection = (nextSection: SectionId) => {
@@ -228,9 +237,9 @@ export default function App() {
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         const idx = Number(e.key) - 1;
-        if (idx >= 0 && idx < NAV_TABS.length) {
+        if (idx >= 0 && idx < SECTION_ORDER.length) {
           e.preventDefault();
-          navigateToSection(NAV_TABS[idx].id);
+          navigateToSection(SECTION_ORDER[idx]);
         }
       }
     };
@@ -242,7 +251,7 @@ export default function App() {
     (c) => c.severity !== 'pass'
   ).length;
   const aurUpdatesCount = state.aurPackages.filter((p) => !p.synced).length;
-  const currentMeta = SECTION_META[state.activeSection];
+  const currentMeta = t.sections[state.activeSection];
 
   return (
     <div
@@ -253,73 +262,141 @@ export default function App() {
         collapsed={sidebarCollapsed}
         activeSection={state.activeSection}
         onSelectSection={navigateToSection}
-        vmName={state.vmName}
-        vmState={state.vmState}
         appCount={state.apps.length}
         doctorWarnCount={doctorWarnCount}
         aurUpdatesCount={aurUpdatesCount}
+        t={t}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="macos-toolbar sticky top-0 z-10 flex flex-col">
-          <div className="flex h-[52px] items-center justify-between gap-3 px-3 sm:px-5">
-            <div className="flex min-w-0 items-center gap-1">
+        <header className="macos-toolbar sticky top-0 z-30 px-3.5 sm:px-5">
+          <div className="flex min-h-[52px] items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setSidebarCollapsed((c) => !c)}
-                title={
+                aria-label={
                   sidebarCollapsed
-                    ? 'Kenar çubuğunu göster'
-                    : 'Kenar çubuğunu gizle'
+                    ? t.toolbar.showSidebar
+                    : t.toolbar.hideSidebar
                 }
-                aria-label="Kenar çubuğunu aç/kapat"
-                className="macos-toolbar-item"
+                className="macos-toolbar-item hidden lg:inline-flex"
               >
                 <PanelLeft className="h-4 w-4" aria-hidden="true" />
               </button>
 
-              <button
-                type="button"
-                onClick={handleGoBack}
-                disabled={historyIndex <= 0}
-                title="Geri"
-                aria-label="Önceki bölüme dön"
-                className="macos-toolbar-item"
+              <div
+                className={`flex items-center gap-2 pr-1 ${
+                  sidebarCollapsed ? 'flex' : 'lg:hidden'
+                }`}
               >
-                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-              </button>
+                {!mobileLogoFailed ? (
+                  <img
+                    src="/assets/portadora-logo.png"
+                    alt={t.brandTitle}
+                    referrerPolicy="no-referrer"
+                    onError={() => setMobileLogoFailed(true)}
+                    className="h-6 w-6 shrink-0 object-contain"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-white"
+                    style={{
+                      background:
+                        'linear-gradient(145deg, #6d28d9 0%, #312e81 100%)',
+                    }}
+                  >
+                    <Cpu className="h-3 w-3" />
+                  </span>
+                )}
+                <span
+                  className="hidden text-[13px] font-semibold tracking-tight whitespace-nowrap sm:inline"
+                  style={{ color: 'var(--label)' }}
+                >
+                  {t.brandTitle}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="hidden text-[13px] sm:inline"
+                  style={{ color: 'var(--label-3)' }}
+                >
+                  ·
+                </span>
+              </div>
 
-              <button
-                type="button"
-                onClick={handleGoForward}
-                disabled={historyIndex >= history.length - 1}
-                title="İleri"
-                aria-label="Sonraki bölüme git"
-                className="macos-toolbar-item"
-              >
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              </button>
+              <div className="hidden items-center sm:flex">
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  disabled={historyIndex <= 0}
+                  aria-label={t.toolbar.backPane}
+                  className="macos-toolbar-item"
+                >
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGoForward}
+                  disabled={historyIndex >= history.length - 1}
+                  aria-label={t.toolbar.forwardPane}
+                  className="macos-toolbar-item"
+                >
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
 
               <h1
-                className="ml-1.5 truncate text-[15px] font-semibold tracking-tight"
+                className="ml-1 truncate text-[15px] font-semibold tracking-tight"
                 style={{ color: 'var(--label)' }}
               >
                 {currentMeta.title}
               </h1>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <span
-                className="hidden max-w-[260px] truncate text-[11.5px] md:inline"
+                role="status"
+                aria-live="polite"
+                className="hidden max-w-[260px] truncate text-[12px] md:inline-block"
                 style={{
                   color: actionError ? 'var(--sys-red)' : 'var(--label-2)',
                 }}
                 title={actionError || state.statusMessage}
               >
-                {busy
-                  ? 'İşlem yürütülüyor…'
-                  : actionError || state.statusMessage}
+                {busy ? '…' : actionError || state.statusMessage}
               </span>
+
+              <div
+                role="group"
+                aria-label={t.toolbar.languageSwitchAria}
+                className="inline-flex items-center gap-0.5 rounded-[6px] p-[2px]"
+                style={{ backgroundColor: 'var(--segment-track)' }}
+              >
+                {(['tr', 'en'] as const).map((langCode) => {
+                  const active = locale === langCode;
+                  return (
+                    <button
+                      key={langCode}
+                      type="button"
+                      onClick={() => handleSelectLocale(langCode)}
+                      aria-pressed={active}
+                      className="min-h-[22px] rounded-[4.5px] px-2 py-0.5 text-[11.5px] font-semibold uppercase whitespace-nowrap transition-all duration-100"
+                      style={{
+                        backgroundColor: active
+                          ? 'var(--segment-thumb)'
+                          : 'transparent',
+                        boxShadow: active
+                          ? 'var(--segment-thumb-shadow)'
+                          : 'none',
+                        color: 'var(--label)',
+                      }}
+                    >
+                      {langCode.toUpperCase()}
+                    </button>
+                  );
+                })}
+              </div>
 
               <button
                 type="button"
@@ -329,32 +406,43 @@ export default function App() {
                   void runBsmAction('set_theme', { theme: next });
                 }}
                 aria-label={
-                  theme === 'dark' ? 'Açık temaya geç' : 'Koyu temaya geç'
+                  theme === 'dark'
+                    ? t.toolbar.switchToLight
+                    : t.toolbar.switchToDark
                 }
-                title={theme === 'dark' ? 'Açık Görünüm' : 'Koyu Görünüm'}
-                className="macos-toolbar-item"
+                className="macos-toolbar-item gap-1.5 text-[12px] font-medium"
               >
                 {theme === 'dark' ? (
-                  <Sun className="h-4 w-4" aria-hidden="true" />
+                  <>
+                    <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">
+                      {t.toolbar.lightLabel}
+                    </span>
+                  </>
                 ) : (
-                  <Moon className="h-4 w-4" aria-hidden="true" />
+                  <>
+                    <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">
+                      {t.toolbar.darkLabel}
+                    </span>
+                  </>
                 )}
               </button>
             </div>
           </div>
 
           <nav
-            aria-label="Bölüm geçiş çubuğu"
-            className="flex gap-1 overflow-x-auto px-3 pb-2.5 lg:hidden"
+            aria-label={t.toolbar.mobileNavAria}
+            className="flex items-center gap-1 overflow-x-auto pb-2 lg:hidden"
           >
-            {NAV_TABS.map((tab) => {
-              const active = tab.id === state.activeSection;
+            {SECTION_ORDER.map((sectionId) => {
+              const active = state.activeSection === sectionId;
               return (
                 <button
-                  key={tab.id}
+                  key={sectionId}
                   type="button"
-                  onClick={() => navigateToSection(tab.id)}
-                  className="shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium"
+                  onClick={() => navigateToSection(sectionId)}
+                  className="shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-colors"
                   style={
                     active
                       ? {
@@ -366,7 +454,7 @@ export default function App() {
                         }
                   }
                 >
-                  {tab.label}
+                  {t.sections[sectionId].title}
                 </button>
               );
             })}
@@ -378,6 +466,8 @@ export default function App() {
             {state.activeSection === 'general' && (
               <GeneralSetupView
                 state={state}
+                locale={locale}
+                t={t}
                 onVmAction={(action) => {
                   const actMap = {
                     start: 'vm_start',
@@ -399,16 +489,10 @@ export default function App() {
                 }
                 onSaveResources={async (draft: VmResources) => {
                   if (draft.vcpu < 1 || draft.vcpu > 64) {
-                    return {
-                      ok: false,
-                      error: 'vCPU sayısı 1 ile 64 arasında olmalıdır.',
-                    };
+                    return { ok: false, error: t.errors.vcpuRange };
                   }
                   if (draft.ramMib < 2048) {
-                    return {
-                      ok: false,
-                      error: 'RAM miktarı en az 2048 MiB olmalıdır.',
-                    };
+                    return { ok: false, error: t.errors.ramRange };
                   }
                   return await dispatchAction('save_resources', {
                     vcpu: draft.vcpu,
@@ -446,13 +530,14 @@ export default function App() {
                 apps={state.apps}
                 vmRunning={state.vmState === 'running'}
                 desktopShortcutsSynced={state.desktopShortcutsSynced}
+                t={t}
                 onToggleLaunchApp={(appId) =>
                   void dispatchAction('apps_launch', { appId })
                 }
                 onSyncShortcuts={() => void dispatchAction('apps_sync')}
                 onRefreshApps={() => void dispatchAction('refresh')}
-                onInstallPackage={async (pkgPath) =>
-                  await dispatchAction('apps_install', { path: pkgPath })
+                onInstallPackage={(pkgPath) =>
+                  dispatchAction('apps_install', { path: pkgPath })
                 }
               />
             )}
@@ -464,15 +549,16 @@ export default function App() {
                 webdavGuestUrl={state.webdavGuestUrl}
                 mappings={state.webdavMappings}
                 snapshots={state.snapshots}
+                t={t}
                 onToggleWebdav={() => void dispatchAction('toggle_webdav')}
                 onToggleMapping={(mappingId) =>
                   void dispatchAction('toggle_mapping', { mappingId })
                 }
-                onAddMapping={async (guestPath, hostPath) =>
-                  await dispatchAction('add_mapping', { guestPath, hostPath })
+                onAddMapping={(guestPath, hostPath) =>
+                  dispatchAction('add_mapping', { guestPath, hostPath })
                 }
-                onCreateSnapshot={async (label) =>
-                  await dispatchAction('create_snapshot', { label })
+                onCreateSnapshot={(label) =>
+                  dispatchAction('create_snapshot', { label })
                 }
                 onRestoreSnapshot={(snapId) =>
                   void dispatchAction('restore_snapshot', { snapshotId: snapId })
@@ -486,6 +572,7 @@ export default function App() {
                 overallStatus={state.doctorOverall}
                 selinuxMode={state.selinuxMode}
                 checks={state.doctorChecks}
+                t={t}
                 onRescan={() => void dispatchAction('doctor_rescan')}
                 onRemediate={(checkId) =>
                   void dispatchAction('doctor_remediate', { checkId })
@@ -496,6 +583,7 @@ export default function App() {
             {state.activeSection === 'aur' && (
               <AurBridgeView
                 packages={state.aurPackages}
+                t={t}
                 onSyncAllPackages={() =>
                   void dispatchAction('aur_sync', { pkgId: 'all' })
                 }
@@ -509,7 +597,7 @@ export default function App() {
               {helpOpen && (
                 <div
                   role="dialog"
-                  aria-label={`${currentMeta.title} yardımı`}
+                  aria-label={`${currentMeta.title} ${t.toolbar.aboutSuffix}`}
                   className="macos-group-box absolute right-0 bottom-8 z-20 w-72 p-3.5 shadow-xl"
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -517,12 +605,12 @@ export default function App() {
                       className="text-[12px] font-semibold"
                       style={{ color: 'var(--label)' }}
                     >
-                      {currentMeta.title} Hakkında
+                      {currentMeta.title} — {t.toolbar.aboutSuffix}
                     </span>
                     <button
                       type="button"
                       onClick={() => setHelpOpen(false)}
-                      aria-label="Yardım balonunu kapat"
+                      aria-label={t.toolbar.closeHelpAria}
                       className="rounded-sm p-0.5"
                       style={{ color: 'var(--label-2)' }}
                     >
@@ -541,7 +629,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setHelpOpen((o) => !o)}
-                aria-label="Yardım"
+                aria-label={t.toolbar.helpButtonAria}
                 aria-expanded={helpOpen}
                 className="macos-help-btn"
               >
@@ -554,10 +642,10 @@ export default function App() {
 
       <ConfirmDialog
         open={confirmStopVmOpen}
-        title="macOS Sanal Makinesi Durdurulsun mu?"
-        description={`${state.vmName} üzerindeki açık Wayland uygulama pencereleri kapatılacak ve oturum sonlandırılacak.`}
-        confirmLabel="Durdur"
-        cancelLabel="Vazgeç"
+        title={t.alerts.stopVmTitle}
+        description={t.alerts.stopVmDesc(state.vmName)}
+        confirmLabel={t.alerts.stopVmConfirm}
+        cancelLabel={t.alerts.cancel}
         destructive
         onCancel={() => setConfirmStopVmOpen(false)}
         onConfirm={() => {
@@ -568,14 +656,12 @@ export default function App() {
 
       <ConfirmDialog
         open={Boolean(snapshotToDelete)}
-        title="Anlık Görüntü Silinsin mi?"
+        title={t.alerts.deleteSnapTitle}
         description={
-          snapshotToDelete
-            ? `"${snapshotToDelete.label}" adlı Btrfs CoW anlık görüntüsü kalıcı olarak kaldırılacak. Bu işlem geri alınamaz.`
-            : ''
+          snapshotToDelete ? t.alerts.deleteSnapDesc(snapshotToDelete.label) : ''
         }
-        confirmLabel="Sil"
-        cancelLabel="Vazgeç"
+        confirmLabel={t.alerts.deleteSnapConfirm}
+        cancelLabel={t.alerts.cancel}
         destructive
         onCancel={() => setSnapshotToDelete(null)}
         onConfirm={() => {

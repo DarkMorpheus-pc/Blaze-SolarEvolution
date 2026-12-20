@@ -326,28 +326,36 @@ export function createInitialPortadoraState(): PortadoraState {
 
 export function transitionVmState(
   state: PortadoraState,
-  action: 'start' | 'pause' | 'resume' | 'stop'
+  action: 'start' | 'pause' | 'resume' | 'stop',
+  locale: 'tr' | 'en' = 'tr'
 ): PortadoraState {
+  const isEn = locale === 'en';
   if (action === 'start') {
     return {
       ...state,
       vmState: 'running',
       rssMib: Math.max(state.resources.ramMib + 1460, 4096),
-      statusMessage: `${state.vmName} sanal makinesi başlatıldı.`,
+      statusMessage: isEn
+        ? `Virtual machine ${state.vmName} started.`
+        : `${state.vmName} sanal makinesi başlatıldı.`,
     };
   }
   if (action === 'pause' && state.vmState === 'running') {
     return {
       ...state,
       vmState: 'paused',
-      statusMessage: `${state.vmName} çalışma zamanı duraklatıldı.`,
+      statusMessage: isEn
+        ? `Runtime ${state.vmName} paused.`
+        : `${state.vmName} çalışma zamanı duraklatıldı.`,
     };
   }
   if (action === 'resume' && state.vmState === 'paused') {
     return {
       ...state,
       vmState: 'running',
-      statusMessage: `${state.vmName} çalışmaya devam ediyor.`,
+      statusMessage: isEn
+        ? `Runtime ${state.vmName} resumed.`
+        : `${state.vmName} çalışmaya devam ediyor.`,
     };
   }
   if (action === 'stop') {
@@ -356,7 +364,9 @@ export function transitionVmState(
       vmState: 'stopped',
       rssMib: 0,
       apps: state.apps.map((app) => ({ ...app, isRunning: false })),
-      statusMessage: `${state.vmName} güvenli şekilde durduruldu.`,
+      statusMessage: isEn
+        ? `Virtual machine ${state.vmName} stopped safely.`
+        : `${state.vmName} güvenli şekilde durduruldu.`,
     };
   }
   return state;
@@ -364,13 +374,25 @@ export function transitionVmState(
 
 export function validateAndSaveResources(
   state: PortadoraState,
-  draft: VmResources
+  draft: VmResources,
+  locale: 'tr' | 'en' = 'tr'
 ): { ok: true; nextState: PortadoraState } | { ok: false; error: string } {
+  const isEn = locale === 'en';
   if (!Number.isInteger(draft.vcpu) || draft.vcpu < 2 || draft.vcpu > 64) {
-    return { ok: false, error: 'vCPU değeri 2 ile 64 arasında tam sayı olmalıdır.' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'vCPU count must be an integer between 2 and 64.'
+        : 'vCPU değeri 2 ile 64 arasında tam sayı olmalıdır.',
+    };
   }
   if (!Number.isInteger(draft.ramMib) || draft.ramMib < 4096 || draft.ramMib > 65536) {
-    return { ok: false, error: 'RAM miktarı 4096 MiB ile 65536 MiB arasında olmalıdır.' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'RAM allocation must be between 4096 MiB and 65536 MiB.'
+        : 'RAM miktarı 4096 MiB ile 65536 MiB arasında olmalıdır.',
+    };
   }
 
   return {
@@ -379,7 +401,9 @@ export function validateAndSaveResources(
       ...state,
       resources: { ...draft },
       rssMib: state.vmState === 'stopped' ? 0 : draft.ramMib + 1460,
-      statusMessage: `Kaynak ayarları kaydedildi (${draft.vcpu} vCPU · ${draft.ramMib} MiB RAM).`,
+      statusMessage: isEn
+        ? `Resource settings saved (${draft.vcpu} vCPU · ${draft.ramMib} MiB RAM).`
+        : `Kaynak ayarları kaydedildi (${draft.vcpu} vCPU · ${draft.ramMib} MiB RAM).`,
     },
   };
 }
@@ -393,13 +417,27 @@ export function getMaxPerformanceResources(current: VmResources): VmResources {
   };
 }
 
-export function validateAdminPassword(password: string): { ok: boolean; error?: string } {
+export function validateAdminPassword(
+  password: string,
+  locale: 'tr' | 'en' = 'tr'
+): { ok: boolean; error?: string } {
+  const isEn = locale === 'en';
   const trimmed = password.trim();
   if (trimmed.length === 0) {
-    return { ok: false, error: 'Lütfen yeni yönetici parolasını girin.' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'Please enter a new administrator password.'
+        : 'Lütfen yeni yönetici parolasını girin.',
+    };
   }
   if (trimmed.length < 6) {
-    return { ok: false, error: 'Yönetici parolası en az 6 karakter olmalıdır.' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'Administrator password must be at least 6 characters.'
+        : 'Yönetici parolası en az 6 karakter olmalıdır.',
+    };
   }
   return { ok: true };
 }
@@ -423,25 +461,47 @@ export function filterApplications(
 
 export function installMacPackage(
   state: PortadoraState,
-  packageFileName: string
+  packageFileName: string,
+  locale: 'tr' | 'en' = 'tr'
 ): { ok: true; nextState: PortadoraState } | { ok: false; error: string } {
+  const isEn = locale === 'en';
   const clean = packageFileName.trim();
   if (!clean) {
-    return { ok: false, error: 'Lütfen kurulacak .dmg, .pkg veya .zip paket adını belirtin.' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'Please specify a .dmg, .pkg, or .zip package file name.'
+        : 'Lütfen kurulacak .dmg, .pkg veya .zip paket adını belirtin.',
+    };
   }
   if (!/\.(dmg|pkg|zip)$/i.test(clean)) {
-    return { ok: false, error: 'Yalnızca .dmg, .pkg veya .zip uzantılı paketler desteklenir.' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'Only .dmg, .pkg, or .zip packages are supported.'
+        : 'Yalnızca .dmg, .pkg veya .zip uzantılı paketler desteklenir.',
+    };
   }
 
   const baseName = clean.replace(/\.(dmg|pkg|zip)$/i, '').trim();
   if (!baseName) {
-    return { ok: false, error: 'Geçerli bir uygulama adı girin.' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'Please enter a valid application name.'
+        : 'Geçerli bir uygulama adı girin.',
+    };
   }
 
   const slug = baseName.toLowerCase().replace(/[^a-z0-9]+/g, '');
   const bundleId = `org.portadora.${slug || 'customapp'}`;
   if (state.apps.some((a) => a.bundleId.toLowerCase() === bundleId.toLowerCase())) {
-    return { ok: false, error: `${baseName} zaten sistemde kurulu.` };
+    return {
+      ok: false,
+      error: isEn
+        ? `${baseName} is already installed.`
+        : `${baseName} zaten sistemde kurulu.`,
+    };
   }
 
   const newApp: MacApplication = {
@@ -459,7 +519,9 @@ export function installMacPackage(
     nextState: {
       ...state,
       apps: [newApp, ...state.apps],
-      statusMessage: `${baseName} paketi kuruldu (${state.apps.length + 1} macOS uygulaması).`,
+      statusMessage: isEn
+        ? `${baseName} installed (${state.apps.length + 1} macOS applications).`
+        : `${baseName} paketi kuruldu (${state.apps.length + 1} macOS uygulaması).`,
     },
   };
 }
@@ -467,20 +529,34 @@ export function installMacPackage(
 export function createBtrfsSnapshot(
   state: PortadoraState,
   rawLabel: string,
-  timestampLabel: string
+  timestampLabel: string,
+  locale: 'tr' | 'en' = 'tr'
 ): { ok: true; nextState: PortadoraState } | { ok: false; error: string } {
+  const isEn = locale === 'en';
   const cleaned = rawLabel.trim();
   if (!cleaned) {
-    return { ok: false, error: 'Anlık görüntü için bir etiket girin (ör. xcode-oncesi).' };
+    return {
+      ok: false,
+      error: isEn
+        ? 'Enter a snapshot label (e.g. pre-xcode).'
+        : 'Anlık görüntü için bir etiket girin (ör. xcode-oncesi).',
+    };
   }
   if (!/^[a-zA-Z0-9._-]+$/.test(cleaned)) {
     return {
       ok: false,
-      error: 'Etiket yalnızca harf, rakam, tire (-), alt çizgi (_) ve nokta içerebilir.',
+      error: isEn
+        ? 'Label may only contain letters, digits, hyphens (-), underscores (_), and dots.'
+        : 'Etiket yalnızca harf, rakam, tire (-), alt çizgi (_) ve nokta içerebilir.',
     };
   }
   if (state.snapshots.some((s) => s.label.toLowerCase() === cleaned.toLowerCase())) {
-    return { ok: false, error: `"${cleaned}" etiketiyle bir anlık görüntü zaten mevcut.` };
+    return {
+      ok: false,
+      error: isEn
+        ? `A snapshot labeled "${cleaned}" already exists.`
+        : `"${cleaned}" etiketiyle bir anlık görüntü zaten mevcut.`,
+    };
   }
 
   const snap: BtrfsSnapshot = {
@@ -496,22 +572,28 @@ export function createBtrfsSnapshot(
     nextState: {
       ...state,
       snapshots: [snap, ...state.snapshots],
-      statusMessage: `Btrfs CoW anlık görüntüsü alındı: ${cleaned}`,
+      statusMessage: isEn
+        ? `Btrfs CoW snapshot created: ${cleaned}`
+        : `Btrfs CoW anlık görüntüsü alındı: ${cleaned}`,
     },
   };
 }
 
 export function remediateDoctorCheck(
   state: PortadoraState,
-  checkId: string
+  checkId: string,
+  locale: 'tr' | 'en' = 'tr'
 ): PortadoraState {
+  const isEn = locale === 'en';
   const updatedChecks = state.doctorChecks.map((check) => {
     if (check.id !== checkId) return check;
     if (check.id === 'lru_gen') {
       return {
         ...check,
         severity: 'pass' as const,
-        detail: '0 ms (Erken OOM koruması etkin — sysctl vm.lru_gen.min_ttl_ms=0)',
+        detail: isEn
+          ? '0 ms (Early OOM protection active — sysctl vm.lru_gen.min_ttl_ms=0)'
+          : '0 ms (Erken OOM koruması etkin — sysctl vm.lru_gen.min_ttl_ms=0)',
         remediationLabel: undefined,
       };
     }
@@ -521,6 +603,8 @@ export function remediateDoctorCheck(
   return {
     ...state,
     doctorChecks: updatedChecks,
-    statusMessage: 'Çekirdek parametresi vm.lru_gen.min_ttl_ms=0 olarak güncellendi.',
+    statusMessage: isEn
+      ? 'Kernel parameter vm.lru_gen.min_ttl_ms updated to 0.'
+      : 'Çekirdek parametresi vm.lru_gen.min_ttl_ms=0 olarak güncellendi.',
   };
 }

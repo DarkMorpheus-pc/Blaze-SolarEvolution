@@ -18,6 +18,7 @@ import {
   Sliders,
   Terminal,
 } from 'lucide-react';
+import { TranslationDictionary } from '../i18n/translations';
 import { MacApplication } from '../types/portadora';
 import { filterApplications } from '../state/portadoraLogic';
 
@@ -25,10 +26,13 @@ interface ApplicationsViewProps {
   apps: MacApplication[];
   vmRunning: boolean;
   desktopShortcutsSynced: number;
+  t: TranslationDictionary;
   onToggleLaunchApp: (appId: string) => void;
   onSyncShortcuts: () => void;
   onRefreshApps: () => void;
-  onInstallPackage: (pkgName: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onInstallPackage: (
+    pkgName: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 const APP_ICONS: Record<
@@ -59,6 +63,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   apps,
   vmRunning,
   desktopShortcutsSynced,
+  t,
   onToggleLaunchApp,
   onSyncShortcuts,
   onRefreshApps,
@@ -86,7 +91,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
     e.preventDefault();
     const res = await onInstallPackage(packageDraft);
     if (!res.ok) {
-      setInstallError(res.error || 'Paket kurulamadı.');
+      setInstallError(res.error || t.errors.pkgExt);
       return;
     }
     setPackageDraft('');
@@ -98,16 +103,11 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
     <div className="space-y-3.5">
       {/* Top Action Strip: Summary on Leading Side, macOS Push Buttons on Trailing Side */}
       <div className="flex flex-col justify-between gap-2.5 px-0.5 sm:flex-row sm:items-center">
-        <div className="text-[12px] whitespace-nowrap" style={{ color: 'var(--label-2)' }}>
-          <span
-            className="font-mono-tabular font-semibold"
-            style={{ color: 'var(--label)' }}
-          >
-            {apps.length}
-          </span>{' '}
-          uygulama · <span className="font-mono-tabular">{runningCount}</span> açık ·{' '}
-          <span className="font-mono-tabular">{desktopShortcutsSynced}</span>{' '}
-          .desktop kısayolu
+        <div
+          className="font-mono-tabular text-[12px] whitespace-nowrap"
+          style={{ color: 'var(--label-2)' }}
+        >
+          {t.apps.summary(apps.length, runningCount, desktopShortcutsSynced)}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
@@ -116,15 +116,15 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
             onClick={onSyncShortcuts}
             className="macos-push-btn"
           >
-            Kısayolları Eşitle
+            {t.apps.syncShortcutsBtn}
           </button>
           <button
             type="button"
             onClick={onRefreshApps}
-            aria-label="Uygulama listesini yenile"
+            aria-label={t.apps.refreshAria}
             className="macos-push-btn"
           >
-            Yenile
+            {t.apps.refreshBtn}
           </button>
           {/* Trailing ellipsis '…' per Apple HIG buttons.md because it opens a sheet */}
           <button
@@ -135,7 +135,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
             }}
             className="macos-push-btn-primary"
           >
-            .dmg / .pkg Kur…
+            {t.apps.installPkgBtnEllipsis}
           </button>
         </div>
       </div>
@@ -150,8 +150,8 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
           />
           <input
             type="search"
-            aria-label="Uygulama veya Bundle ID ara"
-            placeholder="Uygulama ara"
+            aria-label={t.apps.searchAria}
+            placeholder={t.apps.searchPlaceholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="macos-text-field w-full pl-7"
@@ -161,16 +161,16 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
         {/* Authentic macOS NSSegmentedControl (6px outer track, 5px raised thumb) */}
         <div
           role="group"
-          aria-label="Uygulama kategorisi filtresi"
-          className="inline-flex items-center gap-0.5 rounded-[6px] p-[2px] self-start sm:self-auto"
+          aria-label={t.apps.filterGroupAria}
+          className="inline-flex items-center gap-0.5 self-start rounded-[6px] p-[2px] sm:self-auto"
           style={{ backgroundColor: 'var(--segment-track)' }}
         >
           {(
             [
-              { id: 'all', label: 'Tümü' },
-              { id: 'running', label: 'Açık' },
-              { id: 'system', label: 'Sistem' },
-              { id: 'developer', label: 'Geliştirici' },
+              { id: 'all', label: t.apps.filters.all },
+              { id: 'running', label: t.apps.filters.running },
+              { id: 'system', label: t.apps.filters.system },
+              { id: 'developer', label: t.apps.filters.developer },
             ] as const
           ).map((tab) => {
             const active = filter === tab.id;
@@ -180,9 +180,11 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 type="button"
                 onClick={() => setFilter(tab.id)}
                 aria-pressed={active}
-                className="min-h-[23px] rounded-[5px] px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-all duration-100"
+                className="min-h-[23px] shrink-0 rounded-[5px] px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap transition-all duration-100"
                 style={{
-                  backgroundColor: active ? 'var(--segment-thumb)' : 'transparent',
+                  backgroundColor: active
+                    ? 'var(--segment-thumb)'
+                    : 'transparent',
                   boxShadow: active ? 'var(--segment-thumb-shadow)' : 'none',
                   color: 'var(--label)',
                 }}
@@ -199,10 +201,10 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
         {filteredApps.length === 0 ? (
           <div className="px-6 py-10 text-center">
             <p className="text-[13px] font-medium" style={{ color: 'var(--label)' }}>
-              Eşleşen macOS uygulaması bulunamadı
+              {t.apps.emptyTitle}
             </p>
             <p className="mt-1 text-[11.5px]" style={{ color: 'var(--label-2)' }}>
-              Aramayı sıfırlayın veya yeni bir .dmg / .pkg paketi kurun.
+              {t.apps.emptySubtitle}
             </p>
             {(query || filter !== 'all') && (
               <button
@@ -213,7 +215,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 }}
                 className="macos-push-btn mt-3"
               >
-                Filtreyi Sıfırla
+                {t.apps.resetFilterBtn}
               </button>
             )}
           </div>
@@ -251,7 +253,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                           className="text-[11px] font-medium whitespace-nowrap"
                           style={{ color: 'var(--sys-green)' }}
                         >
-                          · Açık
+                          {t.apps.openSuffix}
                         </span>
                       )}
                     </div>
@@ -268,12 +270,10 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                   type="button"
                   disabled={!vmRunning}
                   onClick={() => onToggleLaunchApp(app.id)}
-                  aria-label={`${app.name} uygulamasını ${
-                    app.isRunning ? 'kapat' : 'başlat'
-                  }`}
+                  aria-label={t.apps.toggleAppAria(app.name, app.isRunning)}
                   className="macos-push-btn"
                 >
-                  {app.isRunning ? 'Kapat' : 'Başlat'}
+                  {app.isRunning ? t.apps.quitBtn : t.apps.launchBtn}
                 </button>
               </div>
             );
@@ -299,10 +299,10 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
               className="text-[14px] font-bold tracking-tight"
               style={{ color: 'var(--label)' }}
             >
-              macOS Paketi Kur
+              {t.apps.sheetTitle}
             </h2>
             <p className="mt-1 text-[12px]" style={{ color: 'var(--label-2)' }}>
-              Seçilen .dmg, .pkg veya .zip arşivi `/Applications` dizinine kurulur ve Wayland başlatıcısına eklenir.
+              {t.apps.sheetSubtitle}
             </p>
 
             <form onSubmit={handleInstallSubmit} className="mt-4 space-y-3">
@@ -312,13 +312,13 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                   className="mb-1 block text-[12px] font-medium"
                   style={{ color: 'var(--label)' }}
                 >
-                  Paket Dosyası
+                  {t.apps.pkgFileLabel}
                 </label>
                 <div className="flex gap-2">
                   <input
                     id="pkg-filename-input"
                     type="text"
-                    placeholder="Örn: Blender.dmg veya iTerm2.zip"
+                    placeholder={t.apps.pkgPlaceholder}
                     value={packageDraft}
                     onChange={(e) => {
                       setPackageDraft(e.target.value);
@@ -339,12 +339,12 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                           setInstallError(null);
                         }
                       } catch {
-                        // Headless mode: user types path directly
+                        // Headless fallback
                       }
                     }}
                     className="macos-push-btn"
                   >
-                    Gözat…
+                    {t.apps.browseBtnEllipsis}
                   </button>
                 </div>
                 {installError && (
@@ -386,10 +386,10 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                   onClick={() => setInstallSheetOpen(false)}
                   className="macos-push-btn"
                 >
-                  Vazgeç
+                  {t.apps.cancelBtn}
                 </button>
                 <button type="submit" className="macos-push-btn-primary">
-                  Paketi Kur
+                  {t.apps.installSubmitBtn}
                 </button>
               </div>
             </form>

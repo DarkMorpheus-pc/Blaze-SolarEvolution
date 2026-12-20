@@ -77,7 +77,7 @@ class Tier2BoundaryAndNegativeTests(unittest.TestCase):
             res = subprocess.run([recovery, flag], capture_output=True, text=True, timeout=10)
             self.assertEqual(res.returncode, 0, f"{flag} failed: {res.stderr}")
         ver = subprocess.run([recovery, "--version"], capture_output=True, text=True, timeout=10)
-        self.assertIn("5.12.2", ver.stdout)
+        self.assertIn("5.12.3", ver.stdout)
 
     def test_blaze_snapshot_invalid_inputs_rejected(self):
         snap = str(OVERLAY_DIR / "usr/bin/blaze-snapshot")
@@ -178,11 +178,11 @@ class Tier2BoundaryAndNegativeTests(unittest.TestCase):
             )
             res = subprocess.run([sync_bin, f"--sysroot={root}"], capture_output=True, text=True, timeout=10)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.12.2"', (root / "etc/os-release").read_text(encoding="utf-8"))
-            self.assertEqual((root / "etc/redhat-release").read_text(encoding="utf-8").strip(), "Blaze SolarEvolution release 5.12.2 (SolarEvolution)")
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.12.3"', (root / "etc/os-release").read_text(encoding="utf-8"))
+            self.assertEqual((root / "etc/redhat-release").read_text(encoding="utf-8").strip(), "Blaze SolarEvolution release 5.12.3 (SolarEvolution)")
             self.assertEqual((root / "etc/dnf/vars/releasever").read_text(encoding="utf-8").strip(), "45")
             bls = (root / "boot/loader/entries/test-7.3.4.conf").read_text(encoding="utf-8")
-            self.assertIn("title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.12.2", bls)
+            self.assertIn("title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.12.3", bls)
             self.assertIn("grub_class blazeos", bls)
 
 

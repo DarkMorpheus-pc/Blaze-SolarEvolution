@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.12.2
+# Blaze SolarEvolution 5.12.3
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,16 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.2
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.3
+
+Bu ince ayar surumu (`5.12.3`, `+0.00.1`, Fedora 45 tabanli), **Portadora macOS (BSM)** arayuzune TR/EN dil destegi ile seffaf yeni logoyu ekler ve **Blaze Motion F8 / ozel kisayol klipleme** sorununu cozer:
+
+- **BSM TR/EN WebUI & Seffaf Logo (`solarui-5.12.3-1.blaze`):** `solarui/bsm-webui` icerisine tam TR/EN `i18n` sozlugu ve arac cubugu `TR | EN` secicisi eklendi; siyah arka plani temizlenmis seffaf `blaze-bsm.png` (512x512) sistem ikonu ve WebUI yan cubuk logosu (`/assets/portadora-logo.png`) entegre edildi.
+- **Blaze Motion Canli Niri Kisayol Yenileme (`blaze-motion-0.1.0-2.blaze`, `blaze-tools-5.12.3-1.blaze`):** `blaze-motiond` acilisinda ve kullanici arayuzunden `F8` / ozel kisayol degistirildiginde `blaze-motion.kdl` yazildiktan sonra etkin Niri soketine dogrudan `LoadConfigFile` gonderilir; `blazeos-wayland-session-ready` eski kullanici `niri.kdl` dosyalarina eksik `include optional=true "blaze-motion.kdl"` satirini otomatik ekler.
+
+---
+
+## Onceki Ince Ayar Surumu — Blaze SolarEvolution 5.12.2
 
 Bu ince ayar surumu (`5.12.2`, `+0.00.1`, Fedora 45 tabanli), **Portadora macOS (BSM)** icin Apple HIG / macOS Sequoia-Tahoe tasarim diline sahip yeni WebKitGTK 6.0 yonetim arayuzunu canli `bsm` arka ucuyla birlestirir:
 
@@ -168,7 +177,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.12.2** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
+**Blaze SolarEvolution 5.12.3** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
 
 The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -201,7 +210,7 @@ The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offlin
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.12.2
+Blaze-SolarEvolution 5.12.3
 |-- build_f45_final.sh          # Online ISO build script (Squashfs + xorriso + SELinux)
 |-- build_f45_offline.sh        # Offline ISO build script
 |-- blazeos_custom_apps/        # Custom-developed system tools and desktop configurations
@@ -224,8 +233,8 @@ Blaze-SolarEvolution 5.12.2
 |-- solarui/                    # SolarUI Rust crates (solar-shell, session, common, portadora, freeze-guard)
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit & regression verification suite
-|-- Blaze-SolarEvolution-5.12.2-RC-x86_64.iso.sha256 # Official build checksum
-`-- README.md                   # Release documentation (5.12.2)
+|-- Blaze-SolarEvolution-5.12.3-RC-x86_64.iso.sha256 # Official build checksum
+`-- README.md                   # Release documentation (5.12.3)
 ```
 
 ---
@@ -274,7 +283,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.12.2-RC-x86_64.iso.sha256`.
+Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.12.3-RC-x86_64.iso.sha256`.
 
 ---
 

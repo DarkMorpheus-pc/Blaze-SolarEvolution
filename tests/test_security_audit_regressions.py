@@ -602,7 +602,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.12.2", p.stdout)
+        self.assertIn("5.12.3", p.stdout)
 
 
     def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
@@ -726,7 +726,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
             "usr/share/applications/blaze-bsm.desktop",
             "usr/share/applications/blaze-bsm-fullscreen.desktop",
             "usr/share/applications/blaze-bsm-installer.desktop",
-            "usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg",
+            "usr/share/icons/hicolor/512x512/apps/blaze-bsm.png",
         ):
             self.assertTrue((OVERLAY / rel).is_file(), f"Missing BSM overlay asset: {rel}")
 
@@ -748,7 +748,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
             "/usr/share/applications/blaze-bsm.desktop",
             "/usr/share/applications/blaze-bsm-fullscreen.desktop",
             "/usr/share/applications/blaze-bsm-installer.desktop",
-            "/usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg",
+            "/usr/share/icons/hicolor/512x512/apps/blaze-bsm.png",
             "/usr/libexec/blaze-bsm-webui",
             "/usr/share/blaze-bsm-ui",
         ):

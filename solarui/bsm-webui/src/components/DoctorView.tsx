@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
+import { TranslationDictionary } from '../i18n/translations';
 import { DoctorCheckItem } from '../types/portadora';
 
 interface DoctorViewProps {
   overallStatus: string;
   selinuxMode: string;
   checks: DoctorCheckItem[];
+  t: TranslationDictionary;
   onRescan: () => void;
   onRemediate: (checkId: string) => void;
 }
@@ -14,6 +16,7 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
   overallStatus,
   selinuxMode,
   checks,
+  t,
   onRescan,
   onRemediate,
 }) => {
@@ -30,7 +33,7 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
       {/* Top Summary & Segmented Filter + Push Button */}
       <div className="flex flex-col justify-between gap-2.5 px-0.5 sm:flex-row sm:items-center">
         <div className="text-[12px]" style={{ color: 'var(--label-2)' }}>
-          Genel:{' '}
+          {t.doctor.overallPrefix}:{' '}
           <span className="font-semibold" style={{ color: 'var(--label)' }}>
             {overallStatus}
           </span>{' '}
@@ -45,14 +48,14 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
           <span className="font-mono-tabular">
             {passCount}/{checks.length}
           </span>{' '}
-          başarılı
-          {warnCount > 0 ? ` · ${warnCount} uyarı` : ''}
+          {t.doctor.passedLabel}
+          {warnCount > 0 ? t.doctor.warningsLabel(warnCount) : ''}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
-            aria-label="Doktor denetim filtresi"
+            aria-label={t.doctor.filterGroupAria}
             className="inline-flex items-center gap-0.5 rounded-[6px] p-[2px]"
             style={{ backgroundColor: 'var(--segment-track)' }}
           >
@@ -69,7 +72,7 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
                 color: 'var(--label)',
               }}
             >
-              Tümü ({checks.length})
+              {t.doctor.filterAll(checks.length)}
             </button>
             <button
               type="button"
@@ -84,12 +87,12 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
                 color: 'var(--label)',
               }}
             >
-              Uyarılar ({warnCount})
+              {t.doctor.filterWarn(warnCount)}
             </button>
           </div>
 
           <button type="button" onClick={onRescan} className="macos-push-btn">
-            Taramayı Yenile
+            {t.doctor.rescanBtn}
           </button>
         </div>
       </div>
@@ -107,16 +110,25 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
               className="mt-2 text-[13px] font-medium"
               style={{ color: 'var(--label)' }}
             >
-              Aktif uyarı bulunmuyor
+              {t.doctor.noWarningsTitle}
             </p>
             <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--label-2)' }}>
-              Tüm çekirdek, KVM, Vulkan ve Btrfs denetimleri başarıyla geçti.
+              {t.doctor.noWarningsSubtitle}
             </p>
           </div>
         ) : (
           visibleChecks.map((item) => {
             const isPass = item.severity === 'pass';
             const isWarn = item.severity === 'warn';
+            const localizedCheck = t.doctor.checks[item.id];
+            const displayTitle = localizedCheck
+              ? localizedCheck.title
+              : item.title;
+            const displayDetail = localizedCheck
+              ? isPass
+                ? localizedCheck.detailPass
+                : localizedCheck.detailWarn || localizedCheck.detailPass
+              : item.detail;
 
             return (
               <div
@@ -152,10 +164,10 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
                         className="text-[13px] font-medium"
                         style={{ color: 'var(--label)' }}
                       >
-                        {item.title}
+                        {displayTitle}
                       </span>
                       <span
-                        className="text-[11.5px] font-medium whitespace-nowrap shrink-0"
+                        className="shrink-0 text-[11.5px] font-medium whitespace-nowrap"
                         style={{
                           color: isPass
                             ? 'var(--sys-green)'
@@ -164,25 +176,29 @@ export const DoctorView: React.FC<DoctorViewProps> = ({
                             : 'var(--sys-red)',
                         }}
                       >
-                        {isPass ? 'Başarılı' : isWarn ? 'Uyarı' : 'Hata'}
+                        {isPass
+                          ? t.doctor.severity.pass
+                          : isWarn
+                          ? t.doctor.severity.warn
+                          : t.doctor.severity.fail}
                       </span>
                     </div>
                     <p
                       className="font-mono-tabular mt-0.5 text-[11.5px] leading-relaxed break-words"
                       style={{ color: 'var(--label-2)' }}
                     >
-                      {item.detail}
+                      {displayDetail}
                     </p>
                   </div>
                 </div>
 
-                {item.remediationLabel && (
+                {!isPass && item.id === 'lru_gen' && (
                   <button
                     type="button"
                     onClick={() => onRemediate(item.id)}
                     className="macos-push-btn-primary self-start sm:self-center"
                   >
-                    {item.remediationLabel}
+                    {t.doctor.remediateLruBtn}
                   </button>
                 )}
               </div>

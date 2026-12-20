@@ -1,15 +1,18 @@
 import React, { useState } from 'react';
 import { Check, CheckCircle2, Copy } from 'lucide-react';
+import { TranslationDictionary } from '../i18n/translations';
 import { AurPackageItem } from '../types/portadora';
 
 interface AurBridgeViewProps {
   packages: AurPackageItem[];
+  t: TranslationDictionary;
   onSyncAllPackages: () => void;
   onSyncSinglePackage: (pkgId: string) => void;
 }
 
 export const AurBridgeView: React.FC<AurBridgeViewProps> = ({
   packages,
+  t,
   onSyncAllPackages,
   onSyncSinglePackage,
 }) => {
@@ -34,17 +37,17 @@ export const AurBridgeView: React.FC<AurBridgeViewProps> = ({
       {/* Header & Primary Push Button */}
       <div className="flex flex-col justify-between gap-2.5 px-0.5 sm:flex-row sm:items-center">
         <div className="text-[12px]" style={{ color: 'var(--label-2)' }}>
-          Linux paket köprüsü ·{' '}
+          {t.aur.summaryPrefix} ·{' '}
           <span
             className="font-mono-tabular font-semibold"
             style={{ color: 'var(--label)' }}
           >
             {packages.length}
           </span>{' '}
-          bileşen ·{' '}
+          {t.aur.componentsLabel} ·{' '}
           {pendingCount > 0
-            ? `${pendingCount} güncelleme mevcut`
-            : 'tüm paketler güncel'}
+            ? t.aur.updatesAvailable(pendingCount)
+            : t.aur.allUpToDate}
         </div>
 
         <button
@@ -55,66 +58,76 @@ export const AurBridgeView: React.FC<AurBridgeViewProps> = ({
           }
         >
           {pendingCount > 0
-            ? `Paketleri Güncelle (${pendingCount})`
-            : 'Depoları Denetle'}
+            ? t.aur.updateAllBtn(pendingCount)
+            : t.aur.checkReposBtn}
         </button>
       </div>
 
       {/* Grouped Package Rows */}
       <div className="macos-group-box overflow-hidden">
-        {packages.map((pkg) => (
-          <div
-            key={pkg.id}
-            className="macos-form-row flex flex-col justify-between gap-2.5 px-3.5 py-2.5 sm:flex-row sm:items-center"
-          >
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className="font-mono-tabular text-[13px] font-semibold"
-                  style={{ color: 'var(--label)' }}
-                >
-                  {pkg.pkgName}
-                </span>
-                <span className="text-[11.5px]" style={{ color: 'var(--label-2)' }}>
-                  · {pkg.repo}
-                </span>
-                {pkg.synced ? (
-                  <span
-                    className="inline-flex items-center gap-1 text-[11.5px] font-medium"
-                    style={{ color: 'var(--sys-green)' }}
-                  >
-                    · <CheckCircle2 className="h-3 w-3" aria-hidden="true" />{' '}
-                    Güncel
-                  </span>
-                ) : (
-                  <span
-                    className="text-[11.5px] font-medium"
-                    style={{ color: 'var(--sys-orange)' }}
-                  >
-                    · Yeni sürüm ({pkg.latestVersion})
-                  </span>
-                )}
-              </div>
-              <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--label-2)' }}>
-                {pkg.description}
-              </p>
-              <div
-                className="font-mono-tabular mt-0.5 text-[11px]"
-                style={{ color: 'var(--label-2)' }}
-              >
-                Kurulu: {pkg.installedVersion} · Son: {pkg.latestVersion}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onSyncSinglePackage(pkg.id)}
-              className="macos-push-btn self-start sm:self-center"
+        {packages.map((pkg) => {
+          const localizedDesc = t.aur.packages[pkg.id] || pkg.description;
+          return (
+            <div
+              key={pkg.id}
+              className="macos-form-row flex flex-col justify-between gap-2.5 px-3.5 py-2.5 sm:flex-row sm:items-center"
             >
-              {pkg.synced ? 'Yeniden Derle' : 'Yükselt'}
-            </button>
-          </div>
-        ))}
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="font-mono-tabular text-[13px] font-semibold"
+                    style={{ color: 'var(--label)' }}
+                  >
+                    {pkg.pkgName}
+                  </span>
+                  <span
+                    className="text-[11.5px]"
+                    style={{ color: 'var(--label-2)' }}
+                  >
+                    · {pkg.repo}
+                  </span>
+                  {pkg.synced ? (
+                    <span
+                      className="inline-flex items-center gap-1 text-[11.5px] font-medium"
+                      style={{ color: 'var(--sys-green)' }}
+                    >
+                      · <CheckCircle2 className="h-3 w-3" aria-hidden="true" />{' '}
+                      {t.aur.upToDateBadge}
+                    </span>
+                  ) : (
+                    <span
+                      className="text-[11.5px] font-medium"
+                      style={{ color: 'var(--sys-orange)' }}
+                    >
+                      · {t.aur.newVersionBadge(pkg.latestVersion)}
+                    </span>
+                  )}
+                </div>
+                <p
+                  className="mt-0.5 text-[11.5px]"
+                  style={{ color: 'var(--label-2)' }}
+                >
+                  {localizedDesc}
+                </p>
+                <div
+                  className="font-mono-tabular mt-0.5 text-[11px]"
+                  style={{ color: 'var(--label-2)' }}
+                >
+                  {t.aur.installedLabel}: {pkg.installedVersion} ·{' '}
+                  {t.aur.latestLabel}: {pkg.latestVersion}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onSyncSinglePackage(pkg.id)}
+                className="macos-push-btn self-start sm:self-center"
+              >
+                {pkg.synced ? t.aur.rebuildBtn : t.aur.upgradeBtn}
+              </button>
+            </div>
+          );
+        })}
       </div>
 
       {/* CLI Command Box */}
@@ -125,7 +138,7 @@ export const AurBridgeView: React.FC<AurBridgeViewProps> = ({
             className="text-[12px] font-semibold"
             style={{ color: 'var(--label)' }}
           >
-            Terminal Paket Eşitleme Komutu
+            {t.aur.cliHeading}
           </h2>
         </div>
         <div className="macos-group-box flex flex-col justify-between gap-2.5 px-3.5 py-2.5 sm:flex-row sm:items-center">
@@ -147,12 +160,12 @@ export const AurBridgeView: React.FC<AurBridgeViewProps> = ({
                   style={{ color: 'var(--sys-green)' }}
                   aria-hidden="true"
                 />
-                <span>Kopyalandı</span>
+                <span>{t.aur.copiedBtn}</span>
               </>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Komutu Kopyala</span>
+                <span>{t.aur.copyCmdBtn}</span>
               </>
             )}
           </button>

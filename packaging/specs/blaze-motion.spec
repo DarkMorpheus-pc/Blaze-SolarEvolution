@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from https://github.com/DarkMorpheus-pc/BlazeMotion
 Name:           blaze-motion
 Version:        0.1.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Blaze Motion game clip recorder and desktop studio
 License:        Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/BlazeMotion
@@ -45,6 +45,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/icons/hicolor/scalable/apps/blaze-motion.svg
 
 %changelog
+* Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-2
+- Reload active Niri compositor config automatically when blaze-motiond starts or hotkeys change
 * Fri Dec 18 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-1
 - Initial BlazeOS SolarEvolution 5.11.0 system package for Blaze Motion
 - Defaults to in-game buffer mode with Live ISO systemd guard and SolarUI Niri hotkey integration

@@ -108,3 +108,18 @@ test('Doctor lru_gen remediation resolves warning to pass', () => {
   const check = fixed.doctorChecks.find((c) => c.id === 'lru_gen');
   assert.equal(check?.severity, 'pass');
 });
+
+test('English locale returns English status messages and validation errors', () => {
+  const state = createInitialPortadoraState();
+  const pausedEn = transitionVmState(state, 'pause', 'en');
+  assert.match(pausedEn.statusMessage, /paused/i);
+
+  const badPassEn = validateAdminPassword('123', 'en');
+  assert.equal(badPassEn.ok, false);
+  assert.match(badPassEn.error || '', /at least 6 characters/i);
+
+  const badPkgEn = installMacPackage(state, 'bad.exe', 'en');
+  assert.equal(badPkgEn.ok, false);
+  assert.match(badPkgEn.error || '', /Only \.dmg, \.pkg, or \.zip/i);
+});
+

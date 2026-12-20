@@ -1,5 +1,5 @@
 schema_version: 1
-distro: "Blaze SolarEvolution 5.12.2"
+distro: "Blaze SolarEvolution 5.12.3"
 base_distro: "fedora:45"
 
 # Every path under blazeos_custom_apps/ MUST match at least one explicit rule below.
@@ -384,7 +384,7 @@ rules:
   - prefix: "usr/share/applications/blaze-bsm-installer.desktop"
     class: "first-party-rpm"
     owner_rpm: "solarui"
-  - prefix: "usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg"
+  - prefix: "usr/share/icons/hicolor/512x512/apps/blaze-bsm.png"
     class: "first-party-rpm"
     owner_rpm: "solarui"
   - prefix: "usr/libexec/blaze-bsm-webui"

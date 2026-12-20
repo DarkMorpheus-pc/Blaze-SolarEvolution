@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.12.2
+Version:        5.12.3
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -291,6 +291,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.3-1
+- Align with Blaze SolarEvolution 5.12.3 (BSM TR/EN WebUI + transparent logo, Blaze Motion F8 hotkey live Niri sync)
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.2-1
 - Align solarui-config with Blaze SolarEvolution 5.12.2
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.1-1

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, FolderSync, History, Plus } from 'lucide-react';
+import { TranslationDictionary } from '../i18n/translations';
 import { BtrfsSnapshot, WebDavMapping } from '../types/portadora';
 
 interface SharingDiskViewProps {
@@ -8,13 +9,16 @@ interface SharingDiskViewProps {
   webdavGuestUrl: string;
   mappings: WebDavMapping[];
   snapshots: BtrfsSnapshot[];
+  t: TranslationDictionary;
   onToggleWebdav: () => void;
   onToggleMapping: (mappingId: string) => void;
   onAddMapping: (
     guestPath: string,
     hostPath: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onCreateSnapshot: (label: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateSnapshot: (
+    label: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onRestoreSnapshot: (snapshotId: string) => void;
   onRequestDeleteSnapshot: (snapshot: BtrfsSnapshot) => void;
 }
@@ -70,6 +74,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
   webdavGuestUrl,
   mappings,
   snapshots,
+  t,
   onToggleWebdav,
   onToggleMapping,
   onAddMapping,
@@ -82,14 +87,16 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
 
   const [addingMapping, setAddingMapping] = useState(false);
   const [guestPathDraft, setGuestPathDraft] = useState('/Projects');
-  const [hostPathDraft, setHostPathDraft] = useState('');
+  const [hostPathDraft, setHostPathDraft] = useState(
+    '/tmp/Projects'
+  );
   const [mappingError, setMappingError] = useState<string | null>(null);
 
   const handleSnapshotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const res = await onCreateSnapshot(snapshotLabel);
     if (!res.ok) {
-      setSnapshotError(res.error || 'Anlık görüntü alınamadı.');
+      setSnapshotError(res.error || t.errors.snapEmpty);
       return;
     }
     setSnapshotLabel('');
@@ -100,7 +107,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
     e.preventDefault();
     const res = await onAddMapping(guestPathDraft, hostPathDraft);
     if (!res.ok) {
-      setMappingError(res.error || 'Paylaşım dizini eklenemedi.');
+      setMappingError(res.error || t.errors.mappingSlash);
       return;
     }
     setMappingError(null);
@@ -119,7 +126,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
             className="text-[12px] font-semibold"
             style={{ color: 'var(--label)' }}
           >
-            WebDAV Dosya Paylaşımı
+            {t.sharing.webdavHeading}
           </h2>
           <span
             className="font-mono-tabular text-[11.5px]"
@@ -142,17 +149,17 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                   style={{ color: 'var(--sys-blue)' }}
                   aria-hidden="true"
                 />
-                <span>WebDAV Ev Dizini Paylaşımı</span>
+                <span>{t.sharing.webdavTitle}</span>
               </div>
               <p className="text-[11.5px]" style={{ color: 'var(--label-2)' }}>
-                Misafir macOS ortamından Linux dizinlerine sıfır yapılandırmalı erişim
+                {t.sharing.webdavSubtitle}
               </p>
             </div>
 
             <MacSwitch
               checked={webdavEnabled}
               onChange={onToggleWebdav}
-              ariaLabel="WebDAV dosya paylaşımını aç veya kapat"
+              ariaLabel={t.sharing.webdavSwitchAria}
               size="regular"
             />
           </div>
@@ -182,7 +189,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                 checked={item.enabled}
                 disabled={!webdavEnabled}
                 onChange={() => onToggleMapping(item.id)}
-                ariaLabel={`${item.guestPath} paylaşımını aç veya kapat`}
+                ariaLabel={t.sharing.mappingSwitchAria(item.guestPath)}
                 size="mini"
               />
             </div>
@@ -201,7 +208,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                     className="mb-1 block text-[11.5px]"
                     style={{ color: 'var(--label-2)' }}
                   >
-                    macOS Misafir Yolu
+                    {t.sharing.guestPathLabel}
                   </label>
                   <input
                     id="guest-path-input"
@@ -218,7 +225,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                     className="mb-1 block text-[11.5px]"
                     style={{ color: 'var(--label-2)' }}
                   >
-                    Linux Ev Dizini Yolu
+                    {t.sharing.hostPathLabel}
                   </label>
                   <input
                     id="host-path-input"
@@ -245,10 +252,10 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                   onClick={() => setAddingMapping(false)}
                   className="macos-push-btn"
                 >
-                  Vazgeç
+                  {t.sharing.cancelBtn}
                 </button>
                 <button type="submit" className="macos-push-btn-primary">
-                  Ekle
+                  {t.sharing.addBtn}
                 </button>
               </div>
             </form>
@@ -262,14 +269,19 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                 setMappingError(null);
                 setAddingMapping((v) => !v);
               }}
-              aria-label="Yeni paylaşım dizini ekle"
+              aria-label={t.sharing.addMappingAria}
               className="flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--toolbar-hover)]"
               style={{ color: 'var(--label-2)' }}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-            <span className="text-[11px]" style={{ color: 'var(--label-2)' }}>
-              {mappings.filter((m) => m.enabled).length} dizin bağlı
+            <span
+              className="font-mono-tabular text-[11px]"
+              style={{ color: 'var(--label-2)' }}
+            >
+              {t.sharing.mountedCount(
+                mappings.filter((m) => m.enabled).length
+              )}
             </span>
           </div>
         </div>
@@ -283,13 +295,13 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
             className="text-[12px] font-semibold"
             style={{ color: 'var(--label)' }}
           >
-            Btrfs Anlık Görüntü (CoW Snapshot)
+            {t.sharing.btrfsHeading}
           </h2>
           <span
             className="font-mono-tabular text-[11.5px]"
             style={{ color: 'var(--label-2)' }}
           >
-            {snapshots.length} kayıt
+            {t.sharing.recordsCount(snapshots.length)}
           </span>
         </div>
 
@@ -300,12 +312,12 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
           >
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <label htmlFor="btrfs-snapshot-label" className="sr-only">
-                Btrfs anlık görüntü etiketi
+                {t.sharing.snapshotInputAria}
               </label>
               <input
                 id="btrfs-snapshot-label"
                 type="text"
-                placeholder="Etiket (ör. xcode-oncesi)"
+                placeholder={t.sharing.snapshotPlaceholder}
                 value={snapshotLabel}
                 onChange={(e) => {
                   setSnapshotLabel(e.target.value);
@@ -314,7 +326,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                 className="macos-text-field font-mono-tabular flex-1"
               />
               <button type="submit" className="macos-push-btn-primary">
-                Anlık Görüntü Al
+                {t.sharing.takeSnapshotBtn}
               </button>
             </div>
             {snapshotError && (
@@ -333,7 +345,7 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
               className="macos-form-row px-4 py-7 text-center text-[12px]"
               style={{ color: 'var(--label-2)' }}
             >
-              Henüz kayıtlı bir Btrfs anlık görüntüsü bulunmuyor.
+              {t.sharing.emptySnapshots}
             </div>
           ) : (
             snapshots.map((snap) => (
@@ -359,27 +371,27 @@ export const SharingDiskView: React.FC<SharingDiskViewProps> = ({
                     className="font-mono-tabular mt-0.5 text-[11.5px]"
                     style={{ color: 'var(--label-2)' }}
                   >
-                    {snap.subvolume} · {snap.createdAt} · CoW farkı:{' '}
-                    {snap.sizeMib} MiB
+                    {snap.subvolume} · {snap.createdAt} ·{' '}
+                    {t.sharing.cowDiffLabel}: {snap.sizeMib} MiB
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
                     onClick={() => onRestoreSnapshot(snap.id)}
-                    aria-label={`${snap.label} anlık görüntüsüne geri dön`}
+                    aria-label={t.sharing.restoreAria(snap.label)}
                     className="macos-push-btn"
                   >
-                    Geri Yükle
+                    {t.sharing.restoreBtn}
                   </button>
                   <button
                     type="button"
                     onClick={() => onRequestDeleteSnapshot(snap)}
-                    aria-label={`${snap.label} anlık görüntüsünü sil`}
+                    aria-label={t.sharing.deleteAria(snap.label)}
                     className="macos-push-btn-destructive"
                   >
-                    Sil…
+                    {t.sharing.deleteBtnEllipsis}
                   </button>
                 </div>
               </div>

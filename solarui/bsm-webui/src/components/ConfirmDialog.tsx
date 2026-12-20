@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Cpu } from 'lucide-react';
 
 interface ConfirmDialogProps {
@@ -14,7 +14,7 @@ interface ConfirmDialogProps {
 
 /**
  * Authentic macOS NSAlert Sheet (alerts.md › Desktop (macOS))
- * - Displays the app's squircle icon (avoids overusing caution triangle per alerts.md)
+ * - Displays the app's brand icon (avoids overusing caution triangle per alerts.md)
  * - 13pt bold message text + 11pt informative description
  * - Equal-width 6px-radius macOS Push Buttons (Cancel on left, Action on right)
  * - Responds to Escape (Cancel) and Return (Confirm if non-destructive)
@@ -24,11 +24,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   title,
   description,
   confirmLabel,
-  cancelLabel = 'Vazgeç',
+  cancelLabel = 'Cancel',
   destructive = true,
   onConfirm,
   onCancel,
 }) => {
+  const [logoFailed, setLogoFailed] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -57,17 +59,29 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         className="macos-group-box w-full max-w-[310px] p-5 text-center shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* macOS App Icon in Alert Header */}
-        <div
-          className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-[12px] text-white shadow-md"
-          style={{
-            background: 'linear-gradient(155deg, #1e8fff 0%, #5856d6 100%)',
-            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.32), 0 3px 8px rgba(0,0,0,0.25)',
-          }}
-          aria-hidden="true"
-        >
-          <Cpu className="h-6 w-6" />
-        </div>
+        {/* Portadora Brand Icon in Alert Header */}
+        {!logoFailed ? (
+          <img
+            src="/assets/portadora-logo.png"
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            onError={() => setLogoFailed(true)}
+            className="mx-auto mb-3 h-12 w-12 object-contain drop-shadow-md"
+          />
+        ) : (
+          <div
+            className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-[12px] text-white shadow-md"
+            style={{
+              background: 'linear-gradient(155deg, #6d28d9 0%, #312e81 100%)',
+              boxShadow:
+                'inset 0 1px 0 rgba(255,255,255,0.32), 0 3px 8px rgba(0,0,0,0.25)',
+            }}
+            aria-hidden="true"
+          >
+            <Cpu className="h-6 w-6" />
+          </div>
+        )}
 
         <h2
           id="nsalert-title"

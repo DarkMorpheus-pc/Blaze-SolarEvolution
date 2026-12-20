@@ -51,6 +51,12 @@ if [ -f /etc/solarui/blaze-motion.kdl ] && [ ! -e "$_bm_state" ]; then
         fi
     fi
 fi
+if [ -f "$_bm_cfg_dir/niri.kdl" ] && [ ! -L "$_bm_cfg_dir/niri.kdl" ] && ! grep -q "blaze-motion.kdl" "$_bm_cfg_dir/niri.kdl" 2>/dev/null; then
+    printf '\ninclude optional=true "blaze-motion.kdl"\n' >> "$_bm_cfg_dir/niri.kdl" 2>/dev/null || :
+    if [ -x /usr/bin/niri ] && [ -n "${NIRI_SOCKET:-}" ]; then
+        /usr/bin/niri msg action load-config-file >/dev/null 2>&1 || :
+    fi
+fi
 
 # Seed per-user BSM (Portadora macOS) Niri floating window rules once from system template
 _bsm_state="${XDG_STATE_HOME:-$HOME/.local/state}/blazeos/blaze-bsm-kdl-seeded"

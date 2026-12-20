@@ -9,6 +9,7 @@ import {
   PowerOff,
   ShieldCheck,
 } from 'lucide-react';
+import { Locale, TranslationDictionary } from '../i18n/translations';
 import { PortadoraState, VmResources } from '../types/portadora';
 import {
   getMaxPerformanceResources,
@@ -17,13 +18,17 @@ import {
 
 interface GeneralSetupViewProps {
   state: PortadoraState;
+  locale: Locale;
+  t: TranslationDictionary;
   onVmAction: (action: 'start' | 'pause' | 'resume') => void;
   onRequestStopVm: () => void;
   onToggleDisplayMode: () => void;
   onRefreshRuntime: () => void;
   onInstallToolchain: () => void;
   onPrepareSourceScript: () => void;
-  onSaveResources: (draft: VmResources) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveResources: (
+    draft: VmResources
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSelectLocalImg: (fileName: string) => void;
   onSelectStorageDir: (dirPath: string) => void;
   onStartMacInstall: () => void;
@@ -69,6 +74,8 @@ const MacPopUpSelect: React.FC<{
 
 export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
   state,
+  locale,
+  t,
   onVmAction,
   onRequestStopVm,
   onToggleDisplayMode,
@@ -102,6 +109,12 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
     setStorageDraft(state.setup.storageDir);
   }, [state.setup.storageDir]);
 
+  // Clear stale localized validation banners if the user switches language
+  useEffect(() => {
+    setResourceError(null);
+    setPasswordError(null);
+  }, [locale]);
+
   const handleApplyMaxPerf = () => {
     const next = getMaxPerformanceResources(draftResources);
     setDraftResources(next);
@@ -120,9 +133,9 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
 
   const handlePasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const validation = validateAdminPassword(passwordInput);
+    const validation = validateAdminPassword(passwordInput, locale);
     if (!validation.ok) {
-      setPasswordError(validation.error || 'Geçersiz parola.');
+      setPasswordError(validation.error || t.errors.passwordShort);
       return;
     }
     setPasswordError(null);
@@ -136,6 +149,23 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
     draftResources.resolution !== state.resources.resolution ||
     draftResources.gpuBackend !== state.resources.gpuBackend;
 
+  const localizedToolchainNote = state.toolchain.scriptPrepared
+    ? t.messages.scriptPreparedNote
+    : state.toolchain.lastActionNote.includes('yeniden') ||
+      state.toolchain.lastActionNote.includes('re-verified')
+    ? t.messages.toolchainVerifiedNote
+    : t.messages.toolchainInitialNote;
+
+  const localizedStageLabel =
+    state.setup.percent >= 100
+      ? t.messages.stageComplete
+      : state.setup.percent === 55
+      ? t.messages.stageWaiting
+      : t.messages.stageInstalling(state.setup.percent);
+
+  const formattedPercent =
+    locale === 'en' ? `${state.setup.percent}%` : `%${state.setup.percent}`;
+
   return (
     <div className="space-y-6">
       {/* 1. macOS Runtime Grouped Box (macOS System Settings Top Identity / Status Box) */}
@@ -146,10 +176,10 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
             className="text-[12px] font-semibold"
             style={{ color: 'var(--label)' }}
           >
-            macOS Çalışma Zamanı
+            {t.general.runtimeHeading}
           </h2>
           <span className="text-[11.5px]" style={{ color: 'var(--label-2)' }}>
-            Rootless · Apple İkili İçermez
+            {t.general.rootlessNote}
           </span>
         </div>
 
@@ -184,7 +214,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                       style={{ color: 'var(--sys-green)' }}
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Çalışıyor</span>
+                      <span>{t.vmStatus.running}</span>
                     </span>
                   )}
                   {state.vmState === 'paused' && (
@@ -193,7 +223,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                       style={{ color: 'var(--sys-orange)' }}
                     >
                       <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Duraklatıldı</span>
+                      <span>{t.vmStatus.paused}</span>
                     </span>
                   )}
                   {state.vmState === 'stopped' && (
@@ -202,7 +232,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                       style={{ color: 'var(--label-2)' }}
                     >
                       <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Durduruldu</span>
+                      <span>{t.vmStatus.stopped}</span>
                     </span>
                   )}
                 </div>
@@ -218,7 +248,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
               </div>
             </div>
 
-            {/* Trailing macOS Push Buttons (Trailing ellipsis '…' on Durdur… per buttons.md) */}
+            {/* Trailing macOS Push Buttons (Trailing ellipsis '…' on Stop… per buttons.md) */}
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {state.vmState === 'stopped' && (
                 <button
@@ -226,7 +256,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                   onClick={() => onVmAction('start')}
                   className="macos-push-btn-primary"
                 >
-                  Başlat
+                  {t.general.startBtn}
                 </button>
               )}
 
@@ -236,7 +266,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                   onClick={() => onVmAction('resume')}
                   className="macos-push-btn-primary"
                 >
-                  Devam
+                  {t.general.resumeBtn}
                 </button>
               )}
 
@@ -246,7 +276,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                   onClick={() => onVmAction('pause')}
                   className="macos-push-btn"
                 >
-                  Duraklat
+                  {t.general.pauseBtn}
                 </button>
               )}
 
@@ -256,7 +286,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                   onClick={onRequestStopVm}
                   className="macos-push-btn-destructive"
                 >
-                  Durdur…
+                  {t.general.stopBtnEllipsis}
                 </button>
               )}
             </div>
@@ -266,12 +296,12 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
           <div className="macos-form-row flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
             <div>
               <div className="text-[13px]" style={{ color: 'var(--label)' }}>
-                Görüntüleme Oturumu
+                {t.general.displaySessionTitle}
               </div>
               <div className="text-[11.5px]" style={{ color: 'var(--label-2)' }}>
                 {state.displayMode === 'seamless'
-                  ? 'Wayland / Niri bütünleşik uygulama pencereleri'
-                  : 'Tam masaüstü macOS oturumu'}
+                  ? t.general.displaySeamlessDesc
+                  : t.general.displayFullDesc}
               </div>
             </div>
 
@@ -283,16 +313,16 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 className="macos-push-btn"
               >
                 {state.displayMode === 'full_macos'
-                  ? 'Rootless Moda Dön'
-                  : 'Tam macOS Modu'}
+                  ? t.general.returnRootlessBtn
+                  : t.general.fullMacModeBtn}
               </button>
               <button
                 type="button"
                 onClick={onRefreshRuntime}
-                aria-label="Çalışma zamanı durumunu yenile"
+                aria-label={t.general.refreshAria}
                 className="macos-push-btn"
               >
-                Yenile
+                {t.general.refreshBtn}
               </button>
             </div>
           </div>
@@ -307,7 +337,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
             className="text-[12px] font-semibold"
             style={{ color: 'var(--label)' }}
           >
-            reims-vgpu & QEMU Linux Araç Zinciri
+            {t.general.toolchainHeading}
           </h2>
           <span
             className="font-mono-tabular text-[11.5px]"
@@ -320,16 +350,19 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
         <div className="macos-group-box overflow-hidden">
           <div className="macos-form-row flex flex-col justify-between gap-2.5 px-3.5 py-2.5 sm:flex-row sm:items-center">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[13px]" style={{ color: 'var(--label)' }}>
+              <div
+                className="flex items-center gap-1.5 text-[13px]"
+                style={{ color: 'var(--label)' }}
+              >
                 <ShieldCheck
                   className="h-3.5 w-3.5 shrink-0"
                   style={{ color: 'var(--sys-green)' }}
                   aria-hidden="true"
                 />
-                <span>Hazır İkili Araç Zinciri (SHA-256 Doğrulamalı)</span>
+                <span>{t.general.prebuiltTitle}</span>
               </div>
               <p className="text-[11.5px]" style={{ color: 'var(--label-2)' }}>
-                {state.toolchain.lastActionNote}
+                {localizedToolchainNote}
               </p>
             </div>
             <button
@@ -337,19 +370,19 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
               onClick={onInstallToolchain}
               className="macos-push-btn self-start sm:self-center"
             >
-              Hazır Toolchain Kur
+              {t.general.installToolchainBtn}
             </button>
           </div>
 
           <div className="macos-form-row flex flex-col justify-between gap-2.5 px-3.5 py-2.5 sm:flex-row sm:items-center">
             <div className="min-w-0">
               <div className="text-[13px]" style={{ color: 'var(--label)' }}>
-                Yamalı Kaynak Derleme Betiği
+                {t.general.patchedScriptTitle}
               </div>
               <p className="text-[11.5px]" style={{ color: 'var(--label-2)' }}>
                 {state.toolchain.scriptPrepared
-                  ? 'Betik hazır: ~/.local/share/bsm/build-toolchain.sh'
-                  : 'QEMU + reims-vgpu yamalarını yerel çekirdek için kaynaktan derler'}
+                  ? t.general.scriptReadyDesc
+                  : t.general.scriptIdleDesc}
               </p>
             </div>
             <button
@@ -357,7 +390,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
               onClick={onPrepareSourceScript}
               className="macos-push-btn self-start sm:self-center"
             >
-              Derleme Betiği Hazırla
+              {t.general.prepareScriptBtn}
             </button>
           </div>
         </div>
@@ -371,7 +404,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
             className="text-[12px] font-semibold"
             style={{ color: 'var(--label)' }}
           >
-            macOS Tahoe Kurulumu & Donanım Kaynakları
+            {t.general.tahoeHeading}
           </h2>
         </div>
 
@@ -380,13 +413,13 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
           <div className="macos-form-row px-3.5 py-3">
             <div className="flex items-center justify-between gap-3 text-[12px]">
               <span style={{ color: 'var(--label)' }}>
-                {state.setup.stageLabel}
+                {localizedStageLabel}
               </span>
               <span
                 className="font-mono-tabular font-medium"
                 style={{ color: 'var(--label-2)' }}
               >
-                %{state.setup.percent}
+                {formattedPercent}
               </span>
             </div>
             <div
@@ -396,7 +429,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
               aria-valuenow={state.setup.percent}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-label="macOS Tahoe kurulum ilerlemesi"
+              aria-label={t.general.progressAria}
             >
               <div
                 className="h-full origin-left rounded-full transition-transform duration-200"
@@ -409,8 +442,8 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11.5px]" style={{ color: 'var(--label-2)' }}>
                 {state.setup.mediaMounted
-                  ? 'Kurulum diski bağlı (BaseSystem.dmg)'
-                  : 'Kurulum medyası çıkarıldı'}
+                  ? t.general.mediaMountedText
+                  : t.general.mediaEjectedText}
               </span>
               <div className="flex items-center gap-2">
                 {state.setup.mediaMounted && (
@@ -419,7 +452,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                     onClick={onEjectInstallMedia}
                     className="macos-push-btn"
                   >
-                    Kurulum İmajını Çıkar
+                    {t.general.ejectMediaBtn}
                   </button>
                 )}
                 <button
@@ -431,7 +464,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                       : 'macos-push-btn'
                   }
                 >
-                  macOS Kurulumunu Başlat
+                  {t.general.startInstallBtn}
                 </button>
               </div>
             </div>
@@ -445,7 +478,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 className="text-[13px]"
                 style={{ color: 'var(--label)' }}
               >
-                Sanal İşlemci (vCPU)
+                {t.general.vcpuLabel}
               </label>
               <input
                 id="vcpu-input"
@@ -470,7 +503,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 className="text-[13px]"
                 style={{ color: 'var(--label)' }}
               >
-                Bellek — RAM (MiB)
+                {t.general.ramLabel}
               </label>
               <input
                 id="ram-input"
@@ -495,7 +528,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 className="text-[13px]"
                 style={{ color: 'var(--label)' }}
               >
-                Ekran Çözünürlüğü
+                {t.general.resolutionLabel}
               </label>
               <MacPopUpSelect
                 id="resolution-select"
@@ -522,7 +555,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 className="text-[13px]"
                 style={{ color: 'var(--label)' }}
               >
-                GPU Hızlandırma
+                {t.general.gpuLabel}
               </label>
               <MacPopUpSelect
                 id="gpu-select"
@@ -554,8 +587,8 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 {resourceError
                   ? resourceError
                   : isDirtyResources
-                  ? 'Kaydedilmemiş donanım değişiklikleri var.'
-                  : 'Donanım kaynakları güncel.'}
+                  ? t.general.dirtyResourcesNote
+                  : t.general.cleanResourcesNote}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -563,7 +596,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                   onClick={handleApplyMaxPerf}
                   className="macos-push-btn"
                 >
-                  Maksimum Performans
+                  {t.general.maxPerfBtn}
                 </button>
                 <button
                   type="submit"
@@ -571,7 +604,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                     isDirtyResources ? 'macos-push-btn-primary' : 'macos-push-btn'
                   }
                 >
-                  Ayarları Kaydet
+                  {t.general.saveSettingsBtn}
                 </button>
               </div>
             </div>
@@ -581,13 +614,13 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
           <div className="macos-form-row flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="min-w-0">
               <div className="text-[13px]" style={{ color: 'var(--label)' }}>
-                Kurulum İmajı (.img)
+                {t.general.installImgLabel}
               </div>
               <div
                 className="font-mono-tabular truncate text-[11.5px]"
                 style={{ color: 'var(--label-2)' }}
               >
-                {state.setup.localImagePath || 'Otomatik Apple Kurtarma İmajı'}
+                {state.setup.localImagePath || t.general.autoRecoveryImg}
               </div>
             </div>
 
@@ -604,20 +637,20 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                     return;
                   }
                 } catch {
-                  // Fallback to inline path picker below
+                  // Fallback to inline path picker
                 }
                 setShowPathPicker(true);
               }}
               className="macos-push-btn"
             >
-              Yerel .img Seç…
+              {t.general.selectLocalImgBtn}
             </button>
           </div>
 
           <div className="macos-form-row flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="min-w-0">
               <div className="text-[13px]" style={{ color: 'var(--label)' }}>
-                Depolama Klasörü
+                {t.general.storageDirLabel}
               </div>
               <div
                 className="font-mono-tabular truncate text-[11.5px]"
@@ -646,14 +679,14 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
               }}
               className="macos-push-btn"
             >
-              Depolama Klasörü…
+              {t.general.storageDirBtn}
             </button>
           </div>
 
           {showPathPicker && (
             <div className="macos-form-row flex flex-wrap items-center gap-2 px-3.5 py-2.5">
               <label htmlFor="storage-dir-input" className="sr-only">
-                Depolama Klasörü Yolu
+                {t.general.storageDirInputAria}
               </label>
               <input
                 id="storage-dir-input"
@@ -667,7 +700,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 onClick={() => setShowPathPicker(false)}
                 className="macos-push-btn"
               >
-                Vazgeç
+                {t.general.cancelBtn}
               </button>
               <button
                 type="button"
@@ -679,7 +712,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 }}
                 className="macos-push-btn-primary"
               >
-                Seç
+                {t.general.chooseBtn}
               </button>
             </div>
           )}
@@ -695,7 +728,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 className="text-[13px] shrink-0"
                 style={{ color: 'var(--label)' }}
               >
-                macOS Yönetici Parolası
+                {t.general.adminPasswordLabel}
               </label>
 
               <div className="flex flex-wrap items-center justify-end gap-2">
@@ -704,7 +737,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                     id="macos-admin-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"
-                    placeholder="Yönetici parolası…"
+                    placeholder={t.general.adminPasswordPlaceholder}
                     value={passwordInput}
                     onChange={(e) => {
                       setPasswordInput(e.target.value);
@@ -716,7 +749,9 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                     type="button"
                     onClick={() => setShowPassword((s) => !s)}
                     aria-label={
-                      showPassword ? 'Parolayı gizle' : 'Parolayı göster'
+                      showPassword
+                        ? t.general.hidePasswordAria
+                        : t.general.showPasswordAria
                     }
                     className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded-sm"
                     style={{ color: 'var(--label-2)' }}
@@ -730,7 +765,7 @@ export const GeneralSetupView: React.FC<GeneralSetupViewProps> = ({
                 </div>
 
                 <button type="submit" className="macos-push-btn">
-                  Parolayı Güncelle
+                  {t.general.updatePasswordBtn}
                 </button>
               </div>
             </div>
