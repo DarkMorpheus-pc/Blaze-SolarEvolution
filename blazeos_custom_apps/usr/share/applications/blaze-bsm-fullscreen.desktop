@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tam macOS Modu (BSM)
+Name[en]=Full macOS Mode (BSM)
+Comment=BlazeOS masaüstü kabuklarını geçici olarak durdurup macOS Tahoe'yu tam ekranda maksimum performansla çalıştır
+Comment[en]=Suspend desktop shells and run macOS Tahoe in dedicated fullscreen mode
+Exec=/usr/bin/blaze-bsm-fullscreen
+Icon=blaze-bsm
+Terminal=false
+Categories=System;Utility;Emulator;
+Keywords=macos;bsm;tahoe;fullscreen;dedicated;portadora;
+StartupNotify=false

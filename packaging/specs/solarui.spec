@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.11.0
+Version:        5.12.1
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -15,9 +15,10 @@ Requires:       qt6-qtmultimedia
 Recommends:     bubblewrap
 Recommends:     podman
 Recommends:     libnotify
+Recommends:     spice-server
 
 %description
-Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/ii-p3drovfx/We10X), Pixel lock/SDDM clock styles, Portadora AUR Bridge & Rootless CIL, Blaze Freeze-Guard watchdog, Blaze AI Motion Agent Hub, real-time CPU game subtitle translator, omnibar, and settings GUI.
+Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/ii-p3drovfx/We10X), Pixel lock/SDDM clock styles, Portadora AUR Bridge & Rootless CIL, Portadora macOS (BSM) & Tam macOS Modu, Blaze Freeze-Guard watchdog, Blaze AI Motion Agent Hub, real-time CPU game subtitle translator, omnibar, and settings GUI.
 
 %prep
 %setup -q -c
@@ -47,15 +48,27 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blaze-firebond-gui
 /usr/bin/blaze-installer
 /usr/bin/portadora
+/usr/bin/bsm
+/usr/bin/bsmd
+/usr/bin/bsmlaunch
+/usr/bin/blaze-bsm
+/usr/bin/blaze-bsm-fullscreen
+/usr/bin/bsm-compositor
 /usr/bin/blaze-freeze-guard
 /usr/libexec/blaze-subtitle-worker
 /usr/libexec/blaze-cyber-qemu-bridge
+%config(noreplace) /etc/solarui/blaze-bsm.kdl
+/usr/lib/systemd/user/bsmd.service
 /usr/share/applications/blaze-ai-motion.desktop
 /usr/share/applications/blaze-firebond.desktop
 /usr/share/applications/blaze-portadora.desktop
+/usr/share/applications/blaze-bsm.desktop
+/usr/share/applications/blaze-bsm-fullscreen.desktop
+/usr/share/applications/blaze-bsm-installer.desktop
 /usr/share/icons/hicolor/scalable/apps/blaze-ai-motion.svg
 /usr/share/icons/hicolor/scalable/apps/blaze-firebond.svg
 /usr/share/icons/hicolor/scalable/apps/blaze-portadora.svg
+/usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg
 /usr/share/portadora
 /usr/share/solarui
 /usr/share/quickshell/blaze-live
@@ -83,6 +96,10 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.1-1
+- Add Portadora macOS (BSM) rootless KVM + reims-vgpu + Wayland/Niri macOS subsystem (bsm, bsmd, bsmlaunch, blaze-bsm, bsm-compositor, SO_PEERCRED IPC, ROOT_EXECUTION_BLOCKED, Btrfs nocow reflink snapshots, GTK4 manager, Portadora header bridge, Recommends: spice-server)
+- Add Tam macOS Modu (blaze-bsm-fullscreen) with active SolarUI shell suspension, watchdog respawn guard, Niri fullscreen focus, and automatic shell restoration on VM exit
+- Add BSM performance optimizer (bsm optimize, bsm eject) and blaze-freeze-guard BSM fullscreen awareness
 * Fri Dec 18 2026 Blaze Release <release@blazeos.com.tr> - 5.11.0-1
 - Integrate Blaze Cyber Intelligence Phase 1 (Settings-only Cyber Mode, 3-character lock, Router Mode ModelScheduler, pure-JSON specialists, Rust EvidenceGate, CaMeL web intel firewall, and headless blaze-cyber-qemu-bridge)
 * Wed Dec 16 2026 Blaze Release <release@blazeos.com.tr> - 5.10.4-1

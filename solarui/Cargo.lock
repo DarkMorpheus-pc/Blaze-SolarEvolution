@@ -190,6 +190,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-bsm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "solar-common",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "walkdir",
+]
+
+[[package]]
 name = "blaze-config-migrate"
 version = "0.1.0"
 dependencies = [
@@ -1644,6 +1663,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-trait",
+ "blaze-bsm",
  "blaze-firebond",
  "blaze-portadora",
  "cairo-rs",

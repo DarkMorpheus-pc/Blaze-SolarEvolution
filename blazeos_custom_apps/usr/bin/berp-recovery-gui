@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from http.cookies import SimpleCookie
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 PORT = 49223
@@ -132,6 +132,13 @@ if not os.path.isdir(STATIC_DIR):
 
 _LANG_LOCK = threading.Lock()
 _ACTIVE_LANG_OVERRIDE = None
+_TMPDIR_LOCK = threading.Lock()
+_TARGET_MOUNT_LOCK = threading.RLock()
+_VAULT_MOUNT_LOCK = threading.RLock()
+_BTRFS_TOP_LOCK = threading.Lock()
+_USB_MOUNT_LOCK = threading.Lock()
+_ISO_STORE_MOUNT_LOCK = threading.Lock()
+_CHROOT_LOCK = threading.Lock()
 
 
 def _normalize_lang_value(raw):
@@ -399,15 +406,16 @@ def resolve_recovery_theme(search_roots=None):
 def get_runtime_tmpdir():
     """Create and return a mode-0700 temporary directory for this session."""
     global RUNTIME_TMPDIR
-    if RUNTIME_TMPDIR is None or not os.path.isdir(RUNTIME_TMPDIR):
-        RUNTIME_TMPDIR = tempfile.mkdtemp(prefix="berp-recovery-")
-        os.chmod(RUNTIME_TMPDIR, 0o700)
-        token_file = os.path.join(RUNTIME_TMPDIR, "api.token")
-        with open(token_file, "w", encoding="utf-8") as f:
-            f.write(API_TOKEN)
-        os.chmod(token_file, 0o600)
-        atexit.register(lambda: shutil.rmtree(RUNTIME_TMPDIR, ignore_errors=True))
-    return RUNTIME_TMPDIR
+    with _TMPDIR_LOCK:
+        if RUNTIME_TMPDIR is None or not os.path.isdir(RUNTIME_TMPDIR):
+            RUNTIME_TMPDIR = tempfile.mkdtemp(prefix="berp-recovery-")
+            os.chmod(RUNTIME_TMPDIR, 0o700)
+            token_file = os.path.join(RUNTIME_TMPDIR, "api.token")
+            with open(token_file, "w", encoding="utf-8") as f:
+                f.write(API_TOKEN)
+            os.chmod(token_file, 0o600)
+            atexit.register(lambda: shutil.rmtree(RUNTIME_TMPDIR, ignore_errors=True))
+        return RUNTIME_TMPDIR
 
 
 def strip_btrfs_source(dev):
@@ -502,8 +510,10 @@ def _mount_companion_boot_and_esp(blocks, target_mp):
         probe = "/mnt/bere_boot_probe"
         os.makedirs(probe, exist_ok=True)
         if subprocess.run(["mount", dev, probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            is_boot = os.path.isdir(os.path.join(probe, "grub2")) or os.path.isdir(os.path.join(probe, "loader"))
-            subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                is_boot = os.path.isdir(os.path.join(probe, "grub2")) or os.path.isdir(os.path.join(probe, "loader"))
+            finally:
+                subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if is_boot:
                 os.makedirs(boot_mp, exist_ok=True)
                 subprocess.run(["mount", dev, boot_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -519,8 +529,10 @@ def _mount_companion_boot_and_esp(blocks, target_mp):
         probe = "/mnt/bere_esp_probe"
         os.makedirs(probe, exist_ok=True)
         if subprocess.run(["mount", "-o", "shortname=winnt", dev, probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            is_esp = os.path.isdir(os.path.join(probe, "EFI")) or os.path.isdir(os.path.join(probe, "efi"))
-            subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                is_esp = os.path.isdir(os.path.join(probe, "EFI")) or os.path.isdir(os.path.join(probe, "efi"))
+            finally:
+                subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if is_esp:
                 os.makedirs(efi_mp, exist_ok=True)
                 subprocess.run(["mount", "-o", "shortname=winnt", dev, efi_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -533,6 +545,11 @@ def resolve_target_context(auto_mount=True):
     When BERE is booted from Live ISO ('overlay' / 'LiveOS_rootfs'), auto-detects and
     mounts the installed BlazeOS disk at /mnt/bere_target (+ /home, /boot, /boot/efi).
     """
+    with _TARGET_MOUNT_LOCK:
+        return _resolve_target_context_unlocked(auto_mount=auto_mount)
+
+
+def _resolve_target_context_unlocked(auto_mount=True):
     is_btrfs, root_dev, active_fsroot, fstype = detect_mount_info("/")
     ephemeral = (
         os.path.exists("/etc/initrd-release")
@@ -587,13 +604,15 @@ def resolve_target_context(auto_mount=True):
         probe = "/mnt/bere_btrfs_probe"
         os.makedirs(probe, exist_ok=True)
         if subprocess.run(["mount", "-o", "subvolid=5", dev, probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            chosen_sv = None
-            for cand in ("root", "@", "@_active"):
-                if os.path.isdir(os.path.join(probe, cand)):
-                    chosen_sv = cand
-                    break
-            has_home = os.path.isdir(os.path.join(probe, "home"))
-            subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                chosen_sv = None
+                for cand in ("root", "@", "@_active"):
+                    if os.path.isdir(os.path.join(probe, cand)):
+                        chosen_sv = cand
+                        break
+                has_home = os.path.isdir(os.path.join(probe, "home"))
+            finally:
+                subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
             os.makedirs(target_mp, exist_ok=True)
             mount_cmd = ["mount", "-o", f"subvol={chosen_sv}", dev, target_mp] if chosen_sv else ["mount", dev, target_mp]
@@ -614,12 +633,14 @@ def resolve_target_context(auto_mount=True):
         probe = "/mnt/bere_ext_probe"
         os.makedirs(probe, exist_ok=True)
         if subprocess.run(["mount", dev, probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            looks_like_boot = (
-                (os.path.isdir(os.path.join(probe, "grub2")) or os.path.isdir(os.path.join(probe, "loader")))
-                and not os.path.isdir(os.path.join(probe, "usr"))
-                and not os.path.isdir(os.path.join(probe, "home"))
-            )
-            subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                looks_like_boot = (
+                    (os.path.isdir(os.path.join(probe, "grub2")) or os.path.isdir(os.path.join(probe, "loader")))
+                    and not os.path.isdir(os.path.join(probe, "usr"))
+                    and not os.path.isdir(os.path.join(probe, "home"))
+                )
+            finally:
+                subprocess.run(["umount", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if looks_like_boot:
                 continue
             os.makedirs(target_mp, exist_ok=True)
@@ -702,6 +723,11 @@ def _sha256_file(path):
 
 def inspect_blaze_rec_vault(verify_hashes=False):
     """Locate, read metadata from, and optionally SHA-256 verify the immutable BLAZE_REC vault."""
+    with _VAULT_MOUNT_LOCK:
+        return _inspect_blaze_rec_vault_unlocked(verify_hashes=verify_hashes, keep_mounted=False)
+
+
+def _inspect_blaze_rec_vault_unlocked(verify_hashes=False, keep_mounted=False):
     try:
         vault_dev = subprocess.check_output(["blkid", "-L", "BLAZE_REC"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:
@@ -739,6 +765,7 @@ def inspect_blaze_rec_vault(verify_hashes=False):
             }
         did_mount = True
 
+    completed = False
     try:
         manifest_path = os.path.join(vault_mp, "BLAZE_RECOVERY_VAULT.json")
         manifest = {}
@@ -799,7 +826,7 @@ def inspect_blaze_rec_vault(verify_hashes=False):
                 if tamper_error is None:
                     hash_verified = bool(expected)
 
-        return {
+        result = {
             "present": True,
             "device": vault_dev,
             "uuid": vault_uuid,
@@ -814,8 +841,10 @@ def inspect_blaze_rec_vault(verify_hashes=False):
             "hash_verified": hash_verified,
             "tamper_error": tamper_error,
         }
+        completed = True
+        return result
     finally:
-        if not verify_hashes and did_mount:
+        if did_mount and (not keep_mounted or not completed):
             subprocess.run(["umount", vault_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -829,63 +858,64 @@ def _boot_blaze_rec_vault_kexec(target_root, is_live_ram_only, profile="install"
             ),
         }
 
-    info = inspect_blaze_rec_vault(verify_hashes=True)
-    vault_mp = info.get("mountpoint")
-    did_mount = bool(info.get("did_mount"))
-    try:
-        if not info.get("present"):
-            return {
-                "status": "error",
-                "message": tr_en(
-                    "Dahili BLAZE_REC kurtarma kasası bulunamadı.",
-                    "Internal BLAZE_REC recovery vault was not found.",
-                ),
-            }
-        if info.get("tamper_error"):
-            return {"status": "error", "message": info["tamper_error"]}
-        if not info.get("kernel_ready"):
-            return {
-                "status": "error",
-                "message": tr_en(
-                    "BLAZE_REC içinde çekirdek veya initrd bulunamadı.",
-                    "Kernel or initrd was not found inside BLAZE_REC.",
-                ),
-            }
+    with _VAULT_MOUNT_LOCK:
+        info = _inspect_blaze_rec_vault_unlocked(verify_hashes=True, keep_mounted=True)
+        vault_mp = info.get("mountpoint")
+        did_mount = bool(info.get("did_mount"))
+        try:
+            if not info.get("present"):
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "Dahili BLAZE_REC kurtarma kasası bulunamadı.",
+                        "Internal BLAZE_REC recovery vault was not found.",
+                    ),
+                }
+            if info.get("tamper_error"):
+                return {"status": "error", "message": info["tamper_error"]}
+            if not info.get("kernel_ready"):
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        "BLAZE_REC içinde çekirdek veya initrd bulunamadı.",
+                        "Kernel or initrd was not found inside BLAZE_REC.",
+                    ),
+                }
 
-        vm_path = os.path.join(vault_mp, "boot/vmlinuz-bere")
-        in_path = os.path.join(vault_mp, "boot/initrd-bere.img")
-        root_spec = f"UUID={info['uuid']}" if info.get("uuid") else "LABEL=BLAZE_REC"
-        extra_flags = ["quiet"]
-        if profile == "safe_graphics":
-            extra_flags.extend(["nomodeset", "plymouth.enable=0"])
-        else:
-            extra_flags.append("rhgb")
-        if profile == "install":
-            extra_flags.append("blaze.autoinstaller=1")
-        elif profile == "check":
-            extra_flags.append("rd.live.check")
+            vm_path = os.path.join(vault_mp, "boot/vmlinuz-bere")
+            in_path = os.path.join(vault_mp, "boot/initrd-bere.img")
+            root_spec = f"UUID={info['uuid']}" if info.get("uuid") else "LABEL=BLAZE_REC"
+            extra_flags = ["quiet"]
+            if profile == "safe_graphics":
+                extra_flags.extend(["nomodeset", "plymouth.enable=0"])
+            else:
+                extra_flags.append("rhgb")
+            if profile == "install":
+                extra_flags.append("blaze.autoinstaller=1")
+            elif profile == "check":
+                extra_flags.append("rd.live.check")
 
-        ram_arg = " rd.live.ram=1" if copy_to_ram else ""
-        kexec_kargs = f'root=live:{root_spec} rd.live.image{ram_arg} {" ".join(extra_flags)}'
-        kp = subprocess.run(
-            ["kexec", "-l", vm_path, f"--initrd={in_path}", f"--command-line={kexec_kargs}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=25,
-        )
-        if kp.returncode != 0:
-            err_detail = kp.stdout.strip() or tr_en("çekirdek kilitli", "kernel locked down")
-            return {
-                "status": "error",
-                "message": tr_en(
-                    f"kexec yüklemesi başarısız oldu: {err_detail}",
-                    f"kexec load failed: {err_detail}",
-                ),
-            }
-    finally:
-        if did_mount and vault_mp:
-            subprocess.run(["umount", vault_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ram_arg = " rd.live.ram=1" if copy_to_ram else ""
+            kexec_kargs = f'root=live:{root_spec} rd.live.image{ram_arg} {" ".join(extra_flags)}'
+            kp = subprocess.run(
+                ["kexec", "-l", vm_path, f"--initrd={in_path}", f"--command-line={kexec_kargs}"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=25,
+            )
+            if kp.returncode != 0:
+                err_detail = kp.stdout.strip() or tr_en("çekirdek kilitli", "kernel locked down")
+                return {
+                    "status": "error",
+                    "message": tr_en(
+                        f"kexec yüklemesi başarısız oldu: {err_detail}",
+                        f"kexec load failed: {err_detail}",
+                    ),
+                }
+        finally:
+            if did_mount and vault_mp:
+                subprocess.run(["umount", vault_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     if not is_live_ram_only:
         clear_boot_triggers(target_root)
@@ -1184,6 +1214,11 @@ def resolve_btrfs_snapshot_source(top_mount, active_subvol, old_subvol_path, sna
 
 def perform_btrfs_root_rollback(root_dev, active_fsroot, snap_path, restore_home=True):
     """Roll back active root (and optional companion home) subvolume on top-level Btrfs mount (subvolid=5)."""
+    with _BTRFS_TOP_LOCK:
+        return _perform_btrfs_root_rollback_unlocked(root_dev, active_fsroot, snap_path, restore_home=restore_home)
+
+
+def _perform_btrfs_root_rollback_unlocked(root_dev, active_fsroot, snap_path, restore_home=True):
     top_mount = "/mnt/bere_btrfs_top"
     os.makedirs(top_mount, exist_ok=True)
     mount_p = subprocess.run(
@@ -1441,31 +1476,32 @@ def ensure_target_initramfs_has_death_screen(target_root="/"):
 
 
 def run_in_target(target_root, cmd):
-    """Execute cmd directly if target_root == '/', else inside a bind-mounted chroot."""
+    """Execute cmd directly if target_root == '/', else inside a serialized bind-mounted chroot."""
     if target_root == "/":
         return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
-    binds = [
-        ("/dev", os.path.join(target_root, "dev")),
-        ("/dev/pts", os.path.join(target_root, "dev/pts")),
-        ("/proc", os.path.join(target_root, "proc")),
-        ("/sys", os.path.join(target_root, "sys")),
-        ("/run", os.path.join(target_root, "run")),
-    ]
-    if os.path.isdir("/sys/firmware/efi/efivars"):
-        binds.append(("/sys/firmware/efi/efivars", os.path.join(target_root, "sys/firmware/efi/efivars")))
+    with _CHROOT_LOCK:
+        binds = [
+            ("/dev", os.path.join(target_root, "dev")),
+            ("/dev/pts", os.path.join(target_root, "dev/pts")),
+            ("/proc", os.path.join(target_root, "proc")),
+            ("/sys", os.path.join(target_root, "sys")),
+            ("/run", os.path.join(target_root, "run")),
+        ]
+        if os.path.isdir("/sys/firmware/efi/efivars"):
+            binds.append(("/sys/firmware/efi/efivars", os.path.join(target_root, "sys/firmware/efi/efivars")))
 
-    mounted = []
-    try:
-        for src, dst in binds:
-            if os.path.exists(src):
-                os.makedirs(dst, exist_ok=True)
-                if subprocess.run(["mount", "--bind", src, dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                    mounted.append(dst)
-        return subprocess.run(["chroot", target_root] + cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    finally:
-        for dst in reversed(mounted):
-            subprocess.run(["umount", "-l", dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        mounted = []
+        try:
+            for src, dst in binds:
+                if os.path.exists(src):
+                    os.makedirs(dst, exist_ok=True)
+                    if subprocess.run(["mount", "--bind", src, dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                        mounted.append(dst)
+            return subprocess.run(["chroot", target_root] + cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        finally:
+            for dst in reversed(mounted):
+                subprocess.run(["umount", "-l", dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _fsync_path(path):
@@ -2185,33 +2221,34 @@ def ensure_usb_mounted_readonly(dev):
     """Mount external/USB partition `dev` strictly read-only if not already mounted, returning mountpoint."""
     if not dev or not os.path.exists(dev) or is_protected_recovery_device(dev):
         return "", tr_en("Geçersiz veya korumalı aygıt.", "Invalid or protected device.")
-    try:
-        mps = [
-            m.strip()
-            for m in subprocess.check_output(["lsblk", "-no", "MOUNTPOINTS", dev], text=True, stderr=subprocess.DEVNULL).splitlines()
-            if m.strip() and m.strip() != "[SWAP]"
-        ]
-        if mps:
-            return mps[0], ""
-        fstype = subprocess.check_output(["lsblk", "-no", "FSTYPE", dev], text=True, stderr=subprocess.DEVNULL).strip().lower()
-        mp = os.path.join("/run/bere_usb", re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(dev)))
-        os.makedirs(mp, exist_ok=True)
-        for mod in ("exfat", "ntfs3", "vfat", "isofs", "udf"):
-            subprocess.run(["modprobe", mod], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cmds = [["mount", "-o", "ro", dev, mp]]
-        if fstype == "ntfs":
-            cmds.insert(0, ["mount", "-t", "ntfs3", "-o", "ro", dev, mp])
-        elif fstype in ("exfat", "vfat", "ext4", "btrfs", "xfs", "iso9660", "udf"):
-            cmds.insert(0, ["mount", "-t", fstype, "-o", "ro", dev, mp])
-        last_err = ""
-        for cmd in cmds:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=12)
-            if res.returncode == 0:
-                return mp, ""
-            last_err = res.stdout.strip()
-        return "", last_err or tr_en("Aygıt salt-okunur bağlanamadı.", "Failed to mount device read-only.")
-    except Exception as e:
-        return "", str(e)
+    with _USB_MOUNT_LOCK:
+        try:
+            mps = [
+                m.strip()
+                for m in subprocess.check_output(["lsblk", "-no", "MOUNTPOINTS", dev], text=True, stderr=subprocess.DEVNULL).splitlines()
+                if m.strip() and m.strip() != "[SWAP]"
+            ]
+            if mps:
+                return mps[0], ""
+            fstype = subprocess.check_output(["lsblk", "-no", "FSTYPE", dev], text=True, stderr=subprocess.DEVNULL).strip().lower()
+            mp = os.path.join("/run/bere_usb", re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(dev)))
+            os.makedirs(mp, exist_ok=True)
+            for mod in ("exfat", "ntfs3", "vfat", "isofs", "udf"):
+                subprocess.run(["modprobe", mod], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            cmds = [["mount", "-o", "ro", dev, mp]]
+            if fstype == "ntfs":
+                cmds.insert(0, ["mount", "-t", "ntfs3", "-o", "ro", dev, mp])
+            elif fstype in ("exfat", "vfat", "ext4", "btrfs", "xfs", "iso9660", "udf"):
+                cmds.insert(0, ["mount", "-t", fstype, "-o", "ro", dev, mp])
+            last_err = ""
+            for cmd in cmds:
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=12)
+                if res.returncode == 0:
+                    return mp, ""
+                last_err = res.stdout.strip()
+            return "", last_err or tr_en("Aygıt salt-okunur bağlanamadı.", "Failed to mount device read-only.")
+        except Exception as e:
+            return "", str(e)
 
 
 _CRYPT_LOCK = threading.Lock()
@@ -2523,8 +2560,9 @@ def read_recovery_audit_events(limit=100, target_root=None):
     return events[-cap:], paths
 
 
-class ReusableHTTPServer(HTTPServer):
+class ReusableHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
 
 _BERE_I18N_BRIDGE_JS = r"""
@@ -2672,19 +2710,28 @@ _BERE_I18N_BRIDGE_JS = r"""
     }
 
     var isApplying = false;
+    var activeObs = null;
+    var pendingTimer = null;
+    var OBS_OPTS = { childList: true, subtree: true, characterData: true };
 
     function applyExtraTranslations(lang) {
         if (isApplying) return;
         isApplying = true;
+        if (activeObs) {
+            try { activeObs.disconnect(); } catch (e) {}
+        }
         try {
             var lockBtn = document.getElementById("btn-lock-lang-toggle");
             if (lockBtn) {
-                lockBtn.textContent = lang === "tr" ? "TR / EN" : "EN / TR";
-                lockBtn.title = lang === "tr" ? "Dil değiştir (TR / EN)" : "Switch language (TR / EN)";
+                var wantLockText = lang === "tr" ? "TR / EN" : "EN / TR";
+                var wantLockTitle = lang === "tr" ? "Dil değiştir (TR / EN)" : "Switch language (TR / EN)";
+                if (lockBtn.textContent !== wantLockText) lockBtn.textContent = wantLockText;
+                if (lockBtn.title !== wantLockTitle) lockBtn.title = wantLockTitle;
             }
             var topBtn = document.getElementById("btn-lang-toggle");
             if (topBtn) {
-                topBtn.title = lang === "tr" ? "Dil değiştir (TR / EN)" : "Switch language (TR / EN)";
+                var wantTopTitle = lang === "tr" ? "Dil değiştir (TR / EN)" : "Switch language (TR / EN)";
+                if (topBtn.title !== wantTopTitle) topBtn.title = wantTopTitle;
             }
             var selectors = "h2, h3, p, label, button, option, span, div.empty-hint, div.lock-meta, div.modal-error, div.op-status, pre.fox-console";
             document.querySelectorAll(selectors).forEach(function(el) {
@@ -2703,11 +2750,17 @@ _BERE_I18N_BRIDGE_JS = r"""
             document.querySelectorAll("input[placeholder]").forEach(function(inp) {
                 if (inp.hasAttribute("data-i18n-placeholder")) return;
                 var ph = inp.placeholder || "";
-                if (lang === "en" && PLACEHOLDER_TR_EN[ph]) inp.placeholder = PLACEHOLDER_TR_EN[ph];
-                else if (lang === "tr" && REVERSE_PH_TR[ph]) inp.placeholder = REVERSE_PH_TR[ph];
+                if (lang === "en" && PLACEHOLDER_TR_EN[ph] && ph !== PLACEHOLDER_TR_EN[ph]) inp.placeholder = PLACEHOLDER_TR_EN[ph];
+                else if (lang === "tr" && REVERSE_PH_TR[ph] && ph !== REVERSE_PH_TR[ph]) inp.placeholder = REVERSE_PH_TR[ph];
             });
         } finally {
             isApplying = false;
+            if (activeObs && document.body) {
+                try {
+                    if (typeof activeObs.takeRecords === "function") activeObs.takeRecords();
+                    activeObs.observe(document.body, OBS_OPTS);
+                } catch (e) {}
+            }
         }
     }
 
@@ -2777,11 +2830,16 @@ _BERE_I18N_BRIDGE_JS = r"""
         void syncBackendLang(activeLang, false);
 
         var obs = new MutationObserver(function() {
-            if (isApplying) return;
-            var lang = (typeof currentLang !== "undefined" ? currentLang : "tr");
-            applyExtraTranslations(lang);
+            if (isApplying || pendingTimer !== null) return;
+            pendingTimer = setTimeout(function() {
+                pendingTimer = null;
+                if (isApplying) return;
+                var lang = (typeof currentLang !== "undefined" ? currentLang : "tr");
+                applyExtraTranslations(lang);
+            }, 0);
         });
-        obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+        activeObs = obs;
+        obs.observe(document.body, OBS_OPTS);
     });
 })();
 """
@@ -3593,12 +3651,13 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                     rm_flag = subprocess.check_output(["lsblk", "-dno", "RM,TRAN", bdev], text=True, stderr=subprocess.DEVNULL).strip().lower()
                     if "1" in rm_flag.split()[:1] or "usb" in rm_flag:
                         continue
-                    mps = [m.strip() for m in subprocess.check_output(["lsblk", "-no", "MOUNTPOINTS", bdev], text=True, stderr=subprocess.DEVNULL).splitlines() if m.strip()]
-                    if not mps:
-                        auto_mp = f"/mnt/bere_iso_store_{os.path.basename(bdev)}"
-                        os.makedirs(auto_mp, exist_ok=True)
-                        if subprocess.run(["mount", bdev, auto_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                            mps = [auto_mp]
+                    with _ISO_STORE_MOUNT_LOCK:
+                        mps = [m.strip() for m in subprocess.check_output(["lsblk", "-no", "MOUNTPOINTS", bdev], text=True, stderr=subprocess.DEVNULL).splitlines() if m.strip()]
+                        if not mps:
+                            auto_mp = f"/mnt/bere_iso_store_{os.path.basename(bdev)}"
+                            os.makedirs(auto_mp, exist_ok=True)
+                            if subprocess.run(["mount", bdev, auto_mp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                                mps = [auto_mp]
                     if mps and mps[0] not in ("/boot", f"{target_root}/boot", "/run/initramfs/live"):
                         cand_dir = os.path.join(mps[0], "home/.blaze-isos") if os.path.isdir(os.path.join(mps[0], "home")) else os.path.join(mps[0], ".blaze-isos")
                         add_target(
@@ -3644,7 +3703,11 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             "An ISO transfer is already in progress.",
                         ),
                     }
+                ISO_PULL_STATE["active"] = True
+                ISO_PULL_STATE["cancel"] = False
+                ISO_PULL_STATE["status"] = "preparing"
 
+            worker_started = False
             remount_filesystems_rw()
             try:
                 if is_media_src:
@@ -3827,11 +3890,16 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                             })
 
                 threading.Thread(target=copy_worker, daemon=True).start()
+                worker_started = True
                 return {"status": "ok", "dest_path": final_dest, "filename": safe_fn}
             except Exception as e:
-                with ISO_PULL_LOCK:
-                    ISO_PULL_STATE["active"] = False
                 return {"status": "error", "message": str(e)}
+            finally:
+                if not worker_started:
+                    with ISO_PULL_LOCK:
+                        ISO_PULL_STATE["active"] = False
+                        if ISO_PULL_STATE.get("status") == "preparing":
+                            ISO_PULL_STATE["status"] = "idle"
 
         elif endpoint == "iso_pull_status":
             with ISO_PULL_LOCK:
@@ -4538,10 +4606,11 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                     )
                     if not ok:
                         return {"status": "error", "message": err_msg}
-                    # If mounted at /mnt/bere_target, refresh mount onto the newly created subvolumes
+                    # If mounted at /mnt/bere_target, atomically refresh mount under _TARGET_MOUNT_LOCK
                     if target_root == "/mnt/bere_target":
-                        subprocess.run(["umount", "-R", "/mnt/bere_target"], stderr=subprocess.DEVNULL)
-                        resolve_target_context(auto_mount=True)
+                        with _TARGET_MOUNT_LOCK:
+                            subprocess.run(["umount", "-R", "/mnt/bere_target"], stderr=subprocess.DEVNULL)
+                            resolve_target_context(auto_mount=True)
                 else:
                     # Ext4 / XFS veya dizin bazlı snapshot rollback (rsync fallback)
                     dst_root = "/" if target_root == "/" else f"{target_root.rstrip('/')}/"

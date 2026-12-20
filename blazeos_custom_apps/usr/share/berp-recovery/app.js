@@ -388,21 +388,31 @@ if (window.location.search && window.location.search.includes("boot=")) {
     } catch (_) {}
 }
 let cachedApiToken = new URLSearchParams(window.location.search).get("token") || "";
+let bootstrapTokenPromise = null;
 
 async function ensureApiToken() {
     if (cachedApiToken) return cachedApiToken;
-    try {
-        const res = await fetch("/api/bootstrap", { method: "GET", credentials: "same-origin", cache: "no-store" });
-        if (res.ok) {
-            const payload = await res.json();
-            if (payload && payload.token) {
-                cachedApiToken = payload.token;
+    if (bootstrapTokenPromise) return bootstrapTokenPromise;
+    const inflight = (async () => {
+        try {
+            const res = await fetch("/api/bootstrap", { method: "GET", credentials: "same-origin", cache: "no-store" });
+            if (res.ok) {
+                const payload = await res.json();
+                if (payload && payload.token) {
+                    cachedApiToken = payload.token;
+                }
+            }
+        } catch (e) {
+            console.error("Bootstrap token fetch failed:", e);
+        } finally {
+            if (bootstrapTokenPromise === inflight) {
+                bootstrapTokenPromise = null;
             }
         }
-    } catch (e) {
-        console.error("Bootstrap token fetch failed:", e);
-    }
-    return cachedApiToken;
+        return cachedApiToken;
+    })();
+    bootstrapTokenPromise = inflight;
+    return inflight;
 }
 
 let cachedAuthRequired = true;

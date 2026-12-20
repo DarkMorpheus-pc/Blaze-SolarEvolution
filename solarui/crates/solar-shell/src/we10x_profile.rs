@@ -548,6 +548,9 @@ binds {{
 // Blaze Motion global replay/bookmark hotkeys (per-user, seeded from /etc/solarui/blaze-motion.kdl)
 include optional=true "blaze-motion.kdl"
 
+// BSM (Portadora macOS) floating rootless window rules (per-user, seeded from /etc/solarui/blaze-bsm.kdl)
+include optional=true "blaze-bsm.kdl"
+
 {env_block}"##,
         marker = WE10X_PROFILE_MARKER,
         input_block = input_block,

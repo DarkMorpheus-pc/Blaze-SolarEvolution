@@ -37,6 +37,9 @@ pub mod mcp_oauth;
 pub mod mcp_vault;
 pub mod noctalia_config;
 pub mod pixel_clock;
+pub mod bsm_compositor;
+pub mod bsm_fullscreen;
+pub mod bsm_gui;
 pub mod portadora_gui;
 pub mod proactive_ai;
 pub mod prompt_enhancer;
@@ -306,14 +309,28 @@ async fn main() -> Result<()> {
         "firebond-gui"
     } else if bin_name.ends_with("portadora-gui") {
         "portadora"
+    } else if bin_name.ends_with("blaze-bsm-fullscreen") {
+        "bsm-fullscreen"
+    } else if bin_name.ends_with("blaze-bsm") || bin_name.ends_with("portadora-macos") {
+        "bsm"
+    } else if bin_name.ends_with("bsm-compositor") {
+        "bsm-compositor"
     } else if bin_name.ends_with("solar-installer-gui") || bin_name.ends_with("blaze-installer") {
         "installer"
     } else {
         "run"
     };
-    let command = match args.get(1).map(|s| s.trim()) {
-        Some(arg) if !arg.starts_with('-') => arg,
-        _ => default_cmd,
+    let (command, sock_arg_idx) = if default_cmd == "bsm-compositor" {
+        match args.get(1).map(|s| s.trim()) {
+            Some("bsm-compositor") => ("bsm-compositor", 2usize),
+            _ => ("bsm-compositor", 1usize),
+        }
+    } else {
+        let cmd = match args.get(1).map(|s| s.trim()) {
+            Some(arg) if !arg.starts_with('-') => arg,
+            _ => default_cmd,
+        };
+        (cmd, 2usize)
     };
 
     match command {
@@ -890,6 +907,43 @@ async fn main() -> Result<()> {
             tokio::task::block_in_place(|| {
                 portadora_gui::launch_portadora_window();
             });
+            Ok(())
+        }
+        "bsm" | "portadora-macos" => {
+            info!("Launching BSM (Portadora macOS) Manager GUI...");
+            let mut initial_page: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                if args[i] == "--page" {
+                    if let Some(val) = args.get(i + 1) {
+                        initial_page = Some(val.trim().to_ascii_lowercase());
+                        i += 2;
+                        continue;
+                    }
+                } else if let Some(val) = args[i].strip_prefix("--page=") {
+                    initial_page = Some(val.trim().to_ascii_lowercase());
+                }
+                i += 1;
+            }
+            tokio::task::block_in_place(|| {
+                bsm_gui::launch_bsm_window_with_page(initial_page);
+            });
+            Ok(())
+        }
+        "bsm-compositor" => {
+            info!("Launching BSM Wayland/Niri Rootless Compositor...");
+            let sock = args
+                .get(sock_arg_idx)
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            tokio::task::block_in_place(|| {
+                bsm_compositor::run_compositor(sock);
+            });
+            Ok(())
+        }
+        "bsm-fullscreen" => {
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            bsm_fullscreen::run_bsm_fullscreen_session(dry_run).await?;
             Ok(())
         }
         "route" => {

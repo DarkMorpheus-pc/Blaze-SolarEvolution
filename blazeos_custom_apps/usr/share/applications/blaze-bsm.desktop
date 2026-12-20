@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Portadora macOS (BSM)
+Name[tr]=Portadora macOS (BSM)
+GenericName=Blaze Subsystem for macOS
+Comment=Rootless KVM + reims-vgpu macOS subsystem for BlazeOS
+Comment[tr]=BlazeOS için rootless KVM + reims-vgpu macOS alt sistemi
+Exec=/usr/bin/blaze-bsm
+Icon=blaze-bsm
+Terminal=false
+Categories=System;Utility;Emulator;
+StartupWMClass=tr.com.blazeos.bsm

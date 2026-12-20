@@ -4,6 +4,7 @@ import http.client
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -179,6 +180,191 @@ class TestBerpRecoverySecurity(unittest.TestCase):
             "   3: 0100007F:C353 0100007F:C047 01 00000000:00000000 00:00000000 00000000  1000        0 987654 1 00000000",
         ]
         self.assertEqual(self.mod._parse_loopback_peer_uid_from_proc_tcp(valid_lines, "0100007F:C353", "0100007F:C047"), 1000)
+
+    def test_berp_i18n_bridge_no_mutation_loop_and_threaded_server(self):
+        import http.server
+        # 1. Server MUST be ThreadingHTTPServer with daemon_threads=True so slow disk/dracut calls never freeze UI telemetry/tabs
+        self.assertTrue(
+            issubclass(self.mod.ReusableHTTPServer, http.server.ThreadingHTTPServer),
+            "ReusableHTTPServer must inherit from ThreadingHTTPServer",
+        )
+        self.assertTrue(getattr(self.mod.ReusableHTTPServer, "daemon_threads", False))
+
+        # 2. Execute _BERE_I18N_BRIDGE_JS in Node against a WHATWG-faithful MutationObserver where ANY
+        #    textContent setter (even assigning the same string) queues a childList microtask.
+        #    Before the fix, this enters an infinite microtask loop and pegs CPU at 100%.
+        bridge_js = self.mod._BERE_I18N_BRIDGE_JS
+        harness = r"""
+const bridgeCode = process.env.BRIDGE_JS;
+let microtaskCallbacks = 0;
+let textAssignments = 0;
+let activeObserver = null;
+
+function makeEl(id, tag, text) {
+  let _text = text || "";
+  const attrs = {};
+  const el = {
+    id, tagName: tag, className: "", style: {}, title: "", placeholder: "",
+    children: [],
+    hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+    getAttribute: (k) => attrs[k] || null,
+    setAttribute: (k, v) => { attrs[k] = String(v); },
+    appendChild: (c) => { el.children.push(c); return c; },
+    addEventListener: () => {},
+    get textContent() { return _text; },
+    set textContent(v) {
+      textAssignments++;
+      _text = String(v);
+      // Per WHATWG DOM spec, setting textContent replaces child Text nodes -> always fires childList mutation!
+      if (activeObserver && activeObserver._connected) {
+        activeObserver._pending.push({ type: "childList", target: el });
+        if (!activeObserver._scheduled) {
+          activeObserver._scheduled = true;
+          queueMicrotask(() => {
+            if (!activeObserver || !activeObserver._connected) return;
+            const recs = activeObserver._pending.splice(0);
+            activeObserver._scheduled = false;
+            if (recs.length === 0) return;
+            microtaskCallbacks++;
+            if (microtaskCallbacks > 25) {
+              console.error("INFINITE_MUTATION_LOOP callbacks=" + microtaskCallbacks + " assigns=" + textAssignments);
+              process.exit(2);
+            }
+            activeObserver._cb(recs, activeObserver);
+          });
+        }
+      }
+    },
+  };
+  return el;
+}
+
+const byId = {};
+const lockRow = makeEl("", "DIV", "");
+const topBtn = makeEl("btn-lang-toggle", "BUTTON", "TR");
+const sampleHeading = makeEl("h2-test", "H2", "BERE güvenlik kilidi");
+byId["btn-lang-toggle"] = topBtn;
+const allEls = [topBtn, sampleHeading];
+
+global.window = global;
+global.currentLang = "en";
+global.apiCall = async () => ({ status: "ok" });
+global.sessionStorage = { setItem: () => {}, getItem: () => null };
+global.MutationObserver = class {
+  constructor(cb) { this._cb = cb; this._connected = false; this._pending = []; this._scheduled = false; }
+  observe() { this._connected = true; activeObserver = this; }
+  disconnect() { this._connected = false; this._pending = []; this._scheduled = false; }
+  takeRecords() { return this._pending.splice(0); }
+};
+const domListeners = [];
+global.document = {
+  body: makeEl("body", "BODY", ""),
+  getElementById: (id) => byId[id] || null,
+  querySelector: (sel) => sel === "#bere-lock-overlay .lock-brand-row" ? lockRow : null,
+  querySelectorAll: (sel) => sel.includes("h2") ? allEls : [],
+  createElement: (tag) => {
+    const e = makeEl("", tag.toUpperCase(), "");
+    return new Proxy(e, {
+      set(t, k, v) {
+        t[k] = v;
+        if (k === "id" && v) { byId[v] = t; allEls.push(t); }
+        return true;
+      }
+    });
+  },
+  addEventListener: (ev, fn) => { if (ev === "DOMContentLoaded") domListeners.push(fn); },
+};
+
+eval(bridgeCode);
+for (const fn of domListeners) fn();
+// Simulate app.js updating a text node (e.g. clock/telemetry/auth_status) after observer attaches
+sampleHeading.textContent = "BERE güvenlik kilidi";
+
+setTimeout(() => {
+  if (microtaskCallbacks > 5) {
+    console.error("EXCESSIVE_MUTATIONS=" + microtaskCallbacks);
+    process.exit(3);
+  }
+  if (sampleHeading.textContent !== "BERE Security Lock") {
+    console.error("TRANSLATION_BROKEN=" + sampleHeading.textContent);
+    process.exit(4);
+  }
+  console.log("BRIDGE_OK callbacks=" + microtaskCallbacks + " assigns=" + textAssignments);
+  process.exit(0);
+}, 150);
+"""
+        env = dict(os.environ, BRIDGE_JS=bridge_js)
+        proc = subprocess.run(["node", "-e", harness], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, f"BERE i18n bridge failed/looped:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("BRIDGE_OK", proc.stdout)
+
+        # 3. Real concurrent ThreadingHTTPServer requests + backend lock presence
+        for lock_attr in (
+            "_TMPDIR_LOCK",
+            "_TARGET_MOUNT_LOCK",
+            "_VAULT_MOUNT_LOCK",
+            "_BTRFS_TOP_LOCK",
+            "_USB_MOUNT_LOCK",
+            "_ISO_STORE_MOUNT_LOCK",
+            "_CHROOT_LOCK",
+            "ISO_PULL_LOCK",
+        ):
+            self.assertTrue(hasattr(self.mod, lock_attr), f"Missing concurrency lock {lock_attr}")
+
+        results = []
+        errors = []
+        def _worker():
+            try:
+                st_c, _, _ = self._req("GET", "/api/lang", headers={"X-BERP-Token": self.mod.API_TOKEN})
+                results.append(st_c)
+            except Exception as ex:
+                errors.append(ex)
+        threads = [threading.Thread(target=_worker) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5)
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [200] * 6)
+
+        # 4. Behavioral Node test: ensureApiToken() deduplicates concurrent calls AND retries cleanly after transient failure
+        app_js = (OVERLAY / "usr/share/berp-recovery/app.js").read_text(encoding="utf-8")
+        m_fn = app_js.index("let cachedApiToken")
+        m_end = app_js.index("let cachedAuthRequired")
+        token_snippet = app_js[m_fn:m_end]
+        token_harness = r"""
+global.window = { location: { search: "" } };
+let fetchCount = 0;
+let failFirst = true;
+global.fetch = async () => {
+  fetchCount++;
+  await new Promise(r => setTimeout(r, 20));
+  if (failFirst) { failFirst = false; throw new Error("transient"); }
+  return { ok: true, json: async () => ({ token: "tok-123" }) };
+};
+""" + token_snippet + r"""
+(async () => {
+  const [a, b, c] = await Promise.all([ensureApiToken(), ensureApiToken(), ensureApiToken()]);
+  if (fetchCount !== 1 || a !== "" || b !== "" || c !== "") {
+    console.error("BAD_FIRST_BATCH", { fetchCount, a, b, c });
+    process.exit(2);
+  }
+  const [d, e] = await Promise.all([ensureApiToken(), ensureApiToken()]);
+  if (fetchCount !== 2 || d !== "tok-123" || e !== "tok-123") {
+    console.error("BAD_RETRY_BATCH", { fetchCount, d, e });
+    process.exit(3);
+  }
+  const f = await ensureApiToken();
+  if (fetchCount !== 2 || f !== "tok-123") {
+    console.error("BAD_CACHED", { fetchCount, f });
+    process.exit(4);
+  }
+  console.log("SINGLE_FLIGHT_OK fetchCount=" + fetchCount);
+})();
+"""
+        proc2 = subprocess.run(["node", "-e", token_harness], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc2.returncode, 0, f"ensureApiToken test failed:\n{proc2.stdout}\n{proc2.stderr}")
+        self.assertIn("SINGLE_FLIGHT_OK", proc2.stdout)
 
 
 class TestOobeSetupSecurity(unittest.TestCase):
@@ -416,7 +602,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.11.0", p.stdout)
+        self.assertIn("5.12.1", p.stdout)
 
 
     def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
@@ -458,9 +644,13 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertIn("[ ! -d /run/initramfs/live ]", session_ready)
 
         cpe_xml = (OVERLAY / "usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml").read_text(encoding="utf-8")
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.12.1", cpe_xml)
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.11.1", cpe_xml)
         self.assertIn("cpe:/o:blazeos:solarevolution:5.11.0", cpe_xml)
         self.assertIn("cpe:/o:blazeos:solarevolution:5.10.4", cpe_xml)
         scap_py = (OVERLAY / "usr/bin/blazeos-scap-adapt").read_text(encoding="utf-8")
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.12.1", scap_py)
+        self.assertIn("cpe:/o:blazeos:solarevolution:5.11.1", scap_py)
         self.assertIn("cpe:/o:blazeos:solarevolution:5.11.0", scap_py)
         self.assertIn("cpe:/o:blazeos:solarevolution:5.10.4", scap_py)
 
@@ -489,6 +679,80 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
             raw = bp.read_bytes()
             self.assertTrue(raw.startswith(b"\x7fELF"), f"{bin_name} is not an ELF binary")
             self.assertNotIn(b"/home/darkmorpheus", raw, f"Developer home path leaked in {bin_name}")
+
+    def test_5121_bsm_portadora_macos_integration(self):
+        """5.12.1 integration invariants: BSM (Portadora macOS) binaries, symlinks,
+        Niri window rules, session seeding, rootless guard, and packaging manifest sync."""
+        import json
+        import os
+
+        for bin_name in ("bsm", "bsmd", "bsmlaunch"):
+            bp = OVERLAY / "usr/bin" / bin_name
+            self.assertTrue(bp.is_file(), f"Missing BSM binary: {bp}")
+            raw = bp.read_bytes()
+            self.assertTrue(raw.startswith(b"\x7fELF"), f"{bin_name} is not an ELF binary")
+            self.assertNotIn(b"/home/darkmorpheus", raw, f"Developer home path leaked in {bin_name}")
+
+        for sym_name in ("blaze-bsm", "blaze-bsm-fullscreen", "bsm-compositor"):
+            sp = OVERLAY / "usr/bin" / sym_name
+            self.assertTrue(sp.is_symlink(), f"Expected symlink for {sp}")
+            self.assertEqual(os.readlink(sp), "solar-shell")
+
+        bsm_kdl = OVERLAY / "etc/solarui/blaze-bsm.kdl"
+        self.assertTrue(bsm_kdl.is_file(), "Missing /etc/solarui/blaze-bsm.kdl")
+        for rel in (
+            "etc/solarui/niri.kdl",
+            "etc/skel/.config/solarui/niri.kdl",
+            "etc/skel/.config/niri/config.kdl",
+            "usr/share/solarui/niri.kdl",
+            "usr/share/solarui/defaults/niri.kdl",
+        ):
+            txt = (OVERLAY / rel).read_text(encoding="utf-8")
+            self.assertIn('include optional=true "blaze-bsm.kdl"', txt, rel)
+        self.assertIn(
+            'include optional=true "blaze-bsm.kdl"',
+            (ROOT / "solarui/data/niri.kdl").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            'include optional=true "blaze-bsm.kdl"',
+            (ROOT / "solarui/crates/solar-shell/src/we10x_profile.rs").read_text(encoding="utf-8"),
+        )
+
+        session_ready = (OVERLAY / "usr/libexec/blazeos-wayland-session-ready").read_text(encoding="utf-8")
+        self.assertIn("blaze-bsm-kdl-seeded", session_ready)
+
+        for rel in (
+            "usr/lib/systemd/user/bsmd.service",
+            "usr/share/applications/blaze-bsm.desktop",
+            "usr/share/applications/blaze-bsm-fullscreen.desktop",
+            "usr/share/applications/blaze-bsm-installer.desktop",
+            "usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg",
+        ):
+            self.assertTrue((OVERLAY / rel).is_file(), f"Missing BSM overlay asset: {rel}")
+
+        bsm_lib = (ROOT / "solarui/crates/blaze-bsm/src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn("ROOT_EXECUTION_BLOCKED", bsm_lib)
+
+        pkgs = {p["name"]: p for p in json.loads((ROOT / "packaging/packages.json").read_text(encoding="utf-8"))}
+        solarui_files = set(pkgs["solarui"]["files"])
+        spec_txt = (ROOT / "packaging/specs/solarui.spec").read_text(encoding="utf-8")
+        for expected in (
+            "/usr/bin/bsm",
+            "/usr/bin/bsmd",
+            "/usr/bin/bsmlaunch",
+            "/usr/bin/blaze-bsm",
+            "/usr/bin/blaze-bsm-fullscreen",
+            "/usr/bin/bsm-compositor",
+            "/etc/solarui/blaze-bsm.kdl",
+            "/usr/lib/systemd/user/bsmd.service",
+            "/usr/share/applications/blaze-bsm.desktop",
+            "/usr/share/applications/blaze-bsm-fullscreen.desktop",
+            "/usr/share/applications/blaze-bsm-installer.desktop",
+            "/usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg",
+        ):
+            self.assertIn(expected, solarui_files, f"packages.json solarui missing {expected}")
+            self.assertIn(expected, spec_txt, f"solarui.spec missing {expected}")
+
 
 
 if __name__ == "__main__":

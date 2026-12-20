@@ -532,6 +532,19 @@ impl SolarShellSupervisor {
         false
     }
 
+    pub fn is_bsm_fullscreen_active() -> bool {
+        let runtime_lock = solar_common::get_solar_runtime_dir().join("bsm-fullscreen-active.lock");
+        if let Ok(raw_pid) = std::fs::read_to_string(&runtime_lock) {
+            if let Ok(pid) = raw_pid.trim().parse::<u32>() {
+                if pid > 1 && std::path::Path::new(&format!("/proc/{}/stat", pid)).exists() {
+                    return true;
+                }
+            }
+            let _ = std::fs::remove_file(&runtime_lock);
+        }
+        false
+    }
+
     pub fn start_watchdog_loop(self: std::sync::Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             info!("SolarShell watchdog started");
@@ -564,11 +577,11 @@ impl SolarShellSupervisor {
                         })
                         .unwrap_or(false);
 
-                // GameZone bağımsız oyun kabuğu modu aktifse desktop shell denetimini askıya al.
-                // Bu sayede oyun sırasında arka planda Noctalia/Caelestia çalıştırılmaz,
-                // RAM ve GPU kaynakları tamamen oyuna tahsis edilir.
-                if Self::is_gamezone_active() {
-                    tracing::debug!("GameZone standalone game shell is active; watchdog desktop shell reconciliation suspended.");
+                // GameZone veya BSM Tam macOS Modu aktifse desktop shell denetimini askıya al.
+                // Bu sayede oyun veya tam ekran macOS sırasında arka planda Noctalia/Caelestia/End4
+                // çalıştırılmaz; RAM ve GPU kaynakları tamamen ön plandaki oturuma tahsis edilir.
+                if Self::is_gamezone_active() || Self::is_bsm_fullscreen_active() {
+                    tracing::debug!("Standalone GameZone or BSM fullscreen session is active; watchdog desktop shell reconciliation suspended.");
                     delay = 3;
                     continue;
                 }

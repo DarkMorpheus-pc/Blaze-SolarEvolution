@@ -214,9 +214,11 @@ pub fn launch_portadora_window() {
         let nav_discover = Button::with_label(t("AUR Keşfet", "Discover AUR"));
         let nav_installed = Button::with_label(t("Kurulu Paketler", "Installed"));
         let nav_doctor = Button::with_label(t("Doktor", "Doctor"));
+        let nav_macos = Button::with_label(t("Portadora macOS (BSM)", "Portadora macOS (BSM)"));
         header.append(&nav_discover);
         header.append(&nav_installed);
         header.append(&nav_doctor);
+        header.append(&nav_macos);
         root.append(&header);
 
         let status_label = Label::new(Some(t(
@@ -224,6 +226,16 @@ pub fn launch_portadora_window() {
             "Ready — search an AUR package or audit directly.",
         )));
         status_label.add_css_class("portadora-status");
+        {
+            let status_c = status_label.clone();
+            nav_macos.connect_clicked(move |_| {
+                let exe = std::env::current_exe()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("solar-shell"));
+                if let Err(e) = std::process::Command::new(exe).arg("bsm").spawn() {
+                    status_c.set_text(&format!("BSM (Portadora macOS) açılamadı: {e}"));
+                }
+            });
+        }
         status_label.set_halign(Align::Start);
         status_label.set_margin_start(18);
         status_label.set_margin_end(18);

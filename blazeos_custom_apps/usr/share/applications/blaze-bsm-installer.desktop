@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Install macOS Package (BSM)
+Name[tr]=macOS Paketini Kur (BSM)
+Comment=Install a .dmg or .pkg into the BSM macOS runtime
+Exec=/usr/bin/bsm apps install %f
+Icon=blaze-bsm
+Terminal=false
+NoDisplay=true
+MimeType=application/x-apple-diskimage;
+Categories=System;Utility;

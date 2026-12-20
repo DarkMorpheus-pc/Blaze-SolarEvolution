@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.11.0
+# Blaze SolarEvolution 5.12.1
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,18 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.11.0
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.1
+
+Bu ozellik ve kararlilik surumu (`5.12.1`, `+0.01` yeni alt sistem + `+0.00.1` BERE duzeltmesi, Fedora 45 tabanli), **Portadora macOS (BSM)** yerel macOS alt sistemini, **Tam macOS Modu** performans optimizasyonunu ve **BERE grafik kurtarma ortamindaki (WebKitGTK 6.0) yuzde 100 CPU donma duzeltmesini** bir arada sunar:
+
+- **Portadora macOS / BSM (`solarui-5.12.1-1.blaze`):** `blaze-portadora` ile kardes mimaride gelistirilen kok-haklari gerektirmeyen (rootless) KVM + `reims-vgpu` (Metal -> Vulkan) + Wayland/Niri macOS alt sistemi (`/usr/bin/bsm`, `bsmd`, `bsmlaunch`, `blaze-bsm`, `bsm-compositor`). Her iki ucta `SO_PEERCRED` dogrulamali `0600` UNIX soket IPC, kosulsuz `ROOT_EXECUTION_BLOCKED` korumasi, kullanici kapsamli `compat-lib`, Btrfs `+C` anlik reflink yedekleri, 4 sekmeli GTK4 yonetim arayuzu, Portadora baslik koprusu ve `Recommends: spice-server` destegi ile gelir.
+- **Tam macOS Modu & BSM Performans Optimizasyonu (`blaze-bsm-fullscreen`, `bsm optimize`, `bsm eject`):** Acik olan SolarUI masaustu kabugunu (`Noctalia`/`Caelestia`/`end4-pC`/`ii-p3drovfx`/`We10X`) ve arka plan yardimcilarini supervisor yeniden baslatma kilidiyle guvenle askiya alir, `reims-vgpu` penceresini Niri'de tam ekrana odaklar ve VM kapandiginda onceki kabugu eksiksiz geri yukler; `bsm eject` ve `bsm optimize` ile tek tikla kurulum imaji cikarma ve maksimum performans on ayari saglar; `blaze-freeze-guard` tam ekran macOS oturumunu taniyarak yanlis kurtarma mudahalelerini onler.
+- **BERE Grafik Arayuzu Donma Duzeltmesi & Eszamanli Sertlestirme (`blaze-recovery-5.12.1-1.blaze`):** `_BERE_I18N_BRIDGE_JS` icindeki `MutationObserver` + kosulsuz `lockBtn.textContent` atamasinin tetikledigi sonsuz mikro-gorev acikligi (`WebKitWebProcess` yuzde 98,8 CPU kilitlenmesi) deger-degisiklik korumasi (`!==`), `disconnect`/`takeRecords`/`observe` sarmalamasi ve makro-gorev (`setTimeout(..., 0)`) birlestirmesiyle kesin olarak cozuldu. `ReusableHTTPServer` tek is parcacikli `HTTPServer`'dan `ThreadingHTTPServer` (`daemon_threads = True`) yapisina yukseltildi; hedef kok (`/mnt/bere_target`), `BLAZE_REC` kasasi (`/run/bere_vault_ro`), USB (`/run/bere_usb/*`), ISO deposu (`/mnt/bere_iso_store_*`), Btrfs top-level (`/mnt/bere_btrfs_top`), chroot bind-mount ve `ISO_PULL_LOCK` islemleri atomik kilitlerle ve hata-guvenli `try/finally` ayirma korumalariyla sertlestirildi; `app.js` icinde paralel `ensureApiToken()` cagrilari tek ucuslu (single-flight) hale getirildi.
+- **Onceki 5.11.0 Ozellikleri (Tam Dahil):** Blaze Cyber Intelligence (Faz 1), Blaze Motion (`blaze-motion-0.1.0-1.blaze`) ve Universe Motion Studio (`universe-motion-studio-0.1.0-6.blaze`) tam uyumlu olarak korunur.
+
+---
+
+## Onceki Buyuk Ozellik Surumu — Blaze SolarEvolution 5.11.0
 
 Bu buyuk ozellik surumu (`5.11.0`, `+0.01` Fedora 45 tabanli), **Blaze Cyber Intelligence (Faz 1)** yerel siber guvenlik denetim motorunu, **Blaze Motion** yerel oyun klip kaydedicisini ve **Universe Motion Studio** yerel gelistirme ortamini imzali birinci parti RPM paketleri ve tam SolarUI entegrasyonu ile BlazeOS ekosistemine dahil eder:
 
@@ -149,7 +160,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.11.0** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
+**Blaze SolarEvolution 5.12.1** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
 
 The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -182,7 +193,7 @@ The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offlin
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.11.0
+Blaze-SolarEvolution 5.12.1
 |-- build_f45_final.sh          # Online ISO build script (Squashfs + xorriso + SELinux)
 |-- build_f45_offline.sh        # Offline ISO build script
 |-- blazeos_custom_apps/        # Custom-developed system tools and desktop configurations
@@ -205,8 +216,8 @@ Blaze-SolarEvolution 5.11.0
 |-- solarui/                    # SolarUI Rust crates (solar-shell, session, common, portadora, freeze-guard)
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit & regression verification suite
-|-- Blaze-SolarEvolution-5.11.0-RC-x86_64.iso.sha256 # Official build checksum
-`-- README.md                   # Release documentation (5.11.0)
+|-- Blaze-SolarEvolution-5.12.1-RC-x86_64.iso.sha256 # Official build checksum
+`-- README.md                   # Release documentation (5.12.1)
 ```
 
 ---
@@ -255,7 +266,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.11.0-RC-x86_64.iso.sha256`.
+Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.12.1-RC-x86_64.iso.sha256`.
 
 ---
 

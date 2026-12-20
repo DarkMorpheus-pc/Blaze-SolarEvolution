@@ -21,6 +21,7 @@ members = [
     "crates/blaze-akrep-ui",
     "crates/blaze-firebond",
     "crates/blaze-portadora",
+    "crates/blaze-bsm",
     "crates/blaze-freeze-guard",
 ]
 
@@ -65,3 +66,4 @@ blaze-boot-state = { path = "crates/blaze-boot-state" }
 blaze-config-migrate = { path = "crates/blaze-config-migrate" }
 blaze-firebond = { path = "crates/blaze-firebond" }
 blaze-portadora = { path = "crates/blaze-portadora" }
+blaze-bsm = { path = "crates/blaze-bsm" }

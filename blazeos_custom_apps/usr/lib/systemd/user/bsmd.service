@@ -1,0 +1,13 @@
+[Unit]
+Description=BSM (Portadora macOS) Local Control Daemon
+ConditionPathExists=!/run/initramfs/live
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bsmd
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

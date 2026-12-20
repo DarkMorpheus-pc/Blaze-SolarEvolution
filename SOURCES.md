@@ -31,6 +31,7 @@ GPL/LGPL bileşenler için kaynak kodu teklifi: upstream bağlantısı ve sürü
 | `cliphist` | https://github.com/sentriz/cliphist | GPL-3.0 | Doğrulanacak |
 | `protonup-qt` | https://github.com/DavidoTek/ProtonUp-Qt | GPL-3.0 | Doğrulanacak |
 | Kitty | https://github.com/kovidgoyal/kitty | GPL-3.0 | Fedora paketinden |
+| `blaze-bsm` (`bsm`, `bsmd`, `bsmlaunch`, `bsm-compositor`) — WSM portu | https://github.com/mxhm11cr/WSM (Apache-2.0); harici `reims-vgpu`/`metal2vulkan` (https://github.com/steelbrain/reims-vgpu, GPL-2.0-or-later OR LGPL-3.0-or-later) ve yamalar `solarui/crates/blaze-bsm/data/` | Apache-2.0 AND GPL-3.0-or-later (harici toolchain: GPL-2.0-or-later OR LGPL-3.0-or-later) | Kaynak `solarui/crates/blaze-bsm` içinde; Apple macOS / OpenCore dağıtıma dahil değildir |
 
 ## Bilinen risk / Known risk
 

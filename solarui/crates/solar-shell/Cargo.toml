@@ -11,6 +11,7 @@ solar-common = { workspace = true }
 solar-niri = { workspace = true }
 blaze-firebond = { workspace = true }
 blaze-portadora = { workspace = true }
+blaze-bsm = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }

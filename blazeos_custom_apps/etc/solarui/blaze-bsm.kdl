@@ -1,0 +1,32 @@
+// BSM (Portadora macOS) Niri window rules
+// Seeded once to ~/.config/solarui/blaze-bsm.kdl so users can customize freely.
+
+window-rule {
+    match app-id=r#"^bsm-win-"#
+    open-floating true
+    draw-border-with-background false
+    border {
+        off
+    }
+    shadow {
+        off
+    }
+}
+
+window-rule {
+    match app-id=r#"^tr\.com\.blazeos\.bsm\.compositor$"#
+    open-floating true
+    draw-border-with-background false
+    border {
+        off
+    }
+    shadow {
+        off
+    }
+}
+
+window-rule {
+    match app-id=r#"^tr\.com\.blazeos\.bsm$"#
+    open-floating true
+    default-column-width { fixed 1060; }
+}

@@ -84,7 +84,7 @@ REPO
   test -f /usr/share/akrep/profiles/public-network.toml
   echo "--- blaze.repo shipped by blaze-release:"
   cat /usr/share/dnf5/repos.d/blaze.repo
-  echo "--- 5.11.0 Pixel clock, Portadora, Freeze-Guard, Cyber AI, BlazeMotion & UniverseStudio smoke checks:"
+  echo "--- 5.12.1 Pixel clock, Portadora, Portadora macOS (BSM), Freeze-Guard, Cyber AI, BlazeMotion & UniverseStudio smoke checks:"
   test -f /usr/share/blazeos/clock-styles/BlazeClockFace.qml
   test -f /usr/share/fonts/blazeos/CherryBombOne.ttf
   test -f /usr/share/fonts/blazeos/DynaPuff.ttf
@@ -103,6 +103,8 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
+  grep -q "cpe:/o:blazeos:solarevolution:5.12.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.11.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.11.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.10.4" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   test -x /usr/bin/universe-motion-studio
@@ -117,11 +119,24 @@ REPO
   rm -rf /tmp/portadora-verify-user && mkdir -p /tmp/portadora-verify-user && chmod 700 /tmp/portadora-verify-user && chown nobody:nobody /tmp/portadora-verify-user
   python3 -c "import os, subprocess; os.setgid(65534); os.setuid(65534); env=dict(os.environ, HOME=\"/tmp/portadora-verify-user\"); subprocess.run([\"portadora\", \"--help\"], env=env, check=True, stdout=subprocess.DEVNULL); subprocess.run([\"portadora\", \"doctor\", \"--json\"], env=env, stdout=subprocess.DEVNULL)"
   rm -rf /tmp/portadora-verify-user /tmp/portadora-root.log
+  test -x /usr/bin/bsm && test -x /usr/bin/bsmd && test -x /usr/bin/bsmlaunch
+  test -L /usr/bin/blaze-bsm && test -L /usr/bin/blaze-bsm-fullscreen && test -L /usr/bin/bsm-compositor
+  test -f /etc/solarui/blaze-bsm.kdl && test -f /usr/lib/systemd/user/bsmd.service
+  test -f /usr/share/applications/blaze-bsm.desktop && test -f /usr/share/applications/blaze-bsm-fullscreen.desktop && test -f /usr/share/applications/blaze-bsm-installer.desktop && test -f /usr/share/icons/hicolor/scalable/apps/blaze-bsm.svg
+  grep -q "include optional=true \"blaze-bsm.kdl\"" /etc/solarui/niri.kdl
+  if bsm --help >/tmp/bsm-root.log 2>&1; then
+    echo "FATAL: bsm MUST reject root execution (ROOT_EXECUTION_BLOCKED)" >&2
+    exit 1
+  fi
+  grep -q "ROOT_EXECUTION_BLOCKED" /tmp/bsm-root.log
+  rm -rf /tmp/bsm-verify-user && mkdir -p /tmp/bsm-verify-user && chmod 700 /tmp/bsm-verify-user && chown nobody:nobody /tmp/bsm-verify-user
+  python3 -c "import json, os, subprocess; os.setgid(65534); os.setuid(65534); env=dict(os.environ, HOME=\"/tmp/bsm-verify-user\"); subprocess.run([\"bsm\", \"--help\"], env=env, check=True, stdout=subprocess.DEVNULL); out=subprocess.check_output([\"bsm\", \"doctor\", \"--json\"], env=env, text=True); data=json.loads(out); assert \"checks\" in data, out"
+  rm -rf /tmp/bsm-verify-user /tmp/bsm-root.log
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.11.0\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.11.0 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.1\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.12.1 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release

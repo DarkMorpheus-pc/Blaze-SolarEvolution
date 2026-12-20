@@ -58,6 +58,14 @@ const STRICT_NON_GAME_DENYLIST: &[&str] = &[
     "polkitd",
     "anaconda",
     "liveinst",
+    "qemu-system-x86_64",
+    "qemu-system-x86",
+    "qemu-system-aarch64",
+    "qemu-system-aar",
+    "bsmd",
+    "bsm-compositor",
+    "bsm",
+    "reims-ctl",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -486,6 +494,10 @@ mod tests {
             ("steam", "/usr/lib/steam/steam"),
             ("steamwebhelper", "steamwebhelper"),
             ("kitty", "kitty"),
+            ("qemu-system-x86", "/usr/bin/qemu-system-x86_64 -accel kvm"),
+            ("bsmd", "/usr/bin/bsmd"),
+            ("bsm-compositor", "/usr/bin/bsm-compositor"),
+            ("reims-ctl", "reims-ctl start bsm-default"),
         ] {
             assert!(
                 !is_classified_game_process(protected.0, protected.1),
