@@ -1,5 +1,5 @@
 schema_version: 1
-distro: "Blaze SolarEvolution 5.12.4"
+distro: "Blaze SolarEvolution 5.12.5"
 base_distro: "fedora:45"
 
 # Every path under blazeos_custom_apps/ MUST match at least one explicit rule below.

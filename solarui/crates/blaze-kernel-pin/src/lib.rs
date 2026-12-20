@@ -574,4 +574,118 @@ done | sha256sum | awk '{print $1}'
         fs::write(&expected, format!("title Live\nlinux /vmlinuz-{kver}\n")).unwrap();
         assert_eq!(find_bls_template(&env.opts.boot_root, kver), Some(expected));
     }
+
+    #[test]
+    fn dracut_sync_preserves_older_kernel_hardlinks_and_guards_boot_headroom() {
+        use crate::dracut::{
+            compare_kver_natural, dracut_sync_with_avail_override, has_dracut_rebuild_headroom,
+        };
+
+        // Strict total-order transitivity & large-digit handling
+        assert_eq!(
+            compare_kver_natural("7.3.10-300.fc45.x86_64", "7.3.9-300.fc45.x86_64"),
+            std::cmp::Ordering::Greater
+        );
+        let mut versions = vec![
+            "7.3.1b",
+            "7.3.01",
+            "7.3.1a",
+            "7.3.10",
+            "7.3.9",
+            "7.3.100000000000000000000000",
+            "7.3.99999999999999999999999",
+        ];
+        versions.sort_by(|a, b| compare_kver_natural(a, b));
+        assert_eq!(
+            versions,
+            vec![
+                "7.3.01",
+                "7.3.1a",
+                "7.3.1b",
+                "7.3.9",
+                "7.3.10",
+                "7.3.99999999999999999999999",
+                "7.3.100000000000000000000000",
+            ]
+        );
+
+        // Headroom rules for nlink > 1, nlink <= 1, and cur_size == 0
+        assert!(has_dracut_rebuild_headroom(0, 0, 2));
+        assert!(!has_dracut_rebuild_headroom(400 * 1024 * 1024, 176 * 1024 * 1024, 2));
+        assert!(has_dracut_rebuild_headroom(700 * 1024 * 1024, 176 * 1024 * 1024, 2));
+        assert!(!has_dracut_rebuild_headroom(300 * 1024 * 1024, 176 * 1024 * 1024, 1));
+        assert!(has_dracut_rebuild_headroom(430 * 1024 * 1024, 176 * 1024 * 1024, 1));
+
+        let env = FakeEnv::new();
+        let old_kver = "7.3.8-300.fc45.x86_64";
+        let new_kver = "7.3.10-300.fc45.x86_64";
+        env.seed_kernel(old_kver, b"OLD-K");
+        env.seed_kernel(new_kver, b"NEW-K");
+
+        env.create_gen("g-old", old_kver, GenerationStatus::Good);
+        pin_generation(&env.opts, "g-old", old_kver, false).unwrap();
+        let old_meta_before =
+            fs::metadata(env.opts.boot_root.join(format!("initramfs-{old_kver}.img"))).unwrap();
+        assert_eq!(old_meta_before.nlink(), 2);
+        let old_ino_before = old_meta_before.ino();
+
+        let bin_dir = env._tmp.path().join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let fake_dracut = write_exec_script(
+            &bin_dir,
+            "fake-dracut",
+            "#!/bin/sh\nout=\"$2\"\nprintf 'REBUILT-INITRD' > \"${out}.tmp\"\nmv -f \"${out}.tmp\" \"$out\"\n",
+        );
+
+        // Non-forced sync with ample space rebuilds ONLY newest kernel (7.3.10) and preserves 7.3.8 hardlink
+        let r1 = dracut_sync_with_avail_override(
+            &env.opts,
+            false,
+            Some(&fake_dracut),
+            &[],
+            Some(900 * 1024 * 1024),
+        )
+        .unwrap();
+        assert_eq!(r1.rebuilt_kernels, vec![new_kver]);
+        assert_eq!(r1.skipped_kernels, vec![old_kver]);
+        let old_ino_after = fs::metadata(env.opts.boot_root.join(format!("initramfs-{old_kver}.img")))
+            .unwrap()
+            .ino();
+        assert_eq!(old_ino_before, old_ino_after, "older kernel hardlink must remain untouched");
+
+        // Pin newest kernel (nlink=2), invalidate input hash, and simulate tight /boot (399 MiB)
+        env.create_gen("g-new", new_kver, GenerationStatus::Good);
+        pin_generation(&env.opts, "g-new", new_kver, false).unwrap();
+        assert_eq!(
+            fs::metadata(env.opts.boot_root.join(format!("initramfs-{new_kver}.img")))
+                .unwrap()
+                .nlink(),
+            2
+        );
+        fs::create_dir_all(env.opts.target_root.join("etc/plymouth")).unwrap();
+        fs::write(env.opts.target_root.join("etc/plymouth/plymouthd.conf"), "Theme=blazeos\n").unwrap();
+
+        let r_tight = dracut_sync_with_avail_override(
+            &env.opts,
+            false,
+            Some(&fake_dracut),
+            &[],
+            Some(399 * 1024 * 1024),
+        )
+        .unwrap();
+        assert!(r_tight.rebuilt_kernels.is_empty(), "tight /boot must not break hardlink on working initramfs");
+        assert_eq!(r_tight.skipped_kernels, vec![old_kver, new_kver]);
+
+        // Explicit --force overrides both guards and rebuilds all installed kernels
+        let r_forced = dracut_sync_with_avail_override(
+            &env.opts,
+            true,
+            Some(&fake_dracut),
+            &[],
+            Some(399 * 1024 * 1024),
+        )
+        .unwrap();
+        assert_eq!(r_forced.rebuilt_kernels, vec![old_kver, new_kver]);
+        assert!(r_forced.skipped_kernels.is_empty());
+    }
 }

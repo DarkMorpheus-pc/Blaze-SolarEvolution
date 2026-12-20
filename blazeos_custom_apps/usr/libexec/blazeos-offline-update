@@ -71,17 +71,87 @@ case "$OFFLINE_BOOT_TRIES" in
     ''|*[!0-9]*|0) OFFLINE_BOOT_TRIES=1 ;;
 esac
 
+# Inspect staged DNF5 offline transaction.json to see if any kernel/boot package
+# is being installed or upgraded. If not (and not a system-upgrade releasever bump),
+# avoid reserving an extra 210 MiB for a nonexistent kernel (still enforces the
+# 250 MiB /boot safety floor). Fail-safe: any missing/unreadable/malformed JSON
+# keeps the conservative default kernel budget.
+BOOT_BUDGET_ARGS=()
+if [ -z "$PENDING_VER" ]; then
+    for _off_json in \
+        /usr/lib/sysimage/libdnf5/offline/transaction.json \
+        /var/lib/libdnf5/offline/transaction.json; do
+        if [ -f "$_off_json" ] && command -v python3 >/dev/null 2>&1; then
+            _needs_kboot="$(python3 - "$_off_json" <<'PY' 2>/dev/null || echo "yes"
+import json, re, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    rpms = data.get("rpms") if isinstance(data, dict) else None
+    if not isinstance(rpms, list) or not rpms:
+        print("yes")
+        sys.exit(0)
+    boot_re = re.compile(r"^(dracut-|kernel-.*(core|uki|modules-core)-)")
+    for item in rpms:
+        if not isinstance(item, dict):
+            print("yes")
+            sys.exit(0)
+        nevra = item.get("nevra")
+        if not isinstance(nevra, str) or not nevra.strip():
+            print("yes")
+            sys.exit(0)
+        act = str(item.get("action", "")).lower()
+        if act in ("replaced", "remove", "removed", "obsoleted"):
+            continue
+        if boot_re.match(nevra.strip().lower()):
+            print("yes")
+            sys.exit(0)
+    print("no")
+except Exception:
+    print("yes")
+PY
+)"
+            if [ "$_needs_kboot" = "no" ]; then
+                BOOT_BUDGET_ARGS=(--estimated-kernel-bytes 0)
+            fi
+            break
+        fi
+    done
+fi
+
+run_txn_begin() {
+    pre_out="$(/usr/bin/blaze-bootctl txn-begin --reason dnf-offline-upgrade --tries "$OFFLINE_BOOT_TRIES" "${BOOT_BUDGET_ARGS[@]}" 2>&1)"
+    pre_rc=$?
+    if [ -n "$pre_out" ]; then
+        printf '%s\n' "$pre_out" >&2
+    fi
+}
+
 # Run preflight checks, pre-transaction kernel pinning, and arm /boot power-cut guard
 export BLAZE_OFFLINE_TXN_MANAGED=1
 if [ -x /usr/bin/blaze-bootctl ]; then
     plymouth_call display-message --text="Sistem bütünlüğü ve alan bütçesi doğrulanıyor…"
-    set +e
-    /usr/bin/blaze-bootctl txn-begin --reason dnf-offline-upgrade --tries "$OFFLINE_BOOT_TRIES"
-    pre_rc=$?
-    set -e
+    pre_out=""
+    pre_rc=0
+    run_txn_begin
+    if [ "$pre_rc" -eq 3 ]; then
+        plymouth_call display-message --text="/boot alanı dar; eski nesil artıkları temizleniyor…"
+        /usr/bin/blaze-bootctl gc --keep-good 4 >&2 || :
+        run_txn_begin
+    fi
+    if [ "$pre_rc" -eq 3 ]; then
+        plymouth_call display-message --text="/boot alanı açılıyor (son 2 sağlam nesil korunarak)…"
+        /usr/bin/blaze-bootctl gc --keep-good 2 >&2 || :
+        run_txn_begin
+    fi
     if [ "$pre_rc" -ne 0 ]; then
         rm -f /system-update 2>/dev/null || :
-        plymouth_call display-message --text="Güncelleme başlatılamadı (yetersiz disk alanı veya düzen uyumsuzluğu). Önceki sistem korunuyor."
+        _err_line="$(printf '%s\n' "$pre_out" | LC_ALL=C.UTF-8 awk 'NF { gsub(/\r/, ""); line=$0 } END { print substr(line, 1, 180) }' || true)"
+        if [ -n "$_err_line" ]; then
+            plymouth_call display-message --text="Güncelleme başlatılamadı: ${_err_line}"
+        else
+            plymouth_call display-message --text="Güncelleme başlatılamadı (yetersiz disk alanı veya düzen uyumsuzluğu). Önceki sistem korunuyor."
+        fi
         plymouth_call details
         exit "$pre_rc"
     fi
@@ -91,11 +161,9 @@ fi
 
 # Suppress dnf5's premature login1 Reboot/PowerOff IPC so blaze-bootctl txn-commit,
 # grub-sync/limine-sync, and BERE vault refresh ALWAYS complete before rebooting.
-set +e
 DNF_SYSTEM_UPGRADE_NO_REBOOT=1 /usr/bin/stdbuf -oL -eL /usr/bin/dnf5 offline _execute 2>&1 | \
     /usr/libexec/blazeos-offline-progress-filter
 dnf_status=${PIPESTATUS[0]}
-set -e
 
 if [ "$dnf_status" -ne 0 ] && [ ! -L /system-update ] \
    && [ ! -e /usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml ] \
@@ -127,10 +195,8 @@ rm -f /system-update 2>/dev/null || :
 
 if [ "$dnf_status" -eq 0 ] && [ -x /usr/bin/blaze-bootctl ]; then
     plymouth_call display-message --text="Çekirdek ve sürücü bütünlüğü doğrulanıyor…"
-    set +e
     /usr/bin/blaze-bootctl txn-commit
     commit_rc=$?
-    set -e
     if [ "$commit_rc" -eq 5 ]; then
         plymouth_call display-message --text="Yeni çekirdek sürücüsü doğrulanamadı; çalışan önceki çekirdek korundu."
     elif [ "$commit_rc" -ne 0 ]; then

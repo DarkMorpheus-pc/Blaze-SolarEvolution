@@ -13,6 +13,7 @@ use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 
 use crate::archive::{ensure_mutate_allowed_for_euid, sha256_file, ArchiveLock, PinOptions};
+use crate::budget::{statvfs_bavail_bytes, DEFAULT_BOOT_FLOOR_BYTES, DEFAULT_ESTIMATED_KERNEL_BYTES};
 use crate::error::PinError;
 
 /// Exact ordered relative paths whose regular file contents govern BlazeOS initramfs regeneration.
@@ -100,13 +101,88 @@ fn has_modules_for_kver(target_root: &Path, kver: &str) -> bool {
             .is_dir()
 }
 
+/// Natural numeric-aware total-order kernel version comparison (`7.3.10 > 7.3.9 > 7.3.8`).
+/// Satisfies strict `Ord` transitivity and antisymmetry without integer overflow.
+pub(crate) fn compare_kver_natural(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let i0 = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let j0 = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let da = &ab[i0..i];
+            let db = &bb[j0..j];
+            let ta = da.iter().position(|&c| c != b'0').map_or(&[][..], |p| &da[p..]);
+            let tb = db.iter().position(|&c| c != b'0').map_or(&[][..], |p| &db[p..]);
+            match ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb)) {
+                Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        match ab[i].cmp(&bb[j]) {
+            Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+            ord => return ord,
+        }
+    }
+    (ab.len() - i)
+        .cmp(&(bb.len() - j))
+        .then_with(|| a.cmp(b))
+}
+
+/// Returns whether a non-forced `dracut-sync` has enough `/boot` headroom to rebuild an
+/// existing working initramfs without starving the next offline update's `/boot` budget.
+///
+/// - When `nlink > 1` (the initramfs is hardlinked by a pinned generation), rebuilding
+///   allocates a brand-new inode of `cur_size` bytes on `/boot`, so we require
+///   `avail >= 250 MiB + 210 MiB + cur_size` (preserving the full offline-update budget).
+/// - When `nlink <= 1` (old inode is freed on atomic rename), we require
+///   `avail >= 250 MiB + cur_size` for the temporary `.dracut-tmp` staging image.
+pub(crate) fn has_dracut_rebuild_headroom(avail_bytes: u64, cur_size: u64, nlink: u64) -> bool {
+    if cur_size == 0 {
+        return true;
+    }
+    let required = if nlink > 1 {
+        DEFAULT_BOOT_FLOOR_BYTES
+            .saturating_add(DEFAULT_ESTIMATED_KERNEL_BYTES)
+            .saturating_add(cur_size)
+    } else {
+        DEFAULT_BOOT_FLOOR_BYTES.saturating_add(cur_size)
+    };
+    avail_bytes >= required
+}
+
 /// Synchronizes `/boot/initramfs-*.img` via `dracut` only when `compute_dracut_input_hash`
 /// or the initramfs file identity `(dev:ino:size)` changed since `<state_dir>/<kver>.stamp`.
+///
+/// When `force == false`, superseded older kernels with an existing non-empty initramfs are
+/// skipped to preserve `/boot/blaze-generations/` hardlink deduplication, and rebuilding a
+/// hardlinked initramfs is skipped if `/boot` lacks sufficient headroom for future updates.
 pub fn dracut_sync(
     opts: &PinOptions,
     force: bool,
     dracut_bin_override: Option<&Path>,
     extra_args: &[String],
+) -> Result<DracutSyncReport, PinError> {
+    dracut_sync_with_avail_override(opts, force, dracut_bin_override, extra_args, None)
+}
+
+pub(crate) fn dracut_sync_with_avail_override(
+    opts: &PinOptions,
+    force: bool,
+    dracut_bin_override: Option<&Path>,
+    extra_args: &[String],
+    avail_bytes_override: Option<u64>,
 ) -> Result<DracutSyncReport, PinError> {
     let euid = unsafe { libc::geteuid() };
     ensure_mutate_allowed_for_euid(opts, euid)?;
@@ -132,41 +208,38 @@ pub fn dracut_sync(
         extra_args
     };
 
-    let mut imgs: Vec<PathBuf> = fs::read_dir(&opts.boot_root)?
+    let mut candidates: Vec<(String, PathBuf)> = fs::read_dir(&opts.boot_root)?
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
-                return false;
-            };
-            p.is_file()
+        .filter_map(|e| {
+            let p = e.path();
+            let name = p.file_name()?.to_str()?;
+            if !(p.is_file()
                 && name.starts_with("initramfs-")
                 && name.ends_with(".img")
                 && !name.contains("rescue")
-                && !name.contains("kdump")
+                && !name.contains("kdump"))
+            {
+                return None;
+            }
+            let kver = name
+                .strip_prefix("initramfs-")
+                .and_then(|s| s.strip_suffix(".img"))?;
+            if kver.is_empty() || !has_modules_for_kver(&opts.target_root, kver) {
+                return None;
+            }
+            Some((kver.to_owned(), p))
         })
         .collect();
-    imgs.sort();
+    candidates.sort_by(|a, b| compare_kver_natural(&a.0, &b.0));
 
+    let newest_kver = candidates.last().map(|(k, _)| k.clone());
     let mut rebuilt_kernels = Vec::new();
     let mut skipped_kernels = Vec::new();
 
-    for img in imgs {
-        let Some(name) = img.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let Some(kver) = name
-            .strip_prefix("initramfs-")
-            .and_then(|s| s.strip_suffix(".img"))
-        else {
-            continue;
-        };
-        if kver.is_empty() || !has_modules_for_kver(&opts.target_root, kver) {
-            continue;
-        }
-
+    for (kver, img) in candidates {
         let stamp_path = opts.state_dir.join(format!("{kver}.stamp"));
-        let cur_stat = format_img_stat(&fs::metadata(&img)?);
+        let cur_meta = fs::metadata(&img)?;
+        let cur_stat = format_img_stat(&cur_meta);
         let expected_stamp = format!("{input_sha256} {cur_stat}");
 
         if !force
@@ -174,8 +247,26 @@ pub fn dracut_sync(
                 .ok()
                 .is_some_and(|s| s.trim() == expected_stamp)
         {
-            skipped_kernels.push(kver.to_owned());
+            skipped_kernels.push(kver);
             continue;
+        }
+
+        // Preserve hardlinks on superseded fallback kernels during routine updates.
+        if !force && cur_meta.len() > 0 && newest_kver.as_deref() != Some(kver.as_str()) {
+            skipped_kernels.push(kver);
+            continue;
+        }
+
+        // Guard /boot headroom before replacing a working (especially hardlinked) initramfs.
+        if !force && cur_meta.len() > 0 {
+            let avail = match avail_bytes_override {
+                Some(v) => v,
+                None => statvfs_bavail_bytes(&opts.boot_root).unwrap_or(0),
+            };
+            if !has_dracut_rebuild_headroom(avail, cur_meta.len(), cur_meta.nlink()) {
+                skipped_kernels.push(kver);
+                continue;
+            }
         }
 
         let staging_img = opts.boot_root.join(format!(".initramfs-{kver}.img.dracut-tmp"));
@@ -187,7 +278,7 @@ pub fn dracut_sync(
             .arg("--force")
             .args(effective_extra)
             .arg(&staging_img)
-            .arg(kver)
+            .arg(&kver)
             .output()
             .map_err(|e| {
                 let _ = fs::remove_file(&staging_img);
@@ -228,7 +319,7 @@ pub fn dracut_sync(
         }
         let new_meta = fs::metadata(&img)?;
         write_stamp_atomic(&stamp_path, &input_sha256, &format_img_stat(&new_meta))?;
-        rebuilt_kernels.push(kver.to_owned());
+        rebuilt_kernels.push(kver);
     }
 
     Ok(DracutSyncReport {
