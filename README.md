@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.12.6
+# Blaze SolarEvolution 5.12.7
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,17 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.6
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.7
+
+Bu mimari guclendirme ve hata duzeltme guncellemesi (`5.12.7`, `+0.00.1`, Fedora 45 tabanli), **Portadora AUR Koprusu** arayuzunu %100 saf-Rust (`libwebkitgtk-6.0.so.4` + surec-ici `blaze-portadora`) ikilisine tasir, yuksek cozunurluklu gorsel/ikon yukleme ve koyu tema acilir menu sorunlarini giderir ve **Blaze Motion `0.1.0-4`** icin pencere-kapaninca-tam-kapatma ile saf-Rust klip kayit ses efektini ekler:
+
+- **Saf-Rust Portadora AUR Bridge & Guvenli Medya Onbellegi (`solarui-5.12.7-1.blaze`):** Eski Python yardimcisi yerine sifir yorumlayicili, bellek-guvenli saf-Rust ELF ikilisi (`/usr/libexec/blaze-portadora-webui`) devreye alindi. `blaze-portadora` motorunu dogrudan surec icinde cagirir, `libc::getrandom` tek-kullanimlik `boot_nonce`, es-UID `/proc/net/tcp`, `HttpOnly; SameSite=Strict` cerez, adim-adim yonlendirme/ozel-IP dogrulamali `/api/media` onbellek vekili (`Content-Security-Policy: default-src 'none'; sandbox`, `0700` onbellek), vektor `portadora-logo.svg` + 4x AA 512x512 ikon, koyu/acik mat ozel `AppDropdown` menuleri ve 5 asamali deterministik uyumluluk rozetleri sunar.
+- **Blaze Motion Kaynak Kontrolu & Klip Ses Efekti (`blaze-motion-0.1.0-4.blaze`):** Varsayilan acik `stop_on_window_close` secenegi eklendi; uygulama penceresi kapatildiginda `blaze-capture` ve `blaze-motiond` aninda kapatilarak eski bilgisayarlarda arka plan CPU/GPU/RAM/Mikrofon/Ekran yuku sifirlanir (isteyen kullanici ayarlardan arka planda tutabilir). Klip alindiginda veya canli isaret birakildiginda saf-Rust sentezlenmis kristal onay ses efekti (`pw-play` / `paplay`) ve ayarlarda canli `Test Sesi Cal` dugmesi eklendi.
+- **Onceki 5.12.4 - 5.12.6 Iyilesmeleri (Tam Dahil):** Universe Motion Studio `0.1.0-7` canli tarayici onizleme/varlik secici, SolarUI Ayarlari %65 Kompakt Kisayol Merkezi, MSAA keskinlestirilmis SDDM/kilit ekrani saat stilleri + macOS Liquid/Frosted Glass saatleri ve `/boot` alan/hardlink/otomatik-GC korumali cevrimdisi guncelleme motoru tam olarak korunur.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.12.6
 
 Bu ince ayar ve arayuz guncellemesi (`5.12.6`, `+0.00.1`, Fedora 45 tabanli), **Portadora AUR Koprusu** icin yeni App Store tasarimli WebKitGTK 6.0 arayuzu ile seffaf 512x512 logoyu ve **Universe Motion Studio `0.1.0-7`** canli tarayici onizleme/varlik secici guncellemesini getirir:
 

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from https://github.com/DarkMorpheus-pc/BlazeMotion
 Name:           blaze-motion
 Version:        0.1.0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Blaze Motion game clip recorder and desktop studio
 License:        Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/BlazeMotion
@@ -45,6 +45,9 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/icons/hicolor/scalable/apps/blaze-motion.svg
 
 %changelog
+* Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-4
+- Default stop_on_window_close=true with --autostart skip and Request::Shutdown teardown for zero background CPU/GPU/Mic/Screen overhead
+- Wire pure-Rust crystalline clip-saved/bookmark WAV audio cues via pw-play/paplay and SettingsView controls
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-2
 - Reload active Niri compositor config automatically when blaze-motiond starts or hotkeys change
 * Fri Dec 18 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-1

@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.12.6-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.12.7-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -27,9 +27,10 @@ if [ "${SKIP_CARGO_BUILD:-0}" != "1" ]; then
         echo "Host gtk4-devel not found; building SolarUI workspace inside localhost/blaze-f45-rust..."
         podman run --rm -v "${SOLARUI_SRC}:/work/solarui:Z" -v "${HOME}/.cargo/registry:/root/.cargo/registry:Z" -w /work/solarui localhost/blaze-f45-rust cargo build --manifest-path /work/solarui/Cargo.toml --locked --offline --release -p solar-shell -p solar-session -p solar-core -p blaze-firebond -p blaze-portadora -p blaze-bsm -p blaze-freeze-guard -p blaze-kernel-pin -p blaze-boot-state -p blaze-recovery -p blaze-akrep-daemon -p blaze-akrep-privd -p blaze-akrep-ui
     fi
-    strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,solar-session,solar-core,blaze-firebond,portadora,bsm,bsmd,bsmlaunch,blaze-freeze-guard,blaze-kernel-pin,blaze-bootctl,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
+    strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,blaze-portadora-webui,solar-session,solar-core,blaze-firebond,portadora,bsm,bsmd,bsmlaunch,blaze-freeze-guard,blaze-kernel-pin,blaze-bootctl,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-shell"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-settings"
+    install -m 0755 "$SOLARUI_SRC/target/release/blaze-portadora-webui" "$OVERLAY/usr/libexec/blaze-portadora-webui"
     ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-ai-motion"
     ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-firebond-gui"
     ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-bsm"
@@ -67,13 +68,13 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.12.6"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.12.6' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.12.7"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.12.7' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.12.6"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.12.7"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.12.6 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.12.7 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
@@ -894,10 +895,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.12.6"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.12.7"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.12.6 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.12.7 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"

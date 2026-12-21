@@ -1,7 +1,7 @@
 {
   "name": "blaze-bsm-webui",
   "private": true,
-  "version": "5.12.6",
+  "version": "5.12.7",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=127.0.0.1",

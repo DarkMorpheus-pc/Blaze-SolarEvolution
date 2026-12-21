@@ -6,6 +6,14 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "solar-shell"
+path = "src/main.rs"
+
+[[bin]]
+name = "blaze-portadora-webui"
+path = "src/bin/blaze_portadora_webui.rs"
+
 [dependencies]
 solar-common = { workspace = true }
 solar-niri = { workspace = true }

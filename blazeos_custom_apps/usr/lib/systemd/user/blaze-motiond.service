@@ -7,7 +7,7 @@ ConditionPathExists=!/run/initramfs/live
 [Service]
 Slice=session.slice
 Type=simple
-ExecStart=/usr/bin/blaze-motiond
+ExecStart=/usr/bin/blaze-motiond --autostart
 Restart=on-failure
 RestartSec=3
 Nice=5

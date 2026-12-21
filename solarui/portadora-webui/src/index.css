@@ -3,8 +3,13 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  :root.dark {
+    color-scheme: dark;
   }
 
   body {

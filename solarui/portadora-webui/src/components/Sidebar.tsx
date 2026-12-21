@@ -85,7 +85,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="flex items-center gap-3 text-left group focus:outline-none"
         >
           <img
-            src="/assets/portadora-logo.png"
+            src="/assets/portadora-logo.svg"
             alt="Portadora AUR Bridge Logosu"
             className="w-10 h-10 object-contain shrink-0 transition-transform duration-150 group-hover:scale-105"
           />

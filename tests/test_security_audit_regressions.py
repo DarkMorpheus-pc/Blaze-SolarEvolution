@@ -602,7 +602,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.12.6", p.stdout)
+        self.assertIn("5.12.7", p.stdout)
 
 
     def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
@@ -855,25 +855,29 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
             srv.server_close()
 
     def test_portadora_aur_webui_integration_and_security(self):
-        """Portadora AUR Bridge WebUI bundle, transparent logo, launcher, token auth, and rootless guard."""
+        """Pure-Rust Portadora AUR Bridge WebUI ELF, vector logo, launcher, token/cookie auth, SSRF guard, and rootless guard."""
         import http.client
-        import importlib.machinery
-        import importlib.util
         import json
         import os
-        import sys
-        import threading
-        from http.server import ThreadingHTTPServer
+        import subprocess
+        import tempfile
 
         webui = OVERLAY / "usr/libexec/blaze-portadora-webui"
         self.assertTrue(webui.is_file(), "Missing blaze-portadora-webui")
         self.assertTrue(os.access(webui, os.X_OK), "blaze-portadora-webui must be executable")
-        webui_src = webui.read_text(encoding="utf-8")
-        self.assertIn("ROOT_EXECUTION_BLOCKED", webui_src)
-        self.assertNotIn("/home/darkmorpheus", webui_src)
+        webui_bytes = webui.read_bytes()
+        self.assertTrue(webui_bytes.startswith(b"\x7fELF"), "blaze-portadora-webui must be a compiled pure-Rust ELF binary")
+        self.assertIn(b"ROOT_EXECUTION_BLOCKED", webui_bytes)
+        self.assertNotIn(b"/home/darkmorpheus", webui_bytes)
+
+        webui_rs = (ROOT / "solarui/crates/solar-shell/src/bin/blaze_portadora_webui.rs").read_text(encoding="utf-8")
+        self.assertIn("ROOT_EXECUTION_BLOCKED", webui_rs)
+        self.assertIn("is_allowed_media_url", webui_rs)
+        self.assertNotIn("/home/darkmorpheus", webui_rs)
 
         ui_dir = OVERLAY / "usr/share/blaze-portadora-ui"
         self.assertTrue((ui_dir / "index.html").is_file(), "Missing blaze-portadora-ui/index.html")
+        self.assertTrue((ui_dir / "assets/portadora-logo.svg").is_file(), "Missing vector portadora-logo.svg")
         self.assertTrue((ui_dir / "assets/portadora-logo.png").is_file(), "Missing portadora-logo.png")
         self.assertTrue(
             (OVERLAY / "usr/share/icons/hicolor/512x512/apps/blaze-portadora.png").is_file(),
@@ -892,97 +896,134 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         portadora_gui_rs = (ROOT / "solarui/crates/solar-shell/src/portadora_gui.rs").read_text(encoding="utf-8")
         self.assertIn("blaze-portadora-webui", portadora_gui_rs)
 
-        prev_dont_write = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            loader = importlib.machinery.SourceFileLoader("blaze_portadora_webui_mod", str(webui))
-            spec = importlib.util.spec_from_loader("blaze_portadora_webui_mod", loader)
-            mod = importlib.util.module_from_spec(spec)
-            loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = prev_dont_write
-
-        token = "portadora-test-token-42"
-        boot_nonce = "portadora-boot-nonce-42"
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), mod.make_handler(ui_dir, token, "discover", boot_nonce=boot_nonce))
-        port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
-            # Unauthenticated API call rejected (401)
-            conn.request("GET", "/api/installed")
-            r_unauth = conn.getresponse()
-            r_unauth.read()
-            self.assertEqual(r_unauth.status, 401)
-
-            # Bootstrap without nonce rejected (403)
-            conn.request("GET", "/api/bootstrap")
-            r_no_nonce = conn.getresponse()
-            r_no_nonce.read()
-            self.assertEqual(r_no_nonce.status, 403)
-
-            # Valid single-use boot nonce succeeds once (200), replay fails (403)
-            conn.request("GET", f"/api/bootstrap?boot={boot_nonce}")
-            r_boot = conn.getresponse()
-            boot_data = json.loads(r_boot.read().decode("utf-8"))
-            self.assertEqual(r_boot.status, 200)
-            self.assertEqual(boot_data["token"], token)
-
-            conn.request("GET", f"/api/bootstrap?boot={boot_nonce}")
-            r_replay = conn.getresponse()
-            r_replay.read()
-            self.assertEqual(r_replay.status, 403)
-
-            # Invalid package name rejected cleanly (400)
-            conn.request("GET", "/api/aur/inspect?name=../../etc/passwd", headers={"X-Portadora-Token": token})
-            r_bad_pkg = conn.getresponse()
-            r_bad_pkg.read()
-            self.assertEqual(r_bad_pkg.status, 400)
-
-            # Cross-origin Origin header rejected (403)
-            conn.request("GET", "/api/bootstrap", headers={"Origin": "https://evil.example"})
-            r_xorig = conn.getresponse()
-            r_xorig.read()
-            self.assertEqual(r_xorig.status, 403)
-
-            # POST /api/action bad token rejected (401)
-            conn.request(
-                "POST",
-                "/api/action",
-                body=json.dumps({"action": "set_theme", "payload": {"theme": "dark"}}),
-                headers={"Content-Type": "application/json", "X-Portadora-Token": "wrong"},
+        with tempfile.TemporaryDirectory(prefix="portadora-webui-test-") as tmpdir:
+            env = os.environ.copy()
+            env["BLAZE_PORTADORA_UI_DIR"] = str(ui_dir)
+            env["XDG_CONFIG_HOME"] = tmpdir
+            env["XDG_CACHE_HOME"] = os.path.join(tmpdir, "cache")
+            proc = subprocess.Popen(
+                [str(webui), "--headless-api", "--port", "0"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
             )
-            r_bad_tok = conn.getresponse()
-            r_bad_tok.read()
-            self.assertEqual(r_bad_tok.status, 401)
+            try:
+                assert proc.stdout is not None
+                first_line = proc.stdout.readline().strip()
+                if not first_line:
+                    err_out = proc.stderr.read() if proc.stderr else ""
+                    self.fail(f"Pure-Rust blaze-portadora-webui failed to start: {err_out}")
+                info = json.loads(first_line)
+                port = int(info["port"])
+                boot_nonce = str(info["boot_nonce"])
 
-            # POST /api/action oversized Content-Length rejected (413)
-            conn.request(
-                "POST",
-                "/api/action",
-                body=b"",
-                headers={
-                    "Content-Type": "application/json",
-                    "X-Portadora-Token": token,
-                    "Content-Length": str(2 * 1024 * 1024),
-                },
-            )
-            r_big = conn.getresponse()
-            r_big.read()
-            self.assertEqual(r_big.status, 413)
+                def _req(method, path, body=None, headers=None):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                    try:
+                        c.request(method, path, body=body, headers=headers or {})
+                        resp = c.getresponse()
+                        data = resp.read()
+                        return resp.status, dict(resp.getheaders()), data
+                    finally:
+                        c.close()
 
-            # Real doctor endpoint returns structured checks
-            conn.request("GET", "/api/doctor", headers={"X-Portadora-Token": token})
-            r_doc = conn.getresponse()
-            doc_data = json.loads(r_doc.read().decode("utf-8"))
-            self.assertEqual(r_doc.status, 200)
-            self.assertIsInstance(doc_data.get("checks"), list)
-            self.assertTrue(len(doc_data["checks"]) > 0)
-            conn.close()
-        finally:
-            srv.shutdown()
-            srv.server_close()
+                # Unauthenticated API call rejected (401)
+                st_unauth, _, _ = _req("GET", "/api/installed")
+                self.assertEqual(st_unauth, 401)
+
+                # Unauthenticated media proxy call rejected (401)
+                st_m_unauth, _, _ = _req("GET", "/api/media?url=https%3A%2F%2Fdl.flathub.org%2Fmedia%2Fa.png")
+                self.assertEqual(st_m_unauth, 401)
+
+                # Bootstrap without nonce rejected (403)
+                st_no_nonce, _, _ = _req("GET", "/api/bootstrap")
+                self.assertEqual(st_no_nonce, 403)
+
+                # Valid single-use boot nonce succeeds once (200) + issues HttpOnly cookie, replay fails (403)
+                st_boot, hdr_boot, raw_boot = _req("GET", f"/api/bootstrap?boot={boot_nonce}")
+                set_cookie = hdr_boot.get("Set-Cookie") or hdr_boot.get("set-cookie") or ""
+                boot_data = json.loads(raw_boot.decode("utf-8"))
+                self.assertEqual(st_boot, 200)
+                token = str(boot_data["token"])
+                self.assertTrue(len(token) >= 32)
+                self.assertIn("portadora_sid=", set_cookie)
+                self.assertIn("HttpOnly", set_cookie)
+
+                st_replay, _, _ = _req("GET", f"/api/bootstrap?boot={boot_nonce}")
+                self.assertEqual(st_replay, 403)
+
+                # Invalid package name rejected cleanly (400)
+                st_bad_pkg, _, _ = _req("GET", "/api/aur/inspect?name=../../etc/passwd", headers={"X-Portadora-Token": token})
+                self.assertEqual(st_bad_pkg, 400)
+
+                # SSRF / non-allowlisted /api/media rejected cleanly (400)
+                st_ssrf, _, _ = _req(
+                    "GET",
+                    "/api/media?url=https%3A%2F%2F127.0.0.1%2Fsecret.png",
+                    headers={"X-Portadora-Token": token},
+                )
+                self.assertEqual(st_ssrf, 400)
+
+                # Curl glob injection on allowlisted host rejected cleanly (400)
+                st_glob, _, _ = _req(
+                    "GET",
+                    "/api/media?url=https%3A%2F%2Fdl.flathub.org%2Fmedia%2F%7Ba%2Cb%7D.png",
+                    headers={"Cookie": f"portadora_sid={token}"},
+                )
+                self.assertEqual(st_glob, 400)
+
+                # Cookie-only auth with cross-site Sec-Fetch-Site rejected (401)
+                st_xsfs, _, _ = _req(
+                    "GET",
+                    "/api/media?url=https%3A%2F%2Fdl.flathub.org%2Fmedia%2Fa.png",
+                    headers={"Cookie": f"portadora_sid={token}", "Sec-Fetch-Site": "cross-site"},
+                )
+                self.assertEqual(st_xsfs, 401)
+
+                # Cross-origin Origin header rejected (403)
+                st_xorig, _, _ = _req("GET", "/api/bootstrap", headers={"Origin": "https://evil.example"})
+                self.assertEqual(st_xorig, 403)
+
+                # Wrong loopback port Origin rejected (403)
+                st_xport, _, _ = _req("GET", "/api/bootstrap", headers={"Origin": f"http://127.0.0.1:{port + 1}"})
+                self.assertEqual(st_xport, 403)
+
+                # POST /api/action bad token rejected (401)
+                st_bad_tok, _, _ = _req(
+                    "POST",
+                    "/api/action",
+                    body=json.dumps({"action": "set_theme", "payload": {"theme": "dark"}}),
+                    headers={"Content-Type": "application/json", "X-Portadora-Token": "wrong"},
+                )
+                self.assertEqual(st_bad_tok, 401)
+
+                # POST /api/action oversized Content-Length rejected (413)
+                st_big, _, _ = _req(
+                    "POST",
+                    "/api/action",
+                    body=b"",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Portadora-Token": token,
+                        "Content-Length": str(2 * 1024 * 1024),
+                    },
+                )
+                self.assertEqual(st_big, 413)
+
+                # Real doctor endpoint returns structured checks directly from in-process Rust crate
+                st_doc, _, raw_doc = _req("GET", "/api/doctor", headers={"X-Portadora-Token": token})
+                doc_data = json.loads(raw_doc.decode("utf-8"))
+                self.assertEqual(st_doc, 200)
+                self.assertIsInstance(doc_data.get("checks"), list)
+                self.assertTrue(len(doc_data["checks"]) > 0)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
 
 
 

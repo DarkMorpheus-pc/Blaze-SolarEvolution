@@ -388,6 +388,48 @@ export const PackageDetailView: React.FC<PackageDetailViewProps> = ({
         </div>
       </div>
 
+      {/* 5-Stage Rust Deterministic Breakdown Strip */}
+      {audit && audit.breakdown && Object.keys(audit.breakdown).length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              ['metadata', 'Metadata'],
+              ['dependencies', 'Bağımlılıklar'],
+              ['build_instructions', 'Derleme Tarifi'],
+              ['security_audit', 'Güvenlik Kapısı'],
+              ['elf_abi', 'ELF / ABI'],
+            ] as const
+          ).map(([key, label]) => {
+            const st = (audit.breakdown[key] || 'skipped').toLowerCase();
+            const tone =
+              st === 'passed'
+                ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#5DD39E] border-emerald-500/25'
+                : st === 'partial'
+                  ? 'bg-amber-500/12 text-amber-800 dark:text-[#FFD60A] border-amber-500/25'
+                  : st === 'failed'
+                    ? 'bg-red-500/12 text-red-700 dark:text-[#FF6961] border-red-500/25'
+                    : 'bg-[#E5E2DA] dark:bg-[#222226] text-[#6E6D68] dark:text-[#8E8E93] border-[#D4D0C7] dark:border-[#323236]';
+            const badge =
+              st === 'passed'
+                ? 'GEÇTİ'
+                : st === 'partial'
+                  ? 'KISMİ'
+                  : st === 'failed'
+                    ? 'KALDI'
+                    : 'ATLANDI';
+            return (
+              <span
+                key={key}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border ${tone}`}
+              >
+                <span>{label}</span>
+                <span className="font-mono font-semibold">{badge}</span>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {/* High-Resolution Web Screenshot Gallery */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">

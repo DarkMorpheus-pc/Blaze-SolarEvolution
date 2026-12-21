@@ -127,7 +127,7 @@ export const InstalledPackagesView: React.FC<InstalledPackagesViewProps> = ({
       {installed.length === 0 ? (
         <div className="rounded-2xl border border-[#E2DFD7] dark:border-[#2A2A2E] bg-[#FAF8F4] dark:bg-[#1C1C1E] p-12 text-center space-y-4">
           <img
-            src="/assets/portadora-logo.png"
+            src="/assets/portadora-logo.svg"
             alt="Portadora Paket Logosu"
             className="w-16 h-16 object-contain mx-auto opacity-95"
           />

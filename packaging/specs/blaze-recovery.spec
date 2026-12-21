@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.12.6
+Version:        5.12.7
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.7-1
+- Align with Blaze SolarEvolution 5.12.7 (Pure-Rust Portadora WebUI & Blaze Motion 0.1.0-4)
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.6-1
 - Align with Blaze SolarEvolution 5.12.6 (Portadora AUR Bridge WebKitGTK 6.0 WebUI & Universe Motion Studio 0.1.0-7)
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.5-1

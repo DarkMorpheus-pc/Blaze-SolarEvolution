@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="boxBody" x1="256" y1="130" x2="256" y2="462" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E2586"/>
+      <stop offset="55%" stop-color="#0B1D72"/>
+      <stop offset="100%" stop-color="#08165A"/>
+    </linearGradient>
+    <linearGradient id="flapLeft" x1="80" y1="78" x2="215" y2="175" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2257D6"/>
+      <stop offset="100%" stop-color="#143EA8"/>
+    </linearGradient>
+    <linearGradient id="flapRight" x1="432" y1="78" x2="297" y2="175" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1946B8"/>
+      <stop offset="100%" stop-color="#11348F"/>
+    </linearGradient>
+    <linearGradient id="goldLatch" x1="256" y1="68" x2="256" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD43B"/>
+      <stop offset="60%" stop-color="#FFBE1A"/>
+      <stop offset="100%" stop-color="#F2A70B"/>
+    </linearGradient>
+    <linearGradient id="goldPetal" x1="256" y1="242" x2="256" y2="296" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD43B"/>
+      <stop offset="100%" stop-color="#F7B314"/>
+    </linearGradient>
+    <linearGradient id="redPetal" x1="256" y1="298" x2="256" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F53844"/>
+      <stop offset="100%" stop-color="#DC2130"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Left top angled flap -->
+  <path d="M 62 126 C 53 122 53 114 62 110 L 178 60 C 187 56 196 57 203 61 L 214 67 C 221 71 223 78 220 86 L 194 166 C 191 174 183 177 174 173 Z"
+        fill="url(#flapLeft)"/>
+
+  <!-- Right top angled flap -->
+  <path d="M 450 126 C 459 122 459 114 450 110 L 334 60 C 325 56 316 57 309 61 L 298 67 C 291 71 289 78 292 86 L 318 166 C 321 174 329 177 338 173 Z"
+        fill="url(#flapRight)"/>
+
+  <!-- Main hexagonal cobalt package box body -->
+  <path d="M 42 150
+           C 42 138 51 133 61 138
+           L 196 198
+           C 202 201 208 205 215 207
+           L 297 207
+           C 304 205 310 201 316 198
+           L 451 138
+           C 461 133 470 138 470 150
+           L 470 358
+           C 470 374 461 384 446 390
+           L 271 456
+           C 261 460 251 460 241 456
+           L 66 390
+           C 51 384 42 374 42 358 Z"
+        fill="url(#boxBody)"/>
+
+  <!-- Center golden tape/latch -->
+  <path d="M 235 64
+           L 277 64
+           C 283 64 287 68 289 75
+           L 311 180
+           C 314 196 303 209 286 209
+           L 226 209
+           C 209 209 198 196 201 180
+           L 223 75
+           C 225 68 229 64 235 64 Z"
+        fill="url(#goldLatch)"/>
+
+  <!-- Blaze SolarEvolution 4-petal emblem (upper gold pair) -->
+  <path d="M 164 246
+           L 202 246
+           C 231 246 250 264 250 293
+           L 250 297
+           L 212 297
+           C 183 297 164 278 164 250 Z"
+        fill="url(#goldPetal)"/>
+  <path d="M 348 246
+           L 310 246
+           C 281 246 262 264 262 293
+           L 262 297
+           L 300 297
+           C 329 297 348 278 348 250 Z"
+        fill="url(#goldPetal)"/>
+
+  <!-- Blaze SolarEvolution 4-petal emblem (lower red pair) -->
+  <path d="M 142 303
+           L 190 303
+           C 226 303 250 327 250 364
+           L 250 374
+           L 202 374
+           C 166 374 142 350 142 313 Z"
+        fill="url(#redPetal)"/>
+  <path d="M 370 303
+           L 322 303
+           C 286 303 262 327 262 364
+           L 262 374
+           L 310 374
+           C 346 374 370 350 370 313 Z"
+        fill="url(#redPetal)"/>
+</svg>

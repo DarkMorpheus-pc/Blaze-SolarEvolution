@@ -23,6 +23,7 @@ import {
   searchAurPackages,
 } from './api/portadoraClient.ts';
 import { Sidebar } from './components/Sidebar.tsx';
+import { AppDropdown } from './components/AppDropdown.tsx';
 import { HeroCarousel } from './components/HeroCarousel.tsx';
 import { CompactAppListSection, VisualShowcaseGrid } from './components/StorefrontBlocks.tsx';
 import { PackageDetailView } from './components/PackageDetailView.tsx';
@@ -45,7 +46,14 @@ export default function App() {
   const [profile, setProfile] = useState<IsolationProfile>('auto');
   const [aiMode, setAiMode] = useState<AiAdvisorMode>('off');
 
-  const [catalog, setCatalog] = useState<AurPackageItem[]>(CURATED_AUR_PACKAGES);
+  const [catalog, setCatalog] = useState<AurPackageItem[]>(() =>
+    CURATED_AUR_PACKAGES.map((p) => ({
+      ...p,
+      iconHighResUrl: undefined,
+      iconFallbackUrl: undefined,
+      screenshots: [],
+    }))
+  );
   const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
 
   const [searchInput, setSearchInput] = useState('');
@@ -621,7 +629,7 @@ export default function App() {
               </button>
               <div className="flex items-center gap-2 text-xs text-[#6E6D68] dark:text-[#8E8E93] truncate">
                 <img
-                  src="/assets/portadora-logo.png"
+                  src="/assets/portadora-logo.svg"
                   alt=""
                   aria-hidden="true"
                   className="w-5 h-5 object-contain shrink-0 lg:hidden"
@@ -669,60 +677,56 @@ export default function App() {
               </form>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <label htmlFor="strategy-select" className="sr-only">
-                  İzolasyon Stratejisi
-                </label>
-                <select
+                <AppDropdown<IsolationStrategy>
                   id="strategy-select"
+                  ariaLabel="İzolasyon Stratejisi"
+                  prefix="Strateji"
                   value={strategy}
-                  onChange={(e) => {
-                    const next = e.target.value as IsolationStrategy;
+                  options={[
+                    { value: 'auto', label: 'Otomatik (Önerilen)', shortLabel: 'Otomatik' },
+                    { value: 'native', label: 'Yerel İzole (bwrap / CIL)', shortLabel: 'Yerel bwrap' },
+                    { value: 'arch-oci', label: 'Arch OCI (Podman Rootless)', shortLabel: 'Arch OCI' },
+                  ]}
+                  onChange={(next) => {
                     setStrategy(next);
                     if (selectedPkg) runLivePackageInspection(selectedPkg, next, profile, aiMode);
                   }}
-                  className="min-w-[144px] px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#E6E3DB] dark:bg-[#202023] border border-[#D4D0C7] dark:border-[#2E2E32] text-[#3A3935] dark:text-[#D1D1D6] focus:outline-none focus:border-[#2997FF]/70 whitespace-nowrap shrink-0"
-                >
-                  <option value="auto">Strateji: Otomatik</option>
-                  <option value="native">Strateji: Yerel İzole (bwrap)</option>
-                  <option value="arch-oci">Strateji: Arch OCI (Podman)</option>
-                </select>
+                />
 
-                <label htmlFor="profile-select" className="sr-only">
-                  İzolasyon Profili
-                </label>
-                <select
+                <AppDropdown<IsolationProfile>
                   id="profile-select"
+                  ariaLabel="İzolasyon Profili"
+                  prefix="Profil"
                   value={profile}
-                  onChange={(e) => {
-                    const next = e.target.value as IsolationProfile;
+                  className="hidden sm:block"
+                  options={[
+                    { value: 'auto', label: 'Otomatik', shortLabel: 'Otomatik' },
+                    { value: 'gui-standard', label: 'Masaüstü GUI (Wayland/Portal)', shortLabel: 'Masaüstü GUI' },
+                    { value: 'cli-net', label: 'CLI + Ağ (clearenv)', shortLabel: 'CLI + Ağ' },
+                    { value: 'cli-strict', label: 'CLI Katı (Ağsız Airgap)', shortLabel: 'CLI Katı' },
+                  ]}
+                  onChange={(next) => {
                     setProfile(next);
                     if (selectedPkg) runLivePackageInspection(selectedPkg, strategy, next, aiMode);
                   }}
-                  className="hidden sm:block min-w-[138px] px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#E6E3DB] dark:bg-[#202023] border border-[#D4D0C7] dark:border-[#2E2E32] text-[#3A3935] dark:text-[#D1D1D6] focus:outline-none focus:border-[#2997FF]/70 whitespace-nowrap shrink-0"
-                >
-                  <option value="auto">Profil: Otomatik</option>
-                  <option value="gui-standard">Profil: Masaüstü GUI</option>
-                  <option value="cli-net">Profil: CLI + Ağ</option>
-                  <option value="cli-strict">Profil: CLI Katı (Ağsız)</option>
-                </select>
+                />
 
-                <label htmlFor="ai-select" className="sr-only">
-                  Blaze AI Danışmanı
-                </label>
-                <select
+                <AppDropdown<AiAdvisorMode>
                   id="ai-select"
+                  ariaLabel="Blaze AI Danışmanı"
+                  prefix="AI"
                   value={aiMode}
-                  onChange={(e) => {
-                    const next = e.target.value as AiAdvisorMode;
+                  className="hidden 2xl:block"
+                  options={[
+                    { value: 'off', label: 'Kapalı (Salt Deterministik)', shortLabel: 'Kapalı' },
+                    { value: 'assisted', label: 'Yardımlı (Blaze AI Motion)', shortLabel: 'Yardımlı' },
+                    { value: 'advanced', label: 'Gelişmiş (Çoklu Model)', shortLabel: 'Gelişmiş' },
+                  ]}
+                  onChange={(next) => {
                     setAiMode(next);
                     if (selectedPkg) runLivePackageInspection(selectedPkg, strategy, profile, next);
                   }}
-                  className="hidden 2xl:block px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#E6E3DB] dark:bg-[#202023] border border-[#D4D0C7] dark:border-[#2E2E32] text-[#3A3935] dark:text-[#D1D1D6] focus:outline-none focus:border-[#2997FF]/70 whitespace-nowrap shrink-0"
-                >
-                  <option value="off">AI: Kapalı</option>
-                  <option value="assisted">AI: Yardımlı</option>
-                  <option value="advanced">AI: Gelişmiş</option>
-                </select>
+                />
               </div>
             </div>
           </div>
@@ -814,7 +818,7 @@ export default function App() {
                       <div className="text-xs text-[#6E6D68] dark:text-[#8E8E93]">
                         {catalogLoading
                           ? 'Yüksek çözünürlüklü ekran görüntüleri eşitleniyor...'
-                          : 'Gerçek portadora CLI motoru bağlı · Rootless CIL aktif'}
+                          : 'Saf Rust Portadora motoru bağlı · Önbellekli HD vitrin aktif'}
                       </div>
                     )}
                   </div>
