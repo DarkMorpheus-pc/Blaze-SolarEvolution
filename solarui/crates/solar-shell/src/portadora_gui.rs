@@ -156,6 +156,22 @@ pub fn launch_portadora_window() {
         std::process::exit(1);
     }
 
+    if std::env::var_os("BLAZE_PORTADORA_FORCE_GTK").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        let webui_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().and_then(|d| d.parent()).map(|p| p.join("libexec/blaze-portadora-webui")))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("/usr/libexec/blaze-portadora-webui"));
+        let ui_bundle = PathBuf::from("/usr/share/blaze-portadora-ui/index.html");
+        if webui_path.is_file() && (ui_bundle.is_file() || std::env::var_os("BLAZE_PORTADORA_UI_DIR").is_some()) {
+            match Command::new(&webui_path).status() {
+                Ok(st) if st.success() => return,
+                Ok(st) => eprintln!("blaze-portadora-webui exited with {st}, falling back to GTK4 manager"),
+                Err(err) => eprintln!("blaze-portadora-webui launch failed ({err}), falling back to GTK4 manager"),
+            }
+        }
+    }
+
     let app = Application::builder()
         .application_id("tr.com.blazeos.Portadora")
         .build();

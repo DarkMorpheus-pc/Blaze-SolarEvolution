@@ -1,0 +1,1859 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Portadora AUR Bridge & Rootless CIL — WebKitGTK 6.0 Host & Live API.
+
+Serves the App Store style React UI from /usr/share/blaze-portadora-ui over a
+loopback-only ThreadingHTTPServer protected by same-UID /proc/net/tcp checks,
+a one-time boot nonce, and a per-launch random API token. Routes every UI action
+directly to the real rootless `/usr/bin/portadora` backend.
+Never runs as root (`ROOT_EXECUTION_BLOCKED`).
+"""
+
+import argparse
+import concurrent.futures
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, quote, urlparse
+
+
+PKG_NAME_RE = re.compile(r"^[a-z0-9@._+-]{1,128}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+KNOWN_FLATHUB_MAP: Dict[str, str] = {
+    "spotify": "com.spotify.Client",
+    "spotify-launcher": "com.spotify.Client",
+    "spotify-adblock": "com.spotify.Client",
+    "obs-studio": "com.obsproject.Studio",
+    "obs-studio-git": "com.obsproject.Studio",
+    "obs-studio-tytan652": "com.obsproject.Studio",
+    "visual-studio-code-bin": "com.visualstudio.code",
+    "code": "com.visualstudio.code",
+    "vscodium": "com.vscodium.codium",
+    "vscodium-bin": "com.vscodium.codium",
+    "vesktop": "dev.vencord.Vesktop",
+    "vesktop-bin": "dev.vencord.Vesktop",
+    "discord": "com.discordapp.Discord",
+    "discord-canary": "com.discordapp.DiscordCanary",
+    "zen-browser": "app.zen_browser.zen",
+    "zen-browser-bin": "app.zen_browser.zen",
+    "firefox": "org.mozilla.firefox",
+    "firefox-nightly": "org.mozilla.firefox",
+    "brave-bin": "com.brave.Browser",
+    "brave": "com.brave.Browser",
+    "google-chrome": "com.google.Chrome",
+    "chromium": "org.chromium.Chromium",
+    "blender": "org.blender.Blender",
+    "blender-bin": "org.blender.Blender",
+    "obsidian": "md.obsidian.Obsidian",
+    "obsidian-bin": "md.obsidian.Obsidian",
+    "obsidian-appimage": "md.obsidian.Obsidian",
+    "vlc": "org.videolan.VLC",
+    "vlc-git": "org.videolan.VLC",
+    "telegram-desktop": "org.telegram.desktop",
+    "telegram-desktop-bin": "org.telegram.desktop",
+    "bitwarden": "com.bitwarden.desktop",
+    "bitwarden-bin": "com.bitwarden.desktop",
+    "dbeaver": "io.dbeaver.DBeaverCommunity",
+    "kdenlive": "org.kde.kdenlive",
+    "krita": "org.kde.krita",
+    "gimp": "org.gimp.GIMP",
+    "inkscape": "org.inkscape.Inkscape",
+    "prismlauncher": "org.prismlauncher.PrismLauncher",
+    "lutris": "net.lutris.Lutris",
+    "heroic-games-launcher": "com.heroicgameslauncher.hgl",
+    "heroic-games-launcher-bin": "com.heroicgameslauncher.hgl",
+    "steam": "com.valvesoftware.Steam",
+    "slack-desktop": "com.slack.Slack",
+    "postman-bin": "com.getpostman.Postman",
+    "postman": "com.getpostman.Postman",
+    "insomnia-bin": "rest.insomnia.Insomnia",
+    "zoom": "us.zoom.Zoom",
+    "signal-desktop": "org.signal.Signal",
+    "thunderbird": "org.mozilla.Thunderbird",
+    "libreoffice-fresh": "org.libreoffice.LibreOffice",
+    "bottles": "com.usebottles.bottles",
+    "flatseal": "com.github.tchx84.Flatseal",
+    "audacity": "org.audacityteam.Audacity",
+    "handbrake": "fr.handbrake.ghb",
+    "mpv": "io.mpv.Mpv",
+    "qbittorrent": "org.qbittorrent.qBittorrent",
+    "remmina": "org.remmina.Remmina",
+    "wireshark-qt": "org.wireshark.Wireshark",
+    "keepassxc": "org.keepassxc.KeePassXC",
+    "nextcloud-client": "com.nextcloud.desktopclient.nextcloud",
+    "localsend-bin": "org.localsend.localsend_app",
+    "localsend": "org.localsend.localsend_app",
+}
+
+SUFFIX_STRIP_RE = re.compile(
+    r"(-bin|-git|-hg|-svn|-bzr|-nightly|-beta|-alpha|-rc|-preview|-devel|-dev|-launcher|-desktop|-client|-appimage|-wayland|-x11|-qt5|-qt6|-gtk|-fresh)$",
+    re.IGNORECASE,
+)
+
+ACCENT_PALETTE = [
+    "#2563EB",
+    "#0284C7",
+    "#0D9488",
+    "#16A34A",
+    "#D97706",
+    "#DC2626",
+    "#4F46E5",
+]
+
+_cache_lock = threading.Lock()
+_flathub_appstream_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+_flathub_search_cache: Dict[str, Optional[str]] = {}
+_storefront_cache: Dict[str, Any] = {"ts": 0.0, "items": None}
+
+
+def require_non_root() -> None:
+    if os.geteuid() == 0:
+        sys.stderr.write(
+            "Portadora: ROOT_EXECUTION_BLOCKED — "
+            "Portadora is strictly rootless. Do not run with sudo or as root.\n"
+        )
+        sys.exit(1)
+
+
+def _xdg_data_home() -> Path:
+    val = os.environ.get("XDG_DATA_HOME", "").strip()
+    return Path(val) if val else Path.home() / ".local" / "share"
+
+
+def _xdg_config_home() -> Path:
+    val = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return Path(val) if val else Path.home() / ".config"
+
+
+def _portadora_bin() -> str:
+    env_bin = os.environ.get("BLAZE_PORTADORA_BIN", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    sibling = Path(__file__).resolve().parent.parent / "bin" / "portadora"
+    if sibling.is_file():
+        return str(sibling)
+    found = shutil.which("portadora")
+    return found or "/usr/bin/portadora"
+
+
+def _solar_shell_bin() -> str:
+    sibling = Path(__file__).resolve().parent.parent / "bin" / "solar-shell"
+    if sibling.is_file():
+        return str(sibling)
+    found = shutil.which("solar-shell")
+    return found or "/usr/bin/solar-shell"
+
+
+def _ui_dir() -> Path:
+    env_dir = os.environ.get("BLAZE_PORTADORA_UI_DIR", "").strip()
+    if env_dir and Path(env_dir).is_dir():
+        return Path(env_dir)
+    return Path("/usr/share/blaze-portadora-ui")
+
+
+def _portadora_root() -> Path:
+    return _xdg_data_home() / "portadora"
+
+
+def _prefs_path() -> Path:
+    return _xdg_config_home() / "portadora" / "webui-prefs.json"
+
+
+def _load_prefs() -> Dict[str, Any]:
+    p = _prefs_path()
+    try:
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {"theme": "dark"}
+
+
+def _save_prefs(prefs: Dict[str, Any]) -> None:
+    p = _prefs_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _validate_pkg_name(name: str) -> Optional[str]:
+    clean = (name or "").strip()
+    if not clean or not PKG_NAME_RE.match(clean):
+        return None
+    if clean.startswith("-") or clean.startswith(".") or ".." in clean:
+        return None
+    return clean
+
+
+def _sanitize_external_url(raw: Optional[str], fallback: str) -> str:
+    candidate = (raw or "").strip()
+    if not candidate:
+        return fallback
+    try:
+        parsed = urlparse(candidate)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme in ("http", "https") and host and host not in ("127.0.0.1", "localhost", "::1"):
+            return candidate
+    except Exception:
+        pass
+    return fallback
+
+
+def _normalize_pkg_name(raw: str) -> str:
+    clean = (raw or "").strip().lower()
+    for prefix in ("lib32-", "python-", "mingw-w64-"):
+        if clean.startswith(prefix):
+            clean = clean[len(prefix) :]
+    prev = ""
+    while clean != prev:
+        prev = clean
+        clean = SUFFIX_STRIP_RE.sub("", clean)
+    return clean or (raw or "").strip().lower()
+
+
+def _pick_accent(pkg_name: str) -> str:
+    h = 0
+    for ch in pkg_name:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return ACCENT_PALETTE[h % len(ACCENT_PALETTE)]
+
+
+def _infer_category(name: str, desc: str) -> str:
+    hay = f"{name} {desc}".lower()
+    if re.search(r"(game|steam|lutris|minecraft|prism|wine|proton|heroic|vulkan|gpu|nvidia|mesa|shader)", hay):
+        return "system" if re.search(r"(nvidia|driver|kernel|dkms|firmware|bwrap|podman|systemd)", hay) else "gaming"
+    if re.search(r"(security|vpn|password|bitwarden|keepass|wireshark|crypt|cipher|firewall|auth)", hay):
+        return "security"
+    if re.search(r"(audio|video|music|spotify|vlc|obs|mpv|media|blender|krita|gimp|kdenlive|inkscape|sound)", hay):
+        return "multimedia"
+    if re.search(r"(code|ide|editor|git|docker|cli|terminal|rust|go|python|db|postman|insomnia|grep|btop|nvim|neovim|jq|fzf)", hay):
+        return "devtools"
+    if re.search(r"(driver|kernel|system|cpu|disk|wayland|x11|lib32|opencl|utils)", hay):
+        return "system"
+    return "productivity"
+
+
+def _resolution_tier(w: int, h: int) -> str:
+    m = max(w, h)
+    if m >= 3840:
+        return f"{w}×{h} 4K UHD"
+    if m >= 2560:
+        return f"{w}×{h} QHD"
+    if m >= 1920:
+        return f"{w}×{h} Full HD"
+    if m >= 1200:
+        return f"{w}×{h} HD+"
+    return f"{w}×{h}"
+
+
+def _upgrade_flathub_icon(icon_url: Optional[str]) -> Dict[str, str]:
+    if not icon_url or not icon_url.startswith("https://"):
+        return {}
+    if icon_url.endswith(".svg"):
+        return {
+            "iconHighResUrl": icon_url,
+            "iconFallbackUrl": icon_url,
+            "iconResolutionLabel": "Vektör SVG",
+        }
+    if "/icons/128x128/" in icon_url:
+        return {
+            "iconHighResUrl": icon_url.replace("/icons/128x128/", "/icons/128x128@2/"),
+            "iconFallbackUrl": icon_url,
+            "iconResolutionLabel": "256×256 Retina",
+        }
+    return {
+        "iconHighResUrl": icon_url,
+        "iconFallbackUrl": icon_url,
+        "iconResolutionLabel": "128×128 HD",
+    }
+
+
+def _github_avatar(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    m = re.match(r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", url, re.IGNORECASE)
+    if not m:
+        return None
+    owner = m.group(1)
+    return f"https://github.com/{owner}.png?size=512"
+
+
+def _http_json(
+    url: str,
+    timeout: float = 2.5,
+    method: str = "GET",
+    body: Optional[Dict[str, Any]] = None,
+) -> Optional[Any]:
+    if not url.startswith("https://"):
+        return None
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Portadora-AUR-Bridge/5.12.6",
+    }
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            raw = resp.read(2 * 1024 * 1024)
+            return json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+
+def _get_flathub_enrichment(app_id: str) -> Optional[Dict[str, Any]]:
+    with _cache_lock:
+        if app_id in _flathub_appstream_cache:
+            return _flathub_appstream_cache[app_id]
+
+    data = _http_json(f"https://flathub.org/api/v2/appstream/{quote(app_id, safe='')}", timeout=2.8)
+    if not isinstance(data, dict) or not data.get("id"):
+        with _cache_lock:
+            _flathub_appstream_cache[app_id] = None
+        return None
+
+    icon_meta = _upgrade_flathub_icon(data.get("icon"))
+    shots_out: List[Dict[str, Any]] = []
+    raw_shots = data.get("screenshots") or []
+    for idx, shot in enumerate(raw_shots[:6]):
+        if not isinstance(shot, dict):
+            continue
+        sizes = shot.get("sizes") or []
+        parsed = []
+        for s in sizes:
+            if not isinstance(s, dict):
+                continue
+            src = str(s.get("src") or "")
+            if not src.startswith("https://"):
+                continue
+            try:
+                w = int(s.get("width") or 0)
+                h = int(s.get("height") or 0)
+            except (TypeError, ValueError):
+                w, h = 0, 0
+            if w > 0 and h > 0:
+                parsed.append((w * h, 1 if "_orig." in src else 0, w, h, src))
+        if not parsed:
+            continue
+        parsed.sort(reverse=True)
+        _, _, hw, hh, hsrc = parsed[0]
+        preview = next((x[4] for x in parsed if 700 <= x[2] <= 1300), hsrc)
+        shots_out.append(
+            {
+                "id": f"shot-{idx + 1}",
+                "highResUrl": hsrc,
+                "previewUrl": preview,
+                "width": hw,
+                "height": hh,
+                "resolutionTier": _resolution_tier(hw, hh),
+                "caption": shot.get("caption") or None,
+            }
+        )
+
+    long_desc = data.get("description")
+    if isinstance(long_desc, str) and long_desc.strip():
+        long_desc = re.sub(r"<[^>]+>", " ", long_desc)
+        long_desc = re.sub(r"\s+", " ", long_desc).strip()
+    else:
+        long_desc = None
+
+    enriched: Dict[str, Any] = {
+        "flathubId": data.get("id"),
+        "displayName": data.get("name"),
+        "developerName": data.get("developer_name"),
+        "longDescription": long_desc,
+        "screenshots": shots_out,
+        **icon_meta,
+    }
+    with _cache_lock:
+        _flathub_appstream_cache[app_id] = enriched
+    return enriched
+
+
+def _resolve_flathub_id(pkg_name: str, explicit_id: Optional[str] = None) -> Optional[str]:
+    if explicit_id:
+        return explicit_id
+    low = pkg_name.strip().lower()
+    if low in KNOWN_FLATHUB_MAP:
+        return KNOWN_FLATHUB_MAP[low]
+    norm = _normalize_pkg_name(low)
+    if norm in KNOWN_FLATHUB_MAP:
+        return KNOWN_FLATHUB_MAP[norm]
+    if len(norm) < 2:
+        return None
+    with _cache_lock:
+        if norm in _flathub_search_cache:
+            return _flathub_search_cache[norm]
+    res = _http_json(
+        "https://flathub.org/api/v2/search",
+        timeout=2.2,
+        method="POST",
+        body={"query": norm},
+    )
+    matched: Optional[str] = None
+    hits = (res or {}).get("hits") if isinstance(res, dict) else None
+    if isinstance(hits, list):
+        compact = norm.replace("-", "")
+        for h in hits:
+            if not isinstance(h, dict):
+                continue
+            aid = str(h.get("app_id") or "")
+            name_l = re.sub(r"\s+", "-", str(h.get("name") or "").lower())
+            aid_l = aid.lower()
+            if name_l == norm or norm in name_l or aid_l.endswith(f".{compact}") or compact in aid_l:
+                matched = aid
+                break
+    with _cache_lock:
+        _flathub_search_cache[norm] = matched
+    return matched
+
+
+def _enrich_item(pkg: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(pkg)
+    fid = _resolve_flathub_id(str(out.get("name") or ""), out.get("flathubId"))
+    fh = _get_flathub_enrichment(fid) if fid else None
+    gh = _github_avatar(out.get("url"))
+
+    if not fh:
+        if not out.get("iconHighResUrl") and gh:
+            out["iconHighResUrl"] = gh
+            out["iconFallbackUrl"] = gh
+            out["iconResolutionLabel"] = "512×512 GitHub HD"
+        elif not out.get("iconResolutionLabel"):
+            out["iconResolutionLabel"] = "Vektör İkon"
+        return out
+
+    out["flathubId"] = fh.get("flathubId") or out.get("flathubId")
+    if out.get("displayName") == out.get("name") and fh.get("displayName"):
+        out["displayName"] = fh["displayName"]
+    if not out.get("developerName") and fh.get("developerName"):
+        out["developerName"] = fh["developerName"]
+    if not out.get("longDescription") and fh.get("longDescription"):
+        out["longDescription"] = fh["longDescription"]
+    out["iconHighResUrl"] = fh.get("iconHighResUrl") or out.get("iconHighResUrl") or gh
+    out["iconFallbackUrl"] = fh.get("iconFallbackUrl") or out.get("iconFallbackUrl") or gh
+    out["iconResolutionLabel"] = fh.get("iconResolutionLabel") or out.get("iconResolutionLabel") or "256×256 Retina"
+    if fh.get("screenshots"):
+        out["screenshots"] = fh["screenshots"]
+    return out
+
+
+def _run_portadora(args: List[str], timeout: float = 90.0) -> Tuple[int, Any, str]:
+    cmd = [_portadora_bin(), *args]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, "LC_ALL": "C.UTF-8"},
+        )
+    except subprocess.TimeoutExpired:
+        return 124, None, f"Komut zaman aşımına uğradı ({timeout:.0f}s): {' '.join(cmd)}"
+    except OSError as exc:
+        return 127, None, str(exc)
+
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    parsed: Any = None
+    if stdout:
+        try:
+            parsed = json.loads(stdout)
+        except json.JSONDecodeError:
+            # Handle any leading diagnostic lines before JSON object/array
+            for idx, ch in enumerate(stdout):
+                if ch in "{[":
+                    try:
+                        parsed = json.loads(stdout[idx:])
+                        break
+                    except json.JSONDecodeError:
+                        continue
+    err_msg = ""
+    if proc.returncode != 0:
+        err_msg = stderr or stdout or f"portadora çıkış kodu {proc.returncode}"
+    return proc.returncode, parsed, err_msg
+
+
+def _map_ui_strategy_to_cli(val: str) -> str:
+    v = (val or "").strip().lower()
+    if v in ("native", "bwrap", "native_isolated", "direct-cil"):
+        return "native"
+    if v in ("arch-oci", "podman", "arch_oci_sandbox"):
+        return "arch-oci"
+    return "auto"
+
+
+def _map_ui_profile_to_cli(val: str) -> Optional[str]:
+    v = (val or "").strip().lower()
+    if v in ("cli-strict", "strict-airgap"):
+        return "cli-strict"
+    if v in ("cli-net", "cli-tui"):
+        return "cli-net"
+    if v in ("gui-standard", "desktop-gui", "gaming-gpu"):
+        return "gui-standard"
+    return None
+
+
+def _map_ui_ai_to_cli(val: str) -> str:
+    v = (val or "").strip().lower()
+    if v in ("assisted", "advanced"):
+        return v
+    return "off"
+
+
+def _read_cached_pkgbuild(pkgname: str, pkgbase: str) -> Optional[str]:
+    safe_name = _validate_pkg_name(pkgname)
+    safe_base = _validate_pkg_name(pkgbase)
+    if not safe_name and not safe_base:
+        return None
+    cache_root = _portadora_root() / "cache"
+    try:
+        cache_root_resolved = cache_root.resolve()
+    except OSError:
+        return None
+    candidates: List[Path] = []
+    if safe_base:
+        candidates.append(cache_root / "snapshots" / safe_base / "PKGBUILD")
+        candidates.append(cache_root / safe_base / "PKGBUILD")
+    if safe_name and safe_name != safe_base:
+        candidates.append(cache_root / "snapshots" / safe_name / "PKGBUILD")
+        candidates.append(cache_root / safe_name / "PKGBUILD")
+    for p in candidates:
+        try:
+            if p.is_symlink() or not p.is_file():
+                continue
+            resolved = p.resolve()
+            if not resolved.is_relative_to(cache_root_resolved):
+                continue
+            text = resolved.read_text(encoding="utf-8", errors="replace")
+            if text.strip():
+                lines = text.splitlines()
+                return "\n".join(lines[:48])
+        except OSError:
+            continue
+    return None
+
+
+def _format_ir_manifest(ir: Dict[str, Any], cil_root: str) -> str:
+    pkgname = ir.get("pkgname", "unknown")
+    epoch = ir.get("epoch")
+    ver = f"{epoch}:{ir.get('pkgver', '0')}-{ir.get('pkgrel', '1')}" if epoch else f"{ir.get('pkgver', '0')}-{ir.get('pkgrel', '1')}"
+    deps = " ".join(f"'{d}'" for d in (ir.get("depends") or [])[:12])
+    sources = "\n".join(
+        f"  # [{s.get('checksum_kind', 'missing')}] {s.get('uri', '')}"
+        for s in (ir.get("sources") or [])[:4]
+    )
+    lines = [
+        f"# Portadora Gerçek Deterministik IR — {pkgname}",
+        f"pkgname={pkgname}",
+        f"pkgver={ver}",
+        f"pkgdesc=\"{ir.get('pkgdesc', '')}\"",
+        f"url=\"{ir.get('url', '')}\"",
+        f"build_system={ir.get('build_system', 'unknown')}",
+        f"pkgbuild_sha256={ir.get('pkgbuild_sha256', '-')[:24]}...",
+        f"depends=({deps})",
+        f"# Fedora 45 CIL Hedefi: {cil_root}/apps/{pkgname}",
+    ]
+    if sources:
+        lines.append("# Kaynaklar:")
+        lines.append(sources)
+    return "\n".join(lines)
+
+
+def _dir_size_mib(path_str: str) -> int:
+    root = Path(path_str)
+    if not root.is_dir():
+        return 0
+    total = 0
+    count = 0
+    try:
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                count += 1
+                if count > 4000:
+                    return max(1, total // (1024 * 1024))
+                fp = Path(dirpath) / fn
+                try:
+                    if not fp.is_symlink():
+                        total += fp.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        return 0
+    return max(1, total // (1024 * 1024)) if total > 0 else 0
+
+
+def _collect_installed() -> List[Dict[str, Any]]:
+    rc, reg, _err = _run_portadora(["list", "--json"], timeout=15.0)
+    if rc != 0 or not isinstance(reg, dict):
+        return []
+    pkgs_map = reg.get("packages") or {}
+    if not isinstance(pkgs_map, dict):
+        return []
+    items: List[Dict[str, Any]] = []
+    for name, rec in pkgs_map.items():
+        if not isinstance(rec, dict):
+            continue
+        prof = str(rec.get("threat_profile") or "cli-strict")
+        strat_raw = str(rec.get("strategy") or "native_isolated")
+        perms_summary: List[str] = []
+        if prof == "gui-standard":
+            perms_summary = ["wayland-socket", "dri3-gpu", "pipewire-audio", "network", "no-new-privs"]
+        elif prof == "cli-net":
+            perms_summary = ["ro-usr", "private-home", "network", "clearenv", "no-new-privs"]
+        else:
+            perms_summary = ["ro-usr", "private-home", "airgapped-no-net", "clearenv", "no-new-privs"]
+
+        fid = KNOWN_FLATHUB_MAP.get(name) or KNOWN_FLATHUB_MAP.get(_normalize_pkg_name(name))
+        fh = _flathub_appstream_cache.get(fid) if fid else None
+        items.append(
+            {
+                "name": name,
+                "displayName": (fh or {}).get("displayName") or name,
+                "version": str(rec.get("version") or ""),
+                "previousVersion": rec.get("previous_version"),
+                "installedAt": str(rec.get("installed_at") or ""),
+                "cilPath": str(rec.get("install_root") or ""),
+                "dataDir": str(rec.get("data_dir") or ""),
+                "strategy": strat_raw,
+                "compatibilityMode": str(rec.get("compatibility_mode") or "native_port"),
+                "profile": prof,
+                "portabilityScore": int(rec.get("portability_score") or 0),
+                "verdict": str(rec.get("verdict") or "portable"),
+                "sizeMiB": _dir_size_mib(str(rec.get("install_root") or "")),
+                "iconHighResUrl": (fh or {}).get("iconHighResUrl"),
+                "iconFallbackUrl": (fh or {}).get("iconFallbackUrl"),
+                "accentHex": _pick_accent(name),
+                "sandboxPermissions": perms_summary,
+                "launchers": rec.get("launchers") or [],
+                "desktopFiles": rec.get("desktop_files") or [],
+                "auditFingerprint": rec.get("audit_fingerprint"),
+            }
+        )
+    items.sort(key=lambda x: x.get("installedAt", ""), reverse=True)
+    return items
+
+
+def _collect_doctor() -> Dict[str, Any]:
+    rc, rep, err = _run_portadora(["doctor", "--json"], timeout=25.0)
+    if isinstance(rep, dict) and "checks" in rep:
+        checks = []
+        for idx, chk in enumerate(rep.get("checks") or []):
+            if not isinstance(chk, dict):
+                continue
+            detail = str(chk.get("detail") or "")
+            name = str(chk.get("name") or f"check-{idx}")
+            ok = bool(chk.get("ok"))
+            # Split binary path / summary cleanly for tabular display
+            checks.append(
+                {
+                    "id": name,
+                    "component": name,
+                    "status": "OK" if ok else "WARN",
+                    "binaryPathOrValue": detail.split(" (")[0] if " (" in detail else detail,
+                    "detail": detail,
+                }
+            )
+        return {
+            "overallOk": bool(rep.get("overall_ok")),
+            "cilDirectory": str(rep.get("root_dir") or _portadora_root()),
+            "liveIso": bool(rep.get("is_live_iso")),
+            "availableRamMiB": int(rep.get("mem_available_mib") or 0),
+            "podmanStorageBackend": str(rep.get("podman_storage_backend") or "unknown"),
+            "fedoraTarget": "Fedora 45 Rootless CIL (x86_64)",
+            "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "checks": checks,
+        }
+    return {
+        "overallOk": False,
+        "cilDirectory": str(_portadora_root()),
+        "liveIso": False,
+        "availableRamMiB": 0,
+        "podmanStorageBackend": "unavailable",
+        "fedoraTarget": "Fedora 45 Rootless CIL (x86_64)",
+        "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "checks": [
+            {
+                "id": "portadora-cli",
+                "component": "portadora",
+                "status": "WARN",
+                "binaryPathOrValue": _portadora_bin(),
+                "detail": err or f"portadora doctor çalıştırılamadı (rc={rc})",
+            }
+        ],
+    }
+
+
+def _map_real_audit_to_ui(
+    rep: Dict[str, Any],
+    pkg_meta: Dict[str, Any],
+    req_strategy: str,
+    req_profile: str,
+) -> Dict[str, Any]:
+    ir = rep.get("ir") or {}
+    sec = rep.get("security") or {}
+    verdict_raw = str(rep.get("verdict") or "needs_review")
+    rec_strat_raw = str(rep.get("recommended_strategy") or "native_isolated")
+    rec_prof_raw = str(rep.get("recommended_profile") or "cli-strict")
+    compat_mode = str(rep.get("compatibility_mode") or "native_port")
+    score = int(rep.get("score") or 0)
+    fp_obj = rep.get("audit_fingerprint") or {}
+    fp_sha = str(fp_obj.get("fingerprint_sha256") or "")
+
+    # Map security findings from real Rust engine
+    ui_findings: List[Dict[str, Any]] = []
+    raw_findings = sec.get("findings") or []
+    for idx, f in enumerate(raw_findings):
+        if not isinstance(f, dict):
+            continue
+        sev_raw = str(f.get("severity") or "warn").lower()
+        ui_sev = "block" if sev_raw == "critical" else ("warn" if sev_raw in ("high", "warn") else "pass")
+        msg = str(f.get("message") or "")
+        ev = f.get("evidence")
+        line = f.get("line")
+        detail = msg
+        if line is not None:
+            detail = f"[Satır {line}] {detail}"
+        if ev and str(ev) not in msg:
+            detail = f"{detail} — {ev}"
+        ui_findings.append(
+            {
+                "id": f"finding-{idx}-{f.get('code', 'rule')}",
+                "rule": str(f.get("code") or "SECURITY_CHECK"),
+                "severity": ui_sev,
+                "detail": detail,
+            }
+        )
+
+    # Always include positive pass gates confirmed by the real Rust engine
+    if not bool(sec.get("has_critical_veto")):
+        ui_findings.insert(
+            0,
+            {
+                "id": "rust-rootless-gate",
+                "rule": "ROOTLESS_USERNS_COMPATIBLE",
+                "severity": "pass",
+                "detail": f"Blaze Portadora deterministik güvenlik kapısı kritik veto bulmadı (Mod: {compat_mode}, Profil: {rec_prof_raw}).",
+            },
+        )
+    if ir.get("srcinfo_present") and ir.get("pkgbuild_present") and not (ir.get("drift_notes") or []):
+        ui_findings.append(
+            {
+                "id": "srcinfo-verified",
+                "rule": "SRCINFO_PKGBUILD_SYNC",
+                "severity": "pass",
+                "detail": f".SRCINFO ve PKGBUILD SHA-256 doğrulandı ({str(ir.get('pkgbuild_sha256') or '')[:16]}...).",
+            }
+        )
+
+    # Map real Fedora 45 dependencies
+    ui_deps: List[Dict[str, Any]] = []
+    for dep in rep.get("dependencies") or []:
+        if not isinstance(dep, dict):
+            continue
+        f_pkgs = dep.get("fedora_packages") or []
+        src = str(dep.get("source") or "unmapped")
+        conf = str(dep.get("confidence") or "unmapped")
+        installed_host = dep.get("installed_on_host")
+        layer = str(dep.get("resolution_layer") or "")
+        ev = str(dep.get("evidence") or "")
+
+        if src == "unmapped" or not f_pkgs:
+            status = "cil-bundled"
+            fed_label = f"{dep.get('arch_name', '')} (CIL / Arch OCI)"
+        else:
+            status = "mapped"
+            fed_label = ", ".join(str(x) for x in f_pkgs)
+
+        arch_lower = str(dep.get("arch_name") or "").lower()
+        if any(k in arch_lower for k in ("dkms", "linux-headers", "nvidia-dkms")):
+            status = "host-kernel"
+
+        note_parts = [f"rol: {dep.get('role', 'runtime')}", f"güven: {conf}"]
+        if installed_host is True:
+            note_parts.append("hostta kurulu")
+        elif installed_host is False:
+            note_parts.append("hostta eksik")
+        if layer:
+            note_parts.append(layer)
+        if ev:
+            note_parts.append(ev)
+        ui_deps.append(
+            {
+                "archDep": str(dep.get("arch_name") or ""),
+                "fedora45Pkg": fed_label,
+                "status": status,
+                "note": " · ".join(note_parts),
+            }
+        )
+
+    if not ui_deps:
+        ui_deps.append(
+            {
+                "archDep": "glibc",
+                "fedora45Pkg": "glibc (Fedora 45 Host)",
+                "status": "mapped",
+                "note": "Ek bağımlılık bildirilmedi — statik/bağımsız ikili",
+            }
+        )
+
+    strat_labels = {
+        "native_isolated": "Yerel İzole (bwrap / CIL)",
+        "arch_oci_sandbox": "Arch OCI (Podman Rootless)",
+        "blocked": "Engellendi (Güvenlik Kapısı)",
+    }
+    if req_strategy == "auto":
+        applied_strat = f"Otomatik → {strat_labels.get(rec_strat_raw, rec_strat_raw)}"
+    elif req_strategy == "native":
+        applied_strat = "Yerel İzole (bwrap / CIL)"
+    else:
+        applied_strat = "Arch OCI (Podman Rootless)"
+
+    prof_labels = {
+        "gui-standard": "Masaüstü GUI (Wayland/Portal)",
+        "cli-net": "CLI + Ağ (clearenv)",
+        "cli-strict": "CLI Katı (Ağsız Airgap)",
+    }
+    if req_profile == "auto":
+        applied_prof = f"Otomatik → {prof_labels.get(rec_prof_raw, rec_prof_raw)}"
+    else:
+        applied_prof = prof_labels.get(req_profile, req_profile)
+
+    elf_reports = rep.get("elf_reports") or []
+    if elf_reports:
+        first_elf = elf_reports[0]
+        elf_summary = f"{first_elf.get('arch', 'x86_64')} · min glibc {first_elf.get('min_glibc') or '-'} / host {first_elf.get('host_glibc') or '-'} · ABI {'uyumlu' if first_elf.get('abi_compatible') else 'uyuşmaz'}"
+    else:
+        elf_summary = f"Derleme sistemi: {ir.get('build_system', 'unknown')} · DepMap: {rep.get('dep_map_version', 'fedora-45')} · Audit SHA-256: {fp_sha[:16]}..."
+
+    cil_root = str(_portadora_root())
+    pkgname = str(ir.get("pkgname") or pkg_meta.get("name") or "")
+    pkgbase = str(ir.get("pkgbase") or pkg_meta.get("packageBase") or pkgname)
+    snippet = _read_cached_pkgbuild(pkgname, pkgbase) or _format_ir_manifest(ir, cil_root)
+
+    ai_note = rep.get("ai_note")
+
+    return {
+        "packageName": pkgname,
+        "portabilityScore": score,
+        "verdict": verdict_raw,
+        "recommendedStrategy": rec_strat_raw,
+        "compatibilityMode": compat_mode,
+        "recommendedProfile": rec_prof_raw,
+        "appliedStrategy": applied_strat,
+        "appliedProfile": applied_prof,
+        "auditFingerprint": fp_sha,
+        "depMapVersion": str(rep.get("dep_map_version") or ""),
+        "breakdown": rep.get("breakdown") or {},
+        "cilTargetDir": f"{cil_root}/apps/{pkgname}",
+        "elfAbiCompatibility": elf_summary,
+        "findings": ui_findings,
+        "dependencies": ui_deps,
+        "pkgbuildSnippet": snippet,
+        "aiNote": ai_note,
+        "auditedAt": str(rep.get("generated_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+    }
+
+
+CURATED_STOREFRONT: List[Dict[str, Any]] = [
+    {
+        "name": "zen-browser-bin",
+        "packageBase": "zen-browser-bin",
+        "displayName": "Zen Browser",
+        "version": "1.10.3b-1",
+        "description": "Odaklanma, gizlilik ve dikey çalışma alanları için tasarlanmış modern Firefox tabanlı tarayıcı",
+        "longDescription": "Zen Browser; dikey sekme grupları, bölünmüş ekran görünümü ve donanım hızlandırmalı Wayland desteğiyle Fedora 45 üzerinde bwrap ağ/portal izolasyonu altında çalışır.",
+        "url": "https://github.com/zen-browser/desktop",
+        "votes": 642,
+        "popularity": 28.4,
+        "maintainer": "zen-team",
+        "license": "MPL-2.0",
+        "lastModified": 1765400000,
+        "outOfDate": None,
+        "category": "productivity",
+        "flathubId": "app.zen_browser.zen",
+        "developerName": "Zen Team",
+        "accentHex": "#2563EB",
+        "iconHighResUrl": "https://github.com/zen-browser.png?size=512",
+        "iconFallbackUrl": "https://github.com/zen-browser.png?size=256",
+        "iconResolutionLabel": "512×512 HD",
+        "screenshots": [],
+        "depends": ["gtk3", "nss", "alsa-lib", "libxtst", "libdrm", "mesa"],
+        "featuredKicker": "ÖNE ÇIKAN İZOLE PAKET",
+        "featuredHeadline": "Zen Browser ile İzole Web Deneyimi",
+        "featuredSubtitle": "Wayland yerel pencereleme ve rootless Portadora profili ile sıfır sistem kirliliği",
+        "portabilityPreviewScore": 94,
+    },
+    {
+        "name": "obs-studio-git",
+        "packageBase": "obs-studio-git",
+        "displayName": "OBS Studio",
+        "version": "31.0.2-1",
+        "description": "PipeWire ekran yakalama ve Vulkan/VAAPI donanım kodlamalı açık kaynak yayın stüdyosu",
+        "longDescription": "Canlı yayın ve yüksek bit hızlı ekran kaydı için endüstri standardı. Portadora GUI profili ile /dev/dri erişimi kontrollü sağlanırken ana dosya sistemi salt-okunur kalır.",
+        "url": "https://github.com/obsproject/obs-studio",
+        "votes": 814,
+        "popularity": 19.6,
+        "maintainer": "tytan652",
+        "license": "GPL-2.0-or-later",
+        "lastModified": 1765800000,
+        "outOfDate": None,
+        "category": "multimedia",
+        "flathubId": "com.obsproject.Studio",
+        "developerName": "OBS Project",
+        "accentHex": "#0284C7",
+        "iconHighResUrl": "https://github.com/obsproject.png?size=512",
+        "iconFallbackUrl": "https://github.com/obsproject.png?size=256",
+        "iconResolutionLabel": "512×512 HD",
+        "screenshots": [],
+        "depends": ["qt6-base", "ffmpeg", "pipewire", "libdrm", "vulkan-icd-loader", "zlib"],
+        "featuredKicker": "DONANIM HIZLANDIRMALI STÜDYO",
+        "featuredHeadline": "OBS Studio — PipeWire & Vulkan Hazır",
+        "featuredSubtitle": "Fedora 45 multimedya çözücüleriyle gerçek deterministik bağımlılık eşlemesi",
+        "portabilityPreviewScore": 86,
+    },
+    {
+        "name": "vesktop-bin",
+        "packageBase": "vesktop-bin",
+        "displayName": "Vesktop",
+        "version": "1.5.6-1",
+        "description": "Wayland ekran paylaşımı ve PipeWire ses yönlendirmesi düzeltilmiş hafif Discord istemcisi",
+        "longDescription": "Linux masaüstleri için optimize edilmiş, düşük bellek tüketimli ve yerleşik Wayland sesli ekran paylaşımı sunan topluluk istemcisi.",
+        "url": "https://github.com/Vencord/Vesktop",
+        "votes": 739,
+        "popularity": 34.1,
+        "maintainer": "Vendicated",
+        "license": "GPL-3.0-only",
+        "lastModified": 1766100000,
+        "outOfDate": None,
+        "category": "productivity",
+        "flathubId": "dev.vencord.Vesktop",
+        "developerName": "Vencord",
+        "accentHex": "#4F46E5",
+        "iconHighResUrl": "https://github.com/Vencord.png?size=512",
+        "iconFallbackUrl": "https://github.com/Vencord.png?size=256",
+        "iconResolutionLabel": "512×512 HD",
+        "screenshots": [],
+        "depends": ["gtk3", "nss", "alsa-lib", "libnotify", "pipewire", "xdg-utils"],
+        "featuredKicker": "TOPLULUK FAVORİSİ",
+        "featuredHeadline": "Vesktop — Kusursuz Linux Ses & Ekran Paylaşımı",
+        "featuredSubtitle": "Bubblewrap sandbox içinde sadece XDG Portal izinleriyle güvenli iletişim",
+        "portabilityPreviewScore": 95,
+    },
+    {
+        "name": "vscodium-bin",
+        "packageBase": "vscodium-bin",
+        "displayName": "VSCodium",
+        "version": "1.99.2-1",
+        "description": "Telemetrisiz, tamamen açık kaynaklı Visual Studio Code derlemesi",
+        "url": "https://github.com/VSCodium/vscodium",
+        "votes": 1480,
+        "popularity": 36.4,
+        "maintainer": "vscodium",
+        "license": "MIT",
+        "lastModified": 1766200000,
+        "outOfDate": None,
+        "category": "devtools",
+        "flathubId": "com.vscodium.codium",
+        "developerName": "VSCodium",
+        "accentHex": "#0284C7",
+        "iconHighResUrl": "https://github.com/VSCodium.png?size=512",
+        "screenshots": [],
+        "depends": ["glibc", "gtk3", "nss", "alsa-lib", "libnotify", "libxss"],
+        "portabilityPreviewScore": 96,
+    },
+    {
+        "name": "visual-studio-code-bin",
+        "packageBase": "visual-studio-code-bin",
+        "displayName": "Visual Studio Code",
+        "version": "1.99.2-1",
+        "description": "Gelişmiş hata ayıklama, Git entegrasyonu ve uzantı ekosistemine sahip kod düzenleyici",
+        "url": "https://github.com/microsoft/vscode",
+        "votes": 3190,
+        "popularity": 39.2,
+        "maintainer": "dcelasun",
+        "license": "LicenseRef-Microsoft",
+        "lastModified": 1766200000,
+        "outOfDate": None,
+        "category": "devtools",
+        "flathubId": "com.visualstudio.code",
+        "developerName": "Microsoft",
+        "accentHex": "#0284C7",
+        "iconHighResUrl": "https://github.com/microsoft.png?size=512",
+        "screenshots": [],
+        "depends": ["glibc", "gtk3", "nss", "alsa-lib", "libnotify", "libxss", "libxtst"],
+        "portabilityPreviewScore": 96,
+    },
+    {
+        "name": "spotify",
+        "packageBase": "spotify",
+        "displayName": "Spotify",
+        "version": "1:1.2.59.514-1",
+        "description": "Milyonlarca şarkı ve podcast için masaüstü müzik akış istemcisi",
+        "url": "https://www.spotify.com",
+        "votes": 4218,
+        "popularity": 41.8,
+        "maintainer": "kpcyrd",
+        "license": "LicenseRef-Proprietary",
+        "lastModified": 1765900000,
+        "outOfDate": None,
+        "category": "multimedia",
+        "flathubId": "com.spotify.Client",
+        "developerName": "Spotify AB",
+        "accentHex": "#16A34A",
+        "screenshots": [],
+        "depends": ["alsa-lib", "gtk3", "libxss", "nss", "at-spi2-core", "curl"],
+        "portabilityPreviewScore": 88,
+    },
+    {
+        "name": "obsidian-appimage",
+        "packageBase": "obsidian-appimage",
+        "displayName": "Obsidian",
+        "version": "1.8.9-1",
+        "description": "Yerel Markdown dosyaları üzerinde çalışan bağlantı grafiği tabanlı kişisel bilgi tabanı",
+        "url": "https://obsidian.md",
+        "votes": 912,
+        "popularity": 24.5,
+        "maintainer": "obsidian-aur",
+        "license": "LicenseRef-Obsidian",
+        "lastModified": 1765700000,
+        "outOfDate": None,
+        "category": "productivity",
+        "flathubId": "md.obsidian.Obsidian",
+        "developerName": "Obsidian",
+        "accentHex": "#4F46E5",
+        "screenshots": [],
+        "depends": ["gtk3", "nss", "alsa-lib", "zlib", "wayland"],
+        "portabilityPreviewScore": 94,
+    },
+    {
+        "name": "bitwarden-bin",
+        "packageBase": "bitwarden-bin",
+        "displayName": "Bitwarden",
+        "version": "2025.3.1-1",
+        "description": "Uçtan uca sıfır bilgi şifrelemeli açık kaynak parola ve geçiş anahtarı kasası",
+        "url": "https://github.com/bitwarden/clients",
+        "votes": 764,
+        "popularity": 21.0,
+        "maintainer": "severach",
+        "license": "GPL-3.0-only",
+        "lastModified": 1766050000,
+        "outOfDate": None,
+        "category": "security",
+        "flathubId": "com.bitwarden.desktop",
+        "developerName": "Bitwarden Inc.",
+        "accentHex": "#2563EB",
+        "iconHighResUrl": "https://github.com/bitwarden.png?size=512",
+        "screenshots": [],
+        "depends": ["gtk3", "nss", "libnotify", "libxss", "openssl"],
+        "portabilityPreviewScore": 95,
+    },
+    {
+        "name": "heroic-games-launcher-bin",
+        "packageBase": "heroic-games-launcher-bin",
+        "displayName": "Heroic Games Launcher",
+        "version": "2.16.1-1",
+        "description": "Epic Games, GOG ve Amazon oyunları için Wine/Proton destekli açık kaynak oyun başlatıcısı",
+        "url": "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher",
+        "votes": 890,
+        "popularity": 27.3,
+        "maintainer": "heroic",
+        "license": "GPL-3.0-only",
+        "lastModified": 1766000000,
+        "outOfDate": None,
+        "category": "gaming",
+        "flathubId": "com.heroicgameslauncher.hgl",
+        "developerName": "Heroic Games",
+        "accentHex": "#0284C7",
+        "iconHighResUrl": "https://github.com/Heroic-Games-Launcher.png?size=512",
+        "screenshots": [],
+        "depends": ["gtk3", "nss", "libdrm", "mesa", "vulkan-icd-loader"],
+        "portabilityPreviewScore": 94,
+    },
+    {
+        "name": "prismlauncher",
+        "packageBase": "prismlauncher",
+        "displayName": "Prism Launcher",
+        "version": "9.4-1",
+        "description": "Çoklu mod paketleri ve izole Java çalışma zamanlarını yöneten açık kaynak Minecraft başlatıcısı",
+        "url": "https://github.com/PrismLauncher/PrismLauncher",
+        "votes": 1120,
+        "popularity": 29.7,
+        "maintainer": "SefaEyeoglu",
+        "license": "GPL-3.0-only",
+        "lastModified": 1765950000,
+        "outOfDate": None,
+        "category": "gaming",
+        "flathubId": "org.prismlauncher.PrismLauncher",
+        "developerName": "Prism Launcher",
+        "accentHex": "#16A34A",
+        "iconHighResUrl": "https://github.com/PrismLauncher.png?size=512",
+        "screenshots": [],
+        "depends": ["qt6-base", "zlib", "mesa", "vulkan-icd-loader"],
+        "portabilityPreviewScore": 93,
+    },
+    {
+        "name": "gojq-bin",
+        "packageBase": "gojq-bin",
+        "displayName": "gojq",
+        "version": "0.12.17-1",
+        "description": "Go ile yazılmış hızlı, sıfır bağımlılıklı JSON sorgu ve dönüştürme CLI aracı",
+        "url": "https://github.com/itchyny/gojq",
+        "votes": 44,
+        "popularity": 4.2,
+        "maintainer": "itchyny",
+        "license": "MIT",
+        "lastModified": 1765500000,
+        "outOfDate": None,
+        "category": "devtools",
+        "isCli": True,
+        "developerName": "itchyny",
+        "accentHex": "#0D9488",
+        "iconHighResUrl": "https://github.com/itchyny.png?size=512",
+        "screenshots": [],
+        "depends": ["glibc"],
+        "portabilityPreviewScore": 98,
+    },
+    {
+        "name": "localsend-bin",
+        "packageBase": "localsend-bin",
+        "displayName": "LocalSend",
+        "version": "1.17.0-1",
+        "description": "Yerel ağda internet olmadan cihazlar arası şifreli dosya paylaşımı",
+        "url": "https://github.com/localsend/localsend",
+        "votes": 412,
+        "popularity": 18.9,
+        "maintainer": "localsend",
+        "license": "MIT",
+        "lastModified": 1765850000,
+        "outOfDate": None,
+        "category": "security",
+        "flathubId": "org.localsend.localsend_app",
+        "developerName": "LocalSend",
+        "accentHex": "#0D9488",
+        "iconHighResUrl": "https://github.com/localsend.png?size=512",
+        "screenshots": [],
+        "depends": ["gtk3", "glibc", "libnotify"],
+        "portabilityPreviewScore": 96,
+    },
+]
+
+
+def _get_storefront_items() -> Tuple[List[Dict[str, Any]], str]:
+    now = time.time()
+    with _cache_lock:
+        if _storefront_cache["items"] is not None and (now - _storefront_cache["ts"]) < 600.0:
+            return _storefront_cache["items"], "cached-highres"
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            enriched = list(pool.map(_enrich_item, CURATED_STOREFRONT))
+        with _cache_lock:
+            _storefront_cache["ts"] = now
+            _storefront_cache["items"] = enriched
+        return enriched, "live-highres"
+    except Exception:
+        return CURATED_STOREFRONT, "seed-fallback"
+
+
+def _search_aur_live(query: str) -> Dict[str, Any]:
+    q = (query or "").strip()
+    if not q:
+        return {"results": [], "count": 0, "source": "empty"}
+    if q.startswith("-"):
+        return {
+            "results": [],
+            "count": 0,
+            "source": "invalid-query",
+            "warning": "Arama sorgusu '-' karakteri ile başlayamaz.",
+        }
+
+    rc, hits, err = _run_portadora(["search", q, "--limit", "24", "--json"], timeout=15.0)
+    if rc != 0 or not isinstance(hits, list):
+        # Clean fallback to local curated catalog when offline
+        items, _ = _get_storefront_items()
+        ql = q.lower()
+        local = [
+            it
+            for it in items
+            if ql in it["name"].lower()
+            or ql in it["displayName"].lower()
+            or ql in it["description"].lower()
+        ]
+        return {
+            "results": local,
+            "count": len(local),
+            "source": "offline-catalog",
+            "warning": err or "AUR RPC çevrimdışı — yerel vitrin arandı",
+        }
+
+    base_items: List[Dict[str, Any]] = []
+    for h in hits:
+        if not isinstance(h, dict) or not h.get("name"):
+            continue
+        name = str(h["name"])
+        desc = str(h.get("description") or "Arch User Repository topluluk paketi")
+        cat = _infer_category(name, desc)
+        try:
+            pop = round(float(h.get("popularity") or 0.0), 2)
+        except (TypeError, ValueError):
+            pop = 0.0
+        base_items.append(
+            {
+                "name": name,
+                "packageBase": str(h.get("package_base") or name),
+                "displayName": name,
+                "version": str(h.get("version") or "0"),
+                "description": desc,
+                "url": _sanitize_external_url(h.get("url"), f"https://aur.archlinux.org/packages/{quote(name, safe='')}"),
+                "votes": int(h.get("num_votes") or 0),
+                "popularity": pop,
+                "maintainer": str(h.get("maintainer") or "orphan"),
+                "license": "AUR",
+                "lastModified": int(h.get("last_modified") or int(time.time())),
+                "outOfDate": h.get("out_of_date"),
+                "category": cat,
+                "isCli": cat == "devtools",
+                "accentHex": _pick_accent(name),
+                "screenshots": [],
+                "depends": [],
+                "portabilityPreviewScore": 90,
+            }
+        )
+
+    # Enrich top 10 in parallel with Flathub/GitHub assets
+    head = base_items[:10]
+    tail = base_items[10:]
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            enriched_head = list(pool.map(_enrich_item, head))
+    except Exception:
+        enriched_head = head
+    for t_item in tail:
+        gh = _github_avatar(t_item.get("url"))
+        if gh:
+            t_item["iconHighResUrl"] = gh
+            t_item["iconFallbackUrl"] = gh
+
+    results = enriched_head + tail
+    return {"results": results, "count": len(results), "source": "portadora-aur-rpc"}
+
+
+def _inspect_package_live(
+    pkg_name: str,
+    strategy_ui: str,
+    profile_ui: str,
+    ai_ui: str,
+) -> Tuple[int, Dict[str, Any]]:
+    clean = _validate_pkg_name(pkg_name)
+    if not clean:
+        return HTTPStatus.BAD_REQUEST, {
+            "ok": False,
+            "error": f"Geçersiz AUR paket adı: '{pkg_name}'",
+        }
+
+    cli_args = ["audit", clean, "--json"]
+    cli_prof = _map_ui_profile_to_cli(profile_ui)
+    if cli_prof:
+        cli_args.extend(["--profile", cli_prof])
+    cli_ai = _map_ui_ai_to_cli(ai_ui)
+    if cli_ai != "off":
+        cli_args.extend(["--ai", cli_ai])
+
+    rc, rep, err = _run_portadora(cli_args, timeout=45.0)
+    if rc != 0 or not isinstance(rep, dict) or "ir" not in rep:
+        return HTTPStatus.BAD_REQUEST, {
+            "ok": False,
+            "error": err or f"'{clean}' paketi denetlenemedi (rc={rc})",
+        }
+
+    ir = rep["ir"]
+    curated_match = next(
+        (p for p in (_storefront_cache.get("items") or CURATED_STOREFRONT) if p["name"] == clean),
+        None,
+    )
+    epoch = ir.get("epoch")
+    full_ver = (
+        f"{epoch}:{ir.get('pkgver', '0')}-{ir.get('pkgrel', '1')}"
+        if epoch
+        else f"{ir.get('pkgver', '0')}-{ir.get('pkgrel', '1')}"
+    )
+    desc = str(ir.get("pkgdesc") or (curated_match or {}).get("description") or f"{clean} AUR paketi")
+    pkg_base_item: Dict[str, Any] = dict(curated_match) if curated_match else {
+        "name": str(ir.get("pkgname") or clean),
+        "packageBase": str(ir.get("pkgbase") or clean),
+        "displayName": str(ir.get("pkgname") or clean),
+        "version": full_ver,
+        "description": desc,
+        "url": _sanitize_external_url(ir.get("url"), f"https://aur.archlinux.org/packages/{quote(clean, safe='')}"),
+        "votes": 0,
+        "popularity": 0.0,
+        "maintainer": "aur",
+        "license": ", ".join(ir.get("license") or []) or "AUR",
+        "lastModified": int(time.time()),
+        "outOfDate": None,
+        "category": _infer_category(clean, desc),
+        "isCli": str(rep.get("recommended_profile") or "").startswith("cli"),
+        "accentHex": _pick_accent(clean),
+        "screenshots": [],
+        "depends": ir.get("depends") or [],
+        "makeDepends": ir.get("makedepends") or [],
+        "portabilityPreviewScore": int(rep.get("score") or 0),
+    }
+    pkg_base_item["version"] = full_ver
+    pkg_base_item["description"] = desc
+    pkg_base_item["license"] = ", ".join(ir.get("license") or []) or pkg_base_item.get("license", "AUR")
+    pkg_base_item["depends"] = ir.get("depends") or []
+    pkg_base_item["makeDepends"] = ir.get("makedepends") or []
+    pkg_base_item["url"] = _sanitize_external_url(
+        ir.get("url") or pkg_base_item.get("url"),
+        f"https://aur.archlinux.org/packages/{quote(clean, safe='')}",
+    )
+
+    enriched_pkg = _enrich_item(pkg_base_item)
+    audit = _map_real_audit_to_ui(
+        rep,
+        enriched_pkg,
+        _map_ui_strategy_to_cli(strategy_ui),
+        cli_prof or "auto",
+    )
+    enriched_pkg["portabilityPreviewScore"] = audit["portabilityScore"]
+
+    return HTTPStatus.OK, {
+        "ok": True,
+        "package": enriched_pkg,
+        "audit": audit,
+    }
+
+
+def _spawn_detached_reaped(cmd: List[str]) -> None:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    threading.Thread(target=proc.wait, daemon=True).start()
+
+
+def _execute_action(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    if action == "set_theme":
+        theme = "light" if payload.get("theme") == "light" else "dark"
+        prefs = _load_prefs()
+        prefs["theme"] = theme
+        _save_prefs(prefs)
+        return {"ok": True, "theme": theme}
+
+    if action == "launch_bsm":
+        try:
+            _spawn_detached_reaped([_solar_shell_bin(), "bsm"])
+            return {"ok": True, "message": "Portadora macOS (BSM) yöneticisi başlatıldı."}
+        except OSError as exc:
+            return {"ok": False, "error": f"BSM başlatılamadı: {exc}"}
+
+    pkg_raw = str(payload.get("package") or "")
+    pkg = _validate_pkg_name(pkg_raw)
+    if not pkg:
+        return {"ok": False, "error": f"Geçersiz paket adı: '{pkg_raw}'"}
+
+    if action == "install":
+        args = ["install", pkg, "--json"]
+        strat = _map_ui_strategy_to_cli(str(payload.get("strategy") or "auto"))
+        args.extend(["--strategy", strat])
+        prof = _map_ui_profile_to_cli(str(payload.get("profile") or "auto"))
+        if prof:
+            args.extend(["--profile", prof])
+        ai = _map_ui_ai_to_cli(str(payload.get("ai") or "off"))
+        if ai != "off":
+            args.extend(["--ai", ai])
+        if payload.get("allowNeedsReview") is True:
+            args.append("--allow-needs-review")
+        fp = str(payload.get("auditFingerprint") or "").strip()
+        if fp and SHA256_HEX_RE.match(fp):
+            args.extend(["--audit-fingerprint", fp])
+
+        rc, parsed, err = _run_portadora(args, timeout=300.0)
+        if rc != 0:
+            return {"ok": False, "error": err or f"'{pkg}' kurulumu başarısız (rc={rc})"}
+        return {
+            "ok": True,
+            "message": f"'{pkg}' rootless Portadora CIL katmanına kuruldu.",
+            "result": parsed,
+            "installed": _collect_installed(),
+        }
+
+    if action == "remove":
+        args = ["remove", pkg, "--json"]
+        if payload.get("purgeData") is True:
+            args.append("--purge-data")
+        rc, parsed, err = _run_portadora(args, timeout=60.0)
+        if rc != 0:
+            return {"ok": False, "error": err or f"'{pkg}' kaldırılamadı (rc={rc})"}
+        return {
+            "ok": True,
+            "message": f"'{pkg}' izole katmandan kaldırıldı.",
+            "result": parsed,
+            "installed": _collect_installed(),
+        }
+
+    if action == "rollback":
+        rc, parsed, err = _run_portadora(["rollback", pkg, "--json"], timeout=60.0)
+        if rc != 0:
+            return {"ok": False, "error": err or f"'{pkg}' geri alınamadı (rc={rc})"}
+        return {
+            "ok": True,
+            "message": f"'{pkg}' önceki sürüme geri alındı.",
+            "result": parsed,
+            "installed": _collect_installed(),
+        }
+
+    if action == "run":
+        log_fh = None
+        try:
+            log_fh = tempfile.TemporaryFile(mode="w+b")
+            proc = subprocess.Popen(
+                [_portadora_bin(), "run", pkg],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            time.sleep(0.35)
+            polled = proc.poll()
+            if polled is None:
+                def _reap(p: subprocess.Popen, fh: Any) -> None:
+                    try:
+                        p.wait()
+                    finally:
+                        try:
+                            fh.close()
+                        except Exception:
+                            pass
+
+                threading.Thread(target=_reap, args=(proc, log_fh), daemon=True).start()
+                log_fh = None
+                return {
+                    "ok": True,
+                    "pid": proc.pid,
+                    "message": f"'{pkg}' izole sandbox içinde başlatıldı (PID {proc.pid}).",
+                }
+            log_fh.seek(0)
+            raw_out = log_fh.read(4096).decode("utf-8", errors="replace").strip()
+            if polled == 0:
+                summary = raw_out[:400]
+                return {
+                    "ok": True,
+                    "pid": proc.pid,
+                    "output": summary,
+                    "message": f"'{pkg}' çalıştırıldı ve başarıyla tamamlandı." + (f"\n{summary}" if summary else ""),
+                }
+            return {
+                "ok": False,
+                "error": (raw_out or f"Uygulama çıkış kodu {polled}")[:500],
+            }
+        except OSError as exc:
+            return {"ok": False, "error": f"'{pkg}' başlatılamadı: {exc}"}
+        finally:
+            if log_fh is not None:
+                try:
+                    log_fh.close()
+                except Exception:
+                    pass
+
+    if action == "emit_spec":
+        args = ["emit-spec", pkg, "--json"]
+        if payload.get("allowUntrustedDraft") is True:
+            args.append("--allow-untrusted-draft")
+        rc, parsed, err = _run_portadora(args, timeout=45.0)
+        if rc != 0 or not isinstance(parsed, dict):
+            return {"ok": False, "error": err or f"RPM .spec üretilemedi (rc={rc})"}
+        return {
+            "ok": True,
+            "spec": parsed.get("spec") or "",
+            "verification": parsed.get("verification") or {},
+        }
+
+    if action == "build_rpm":
+        args = ["build-rpm", pkg, "--json"]
+        prof = _map_ui_profile_to_cli(str(payload.get("profile") or "auto"))
+        if prof:
+            args.extend(["--profile", prof])
+        if payload.get("allowNeedsReview") is True:
+            args.append("--allow-needs-review")
+        fp = str(payload.get("auditFingerprint") or "").strip()
+        if fp and SHA256_HEX_RE.match(fp):
+            args.extend(["--audit-fingerprint", fp])
+        rc, parsed, err = _run_portadora(args, timeout=300.0)
+        if rc != 0 or not isinstance(parsed, dict):
+            return {"ok": False, "error": err or f"Fedora 45 RPM derlenemedi (rc={rc})"}
+        ver = parsed.get("verification") or {}
+        return {
+            "ok": True,
+            "verification": ver,
+            "message": f"Fedora 45 RPM derlendi: {ver.get('rpm_path') or ver.get('rpm_name') or pkg}",
+        }
+
+    if action == "permissions":
+        rc, parsed, err = _run_portadora(["permissions", pkg, "--json"], timeout=15.0)
+        if rc != 0:
+            return {"ok": False, "error": err or f"İzin manifesti okunamadı (rc={rc})"}
+        return {"ok": True, "manifest": parsed}
+
+    return {"ok": False, "error": f"Bilinmeyen eylem: '{action}'"}
+
+
+def _peer_uid_matches(client_addr: Tuple[str, int], server_port: int) -> bool:
+    """Fail-closed /proc/net/tcp peer UID check ensuring same-UID loopback caller."""
+    try:
+        ip_str, cli_port = client_addr[0], int(client_addr[1])
+        if ip_str != "127.0.0.1":
+            return False
+        cli_hex = f"0100007F:{cli_port:04X}"
+        srv_hex = f"0100007F:{int(server_port):04X}"
+        my_uid = os.getuid()
+        with open("/proc/net/tcp", "r", encoding="utf-8") as fh:
+            next(fh, None)
+            for line in fh:
+                parts = line.split()
+                if (
+                    len(parts) >= 10
+                    and parts[1] == cli_hex
+                    and parts[2] == srv_hex
+                    and parts[3] == "01"
+                    and int(parts[9]) > 0
+                ):
+                    return int(parts[7]) == my_uid
+    except Exception:
+        return False
+    return False
+
+
+def make_handler(
+    ui_dir: Path,
+    api_token: str,
+    initial_tab: str,
+    boot_nonce: Optional[str] = None,
+):
+    ui_root = ui_dir.resolve()
+    nonce_lock = threading.Lock()
+    nonce_state = {"used": False}
+
+    class PortadoraWebHandler(SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(ui_dir), **kwargs)
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            pass
+
+        def _is_loopback_origin(self) -> bool:
+            host = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host not in ("127.0.0.1", "localhost", "[::1]", ""):
+                return False
+            origin = self.headers.get("Origin") or ""
+            if origin:
+                p = urlparse(origin)
+                if (p.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+                    return False
+            return True
+
+        def _authorized(self) -> bool:
+            if not self._is_loopback_origin():
+                return False
+            tok = self.headers.get("X-Portadora-Token") or ""
+            return hmac.compare_digest(tok, api_token)
+
+        def _send_json(self, code: int, data: Any) -> None:
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+
+            if parsed.path == "/api/bootstrap":
+                if not self._is_loopback_origin():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden origin"})
+                    return
+                if not _peer_uid_matches(self.client_address, self.server.server_address[1]):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Peer UID mismatch"})
+                    return
+                if boot_nonce is not None:
+                    supplied = (qs.get("boot") or [self.headers.get("X-Portadora-Boot") or ""])[0]
+                    with nonce_lock:
+                        if nonce_state["used"] or not hmac.compare_digest(supplied, boot_nonce):
+                            self._send_json(
+                                HTTPStatus.FORBIDDEN,
+                                {"ok": False, "error": "Invalid or consumed boot nonce"},
+                            )
+                            return
+                        nonce_state["used"] = True
+                prefs = _load_prefs()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "token": api_token,
+                        "initialTab": initial_tab,
+                        "theme": prefs.get("theme", "dark"),
+                        "cilDirectory": str(_portadora_root()),
+                    },
+                )
+                return
+
+            if parsed.path.startswith("/api/"):
+                if not self._authorized():
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Unauthorized"})
+                    return
+
+                if parsed.path == "/api/aur/storefront":
+                    items, src = _get_storefront_items()
+                    self._send_json(HTTPStatus.OK, {"ok": True, "items": items, "source": src})
+                    return
+
+                if parsed.path == "/api/aur/search":
+                    q = (qs.get("q") or [""])[0]
+                    self._send_json(HTTPStatus.OK, _search_aur_live(q))
+                    return
+
+                if parsed.path == "/api/aur/inspect":
+                    name = (qs.get("name") or [""])[0]
+                    strat = (qs.get("strategy") or ["auto"])[0]
+                    prof = (qs.get("profile") or ["auto"])[0]
+                    ai = (qs.get("ai") or ["off"])[0]
+                    code, data = _inspect_package_live(name, strat, prof, ai)
+                    self._send_json(code, data)
+                    return
+
+                if parsed.path == "/api/installed":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "items": _collect_installed(), "cilDirectory": str(_portadora_root())},
+                    )
+                    return
+
+                if parsed.path == "/api/doctor":
+                    self._send_json(HTTPStatus.OK, _collect_doctor())
+                    return
+
+                if parsed.path == "/api/prefs":
+                    prefs = _load_prefs()
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "theme": prefs.get("theme", "dark"),
+                            "cilDirectory": str(_portadora_root()),
+                        },
+                    )
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+                return
+
+            rel = parsed.path.lstrip("/") or "index.html"
+            target = (ui_root / rel).resolve()
+            if not target.is_relative_to(ui_root) or not target.is_file():
+                target = ui_root / "index.html"
+            if not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "UI bundle not found")
+                return
+            mime, _ = mimetypes.guess_type(str(target))
+            data = target.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", f"{mime or 'application/octet-stream'}")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/action":
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+                return
+            if not self._authorized():
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Unauthorized"})
+                return
+            try:
+                clen = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length"})
+                return
+            if clen < 0 or clen > 1024 * 1024:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Payload too large"})
+                return
+            raw = self.rfile.read(clen) if clen > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid JSON"})
+                return
+            action = str(body.get("action") or "")
+            payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+            res = _execute_action(action, payload)
+            code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+            self._send_json(code, res)
+
+    return PortadoraWebHandler
+
+
+def main() -> int:
+    require_non_root()
+
+    parser = argparse.ArgumentParser(description="Portadora AUR Bridge WebKitGTK 6.0 UI")
+    parser.add_argument(
+        "--tab",
+        default="discover",
+        help="Initial tab (discover|apps|cli|gaming|installed|doctor|macos-bsm)",
+    )
+    parser.add_argument("--headless-api", action="store_true", help="Run HTTP API server only (no GTK window)")
+    parser.add_argument("--port", type=int, default=0, help="Port to bind on 127.0.0.1 (0=ephemeral)")
+    args = parser.parse_args()
+
+    valid_tabs = ("discover", "apps", "cli", "gaming", "installed", "doctor", "macos-bsm")
+    initial_tab = args.tab if args.tab in valid_tabs else "discover"
+
+    ui_dir = _ui_dir()
+    if not (ui_dir / "index.html").is_file():
+        sys.stderr.write(f"blaze-portadora-webui: UI bundle not found at {ui_dir}\n")
+        return 1
+
+    api_token = secrets.token_urlsafe(32)
+    boot_nonce = secrets.token_urlsafe(24)
+
+    if args.headless_api:
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", args.port),
+            make_handler(ui_dir, api_token, initial_tab, boot_nonce=boot_nonce),
+        )
+        server.daemon_threads = True
+        actual_port = server.server_address[1]
+        print(
+            json.dumps(
+                {
+                    "url": f"http://127.0.0.1:{actual_port}/?boot={boot_nonce}",
+                    "port": actual_port,
+                    "boot_nonce": boot_nonce,
+                }
+            ),
+            flush=True,
+        )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.shutdown()
+            server.server_close()
+        return 0
+
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("WebKit", "6.0")
+    from gi.repository import Gio, Gtk, WebKit
+
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", args.port),
+        make_handler(ui_dir, api_token, initial_tab, boot_nonce=boot_nonce),
+    )
+    server.daemon_threads = True
+    actual_port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    app = Gtk.Application(
+        application_id="tr.com.blazeos.Portadora",
+        flags=Gio.ApplicationFlags.NON_UNIQUE,
+    )
+
+    def on_activate(gtk_app: Gtk.Application) -> None:
+        win = Gtk.ApplicationWindow(application=gtk_app)
+        win.set_title("Portadora — AUR Köprüsü & İzolasyon Katmanı")
+        win.set_default_size(1200, 780)
+        win.set_icon_name("blaze-portadora")
+
+        webview = WebKit.WebView()
+        settings = webview.get_settings()
+        settings.set_enable_developer_extras(False)
+
+        def on_decide_policy(_wv, decision, decision_type):
+            if decision_type in (
+                WebKit.PolicyDecisionType.NAVIGATION_ACTION,
+                WebKit.PolicyDecisionType.NEW_WINDOW_ACTION,
+            ):
+                nav = decision.get_navigation_action()
+                uri = nav.get_request().get_uri() if nav and nav.get_request() else ""
+                try:
+                    parsed_u = urlparse(uri)
+                    host = (parsed_u.hostname or "").lower()
+                    u_port = parsed_u.port
+                except ValueError:
+                    decision.ignore()
+                    return True
+                if (
+                    decision_type == WebKit.PolicyDecisionType.NAVIGATION_ACTION
+                    and parsed_u.scheme == "http"
+                    and host == "127.0.0.1"
+                    and u_port == actual_port
+                ):
+                    return False
+                decision.ignore()
+                if (
+                    parsed_u.scheme in ("http", "https")
+                    and host
+                    and host not in ("127.0.0.1", "localhost", "::1")
+                ):
+                    try:
+                        _spawn_detached_reaped(["xdg-open", uri])
+                    except OSError:
+                        pass
+                return True
+            return False
+
+        webview.connect("decide-policy", on_decide_policy)
+        webview.load_uri(f"http://127.0.0.1:{actual_port}/?boot={boot_nonce}")
+        win.set_child(webview)
+        win.present()
+
+    app.connect("activate", on_activate)
+    try:
+        return app.run(None)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

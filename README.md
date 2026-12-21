@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.12.3
+# Blaze SolarEvolution 5.12.6
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,17 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.3
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.6
+
+Bu ince ayar ve arayuz guncellemesi (`5.12.6`, `+0.00.1`, Fedora 45 tabanli), **Portadora AUR Koprusu** icin yeni App Store tasarimli WebKitGTK 6.0 arayuzu ile seffaf 512x512 logoyu ve **Universe Motion Studio `0.1.0-7`** canli tarayici onizleme/varlik secici guncellemesini getirir:
+
+- **Portadora AUR Bridge WebKitGTK 6.0 WebUI & Seffaf Logo (`solarui-5.12.6-1.blaze`):** `solarui/portadora-webui` (React + TypeScript + Tailwind) arayuzu `/usr/share/blaze-portadora-ui` altina derlenerek kok-haklari gerektirmeyen `WebKitGTK 6.0` ana bilgisayari (`/usr/libexec/blaze-portadora-webui`) uzerinden `/usr/bin/solar-shell portadora` ile entegre edildi. Gercek `/usr/bin/portadora` komutlarina (AUR arama, deterministik denetim, Audit-to-Install parmak izli kurulum, RPM `.spec`/derleme, izin manifesti, geri alma, kaldirma, sistem doktoru ve BSM koprusu), es-UID `/proc/net/tcp` + `boot_nonce` + `X-Portadora-Token` dogrulamasina ve yeni seffaf `blaze-portadora.png` (512x512) logosuna sahiptir (`BLAZE_PORTADORA_FORCE_GTK=1` ile GTK4 yedegi korunur).
+- **Universe Motion Studio (`universe-motion-studio-0.1.0-7.blaze`):** Tam panel canli tarayici onizleme (overlay tampon senkronizasyonu, cihaz gorunum modlari, inspect-to-line, konsol cekmecesi, serbest HTML kaydetme korumasi), Monaco Editor icinde `Dosyalarda sec` varlik secici tamamlayicisi ve C/Rust derleme yolu esleme (`CFLAGS` + `RUSTFLAGS`) ile sifir gelistirici yolu korumasi eklendi.
+- **Onceki 5.12.4 - 5.12.5 Iyilesmeleri (Tam Dahil):** Blaze Motion kuresel kisayol senkronizasyonu (`blaze-motion-0.1.0-3.blaze`), SolarUI Ayarlari %65 Kompakt Kisayol Merkezi, MSAA keskinlestirilmis SDDM/kilit ekrani saat stilleri + macOS Liquid/Frosted Glass saatleri ve `/boot` alan/hardlink/otomatik-GC korumali cevrimdisi guncelleme motoru tam olarak korunur.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.12.3
 
 Bu ince ayar surumu (`5.12.3`, `+0.00.1`, Fedora 45 tabanli), **Portadora macOS (BSM)** arayuzune TR/EN dil destegi ile seffaf yeni logoyu ekler ve **Blaze Motion F8 / ozel kisayol klipleme** sorununu cozer:
 

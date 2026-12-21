@@ -5,7 +5,16 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FEDORA_IMAGE="${FEDORA_IMAGE:-registry.fedoraproject.org/fedora:45}"
 
-podman run --rm -v "$HERE/out/repo:/repo:ro,Z" "$FEDORA_IMAGE" bash -euo pipefail -c '
+CA_TMP=""
+CA_ARGS=()
+if [ -d /etc/pki/ca-trust/source/anchors ] && ls /etc/pki/ca-trust/source/anchors/*.crt >/dev/null 2>&1; then
+  CA_TMP="$(mktemp -d)"
+  cp -a /etc/pki/ca-trust/source/anchors/*.crt "$CA_TMP/"
+  CA_ARGS=(-v "$CA_TMP:/host-ca-anchors:ro,Z")
+  trap 'rm -rf "$CA_TMP"' EXIT
+fi
+podman run --rm "${CA_ARGS[@]}" -v "$HERE/out/repo:/repo:ro,Z" "$FEDORA_IMAGE" bash -euo pipefail -c '
+  if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
   cat > /etc/yum.repos.d/blaze-test.repo <<REPO
 [blaze-test]
 name=Blaze test
@@ -103,7 +112,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
-  grep -q "cpe:/o:blazeos:solarevolution:5.12.5" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.12.6" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.2" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.11.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -126,6 +135,7 @@ REPO
   test -f /etc/solarui/blaze-bsm.kdl && test -f /usr/lib/systemd/user/bsmd.service
   test -f /usr/share/applications/blaze-bsm.desktop && test -f /usr/share/applications/blaze-bsm-fullscreen.desktop && test -f /usr/share/applications/blaze-bsm-installer.desktop && test -f /usr/share/icons/hicolor/512x512/apps/blaze-bsm.png
   test -x /usr/libexec/blaze-bsm-webui && test -f /usr/share/blaze-bsm-ui/index.html
+  test -x /usr/libexec/blaze-portadora-webui && test -f /usr/share/blaze-portadora-ui/index.html && test -f /usr/share/icons/hicolor/512x512/apps/blaze-portadora.png && test ! -e /usr/share/icons/hicolor/scalable/apps/blaze-portadora.svg
   grep -q "include optional=true \"blaze-bsm.kdl\"" /etc/solarui/niri.kdl
   if bsm --help >/tmp/bsm-root.log 2>&1; then
     echo "FATAL: bsm MUST reject root execution (ROOT_EXECUTION_BLOCKED)" >&2
@@ -138,8 +148,8 @@ REPO
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.5\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.12.5 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.6\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.12.6 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release

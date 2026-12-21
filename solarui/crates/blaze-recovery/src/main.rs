@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-pub const BERP_VERSION: &str = "5.12.5";
+pub const BERP_VERSION: &str = "5.12.6";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryReason {

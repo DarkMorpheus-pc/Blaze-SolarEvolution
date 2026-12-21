@@ -46,11 +46,21 @@ cp "$HERE/blaze.repo" "$HERE/keys/RPM-GPG-KEY-blaze" "$OUT/SOURCES/"
 cp "$HERE/specs/"*.spec "$OUT/"
 
 echo "==> building, signing and indexing inside $FEDORA_IMAGE"
+CA_TMP=""
+CA_ARGS=()
+if [ -d /etc/pki/ca-trust/source/anchors ] && ls /etc/pki/ca-trust/source/anchors/*.crt >/dev/null 2>&1; then
+  CA_TMP="$(mktemp -d)"
+  cp -a /etc/pki/ca-trust/source/anchors/*.crt "$CA_TMP/"
+  CA_ARGS=(-v "$CA_TMP:/host-ca-anchors:ro,Z")
+  trap 'rm -rf "$CA_TMP"' EXIT
+fi
 podman run --rm \
+  "${CA_ARGS[@]}" \
   -v "$OUT:/work:Z" \
   -v "$GNUPGHOME_HOST:/gnupg:Z" \
   -e KEYID="$KEYID" \
   "$FEDORA_IMAGE" bash -euo pipefail -c '
+    if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
     dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --setopt=install_weak_deps=False --disablerepo=fedora-cisco-openh264 install rpm-build rpm-sign createrepo_c gnupg2 rpmlint systemd-rpm-macros >/dev/null
     export GNUPGHOME=/tmp/gnupg; cp -a /gnupg /tmp/gnupg; chmod 700 /tmp/gnupg
     cat > ~/.rpmmacros <<EOF

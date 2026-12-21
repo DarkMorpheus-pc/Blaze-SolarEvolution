@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.12.5
+Version:        5.12.6
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -60,6 +60,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/libexec/blaze-subtitle-worker
 /usr/libexec/blaze-cyber-qemu-bridge
 /usr/libexec/blaze-bsm-webui
+/usr/libexec/blaze-portadora-webui
 %config(noreplace) /etc/solarui/blaze-bsm.kdl
 /usr/lib/systemd/user/bsmd.service
 /usr/share/applications/blaze-ai-motion.desktop
@@ -70,11 +71,12 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/applications/blaze-bsm-installer.desktop
 /usr/share/icons/hicolor/scalable/apps/blaze-ai-motion.svg
 /usr/share/icons/hicolor/scalable/apps/blaze-firebond.svg
-/usr/share/icons/hicolor/scalable/apps/blaze-portadora.svg
+/usr/share/icons/hicolor/512x512/apps/blaze-portadora.png
 /usr/share/icons/hicolor/512x512/apps/blaze-bsm.png
 /usr/share/portadora
 /usr/share/solarui
 /usr/share/blaze-bsm-ui
+/usr/share/blaze-portadora-ui
 /usr/share/quickshell/blaze-live
 /usr/share/quickshell/blaze-lock
 /usr/share/quickshell/blaze-firebond
@@ -100,6 +102,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.6-1
+- Add Portadora AUR Bridge WebKitGTK 6.0 App Store WebUI (blaze-portadora-webui + /usr/share/blaze-portadora-ui) wired to real rootless portadora CLI and replace legacy SVG with transparent 512x512 PNG logo
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.5-1
 - Align with Blaze SolarEvolution 5.12.5 (BSM TR/EN WebUI + transparent logo, Blaze Motion F8 hotkey live Niri sync)
 * Sun Dec 20 2026 Blaze Release <release@blazeos.com.tr> - 5.12.2-1

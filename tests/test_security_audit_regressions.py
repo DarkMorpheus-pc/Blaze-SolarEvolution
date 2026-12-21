@@ -602,7 +602,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.12.5", p.stdout)
+        self.assertIn("5.12.6", p.stdout)
 
 
     def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
@@ -849,6 +849,136 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
             self.assertEqual(r_ok.status, 200)
             self.assertTrue(ok_data.get("ok"))
             self.assertIsInstance(ok_data["state"]["doctorChecks"], list)
+            conn.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_portadora_aur_webui_integration_and_security(self):
+        """Portadora AUR Bridge WebUI bundle, transparent logo, launcher, token auth, and rootless guard."""
+        import http.client
+        import importlib.machinery
+        import importlib.util
+        import json
+        import os
+        import sys
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        webui = OVERLAY / "usr/libexec/blaze-portadora-webui"
+        self.assertTrue(webui.is_file(), "Missing blaze-portadora-webui")
+        self.assertTrue(os.access(webui, os.X_OK), "blaze-portadora-webui must be executable")
+        webui_src = webui.read_text(encoding="utf-8")
+        self.assertIn("ROOT_EXECUTION_BLOCKED", webui_src)
+        self.assertNotIn("/home/darkmorpheus", webui_src)
+
+        ui_dir = OVERLAY / "usr/share/blaze-portadora-ui"
+        self.assertTrue((ui_dir / "index.html").is_file(), "Missing blaze-portadora-ui/index.html")
+        self.assertTrue((ui_dir / "assets/portadora-logo.png").is_file(), "Missing portadora-logo.png")
+        self.assertTrue(
+            (OVERLAY / "usr/share/icons/hicolor/512x512/apps/blaze-portadora.png").is_file(),
+            "Missing hicolor 512x512 blaze-portadora.png",
+        )
+        self.assertFalse(
+            (OVERLAY / "usr/share/icons/hicolor/scalable/apps/blaze-portadora.svg").exists(),
+            "Legacy blaze-portadora.svg should be removed in favor of 512x512 PNG",
+        )
+        js_files = list((ui_dir / "assets").glob("*.js"))
+        self.assertTrue(js_files, "Missing built JS bundle in blaze-portadora-ui/assets")
+        for f in js_files:
+            self.assertNotIn(b"/home/darkmorpheus", f.read_bytes())
+            self.assertNotIn(b"darkmorpheus", f.read_bytes())
+
+        portadora_gui_rs = (ROOT / "solarui/crates/solar-shell/src/portadora_gui.rs").read_text(encoding="utf-8")
+        self.assertIn("blaze-portadora-webui", portadora_gui_rs)
+
+        prev_dont_write = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            loader = importlib.machinery.SourceFileLoader("blaze_portadora_webui_mod", str(webui))
+            spec = importlib.util.spec_from_loader("blaze_portadora_webui_mod", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = prev_dont_write
+
+        token = "portadora-test-token-42"
+        boot_nonce = "portadora-boot-nonce-42"
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), mod.make_handler(ui_dir, token, "discover", boot_nonce=boot_nonce))
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            # Unauthenticated API call rejected (401)
+            conn.request("GET", "/api/installed")
+            r_unauth = conn.getresponse()
+            r_unauth.read()
+            self.assertEqual(r_unauth.status, 401)
+
+            # Bootstrap without nonce rejected (403)
+            conn.request("GET", "/api/bootstrap")
+            r_no_nonce = conn.getresponse()
+            r_no_nonce.read()
+            self.assertEqual(r_no_nonce.status, 403)
+
+            # Valid single-use boot nonce succeeds once (200), replay fails (403)
+            conn.request("GET", f"/api/bootstrap?boot={boot_nonce}")
+            r_boot = conn.getresponse()
+            boot_data = json.loads(r_boot.read().decode("utf-8"))
+            self.assertEqual(r_boot.status, 200)
+            self.assertEqual(boot_data["token"], token)
+
+            conn.request("GET", f"/api/bootstrap?boot={boot_nonce}")
+            r_replay = conn.getresponse()
+            r_replay.read()
+            self.assertEqual(r_replay.status, 403)
+
+            # Invalid package name rejected cleanly (400)
+            conn.request("GET", "/api/aur/inspect?name=../../etc/passwd", headers={"X-Portadora-Token": token})
+            r_bad_pkg = conn.getresponse()
+            r_bad_pkg.read()
+            self.assertEqual(r_bad_pkg.status, 400)
+
+            # Cross-origin Origin header rejected (403)
+            conn.request("GET", "/api/bootstrap", headers={"Origin": "https://evil.example"})
+            r_xorig = conn.getresponse()
+            r_xorig.read()
+            self.assertEqual(r_xorig.status, 403)
+
+            # POST /api/action bad token rejected (401)
+            conn.request(
+                "POST",
+                "/api/action",
+                body=json.dumps({"action": "set_theme", "payload": {"theme": "dark"}}),
+                headers={"Content-Type": "application/json", "X-Portadora-Token": "wrong"},
+            )
+            r_bad_tok = conn.getresponse()
+            r_bad_tok.read()
+            self.assertEqual(r_bad_tok.status, 401)
+
+            # POST /api/action oversized Content-Length rejected (413)
+            conn.request(
+                "POST",
+                "/api/action",
+                body=b"",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Portadora-Token": token,
+                    "Content-Length": str(2 * 1024 * 1024),
+                },
+            )
+            r_big = conn.getresponse()
+            r_big.read()
+            self.assertEqual(r_big.status, 413)
+
+            # Real doctor endpoint returns structured checks
+            conn.request("GET", "/api/doctor", headers={"X-Portadora-Token": token})
+            r_doc = conn.getresponse()
+            doc_data = json.loads(r_doc.read().decode("utf-8"))
+            self.assertEqual(r_doc.status, 200)
+            self.assertIsInstance(doc_data.get("checks"), list)
+            self.assertTrue(len(doc_data["checks"]) > 0)
             conn.close()
         finally:
             srv.shutdown()

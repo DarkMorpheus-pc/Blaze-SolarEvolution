@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from https://github.com/DarkMorpheus-pc/Universe-Studio
 Name:           universe-motion-studio
 Version:        0.1.0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Universe Motion Studio (Blaze Studio) local multi-language IDE
 License:        MIT
 URL:            https://github.com/DarkMorpheus-pc/Universe-Studio
@@ -37,6 +37,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/icons/hicolor/512x512/apps/com.blazeos.universemotionstudio.png
 
 %changelog
+* Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-7
+- Update Universe Motion Studio with full-pane live browser preview (overlay buffers, device modes, inspect-to-line, console drawer, freeform save guard), Monaco Dosyalarda sec asset picker, and zero-home-path CFLAGS remapping
 * Fri Dec 18 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-6
 - Initial BlazeOS SolarEvolution 5.11.0 signed first-party RPM package
 - Enforces strict SHA-256 pinned Tauri WebView CSP, stripped binary, and remapped build paths

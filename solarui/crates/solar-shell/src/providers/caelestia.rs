@@ -168,7 +168,7 @@ impl CaelestiaProvider {
             }
         }
         if all_ok {
-            let _ = solar_common::persistence::atomic_write(&stamp_path, b"5.12.5-r1\n");
+            let _ = solar_common::persistence::atomic_write(&stamp_path, b"5.12.6-r1\n");
         }
     }
 
@@ -193,7 +193,7 @@ impl CaelestiaProvider {
             if user_dir.join("shell.qml").is_file() {
                 let _ = solar_common::persistence::atomic_write(
                     &user_dir.join(".blaze-sync-5101-r1"),
-                    b"5.12.5-r1\n",
+                    b"5.12.6-r1\n",
                 );
                 return user_dir;
             }

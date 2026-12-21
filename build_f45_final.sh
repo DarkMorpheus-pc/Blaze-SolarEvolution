@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.12.5-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.12.6-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -67,13 +67,13 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.12.5"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.12.5' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.12.6"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.12.6' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.12.5"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.12.6"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.12.5 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.12.6 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
@@ -894,10 +894,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.12.5"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.12.6"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.12.5 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.12.6 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"
@@ -973,16 +973,32 @@ if command -v xorriso >/dev/null 2>&1; then
         echo "  (checkisomd5 not found in PATH, skipping checksum verification)"
     fi
 elif command -v podman >/dev/null 2>&1; then
-    echo "  -> Host xorriso not found; running xorriso + implantisomd5 + checkisomd5 in Fedora 45 podman..."
     BLAZE_ROOT_MOUNT="${BLAZEOS_ROOT:-$(pwd)}"
+    if podman image exists localhost/blaze-f45-qemu 2>/dev/null; then
+        echo "  -> Host xorriso not found; running xorriso + implantisomd5 + checkisomd5 in cached localhost/blaze-f45-qemu..."
+        ISO_IMG="localhost/blaze-f45-qemu"
+        ISO_DNF_CMD="true"
+    else
+        echo "  -> Host xorriso not found; running xorriso + implantisomd5 + checkisomd5 in Fedora 45 podman..."
+        ISO_IMG="registry.fedoraproject.org/fedora:45"
+        ISO_DNF_CMD="dnf install -y --setopt=install_weak_deps=False --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 xorriso isomd5sum"
+    fi
+    CA_TMP=""
+    CA_ARGS=()
+    if [ "$ISO_IMG" != "localhost/blaze-f45-qemu" ] && [ -d /etc/pki/ca-trust/source/anchors ] && ls /etc/pki/ca-trust/source/anchors/*.crt >/dev/null 2>&1; then
+        CA_TMP="$(mktemp -d)"
+        cp -a /etc/pki/ca-trust/source/anchors/*.crt "$CA_TMP/"
+        CA_ARGS=(-v "$CA_TMP:/host-ca-anchors:ro,Z")
+        trap 'rm -rf "$CA_TMP"' EXIT
+    fi
     podman run --rm --security-opt label=disable \
+      "${CA_ARGS[@]}" \
       -v "$BLAZE_ROOT_MOUNT:$BLAZE_ROOT_MOUNT" \
       -w "$BLAZE_ROOT_MOUNT" \
-      registry.fedoraproject.org/fedora:45 \
+      "$ISO_IMG" \
       bash -euo pipefail -c '
-        dnf install -y --setopt=install_weak_deps=False --setopt=ip_resolve=4 \
-          --setopt=fastestmirror=True --setopt=timeout=20 \
-          --disablerepo=fedora-cisco-openh264 xorriso isomd5sum
+        if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
+        '"$ISO_DNF_CMD"'
         xorriso \
           -indev "'"$BASE_ISO"'" \
           -outdev "'"$OUT_ISO"'" \
