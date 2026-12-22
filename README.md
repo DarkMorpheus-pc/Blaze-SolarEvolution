@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.12.7
+# Blaze SolarEvolution 5.12.8
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,17 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.7
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.8
+
+Bu gorsel keskinlik, optik cam shader ve uygulama magazasi guvenilirlik guncellemesi (`5.12.8`, `+0.00.1`, Fedora 45 tabanli), tum SDDM ve kilit ekrani saat stillerindeki piksellenme sorununu kokten giderir, gercek canli duvar kagidi kirilmali **macOS Liquid Glass** ve **Frosted Glass** shader boru hattini devreye alir ve **FireHub `5.05.1-5`** kurulum/kaldirma guvenilirligini bastan sona duzeltir:
+
+- **Vektor Keskinlik & Gercek Optik Liquid / Frosted Glass Saat Stilleri (`solarui-config-5.12.8-1.blaze`, `solarui-5.12.8-1.blaze`, `solarui-shells-5.12.8-1.blaze`):** `BlazeClockFace.qml` ve tum 5 kilit/SDDM tuketicisinde (Pixie SDDM, `blaze-lock`, `end4-pC`, `ii-p3drovfx`, `Caelestia`) `Text.CurveRendering` analitik GPU vektor Bezier glif cizimi devreye alindi; piksellenmeye yol acan `layer.textureSize` mipmapsiz kucultme ve sert esikli `MultiEffect` maskeleri kaldirildi. On-derlenmis 4 adet Qt6 RHI Vulkan-GLSL `.frag.qsb` shader (`liquid_glass`, `frosted_glass`, `balloon_outline`, `diecut_mask`) ile canli duvar kagidini gercek zamanli kiran 3D egimli Fresnel/prizma Liquid Glass ve genis bulanik canlilik egri/mikro-grenli Frosted Glass gorunumu saglandi; SolarUI Ayarlari Cairo onizleme kartlari da yeni optik stile yukseltildi.
+- **FireHub Guvenilir Kurulum, Kaldirma ve Katalog Onarimi (`blaze-firehub-5.05.1-5.blaze`):** Kok-hakki ile rootless `portadora` cagrisina yol acan (`ROOT_EXECUTION_BLOCKED`) tum `pkexec`/`sudo portadora` cagri noktalari tamamen kaldirildi; BlazeOS/Fedora sistem RPM islemleri her zaman `dnf` ile, `.blz` paketleri ise rootless `/usr/bin/portadora` ile calistirilir. Kaldirma akisi `rpm -qf` ile gercek sahip RPM paketini cozer, hem `--user` hem `--system` Flatpak + sistem RPM + Portadora coklu kurulumlarini tek duzenli planda temizler, kritik cekirdek OS paketlerini korur ve islem sonunda gercek silinmeyi yeniden dogrular. Ayrica 10 bozuk Flathub/RPM/URL katalog girdisi guncellendi ve UI durum kartlari aninda senkronlanir hale getirildi.
+- **Onceki 5.12.4 - 5.12.7 Iyilesmeleri (Tam Dahil):** Saf-Rust Portadora AUR Bridge (`blaze-portadora-webui`), Blaze Motion `0.1.0-4` pencere-kapaninca-tam-kapatma + klip kayit ses efekti, Universe Motion Studio `0.1.0-7`, SolarUI %65 Kompakt Kisayol Merkezi ve `/boot` korumali cevrimdisi guncelleme motoru tam olarak korunur.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.12.7
 
 Bu mimari guclendirme ve hata duzeltme guncellemesi (`5.12.7`, `+0.00.1`, Fedora 45 tabanli), **Portadora AUR Koprusu** arayuzunu %100 saf-Rust (`libwebkitgtk-6.0.so.4` + surec-ici `blaze-portadora`) ikilisine tasir, yuksek cozunurluklu gorsel/ikon yukleme ve koyu tema acilir menu sorunlarini giderir ve **Blaze Motion `0.1.0-4`** icin pencere-kapaninca-tam-kapatma ile saf-Rust klip kayit ses efektini ekler:
 

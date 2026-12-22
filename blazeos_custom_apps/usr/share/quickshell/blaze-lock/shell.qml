@@ -182,6 +182,7 @@ ShellRoot {
             color: "#080b12"
 
             Rectangle {
+                id: fallbackBgGradient
                 anchors.fill: parent
                 gradient: Gradient {
                     GradientStop { position: 0.0; color: "#0b1220" }
@@ -202,14 +203,17 @@ ShellRoot {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true
-                    layer.enabled: root.blurEnabled && status === Image.Ready
-                    layer.effect: MultiEffect {
-                        autoPaddingEnabled: false
-                        blurEnabled: true
-                        blur: 0.72
-                        blurMax: 36
-                        blurMultiplier: 1.0
-                    }
+                }
+
+                MultiEffect {
+                    anchors.fill: parent
+                    source: bgImg
+                    visible: root.blurEnabled && bgImg.status === Image.Ready
+                    autoPaddingEnabled: false
+                    blurEnabled: true
+                    blur: 0.72
+                    blurMax: 36
+                    blurMultiplier: 1.0
                 }
             }
 
@@ -242,7 +246,8 @@ ShellRoot {
                             item.accentColor = Qt.binding(() => root.accentHex);
                             item.aodMode = Qt.binding(() => root.aodEnabled);
                             item.customFontPath = Qt.binding(() => root.customClockFont);
-                            item.pixelScale = Qt.binding(() => root.clockStyle === "small" ? 0.96 : 0.78);
+                            item.backdropSourceItem = Qt.binding(() => (root.wallpaperPath.length > 0 && bgImg.status === Image.Ready) ? bgImg : fallbackBgGradient);
+                            item.pixelScale = Qt.binding(() => root.clockStyle === "small" ? 0.96 : ((root.clockStyle === "liquid" || root.clockStyle === "frosted") ? 0.92 : 0.78));
                         }
                     }
 
@@ -256,6 +261,8 @@ ShellRoot {
                         font.pixelSize: 76
                         font.weight: Font.DemiBold
                         font.letterSpacing: -2
+                        renderType: Text.CurveRendering
+                        antialiasing: true
                     }
 
                     Text {

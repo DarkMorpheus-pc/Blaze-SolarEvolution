@@ -6,7 +6,7 @@
 
 Name:           blaze-firehub
 Version:        5.05.1
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        FireHub unified application store and update companion for BlazeOS
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -42,6 +42,11 @@ chmod 4755 %{buildroot}/opt/FireHub/chrome-sandbox 2>/dev/null || :
 /usr/share/icons/hicolor/512x512/apps/firehub.png
 
 %changelog
+* Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-5
+- Eliminate all sudo/pkexec invocations of rootless portadora (fixing ROOT_EXECUTION_BLOCKED errors on install and uninstall); route all BlazeOS/Fedora system RPMs through DNF and local .blz packages through rootless /usr/bin/portadora
+- Add live multi-method detection (system RPM, rootless Portadora, Flatpak --user and --system), rpm -qf owning package resolution with protected core RPM safety guard, ordered multi-step uninstall plans with post-removal verification, and system-scope Flatpak update support
+- Fix 10 broken catalog Flathub IDs/RPMs/URLs, add Mullvad CDN allowlist, and dispatch live firehub:installed-changed UI sync events
+
 * Sun Dec 06 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-4
 - Ship updated FireHub app.asar with mandatory KVKK privacy/terms consent gate, strict account review erasure, blazeos.com.tr external URL allowlist, and Morpheus Studio attribution
 

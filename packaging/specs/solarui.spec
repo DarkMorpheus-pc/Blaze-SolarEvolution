@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.12.7
+Version:        5.12.8
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -102,6 +102,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1
+- Upgrade SolarUI Settings clock preview cards (clock_preview_ui.rs) with crisp optical Liquid Glass bevel/Fresnel and Frosted Glass vibrancy rendering, bump Caelestia user QML auto-upgrade stamp to 5.12.8-r1, and wire backdropSourceItem into blaze-lock
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.7-1
 - Replace Python Portadora WebUI host with memory-safe pure-Rust ELF (/usr/libexec/blaze-portadora-webui) calling blaze-portadora in-process
 - Add SSRF-hardened hop-by-hop /api/media cache proxy (CSP sandbox, 0700 dirs), vector SVG logo, custom matte AppDropdowns, and 5-stage breakdown pills

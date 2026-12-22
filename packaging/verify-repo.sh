@@ -112,7 +112,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
-  grep -q "cpe:/o:blazeos:solarevolution:5.12.7" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.12.8" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.2" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.11.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -148,8 +148,8 @@ REPO
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.7\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.12.7 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.8\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.12.8 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release

@@ -15,6 +15,7 @@ WlSessionLockSurface {
     required property Pam pam
 
     readonly property alias unlocking: unlockAnim.running
+    readonly property alias backdropItem: backgroundLoader
     readonly property real safeScreenHeight: (root.screen?.height && root.screen.height > 200) ? root.screen.height : 1080
 
     contentItem.Config.screen: screen.name
@@ -172,6 +173,7 @@ WlSessionLockSurface {
         }
 
         Loader {
+            id: backgroundLoader
             anchors.fill: parent
             sourceComponent: wallpaperBackground
         }

@@ -65,49 +65,107 @@ def run_checkisomd5(iso_path: Path) -> subprocess.CompletedProcess:
 
 
 def xorriso_list(iso_path: Path, iso_dir: str = "/") -> List[str]:
-    res = subprocess.run(
-        ["xorriso", "-indev", str(iso_path), "-find", iso_dir, "-exec", "echo"],
-        env=_c_locale_env(),
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
-    return [line.strip().strip("'") for line in res.stdout.splitlines() if line.strip()]
+    if shutil.which("xorriso"):
+        res = subprocess.run(
+            ["xorriso", "-indev", str(iso_path), "-find", iso_dir, "-exec", "echo"],
+            env=_c_locale_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        return [line.strip().strip("'") for line in res.stdout.splitlines() if line.strip()]
+    if shutil.which("isoinfo"):
+        res = subprocess.run(
+            ["isoinfo", "-f", "-R", "-i", str(iso_path)],
+            env=_c_locale_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        prefix = iso_dir.rstrip("/")
+        out = []
+        for line in res.stdout.splitlines():
+            p = line.strip()
+            if not p:
+                continue
+            if not prefix or p == prefix or p.startswith(prefix + "/"):
+                out.append(p)
+        return out
+    raise FileNotFoundError("Neither xorriso nor isoinfo is installed")
 
 
 def xorriso_extract(iso_path: Path, iso_member: str, dest_path: Path) -> Path:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            "xorriso",
-            "-indev",
-            str(iso_path),
-            "-osirrox",
-            "on",
-            "-extract",
-            iso_member,
-            str(dest_path),
-        ],
-        env=_c_locale_env(),
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=180,
-    )
-    return dest_path
+    if shutil.which("xorriso"):
+        subprocess.run(
+            [
+                "xorriso",
+                "-indev",
+                str(iso_path),
+                "-osirrox",
+                "on",
+                "-extract",
+                iso_member,
+                str(dest_path),
+            ],
+            env=_c_locale_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=180,
+        )
+        return dest_path
+    if shutil.which("7z"):
+        member = iso_member.lstrip("/")
+        with open(dest_path, "wb") as out_f:
+            res = subprocess.run(
+                ["7z", "x", "-so", str(iso_path), member],
+                env=_c_locale_env(),
+                stdout=out_f,
+                stderr=subprocess.PIPE,
+                timeout=180,
+            )
+        if res.returncode != 0 or dest_path.stat().st_size == 0:
+            raise subprocess.CalledProcessError(res.returncode or 1, ["7z", "x", "-so", str(iso_path), member], stderr=res.stderr)
+        return dest_path
+    if shutil.which("isoinfo"):
+        with open(dest_path, "wb") as out_f:
+            subprocess.run(
+                ["isoinfo", "-R", "-x", iso_member, "-i", str(iso_path)],
+                env=_c_locale_env(),
+                stdout=out_f,
+                stderr=subprocess.PIPE,
+                check=True,
+                timeout=180,
+            )
+        return dest_path
+    raise FileNotFoundError("Neither xorriso, 7z, nor isoinfo is installed")
 
 
 def xorriso_pvd_info(iso_path: Path) -> str:
-    res = subprocess.run(
-        ["xorriso", "-indev", str(iso_path), "-pvd_info"],
-        env=_c_locale_env(),
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
-    return res.stdout + "\n" + res.stderr
+    if shutil.which("xorriso"):
+        res = subprocess.run(
+            ["xorriso", "-indev", str(iso_path), "-pvd_info"],
+            env=_c_locale_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        return res.stdout + "\n" + res.stderr
+    if shutil.which("isoinfo"):
+        res = subprocess.run(
+            ["isoinfo", "-d", "-i", str(iso_path)],
+            env=_c_locale_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        return res.stdout + "\n" + res.stderr
+    raise FileNotFoundError("Neither xorriso nor isoinfo is installed")
 
 
 def find_zstd_initrd_offset(initrd_bytes: bytes) -> int:
@@ -289,29 +347,49 @@ def rpm_verify_signatures(rpm_paths: List[Path], gpg_key_path: Path) -> Dict[str
     env = _c_locale_env()
     with tempfile.TemporaryDirectory(prefix="blaze_rpmdb_") as tmp:
         db_root = Path(tmp)
-        subprocess.run(
-            ["rpm", "--root", str(db_root), "--initdb"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        subprocess.run(
-            ["rpm", "--root", str(db_root), "--import", str(gpg_key_path)],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        for rpm_path in rpm_paths:
-            res = subprocess.run(
-                ["rpm", "--root", str(db_root), "-K", str(rpm_path)],
+        rpmkeys_bin = shutil.which("rpmkeys")
+        if rpmkeys_bin:
+            subprocess.run(
+                [rpmkeys_bin, "--dbpath", str(db_root), "--import", str(gpg_key_path)],
                 env=env,
                 capture_output=True,
                 text=True,
+                check=True,
                 timeout=30,
             )
-            results[str(rpm_path)] = f"rc={res.returncode} {res.stdout.strip()} {res.stderr.strip()}".strip()
+            for rpm_path in rpm_paths:
+                res = subprocess.run(
+                    [rpmkeys_bin, "--dbpath", str(db_root), "--checksig", str(rpm_path)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                results[str(rpm_path)] = f"rc={res.returncode} {res.stdout.strip()} {res.stderr.strip()}".strip()
+        else:
+            subprocess.run(
+                ["rpm", "--root", str(db_root), "--initdb"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+            subprocess.run(
+                ["rpm", "--root", str(db_root), "--import", str(gpg_key_path)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+            for rpm_path in rpm_paths:
+                res = subprocess.run(
+                    ["rpm", "--root", str(db_root), "-K", str(rpm_path)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                results[str(rpm_path)] = f"rc={res.returncode} {res.stdout.strip()} {res.stderr.strip()}".strip()
     return results

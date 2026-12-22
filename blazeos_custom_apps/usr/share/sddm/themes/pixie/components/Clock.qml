@@ -84,6 +84,7 @@ Item {
                 font.weight: Font.Medium
                 width: 130
                 horizontalAlignment: Text.AlignHCenter
+                renderType: Text.CurveRendering
                 antialiasing: true
             }
             Text {
@@ -94,6 +95,7 @@ Item {
                 font.weight: Font.Medium
                 width: 130
                 horizontalAlignment: Text.AlignHCenter
+                renderType: Text.CurveRendering
                 antialiasing: true
             }
         }
@@ -108,6 +110,7 @@ Item {
                 font.weight: Font.Medium
                 width: 130
                 horizontalAlignment: Text.AlignHCenter
+                renderType: Text.CurveRendering
                 antialiasing: true
             }
             Text {
@@ -118,6 +121,7 @@ Item {
                 font.weight: Font.Medium
                 width: 130
                 horizontalAlignment: Text.AlignHCenter
+                renderType: Text.CurveRendering
                 antialiasing: true
             }
         }

@@ -1061,8 +1061,8 @@ fn populate_settings_window(
     about_titles.append(&a_name);
 
     let a_sig = Label::new(Some(t(
-        "Blaze SolarEvolution 5.12.7 masaüstü ortamı",
-        "Blaze SolarEvolution 5.12.7 desktop environment",
+        "Blaze SolarEvolution 5.12.8 masaüstü ortamı",
+        "Blaze SolarEvolution 5.12.8 desktop environment",
     )));
     a_sig.add_css_class("setting-subtext");
     a_sig.set_halign(gtk4::Align::Start);
@@ -1085,7 +1085,7 @@ fn populate_settings_window(
                 .map(|v| v.trim().trim_matches('"').to_string())
         })
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "5.12.7".to_string());
+        .unwrap_or_else(|| "5.12.8".to_string());
 
     a_sec.append(&build_kv_row(t("Sürüm", "Version"), &os_ver));
     a_sec.append(&build_kv_row(t("Çekirdek", "Kernel"), &format!("Linux {}", kern_ver)));

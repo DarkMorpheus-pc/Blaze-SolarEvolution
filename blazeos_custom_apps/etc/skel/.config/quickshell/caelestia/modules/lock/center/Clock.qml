@@ -11,13 +11,14 @@ Item {
     id: root
 
     required property real centerScale
+    property Item backdropSourceItem: null
 
     property string pixelStyle: "classic"
     property string pixelCustomFont: ""
 
     function normalizePixelStyle(raw) {
         const s = (raw || "classic").toString().trim().toLowerCase();
-        if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff")
+        if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff" || s === "liquid" || s === "frosted")
             return s;
         return "classic";
     }
@@ -76,7 +77,8 @@ Item {
             item.amPmText = Qt.binding(() => GlobalConfig.services.useTwelveHourClock ? Time.amPmStr : "");
             item.accentColor = Qt.binding(() => Colours.palette.m3primary);
             item.customFontPath = Qt.binding(() => root.pixelCustomFont);
-            item.pixelScale = Qt.binding(() => (root.pixelStyle === "small" ? 0.72 : 0.48) * root.centerScale);
+            item.backdropSourceItem = Qt.binding(() => root.backdropSourceItem);
+            item.pixelScale = Qt.binding(() => (root.pixelStyle === "small" ? 0.72 : ((root.pixelStyle === "liquid" || root.pixelStyle === "frosted") ? 0.62 : 0.48)) * root.centerScale);
         }
     }
 
@@ -88,6 +90,7 @@ Item {
         text: Time.hourStr
         color: Colours.palette.m3primary
         font: Tokens.font.headline.builders.large.scale(7 * root.centerScale).width(30).build()
+        renderType: Text.CurveRendering
 
         TextMetrics {
             id: hourMetrics
@@ -107,6 +110,7 @@ Item {
         text: Time.minuteStr
         color: Colours.palette.m3secondary
         font: Tokens.font.headline.builders.large.scale((GlobalConfig.services.useTwelveHourClock ? 3.8 : 7) * root.centerScale).width(30).build()
+        renderType: Text.CurveRendering
 
         TextMetrics {
             id: minuteMetrics

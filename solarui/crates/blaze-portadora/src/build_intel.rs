@@ -1,4 +1,4 @@
-//! Portadora Build Intelligence Engine (Blaze SolarEvolution 5.12.7):
+//! Portadora Build Intelligence Engine (Blaze SolarEvolution 5.12.8):
 //! - CPU & RAM cgroup v2 aware smart parallelism (never starves the live SolarUI desktop).
 //! - Private, owner-only (`0700`) bounded `ccache` / `sccache` compiler cache integration.
 //! - Content-addressed `BuildArtifactCache` keyed strictly by `BuildFingerprint::fingerprint_sha256`

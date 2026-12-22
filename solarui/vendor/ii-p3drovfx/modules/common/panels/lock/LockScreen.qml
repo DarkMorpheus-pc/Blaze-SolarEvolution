@@ -55,7 +55,7 @@ Scope {
 
                 function normalizePixelClockStyle(raw) {
                     const s = (raw || "classic").toString().trim().toLowerCase();
-                    if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff")
+                    if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff" || s === "liquid" || s === "frosted")
                         return s;
                     return "classic";
                 }
@@ -143,9 +143,10 @@ Scope {
                             item.accentColor = Qt.binding(() => Appearance.colors.colPrimary ?? "#38BDF8");
                             item.aodMode = Qt.binding(() => niriLockBackdrop.isAod);
                             item.customFontPath = Qt.binding(() => niriLockBackdrop.pixelClockCustomFont);
+                            item.backdropSourceItem = niriLockBgImage;
                             item.pixelScale = Qt.binding(() => {
                                 const base = Math.max(0.70, Math.min(1.15, sessionLockSurface.height / 1080.0));
-                                return niriLockBackdrop.pixelClockStyle === "small" ? base : base * 0.88;
+                                return (niriLockBackdrop.pixelClockStyle === "small" || niriLockBackdrop.pixelClockStyle === "liquid" || niriLockBackdrop.pixelClockStyle === "frosted") ? base : base * 0.88;
                             });
                         }
                     }
@@ -160,6 +161,8 @@ Scope {
                         color: "#FFFFFF"
                         style: Text.Raised
                         styleColor: Qt.rgba(0, 0, 0, 0.45)
+                        renderType: Text.CurveRendering
+                        antialiasing: true
                     }
 
                     Text {

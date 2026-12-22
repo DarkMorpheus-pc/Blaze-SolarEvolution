@@ -6,7 +6,7 @@
 %global __provides_exclude_from ^/usr/share/(quickshell|ii-icon-pack|icons)/.*$
 
 Name:           solarui-shells
-Version:        5.12.7
+Version:        5.12.8
 Release:        1%{?dist}
 Summary:        SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack
 License:        GPL-3.0-or-later
@@ -70,6 +70,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
+* Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1
+- Wire live wallpaper backdropSourceItem into end4-pC and ii-p3drovfx lock screens for genuine optical Liquid Glass and Frosted Glass clock shaders and align with Blaze SolarEvolution 5.12.8
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.7-1
 - Align with Blaze SolarEvolution 5.12.7
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.6-1

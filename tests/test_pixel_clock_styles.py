@@ -16,7 +16,8 @@ CLOCK_QML = CLOCK_DIR / "BlazeClockFace.qml"
 CLOCK_QMLDIR = CLOCK_DIR / "qmldir"
 
 VALID_FONT_MAGICS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf")
-EXPECTED_STYLES = ("classic", "dynamic", "small", "overlap", "inflate", "puff")
+EXPECTED_STYLES = ("classic", "dynamic", "small", "overlap", "inflate", "puff", "liquid", "frosted")
+EXPECTED_SHADERS = ("liquid_glass", "frosted_glass", "balloon_outline", "diecut_mask")
 
 
 class TestBundledOflClockFonts(unittest.TestCase):
@@ -56,6 +57,20 @@ class TestBlazeClockFaceContract(unittest.TestCase):
             self.assertIn(f'"{style}"', src, f"Missing style branch {style}")
         self.assertIn("property string customFontPath", src)
         self.assertIn("property bool aodMode", src)
+        self.assertIn("property Item backdropSourceItem", src)
+        self.assertIn("renderType: Text.CurveRendering", src, "BlazeClockFace must use GPU CurveRendering for crisp antialiased edges")
+        self.assertNotIn("maskEnabled: true", src, "MultiEffect hard-threshold maskEnabled causes 1-bit pixelated edges")
+        self.assertNotIn("layer.textureSize:", src, "Un-mipmapped 2x layer.textureSize degrades antialiasing")
+
+        shaders_dir = CLOCK_DIR / "shaders"
+        self.assertIn('Qt.resolvedUrl("shaders/")', src, "BlazeClockFace must resolve shaders/ relative to module dir")
+        for sh in EXPECTED_SHADERS:
+            frag = shaders_dir / f"{sh}.frag"
+            qsb = shaders_dir / f"{sh}.frag.qsb"
+            self.assertTrue(frag.is_file(), f"Missing GLSL shader source: {frag}")
+            self.assertTrue(qsb.is_file(), f"Missing compiled Qt6 RHI shader: {qsb}")
+            self.assertGreater(qsb.stat().st_size, 512, f"Compiled shader unexpectedly small: {qsb}")
+            self.assertIn(f'"{sh}.frag.qsb"', src, f"BlazeClockFace does not reference {sh}.frag.qsb")
 
     def test_live_qt6_instantiation_across_all_styles_and_invalid_custom_font(self) -> None:
         qs_bin = shutil.which("quickshell")
@@ -73,7 +88,7 @@ import Quickshell
 
 ShellRoot {{
     id: root
-    property var styles: ["classic", "dynamic", "small", "overlap", "inflate", "puff"]
+    property var styles: ["classic", "dynamic", "small", "overlap", "inflate", "puff", "liquid", "frosted"]
     property int idx: 0
     property int passed: 0
 
@@ -149,7 +164,7 @@ ShellRoot {{
             )
             combined = proc.stdout + "\n" + proc.stderr
             self.assertEqual(proc.returncode, 0, f"quickshell exited {proc.returncode}:\n{combined}")
-            self.assertIn("BLAZE_CLOCK_LIVE_OK:6", combined, f"Missing live OK marker:\n{combined}")
+            self.assertIn("BLAZE_CLOCK_LIVE_OK:8", combined, f"Missing live OK marker:\n{combined}")
             for bad in ("TypeError", "ReferenceError", "ZERO_GEOMETRY", "LOADER_ERROR", "is not a type", 'Unable to load font \'\''):
                 self.assertNotIn(bad, combined, f"QML runtime error ({bad}):\n{combined}")
 
@@ -181,10 +196,33 @@ class TestShellLockScreenIntegrations(unittest.TestCase):
             self.assertIn("lock_clock.json", src, f"{primary} missing live lock_clock.json watcher")
             self.assertIn("try {", src, f"{primary} must parse lock_clock.json inside try/catch")
             self.assertIn('"classic"', src, f"{primary} missing classic fallback")
+            self.assertIn('"liquid"', src, f"{primary} missing liquid clock style support")
+            self.assertIn('"frosted"', src, f"{primary} missing frosted clock style support")
+            self.assertIn("backdropSourceItem", src, f"{primary} must wire backdropSourceItem for live glass refraction/frost")
             self.assertNotIn("/home/", src, f"{primary} contains forbidden /home/ path")
             if mirror is not None:
                 self.assertTrue(mirror.is_file(), f"Missing packaged mirror {mirror}")
                 self.assertEqual(src, mirror.read_text(encoding="utf-8"), f"Mirror out of sync: {mirror}")
+
+    def test_sddm_pixie_and_firehub_asar_invariants(self) -> None:
+        pixie_main = REPO_ROOT / "blazeos_custom_apps/usr/share/sddm/themes/pixie/Main.qml"
+        pixie_src = pixie_main.read_text(encoding="utf-8")
+        self.assertIn("backdropSourceItem", pixie_src, "SDDM Pixie Main.qml must pass wallpaper to BlazeClockFace")
+        self.assertIn('"liquid"', pixie_src)
+        self.assertIn('"frosted"', pixie_src)
+
+        asar_path = REPO_ROOT / "blazeos_custom_apps/opt/FireHub/resources/app.asar"
+        if asar_path.is_file():
+            import re
+            raw = asar_path.read_bytes()
+            self.assertIsNone(
+                re.search(rb"(?:pkexec|sudo)[^\n;]{0,120}portadora", raw, re.I),
+                "FireHub app.asar must never invoke rootless portadora via pkexec or sudo",
+            )
+            self.assertIsNone(
+                re.search(rb"/home/[a-zA-Z0-9._-]+/", raw),
+                "FireHub app.asar must not contain hardcoded developer home paths",
+            )
 
 
 if __name__ == "__main__":

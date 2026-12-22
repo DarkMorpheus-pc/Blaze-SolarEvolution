@@ -33,8 +33,18 @@ TARGET_ISO_PATH = get_target_iso_path()
 TARGET_ISO_SHA256_PATH = get_target_iso_sha256_path()
 DEFAULT_ARTIFACTS_DIR = get_artifacts_dir()
 
-OVMF_CODE_PATH = Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
-OVMF_VARS_PATH = Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
+def _resolve_ovmf_pair() -> tuple[Path, Path]:
+    for code, vars_ in (
+        (Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd"), Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")),
+        (Path("/usr/share/edk2/ovmf/OVMF_CODE.fd"), Path("/usr/share/edk2/ovmf/OVMF_VARS.fd")),
+        (Path("/usr/share/OVMF/OVMF_CODE.fd"), Path("/usr/share/OVMF/OVMF_VARS.fd")),
+    ):
+        if code.is_file() and vars_.is_file():
+            return code, vars_
+    return Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd"), Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
+
+
+OVMF_CODE_PATH, OVMF_VARS_PATH = _resolve_ovmf_pair()
 
 # Read-only reference baseline SHA-256 hashes (surveyed 2026-11-19).
 # These artifacts must NEVER be modified or overwritten.
@@ -99,19 +109,19 @@ EXPECTED_CORE_RPMS = (
     "blaze-akrep-daemon-1.0.0-7.blaze.x86_64.rpm",
     "blaze-akrep-ui-1.0.0-7.blaze.x86_64.rpm",
     "blaze-continuum-0.1.0-2.blaze.x86_64.rpm",
-    "blaze-firehub-5.05.1-4.blaze.x86_64.rpm",
+    "blaze-firehub-5.05.1-5.blaze.x86_64.rpm",
     "blaze-house-2.1.1-1.blaze.x86_64.rpm",
     "blaze-icon-theme-1.0.0-1.blaze.noarch.rpm",
     "blaze-motion-0.1.0-4.blaze.x86_64.rpm",
-    "blaze-oobe-5.12.7-1.blaze.noarch.rpm",
-    "blaze-recovery-5.12.7-1.blaze.x86_64.rpm",
-    "blaze-release-5.12.7-1.blaze.noarch.rpm",
-    "blaze-scap-compat-5.12.7-1.blaze.noarch.rpm",
+    "blaze-oobe-5.12.8-1.blaze.noarch.rpm",
+    "blaze-recovery-5.12.8-1.blaze.x86_64.rpm",
+    "blaze-release-5.12.8-1.blaze.noarch.rpm",
+    "blaze-scap-compat-5.12.8-1.blaze.noarch.rpm",
     "blaze-sentinel-0.3.1-6.blaze.x86_64.rpm",
-    "blaze-tools-5.12.7-1.blaze.noarch.rpm",
-    "solarui-5.12.7-1.blaze.x86_64.rpm",
-    "solarui-config-5.12.7-1.blaze.noarch.rpm",
-    "solarui-shells-5.12.7-1.blaze.noarch.rpm",
+    "blaze-tools-5.12.8-1.blaze.noarch.rpm",
+    "solarui-5.12.8-1.blaze.x86_64.rpm",
+    "solarui-config-5.12.8-1.blaze.noarch.rpm",
+    "solarui-shells-5.12.8-1.blaze.noarch.rpm",
     "universe-motion-studio-0.1.0-7.blaze.x86_64.rpm",
 )
 EXPECTED_8_RPMS = EXPECTED_CORE_RPMS

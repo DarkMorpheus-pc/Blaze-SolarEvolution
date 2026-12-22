@@ -264,13 +264,94 @@ fn draw_clock_preview(cr: &Context, width: i32, height: i32, style: &str, accent
             draw_centered_glyph(cr, "7", f, w * 0.59, h * 0.68, 6.0, soft_alt, Some((dark_stroke, 3.2)));
         }
         "liquid" => {
+            // Miniature alpine sky & snow peak canvas to clearly illustrate optical glass refraction
+            let sky = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+            sky.add_color_stop_rgb(0.0, 0.28, 0.48, 0.72);
+            sky.add_color_stop_rgb(0.45, 0.62, 0.76, 0.88);
+            sky.add_color_stop_rgb(1.0, 0.14, 0.22, 0.34);
+            let _ = cr.set_source(&sky);
+            let _ = cr.paint();
+
+            cr.move_to(0.0, h);
+            cr.line_to(0.0, h * 0.62);
+            cr.line_to(w * 0.28, h * 0.36);
+            cr.line_to(w * 0.52, h * 0.54);
+            cr.line_to(w * 0.78, h * 0.30);
+            cr.line_to(w, h * 0.50);
+            cr.line_to(w, h);
+            cr.close_path();
+            cr.set_source_rgba(0.10, 0.16, 0.26, 0.85);
+            let _ = cr.fill();
+
             let f = "Google Sans Flex Bold 26";
-            draw_centered_glyph(cr, "12:21", f, w * 0.495, h * 0.49, 0.0, (0.95, 0.98, 1.0), None);
-            draw_centered_glyph(cr, "12:21", f, w * 0.505, h * 0.51, 0.0, (0.76, 0.86, 0.98), None);
+            let layout = pangocairo::functions::create_layout(cr);
+            let desc = FontDescription::from_string(f);
+            layout.set_font_description(Some(&desc));
+            layout.set_text("12:21");
+            let (tw, th) = layout.pixel_size();
+            let gx = (w - tw as f64) / 2.0;
+            let gy = (h - th as f64) / 2.0;
+
+            // Soft floating shadow
+            let _ = cr.save();
+            cr.move_to(gx, gy + 2.0);
+            pangocairo::functions::layout_path(cr, &layout);
+            cr.set_source_rgba(0.02, 0.05, 0.12, 0.42);
+            let _ = cr.fill();
+            let _ = cr.restore();
+
+            // Refracted translucent crystal body + sculpted specular rim
+            let _ = cr.save();
+            cr.move_to(gx, gy);
+            pangocairo::functions::layout_path(cr, &layout);
+            let body = cairo::LinearGradient::new(0.0, gy, 0.0, gy + th as f64);
+            body.add_color_stop_rgba(0.0, 0.94, 0.98, 1.0, 0.66);
+            body.add_color_stop_rgba(0.42, 0.68, 0.82, 0.96, 0.36);
+            body.add_color_stop_rgba(0.70, 0.42, 0.58, 0.78, 0.44);
+            body.add_color_stop_rgba(1.0, 0.88, 0.95, 1.0, 0.62);
+            let _ = cr.set_source(&body);
+            let _ = cr.fill_preserve();
+
+            cr.set_line_width(1.6);
+            let rim = cairo::LinearGradient::new(gx, gy, gx + tw as f64, gy + th as f64);
+            rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.95);
+            rim.add_color_stop_rgba(0.5, 0.78, 0.89, 1.0, 0.55);
+            rim.add_color_stop_rgba(1.0, 0.96, 0.99, 1.0, 0.90);
+            let _ = cr.set_source(&rim);
+            let _ = cr.stroke();
+            let _ = cr.restore();
         }
         "frosted" => {
+            // Miniature Sonoma ridge & misty horizon canvas to illustrate vibrant frosted glass
+            let sky = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+            sky.add_color_stop_rgb(0.0, 0.74, 0.79, 0.84);
+            sky.add_color_stop_rgb(0.45, 0.22, 0.34, 0.54);
+            sky.add_color_stop_rgb(1.0, 0.26, 0.36, 0.16);
+            let _ = cr.set_source(&sky);
+            let _ = cr.paint();
+
             let f = "Google Sans Flex SemiBold 26";
-            draw_centered_glyph(cr, "10:55", f, w * 0.50, h * 0.50, 0.0, (0.90, 0.94, 1.0), Some(((1.0, 1.0, 1.0), 1.4)));
+            let layout = pangocairo::functions::create_layout(cr);
+            let desc = FontDescription::from_string(f);
+            layout.set_font_description(Some(&desc));
+            layout.set_text("10:55");
+            let (tw, th) = layout.pixel_size();
+            let gx = (w - tw as f64) / 2.0;
+            let gy = (h - th as f64) / 2.0;
+
+            let _ = cr.save();
+            cr.move_to(gx, gy);
+            pangocairo::functions::layout_path(cr, &layout);
+            let frost = cairo::LinearGradient::new(0.0, gy, 0.0, gy + th as f64);
+            frost.add_color_stop_rgba(0.0, 0.98, 0.99, 1.0, 0.95);
+            frost.add_color_stop_rgba(0.52, 0.74, 0.84, 0.99, 0.88);
+            frost.add_color_stop_rgba(1.0, 0.92, 0.95, 0.92, 0.92);
+            let _ = cr.set_source(&frost);
+            let _ = cr.fill_preserve();
+            cr.set_line_width(0.9);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.75);
+            let _ = cr.stroke();
+            let _ = cr.restore();
         }
         _ => {
             let f = "Sans SemiBold 22";

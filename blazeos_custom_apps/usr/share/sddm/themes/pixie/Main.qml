@@ -421,6 +421,7 @@ Rectangle {
                 item.accentColor = Qt.binding(function() { return container.extractedAccent; });
                 item.customFontPath = Qt.binding(function() { return container.activeCustomClockFont; });
                 item.fallbackFontFamily = Qt.binding(function() { return container.activeFontBold; });
+                item.backdropSourceItem = backgroundImage;
                 item.pixelScale = Qt.binding(function() {
                     var base = Math.max(0.75, Math.min(1.25, container.height / 1080.0));
                     return container.activeClockStyle === "small" ? base : base * 1.05;

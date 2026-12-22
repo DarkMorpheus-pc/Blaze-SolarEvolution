@@ -125,7 +125,7 @@ MouseArea {
 
             function normalizePixelClockStyle(raw) {
                 const s = (raw || "classic").toString().trim().toLowerCase();
-                if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff")
+                if (s === "dynamic" || s === "small" || s === "overlap" || s === "inflate" || s === "puff" || s === "liquid" || s === "frosted")
                     return s;
                 return "classic";
             }
@@ -164,7 +164,8 @@ MouseArea {
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 cache: true
-                visible: false
+                smooth: true
+                visible: true
             }
             FastBlur {
                 anchors.fill: parent
@@ -200,9 +201,10 @@ MouseArea {
                             : "");
                         item.accentColor = Qt.binding(() => Appearance.m3colors.m3primary ?? "#38BDF8");
                         item.customFontPath = Qt.binding(() => end4NiriBackdrop.pixelClockCustomFont);
+                        item.backdropSourceItem = lockBgSource;
                         item.pixelScale = Qt.binding(() => {
                             const base = Math.max(0.70, Math.min(1.15, root.height / 1080.0));
-                            return end4NiriBackdrop.pixelClockStyle === "small" ? base : base * 0.88;
+                            return (end4NiriBackdrop.pixelClockStyle === "small" || end4NiriBackdrop.pixelClockStyle === "liquid" || end4NiriBackdrop.pixelClockStyle === "frosted") ? base : base * 0.88;
                         });
                     }
                 }
@@ -217,6 +219,8 @@ MouseArea {
                     color: "#FFFFFF"
                     style: Text.Raised
                     styleColor: Qt.rgba(0, 0, 0, 0.45)
+                    renderType: Text.CurveRendering
+                    antialiasing: true
                 }
 
                 Text {

@@ -1,5 +1,5 @@
 Name:           blaze-release
-Version:        5.12.7
+Version:        5.12.8
 Release:        1%{?dist}
 Summary:        Blaze repository definition, GPG key and OS identity guard
 License:        GPL-3.0-or-later
@@ -115,6 +115,8 @@ fi
 %config(noreplace) /etc/blazeos/update-channel.conf
 
 %changelog
+* Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1
+- Bump Blaze SolarEvolution 5.12.8 OS identity and update channel
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.7-1
 - Bump Blaze SolarEvolution 5.12.7 OS identity and update channel
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.6-1

@@ -54,7 +54,7 @@ const MAX_MEDIA_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 48;
 const STOREFRONT_TTL_SECS: u64 = 600;
 const APPSTREAM_DISK_TTL_SECS: u64 = 86_400;
-const PORTADORA_UA: &str = "Portadora-AUR-Bridge/5.12.7";
+const PORTADORA_UA: &str = "Portadora-AUR-Bridge/5.12.8";
 
 const ALLOWED_MEDIA_HOSTS: &[&str] = &[
     "dl.flathub.org",
