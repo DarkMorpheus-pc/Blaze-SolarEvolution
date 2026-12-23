@@ -251,10 +251,24 @@ FFVM
     chmod 0644 "$FF_PREF_FILE" 2>/dev/null || :
 fi
 
-# Constrain Live ISO Anaconda backend RAM growth ONLY on <= 5 GiB low-RAM systems; real 6+ GiB hardware runs unthrottled.
-if [ "${TOTAL_RAM_MIB:-4096}" -le 5120 ] && [ -f /usr/bin/liveinst ]; then
+# Constrain Live ISO Anaconda backend & WebUI browser RAM growth ONLY on <= 5 GiB low-RAM systems; real 6+ GiB hardware runs unthrottled.
+if [ "${TOTAL_RAM_MIB:-4096}" -le 5120 ] && { [ -f /usr/bin/liveinst ] || [ -f /usr/libexec/anaconda/webui-desktop ]; }; then
     python3 - << 'PY_LIVE_SCOPES' 2>/dev/null || :
 from pathlib import Path
+
+webui = Path("/usr/libexec/anaconda/webui-desktop")
+if webui.is_file():
+    wsrc = webui.read_text(encoding="utf-8")
+    if "blaze-webui-firefox" not in wsrc:
+        wsrc = wsrc.replace(
+            'BROWSER_ENV=(MOZ_APP_TITLE="" MOZ_APP_REMOTINGNAME="liveinst" MOZ_GTK_TITLEBAR_DECORATION=client)',
+            'BROWSER_ENV=(MOZ_APP_TITLE="" MOZ_APP_REMOTINGNAME="liveinst" MOZ_CRASHREPORTER_DISABLE=1 MOZ_GTK_TITLEBAR_DECORATION=client)',
+            1,
+        )
+        old_ff = '            pkexec --user "$INSTALLER_USER" env XDG_CURRENT_DESKTOP=GNOME "${user_environment[@]}" "${BROWSER[@]}" "$WEBUI_URL" &'
+        new_ff = '            9>&- systemd-run --system --scope --quiet --unit="blaze-webui-firefox-$$" -p MemoryHigh=525M pkexec --user "$INSTALLER_USER" env XDG_CURRENT_DESKTOP=GNOME "${user_environment[@]}" "${BROWSER[@]}" "$WEBUI_URL" &'
+        if old_ff in wsrc:
+            webui.write_text(wsrc.replace(old_ff, new_ff, 1), encoding="utf-8")
 
 liveinst = Path("/usr/bin/liveinst")
 if liveinst.is_file():

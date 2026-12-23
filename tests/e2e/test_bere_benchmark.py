@@ -376,7 +376,7 @@ def _prepare_base_installed_disk(
         vm.capture_png("00_anaconda_step2_vault_ui")
 
         # Shut down GUI liveinst cleanly before running unattended kickstart install on /dev/vda
-        vm.qga.guest_exec("/usr/bin/pkill", ["-f", "anaconda|webui-desktop|firefox|liveinst"], timeout=15.0)
+        vm.qga.guest_exec("/usr/bin/pkill", ["-f", "anaconda|blaze-anaconda|webui-desktop|firefox|liveinst"], timeout=15.0)
         time.sleep(2.0)
         vm.qga.run_shell("anaconda-cleanup || true", timeout=30.0)
 

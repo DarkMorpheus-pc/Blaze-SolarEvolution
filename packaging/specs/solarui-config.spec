@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.12.8
+Version:        5.12.9
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -291,6 +291,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Wed Dec 23 2026 Blaze Release <release@blazeos.com.tr> - 5.12.9-1
+- Optimize /etc/anaconda/conf.d/99-blazeos.conf (forbid unused Subscription & Addons.* D-Bus modules, disable geolocation stalls) and set server-titlebar false on liveinst Niri window rules
 * Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1
 - Rewrite BlazeClockFace.qml with analytical GPU Text.CurveRendering across all 8 styles and 4 precompiled Qt6 RHI .frag.qsb shaders (optical live-wallpaper refraction liquid_glass, Sonoma vibrancy frosted_glass, balloon_outline, diecut_mask), and wire live backdropSourceItem in Pixie SDDM and Caelestia lock screen
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.7-1

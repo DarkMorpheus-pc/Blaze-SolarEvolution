@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.12.8
+Version:        5.12.9
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -61,6 +61,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/libexec/blaze-cyber-qemu-bridge
 /usr/libexec/blaze-bsm-webui
 /usr/libexec/blaze-portadora-webui
+/usr/libexec/blaze-anaconda-webui
 %config(noreplace) /etc/solarui/blaze-bsm.kdl
 /usr/lib/systemd/user/bsmd.service
 /usr/share/applications/blaze-ai-motion.desktop
@@ -102,6 +103,9 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Wed Dec 23 2026 Blaze Release <release@blazeos.com.tr> - 5.12.9-1
+- Ship pure-Rust WebKitGTK 6.0 Anaconda WebUI host (/usr/libexec/blaze-anaconda-webui) with strict loopback confinement, borderless Niri liveinst window, and automatic Firefox 158 fallback
+- Fix D-Bus task GetResult NoResultError race in opt-in blaze-installer (anaconda_dbus.rs CacheProperties::No + Stopped signal)
 * Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1
 - Upgrade SolarUI Settings clock preview cards (clock_preview_ui.rs) with crisp optical Liquid Glass bevel/Fresnel and Frosted Glass vibrancy rendering, bump Caelestia user QML auto-upgrade stamp to 5.12.8-r1, and wire backdropSourceItem into blaze-lock
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.7-1

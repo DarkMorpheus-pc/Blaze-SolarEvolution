@@ -183,6 +183,7 @@ window-rule {
     match app-id="^liveinst$"
     open-floating true
     open-focused true
+    server-titlebar false
     open-maximized false
     open-maximized-to-edges false
     open-fullscreen false

@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.12.8
+Version:        5.12.9
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Wed Dec 23 2026 Blaze Release <release@blazeos.com.tr> - 5.12.9-1
+- Bump BERP/BERE recovery binary and package to Blaze SolarEvolution 5.12.9
 * Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1
 - Align with Blaze SolarEvolution 5.12.8 (optical Liquid/Frosted Glass clock shaders & FireHub 5.05.1-5 reliability overhaul)
 * Mon Dec 21 2026 Blaze Release <release@blazeos.com.tr> - 5.12.7-1

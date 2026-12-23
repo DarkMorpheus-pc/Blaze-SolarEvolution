@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.12.8-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.12.9-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -27,9 +27,10 @@ if [ "${SKIP_CARGO_BUILD:-0}" != "1" ]; then
         echo "Host gtk4-devel not found; building SolarUI workspace inside localhost/blaze-f45-rust..."
         podman run --rm -v "${SOLARUI_SRC}:/work/solarui:Z" -v "${HOME}/.cargo/registry:/root/.cargo/registry:Z" -w /work/solarui localhost/blaze-f45-rust cargo build --manifest-path /work/solarui/Cargo.toml --locked --offline --release -p solar-shell -p solar-session -p solar-core -p blaze-firebond -p blaze-portadora -p blaze-bsm -p blaze-freeze-guard -p blaze-kernel-pin -p blaze-boot-state -p blaze-recovery -p blaze-akrep-daemon -p blaze-akrep-privd -p blaze-akrep-ui
     fi
-    strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,blaze-portadora-webui,solar-session,solar-core,blaze-firebond,portadora,bsm,bsmd,bsmlaunch,blaze-freeze-guard,blaze-kernel-pin,blaze-bootctl,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
+    strip --strip-unneeded "$SOLARUI_SRC/target/release/"{solar-shell,blaze-anaconda-webui,blaze-portadora-webui,solar-session,solar-core,blaze-firebond,portadora,bsm,bsmd,bsmlaunch,blaze-freeze-guard,blaze-kernel-pin,blaze-bootctl,blaze-recovery,blaze-sentinel,akrepd,akrep-privd,akrep-ui}
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-shell"
     install -m 0755 "$SOLARUI_SRC/target/release/solar-shell" "$OVERLAY/usr/bin/solar-settings"
+    install -m 0755 "$SOLARUI_SRC/target/release/blaze-anaconda-webui" "$OVERLAY/usr/libexec/blaze-anaconda-webui"
     install -m 0755 "$SOLARUI_SRC/target/release/blaze-portadora-webui" "$OVERLAY/usr/libexec/blaze-portadora-webui"
     ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-ai-motion"
     ln -sfn solar-shell "$OVERLAY/usr/bin/blaze-firebond-gui"
@@ -68,13 +69,13 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.12.8"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.12.8' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.12.9"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.12.9' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.12.8"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.12.9"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.12.8 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.12.9 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
@@ -109,6 +110,8 @@ bash -n \
     "$OVERLAY/usr/bin/blaze-recovery-gui-launcher" \
     "$OVERLAY/usr/libexec/blazeos-provision-bere-vault" \
     "$OVERLAY/usr/libexec/blaze-oobe-session" \
+    "$OVERLAY/usr/bin/liveinst" \
+    "$OVERLAY/usr/libexec/anaconda/webui-desktop" \
     "$OVERLAY/usr/lib/dracut/modules.d/99blaze-bere/module-setup.sh" \
     "$OVERLAY/usr/lib/dracut/modules.d/99blaze-bere/blaze-bere-overlay-mount.sh"
 sh -n "$OVERLAY/etc/sddm/wayland-session" "$OVERLAY/usr/bin/blaze-death-screen" "$OVERLAY/etc/grub.d/09_berp" "$OVERLAY/etc/grub.d/99_berp"
@@ -141,6 +144,8 @@ python3 -c 'compile(open("'"$OVERLAY/usr/bin/blaze-style-center"'", encoding="ut
 python3 -c 'compile(open("'"$OVERLAY/usr/bin/blaze-gamezone-browser"'", encoding="utf-8").read(), "blaze-gamezone-browser", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/lib64/python3.15/site-packages/pyanaconda/modules/boss/installation.py"'", encoding="utf-8").read(), "installation.py", "exec")'
 python3 -c 'compile(open("'"$OVERLAY/usr/lib64/python3.15/site-packages/pyanaconda/modules/storage/partitioning/automatic/utils.py"'", encoding="utf-8").read(), "automatic_utils.py", "exec")'
+python3 -c 'compile(open("'"$OVERLAY/usr/lib64/python3.15/site-packages/pyanaconda/modules/payloads/payload/live_image/installation.py"'", encoding="utf-8").read(), "live_image_installation.py", "exec")'
+python3 -c 'compile(open("'"$OVERLAY/usr/lib64/python3.15/site-packages/pyanaconda/modules/payloads/source/live_os/initialization.py"'", encoding="utf-8").read(), "live_os_initialization.py", "exec")'
 if grep -Eq '/root/var/lib/mock|image-root' "$OVERLAY/boot/efi/EFI/fedora/grub.cfg"; then
     echo "Refusing to build: EFI grub.cfg contains a build-host path" >&2
     exit 1
@@ -352,11 +357,19 @@ if [ -f "$ROOTFS/usr/share/applications/swappy.desktop" ]; then
 fi
 
 # Cockpit prefers pre-compressed assets when the browser advertises gzip.
-# Rebuild the compressed bundle so it can never lag behind the patched source.
-echo "  -> Synchronizing Anaconda WebUI compressed bundle & Python bytecode..."
+# Rebuild the compressed bundle, drop unused dev sourcemaps (~8.8 MB), and pre-compile patched pyanaconda bytecode.
+echo "  -> Synchronizing Anaconda WebUI compressed bundle, pruning .map files & compiling Python bytecode..."
 gzip -9 -n -c "$ROOTFS/usr/share/cockpit/anaconda-webui/index.js" > "$ROOTFS/usr/share/cockpit/anaconda-webui/index.js.gz"
+rm -f "$ROOTFS/usr/share/cockpit/anaconda-webui/"*.map
 rm -f "$ROOTFS/usr/lib64/python3.15/site-packages/pyanaconda/modules/boss/__pycache__/installation.cpython-"*
 rm -f "$ROOTFS/usr/lib64/python3.15/site-packages/pyanaconda/modules/storage/partitioning/automatic/__pycache__/utils.cpython-"*
+rm -f "$ROOTFS/usr/lib64/python3.15/site-packages/pyanaconda/modules/payloads/payload/live_image/__pycache__/installation.cpython-"*
+rm -f "$ROOTFS/usr/lib64/python3.15/site-packages/pyanaconda/modules/payloads/source/live_os/__pycache__/initialization.cpython-"*
+chroot "$ROOTFS" python3 -m py_compile \
+    /usr/lib64/python3.15/site-packages/pyanaconda/modules/boss/installation.py \
+    /usr/lib64/python3.15/site-packages/pyanaconda/modules/storage/partitioning/automatic/utils.py \
+    /usr/lib64/python3.15/site-packages/pyanaconda/modules/payloads/payload/live_image/installation.py \
+    /usr/lib64/python3.15/site-packages/pyanaconda/modules/payloads/source/live_os/initialization.py
 
 echo "  -> Installing squashfs-tools for BLAZE_REC immutable recovery vault provisioning..."
 SQUASHFS_RPM="'"${BLAZEOS_ROOT:-$(pwd)}"'/packages/squashfs-tools-4.7.4-2.fc45.x86_64.rpm"
@@ -805,6 +818,9 @@ for bin_path in \
     "$ROOTFS/usr/libexec/blazeos-wallpaper-portal" \
     "$ROOTFS/usr/libexec/blaze-oobe-session" \
     "$ROOTFS/usr/libexec/blaze-subtitle-worker" \
+    "$ROOTFS/usr/libexec/blaze-anaconda-webui" \
+    "$ROOTFS/usr/libexec/anaconda/webui-desktop" \
+    "$ROOTFS/usr/bin/liveinst" \
     "$ROOTFS/usr/lib/dracut/modules.d/99blaze-bere/module-setup.sh" \
     "$ROOTFS/usr/lib/dracut/modules.d/99blaze-bere/blaze-emergency-hook.sh" \
     "$ROOTFS/usr/lib/dracut/modules.d/99blaze-bere/blaze-bere-overlay-mount.sh"; do
@@ -895,10 +911,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.12.8"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.12.9"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.12.8 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.12.9 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"
@@ -917,6 +933,25 @@ if command -v syft >/dev/null 2>&1 || [ -x "'"${BLAZEOS_ROOT:-$(pwd)}"'/.cache/e
         python3 -c '\''import json,sys; d=json.load(open(sys.argv[1])); m=d.get("matches",[]); assert len(m)>0, "FATAL: 0 Grype matches on Fedora 45 base rootfs"; print(f"Grype CI gate ok: {len(m)} matches with distro=fedora:45")'\'' "$SBOM_OUT/rootfs-grype.json"
     fi
 fi
+
+echo "  -> Precomputing live rootfs byte count for instant Anaconda startup..."
+LIVE_ROOTFS_BYTES="$(du --bytes --summarize "$ROOTFS" \
+    --exclude "$ROOTFS/dev/" \
+    --exclude "$ROOTFS/proc/" \
+    --exclude "$ROOTFS/tmp/*" \
+    --exclude "$ROOTFS/sys/" \
+    --exclude "$ROOTFS/run/" \
+    --exclude "$ROOTFS/boot/*rescue*" \
+    --exclude "$ROOTFS/boot/loader/" \
+    --exclude "$ROOTFS/boot/efi/loader/" \
+    --exclude "$ROOTFS/etc/machine-id" \
+    --exclude "$ROOTFS/etc/machine-info" \
+    | tail -n1 | awk "{print \$1}")"
+mkdir -p "$ROOTFS/usr/share/blazeos"
+printf "%s\n" "$LIVE_ROOTFS_BYTES" > "$ROOTFS/usr/share/blazeos/live-rootfs-bytes"
+chmod 0644 "$ROOTFS/usr/share/blazeos/live-rootfs-bytes"
+setfattr -n security.selinux -v "system_u:object_r:usr_t:s0" "$ROOTFS/usr/share/blazeos/live-rootfs-bytes" 2>/dev/null || true
+echo "  -> Precomputed live-rootfs-bytes: $LIVE_ROOTFS_BYTES"
 
 echo "  -> Compressing rootfs into LiveOS/squashfs.img with zstd & xattrs..."
 mkdir -p "'"$WORK"'"/LiveOS

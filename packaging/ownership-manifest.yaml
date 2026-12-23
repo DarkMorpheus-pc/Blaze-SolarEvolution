@@ -1,5 +1,5 @@
 schema_version: 1
-distro: "Blaze SolarEvolution 5.12.8"
+distro: "Blaze SolarEvolution 5.12.9"
 base_distro: "fedora:45"
 
 # Every path under blazeos_custom_apps/ MUST match at least one explicit rule below.
@@ -397,6 +397,9 @@ rules:
     class: "first-party-rpm"
     owner_rpm: "solarui"
   - prefix: "usr/share/blaze-portadora-ui"
+    class: "first-party-rpm"
+    owner_rpm: "solarui"
+  - prefix: "usr/libexec/blaze-anaconda-webui"
     class: "first-party-rpm"
     owner_rpm: "solarui"
   - prefix: "usr/bin/blaze-freeze-guard"
@@ -1118,6 +1121,9 @@ rules:
   - prefix: "usr/share/cockpit/anaconda-webui"
     class: "fedora-config-override"
     upstream: "anaconda-webui"
+  - prefix: "usr/bin/liveinst"
+    class: "fedora-config-override"
+    upstream: "anaconda-live"
   - prefix: "usr/libexec/anaconda/webui-desktop"
     class: "fedora-config-override"
     upstream: "anaconda-webui"

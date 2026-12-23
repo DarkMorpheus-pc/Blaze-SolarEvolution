@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.12.8
+# Blaze SolarEvolution 5.12.9
 
 [**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
 
@@ -24,7 +24,18 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.8
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.9
+
+Bu kurulum sihirbazi guvenilirlik ve kaynak kod optimizasyonu guncellemesi (`5.12.9`, `+0.00.1`, Fedora 45 tabanli), varsayilan sistem kurucusunu tum BlazeOS ozellestirmeleri (9 masaustu ortami, Btrfs varsayilani, onyukleyici ve BERE kurtarma kasasi secenekleri) korunan **stok Fedora 45 Anaconda Cockpit WebUI** motoruna geri dondurur ve Anaconda'yi kaynak kodundan uctan uca hizlandirir:
+
+- **Saf-Rust WebKitGTK 6.0 Anaconda WebUI Ana Bilgisayari (`/usr/libexec/blaze-anaconda-webui`, `solarui-5.12.9-1.blaze`):** Agir Firefox 158 surec agaci (~435-457 MiB PSS) yerine ISO'da hazir bulunan `libwebkitgtk-6.0.so.4` uzerinde calisan saf-Rust GTK4 kiosk ikilisi devreye alindi. `ROOT_EXECUTION_BLOCKED`, katı loopback (`127.0.0.1`/`localhost`) gezinme sinirlamasi, `extlink:`/`anaconda-gnome-control-center:` yonlendirmesi, `WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER`, cercevesiz Niri `app_id="liveinst"` penceresi ve hata/uyumsuzluk durumunda otomatik sertlestirilmis Firefox 158 yedegi (`BLAZE_WEBUI_ENGINE=firefox` veya cikis kodu `2`) sunar.
+- **Derin Anaconda Kaynak Kod Optimizasyonlari (`solarui-config-5.12.9-1.blaze`, `liveinst`, `pyanaconda`):** `99-blazeos.conf` icinde kullanilmayan `Subscription` ve `Addons.*` D-Bus modulleri ile baslangic gecikmesi yaratan `use_geolocation` kapatildi (~40-60 MiB RAM kazanci); `liveinst` 17 sirali `modprobe` catallamasi tek `/sbin/modprobe -a -q` cagrisina indirildi ve gereksiz `pkexec --user` turlari `runuser` ile degistirildi; `webui-desktop` 50 ms `/dev/tcp/127.0.0.1/80` hazirlik kontrolu ve `<= 5 GiB` dusuk RAM cgroup v2 `MemoryHigh` kapsami ile hizlandirildi; `InstallFromImageTask` icinde gereksiz on-`os.sync()` ve KIWI-ozgu 3 ek `rsync -rx` gecisi kaldirilarak tek gecisli `--inplace` kopyalamaya gecildi (SELinux xattr korumali); kullanilmayan 8.8 MB `.map` dosyalari temizlendi ve yamanmis `pyanaconda` dosyalari on-derlendi.
+- **Secmeli GTK4 Kurucu Yarisi Duzeltildi (`solarui-5.12.9-1.blaze`):** Istege bagli `BLAZE_NATIVE_INSTALLER=1` modundaki `NoResultError` yarisi `anaconda_dbus.rs` icinde onbelleksiz `CacheProperties::No` vekili ve `Start()` oncesi `Stopped` D-Bus sinyali aboneligi ile giderildi.
+- **Onceki 5.12.4 - 5.12.8 Iyilesmeleri (Tam Dahil):** `Text.CurveRendering` vektor saat stilleri + gercek optik Liquid/Frosted Glass shaderlari, FireHub `5.05.1-5` guvenilir kurulum/kaldirma, saf-Rust Portadora AUR Bridge, Blaze Motion `0.1.0-4` ve Universe Motion Studio `0.1.0-7` tam olarak korunur.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.12.8
 
 Bu gorsel keskinlik, optik cam shader ve uygulama magazasi guvenilirlik guncellemesi (`5.12.8`, `+0.00.1`, Fedora 45 tabanli), tum SDDM ve kilit ekrani saat stillerindeki piksellenme sorununu kokten giderir, gercek canli duvar kagidi kirilmali **macOS Liquid Glass** ve **Frosted Glass** shader boru hattini devreye alir ve **FireHub `5.05.1-5`** kurulum/kaldirma guvenilirligini bastan sona duzeltir:
 

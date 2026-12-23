@@ -7,6 +7,7 @@
 // ==============================================================================
 
 use anyhow::{anyhow, Context, Result};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -759,32 +760,97 @@ impl AnacondaClient {
     where
         F: FnMut(i32, i32, &str),
     {
-        let task_proxy = self.proxy(bus, task_path.as_str(), IFACE_TASK).await?;
+        // Disable zbus property cache so IsRunning/Progress always reflect live Anaconda task state,
+        // and subscribe to the `Stopped` signal BEFORE calling `Start` to eliminate the race where
+        // an async task hasn't entered thread_manager yet when IsRunning is first queried.
+        let task_proxy = zbus::proxy::Builder::<Proxy<'_>>::new(&self.conn)
+            .destination(bus.to_string())?
+            .path(task_path.as_str().to_string())?
+            .interface(IFACE_TASK)?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .with_context(|| format!("create uncached task proxy {}", task_path.as_str()))?;
         let task_name: String = task_proxy
             .get_property("Name")
             .await
             .unwrap_or_else(|_| "Anaconda Task".to_string());
         let total_steps: i32 = task_proxy.get_property("Steps").await.unwrap_or(1).max(1);
 
+        let mut stopped_stream = task_proxy
+            .receive_signal("Stopped")
+            .await
+            .with_context(|| format!("subscribe Stopped on {}", task_path.as_str()))?;
+
         let _: () = task_proxy
             .call("Start", &())
             .await
             .with_context(|| format!("Start task {}", task_path.as_str()))?;
 
+        let mut saw_running = false;
+        let mut zero_polls: u32 = 0;
+        let mut consecutive_poll_errors: u32 = 0;
+        let mut stream_closed = false;
         loop {
-            let running: bool = task_proxy.get_property("IsRunning").await.unwrap_or(false);
-            if let Ok((step, msg)) = task_proxy.get_property::<(i32, String)>("Progress").await {
-                let disp = if msg.trim().is_empty() {
-                    task_name.as_str()
-                } else {
-                    msg.as_str()
-                };
-                on_progress(step.clamp(0, total_steps), total_steps, disp);
+            tokio::select! {
+                sig = stopped_stream.next(), if !stream_closed => {
+                    match sig {
+                        Some(_) => break,
+                        None => {
+                            // Signal stream closed (D-Bus disconnect or task unexported).
+                            // Verify final IsRunning state once instead of busy-spinning.
+                            stream_closed = true;
+                            match task_proxy.get_property::<bool>("IsRunning").await {
+                                Ok(false) => break,
+                                Ok(true) => {
+                                    saw_running = true;
+                                }
+                                Err(e) => {
+                                    return Err(anyhow::anyhow!(
+                                        "Anaconda task '{}' ({}) Stopped stream ended and IsRunning failed: {e}",
+                                        task_name,
+                                        task_path.as_str()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                    match task_proxy.get_property::<bool>("IsRunning").await {
+                        Ok(running) => {
+                            consecutive_poll_errors = 0;
+                            if let Ok((step, msg)) = task_proxy.get_property::<(i32, String)>("Progress").await {
+                                let disp = if msg.trim().is_empty() {
+                                    task_name.as_str()
+                                } else {
+                                    msg.as_str()
+                                };
+                                on_progress(step.clamp(0, total_steps), total_steps, disp);
+                            }
+                            if running {
+                                saw_running = true;
+                            } else {
+                                zero_polls += 1;
+                                if saw_running || zero_polls >= 5 {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            consecutive_poll_errors += 1;
+                            if consecutive_poll_errors >= 3 {
+                                return Err(anyhow::anyhow!(
+                                    "Anaconda task '{}' ({}) IsRunning D-Bus query failed {} times: {e}",
+                                    task_name,
+                                    task_path.as_str(),
+                                    consecutive_poll_errors
+                                ));
+                            }
+                        }
+                    }
+                }
             }
-            if !running {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
         }
 
         let _: () = task_proxy

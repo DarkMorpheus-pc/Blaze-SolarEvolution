@@ -384,6 +384,7 @@ window-rule {{
     match app-id=r#"^(anaconda|org\.fedoraproject\.Anaconda.*|Anaconda|liveinst)$"#
     open-floating true
     open-focused true
+    server-titlebar false
     default-column-width {{ proportion 0.85; }}
     default-window-height {{ proportion 0.85; }}
     geometry-corner-radius 0
