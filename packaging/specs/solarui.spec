@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.12.10
+Version:        5.13.0
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -103,6 +103,12 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.13.0-1
+- Add Blaze Power Manager (solar-shell power + Settings Power & Battery tab) with live Cairo battery/fan/temp telemetry, 4-tile Thermal Management (Optimized/Cool/Quiet/Ultra Performance), 5 battery charge modes with custom hysteresis sliders, reversible Battery Extender, and Dell WMI sysman firmware controls
+- Upgrade SolarUI Display Settings to dynamic single/multi-monitor layout with visual arrangement canvas, independent per-monitor Resolution/Hz/Scale/Rotation/VRR/Primary/On-Off controls, and 15-second / Esc black-screen revert guard
+- Implement true multi-monitor Circle to Search (parallel per-output grim captures and per-monitor fullscreen overlays with shared cross-monitor selection)
+- Add GTA V-style 3-beat stepped dimension transition overlay (/usr/share/solarui/shell-transition/shell.qml) for manual shell switches
+- Fix instant Files/Nautilus Set as Background wallpaper live sync across end4-pC and ii-p3drovfx shells
 * Thu Dec 24 2026 Blaze Release <release@blazeos.com.tr> - 5.12.10-1
 - Align with Blaze SolarEvolution 5.12.10 (portal runtime dependency enforcement and Blaze Motion 0.1.0-5 audio/screen control overhaul)
 * Wed Dec 23 2026 Blaze Release <release@blazeos.com.tr> - 5.12.9-1

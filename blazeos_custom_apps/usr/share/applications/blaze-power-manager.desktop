@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Blaze Power Manager
+Name[tr]=Blaze Güç Yöneticisi
+GenericName=Power & Thermal Manager
+GenericName[tr]=Güç ve Termal Yöneticisi
+Comment=Manage battery health, charging limits, thermal cooling profiles, and battery extender
+Comment[tr]=Pil sağlığını, şarj sınırlarını, serin/sessiz/performans termal modlarını ve pil uzatıcıyı yönetin
+Exec=/usr/bin/solar-shell power
+Icon=battery-good-symbolic
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=power;battery;thermal;cool;fan;charge;dell;ac;energy;pil;guc;termal;serin;sarj;
+StartupWMClass=tr.com.blazeos.PowerManager

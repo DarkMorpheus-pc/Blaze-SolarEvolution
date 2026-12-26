@@ -1,0 +1,247 @@
+#!/usr/bin/python3 -I
+"""BlazeOS single-purpose privileged power & thermal sysfs controller.
+
+Invoked via pkexec under tr.com.blazeos.PowerControl.apply by Blaze Power Manager.
+Strictly allow-lists every sysfs target path and value; refuses symlinks (O_NOFOLLOW),
+path traversal, file creation, and environment overrides when running as root.
+"""
+from __future__ import annotations
+
+import glob
+import os
+import re
+import sys
+
+VALID_PROFILES = frozenset(
+    {"cool", "quiet", "low-power", "balanced", "balanced-performance", "performance"}
+)
+VALID_CHARGE_TYPES = frozenset(
+    {"Standard", "Fast", "Adaptive", "Trickle", "Custom", "Long_Life", "Bypass"}
+)
+VALID_EPP = frozenset(
+    {"default", "performance", "balance_performance", "balance_power", "power"}
+)
+VALID_DELL_BOOL_ATTRS = frozenset({"AdvBatteryChargeCfg", "PeakShiftCfg"})
+BAT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+
+
+def sys_root() -> str:
+    # Defense-in-depth: never honor BLAZE_POWER_SYS_ROOT when executing privileged (euid == 0).
+    if os.geteuid() == 0:
+        return "/sys"
+    return os.environ.get("BLAZE_POWER_SYS_ROOT", "/sys")
+
+
+def _assert_contained_regular(path: str) -> None:
+    if os.path.islink(path):
+        raise ValueError(f"Refusing symlink sysfs target: {path}")
+    real = os.path.realpath(path)
+    root_real = os.path.realpath(sys_root())
+    if not (real == root_real or real.startswith(root_real + os.sep)):
+        raise ValueError(f"Target escapes sysfs root: {path}")
+
+
+def read_sysfs_value(path: str) -> str:
+    _assert_contained_regular(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fh = os.fdopen(fd, "r", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with fh:
+        return fh.read()
+
+
+def write_sysfs_value(path: str, value: str) -> None:
+    _assert_contained_regular(path)
+    # O_WRONLY | O_NOFOLLOW | O_TRUNC (no O_CREAT): refuses symlinks and file creation.
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_TRUNC)
+    try:
+        os.write(fd, (value.strip() + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def set_platform_profile(profile: str) -> None:
+    if profile not in VALID_PROFILES:
+        raise ValueError(f"Unsupported platform_profile: {profile}")
+    choices_path = os.path.join(sys_root(), "firmware/acpi/platform_profile_choices")
+    target_path = os.path.join(sys_root(), "firmware/acpi/platform_profile")
+    if not os.path.isfile(target_path):
+        raise FileNotFoundError("ACPI platform_profile is not exposed by this kernel/hardware")
+    if os.path.isfile(choices_path):
+        choices = set(read_sysfs_value(choices_path).split())
+        if choices and profile not in choices:
+            raise ValueError(
+                f"Profile '{profile}' is not supported on this device (available: {' '.join(sorted(choices))})"
+            )
+    write_sysfs_value(target_path, profile)
+
+
+def validate_battery_dir(bat_name: str) -> str:
+    if not BAT_NAME_RE.match(bat_name):
+        raise ValueError(f"Invalid battery name: {bat_name}")
+    base = os.path.join(sys_root(), "class/power_supply", bat_name)
+    if not os.path.isdir(base):
+        raise FileNotFoundError(f"Battery not found: {bat_name}")
+    return base
+
+
+def set_charge_type(bat_name: str, charge_type: str) -> None:
+    if charge_type not in VALID_CHARGE_TYPES:
+        raise ValueError(f"Unsupported charge_type: {charge_type}")
+    base = validate_battery_dir(bat_name)
+    target = os.path.join(base, "charge_types")
+    if not os.path.isfile(target):
+        raise FileNotFoundError(f"{bat_name} does not expose charge_types")
+    raw = read_sysfs_value(target)
+    supported = {tok.strip("[]") for tok in raw.split() if tok.strip("[]")}
+    if supported and charge_type not in supported:
+        raise ValueError(
+            f"Charge type '{charge_type}' not supported by {bat_name} (available: {' '.join(sorted(supported))})"
+        )
+    write_sysfs_value(target, charge_type)
+
+
+def set_charge_thresholds(bat_name: str, start_raw: str, end_raw: str) -> None:
+    try:
+        start_pct = int(start_raw)
+        end_pct = int(end_raw)
+    except ValueError as exc:
+        raise ValueError("Thresholds must be integers") from exc
+    if not (0 <= start_pct <= 95 and 10 <= end_pct <= 100 and start_pct <= end_pct - 5):
+        raise ValueError(
+            f"Invalid threshold bounds: start={start_pct}, end={end_pct} (require 0<=start<=95, 10<=end<=100, start<=end-5)"
+        )
+    base = validate_battery_dir(bat_name)
+    start_path = os.path.join(base, "charge_control_start_threshold")
+    end_path = os.path.join(base, "charge_control_end_threshold")
+    if not os.path.isfile(end_path):
+        raise FileNotFoundError(f"{bat_name} does not expose charge_control_end_threshold")
+
+    cur_end = None
+    try:
+        cur_end = int(read_sysfs_value(end_path).strip())
+    except (OSError, ValueError):
+        cur_end = None
+
+    if os.path.isfile(start_path):
+        if cur_end is not None and start_pct >= cur_end:
+            write_sysfs_value(end_path, str(end_pct))
+            write_sysfs_value(start_path, str(start_pct))
+        else:
+            write_sysfs_value(start_path, str(start_pct))
+            write_sysfs_value(end_path, str(end_pct))
+    else:
+        write_sysfs_value(end_path, str(end_pct))
+
+
+def set_turbo(enable_raw: str) -> None:
+    if enable_raw not in ("0", "1"):
+        raise ValueError("turbo expects 0 (disable boost) or 1 (enable boost)")
+    enable = enable_raw == "1"
+    intel_path = os.path.join(sys_root(), "devices/system/cpu/intel_pstate/no_turbo")
+    amd_path = os.path.join(sys_root(), "devices/system/cpu/cpufreq/boost")
+    if os.path.isfile(intel_path):
+        write_sysfs_value(intel_path, "0" if enable else "1")
+    elif os.path.isfile(amd_path):
+        write_sysfs_value(amd_path, "1" if enable else "0")
+    else:
+        raise FileNotFoundError("Neither intel_pstate/no_turbo nor cpufreq/boost is available")
+
+
+def set_epp(epp: str) -> None:
+    if epp not in VALID_EPP:
+        raise ValueError(f"Unsupported energy_performance_preference: {epp}")
+    pattern = os.path.join(
+        sys_root(), "devices/system/cpu/cpu*/cpufreq/energy_performance_preference"
+    )
+    paths = sorted(glob.glob(pattern))
+    if not paths:
+        raise FileNotFoundError("No cpufreq energy_performance_preference interfaces found")
+    for p in paths:
+        write_sysfs_value(p, epp)
+
+
+def set_thermal_bundle(profile: str, epp: str, turbo: str) -> None:
+    """Applies platform_profile + EPP + turbo in one single privileged invocation."""
+    applied = 0
+    if profile != "-":
+        set_platform_profile(profile)
+        applied += 1
+    if epp != "-":
+        try:
+            set_epp(epp)
+            applied += 1
+        except FileNotFoundError:
+            pass
+    if turbo != "-":
+        try:
+            set_turbo(turbo)
+            applied += 1
+        except FileNotFoundError:
+            pass
+    if applied == 0:
+        raise FileNotFoundError("No supported thermal/CPU power interfaces found on this hardware")
+
+
+def set_dell_attr(attr: str, value: str) -> None:
+    base = os.path.join(sys_root(), "class/firmware-attributes/dell-wmi-sysman/attributes")
+    if attr in VALID_DELL_BOOL_ATTRS:
+        if value not in ("Enabled", "Disabled"):
+            raise ValueError(f"{attr} expects Enabled or Disabled")
+    elif attr == "PeakShiftBatteryThreshold":
+        try:
+            pct = int(value)
+        except ValueError as exc:
+            raise ValueError("PeakShiftBatteryThreshold expects integer 15..100") from exc
+        if not (15 <= pct <= 100):
+            raise ValueError("PeakShiftBatteryThreshold out of range 15..100")
+        value = str(pct)
+    else:
+        raise ValueError(f"Unsupported Dell attribute: {attr}")
+    target = os.path.join(base, attr, "current_value")
+    if not os.path.isfile(target):
+        raise FileNotFoundError(f"Dell firmware attribute unavailable: {attr}")
+    write_sysfs_value(target, value)
+
+
+def dispatch(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print(
+            "Usage: blazeos-power-ctl <platform-profile|thermal-bundle|charge-type|charge-thresholds|turbo|epp|dell-attr> ...",
+            file=sys.stderr,
+        )
+        return 2
+    cmd = argv[1]
+    if cmd == "platform-profile" and len(argv) == 3:
+        set_platform_profile(argv[2])
+    elif cmd == "thermal-bundle" and len(argv) == 5:
+        set_thermal_bundle(argv[2], argv[3], argv[4])
+    elif cmd == "charge-type" and len(argv) == 4:
+        set_charge_type(argv[2], argv[3])
+    elif cmd == "charge-thresholds" and len(argv) == 5:
+        set_charge_thresholds(argv[2], argv[3], argv[4])
+    elif cmd == "turbo" and len(argv) == 3:
+        set_turbo(argv[2])
+    elif cmd == "epp" and len(argv) == 3:
+        set_epp(argv[2])
+    elif cmd == "dell-attr" and len(argv) == 4:
+        set_dell_attr(argv[2], argv[3])
+    else:
+        print(f"Invalid command or argument count: {argv[1:]}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def main() -> int:
+    try:
+        return dispatch(sys.argv)
+    except Exception as exc:  # noqa: BLE001
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

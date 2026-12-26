@@ -222,7 +222,7 @@ impl IiP3drovfxProvider {
         solar_common::resolve_quickshell_binary_checked().unwrap_or_else(|| self.qs_bin.clone())
     }
 
-    fn effective_launch_dir(&self) -> PathBuf {
+    pub fn effective_launch_dir(&self) -> PathBuf {
         if let Some(cache_base) = local_qml_cache_base() {
             let stamp = cache_base.join(".blaze-fingerprint");
             let entry_dir = cache_base.join("quickshell/ii");
@@ -235,6 +235,15 @@ impl IiP3drovfxProvider {
             }
         }
         self.config_dir.clone()
+    }
+
+    pub fn resolve_active_launch_dir() -> PathBuf {
+        let provider = Self::new();
+        let fallback = provider.effective_launch_dir();
+        if let Some(live) = super::find_running_quickshell_path(&["ii-p3drovfx"]) {
+            return live;
+        }
+        fallback
     }
 
     fn ensure_local_qml_cache(&self) -> PathBuf {

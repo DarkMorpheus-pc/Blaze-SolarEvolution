@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>BlazeOS</vendor>
+  <vendor_url>https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution</vendor_url>
+
+  <action id="tr.com.blazeos.PowerControl.apply">
+    <description>Apply Blaze Power Manager thermal and battery charge settings</description>
+    <description xml:lang="tr">Blaze Güç Yöneticisi termal ve pil şarj ayarlarını uygula</description>
+    <message>Authentication is required to update system thermal and battery settings.</message>
+    <message xml:lang="tr">Sistem termal ve pil ayarlarını güncellemek için kimlik doğrulaması gereklidir.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/blazeos-power-ctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

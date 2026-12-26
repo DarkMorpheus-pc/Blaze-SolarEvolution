@@ -36,6 +36,69 @@ pub struct SolarConfig {
     pub lock: LockConfig,
     #[serde(default)]
     pub freeze_guard: FreezeGuardConfig,
+    #[serde(default)]
+    pub power: PowerManagerConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PowerManagerConfig {
+    /// "optimized" | "cool" | "quiet" | "ultra-performance"
+    #[serde(default = "default_power_thermal_mode")]
+    pub thermal_mode: String,
+    /// Synchronize thermal mode changes with OS power profile (UPower / Tuned)
+    #[serde(default = "default_true")]
+    pub sync_os_power_profile: bool,
+    /// "adaptive" | "primarily-ac" | "standard" | "express" | "custom"
+    #[serde(default = "default_power_charge_mode")]
+    pub charge_mode: String,
+    #[serde(default = "default_charge_start")]
+    pub custom_charge_start: u8,
+    #[serde(default = "default_charge_stop")]
+    pub custom_charge_stop: u8,
+    #[serde(default)]
+    pub battery_extender_active: bool,
+    #[serde(default = "default_true")]
+    pub extender_trim_brightness: bool,
+    #[serde(default = "default_true")]
+    pub extender_cap_turbo: bool,
+    #[serde(default = "default_low_battery_alert_pct")]
+    pub low_battery_alert_pct: u8,
+}
+
+fn default_power_thermal_mode() -> String {
+    "optimized".to_string()
+}
+
+fn default_power_charge_mode() -> String {
+    "adaptive".to_string()
+}
+
+fn default_charge_start() -> u8 {
+    75
+}
+
+fn default_charge_stop() -> u8 {
+    80
+}
+
+fn default_low_battery_alert_pct() -> u8 {
+    20
+}
+
+impl Default for PowerManagerConfig {
+    fn default() -> Self {
+        Self {
+            thermal_mode: default_power_thermal_mode(),
+            sync_os_power_profile: true,
+            charge_mode: default_power_charge_mode(),
+            custom_charge_start: default_charge_start(),
+            custom_charge_stop: default_charge_stop(),
+            battery_extender_active: false,
+            extender_trim_brightness: true,
+            extender_cap_turbo: true,
+            low_battery_alert_pct: default_low_battery_alert_pct(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,6 +217,45 @@ pub struct MonitorOutputConfig {
     pub mode: Option<String>,
     #[serde(default)]
     pub custom_mode: bool,
+    /// Niri transform: "normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"
+    #[serde(default = "default_output_transform")]
+    pub transform: String,
+    /// VRR mode: "off", "on", "on-demand"
+    #[serde(default = "default_output_vrr")]
+    pub vrr: String,
+    #[serde(default)]
+    pub position_x: Option<i32>,
+    #[serde(default)]
+    pub position_y: Option<i32>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub primary: bool,
+}
+
+fn default_output_transform() -> String {
+    "normal".to_string()
+}
+
+fn default_output_vrr() -> String {
+    "off".to_string()
+}
+
+impl MonitorOutputConfig {
+    pub fn with_defaults(name: String, scale: f64) -> Self {
+        Self {
+            name,
+            scale,
+            mode: None,
+            custom_mode: false,
+            transform: default_output_transform(),
+            vrr: default_output_vrr(),
+            position_x: None,
+            position_y: None,
+            enabled: true,
+            primary: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -838,6 +940,9 @@ pub struct SolarShellConfig {
     pub we10x_show_seconds: bool,
     #[serde(default = "default_we10x_pinned_apps")]
     pub we10x_pinned_apps: Vec<String>,
+    /// Optional subtle low-pass acoustic pulse during GTA-style shell dimension switch (default false)
+    #[serde(default)]
+    pub transition_sound: bool,
 }
 
 fn default_surface_noctalia() -> SurfaceProvider {
@@ -884,6 +989,7 @@ impl Default for SolarShellConfig {
             we10x_clock_24h: true,
             we10x_show_seconds: false,
             we10x_pinned_apps: default_we10x_pinned_apps(),
+            transition_sound: false,
         }
     }
 }

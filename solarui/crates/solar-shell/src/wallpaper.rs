@@ -21,6 +21,10 @@ fn stamp_path() -> PathBuf {
     home_dir().join(".local/state/solarui/last-wallpaper.txt")
 }
 
+fn internal_poster_stamp_path() -> PathBuf {
+    home_dir().join(".local/state/solarui/last-internal-poster.txt")
+}
+
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -322,7 +326,7 @@ pub fn reconcile_startup_wallpaper() -> Result<()> {
     if eff.trim().is_empty() || !Path::new(&eff).is_file() {
         return Ok(());
     }
-    let _ = apply_wallpaper_everywhere_inner(&eff, true, true)?;
+    let _ = apply_wallpaper_everywhere_inner(&eff, true, true, true)?;
     Ok(())
 }
 
@@ -474,36 +478,50 @@ pub(crate) fn sync_ii_p3drovfx_wallpaper_json_file(cfg_path: &Path, clean_path: 
     }
 
     let out = serde_json::to_string_pretty(&val)?;
-    // atomic_write uses tempfile::NamedTempFile (mode 0600 atomically) and renames into place.
     solar_common::persistence::atomic_write(cfg_path, out.as_bytes())?;
     Ok(())
 }
 
 fn sync_illogical_wallpaper_json(home: &Path, rel_cfg_path: &str, clean_path: &str) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
     let cfg_path = home.join(rel_cfg_path);
     if !cfg_path.exists() {
         return;
     }
     if let Ok(meta) = std::fs::symlink_metadata(&cfg_path) {
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() || !meta.is_file() {
             return;
         }
     }
-    if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
-        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(obj) = val.as_object_mut() {
-                let bg = obj
-                    .entry("background".to_string())
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(bgo) = bg.as_object_mut() {
-                    bgo.insert(
-                        "wallpaperPath".to_string(),
-                        serde_json::Value::String(clean_path.to_string()),
-                    );
-                }
-                if let Ok(out) = serde_json::to_string_pretty(&val) {
-                    let _ = solar_common::persistence::atomic_write(&cfg_path, out.as_bytes());
-                }
+    let raw = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&cfg_path)
+    {
+        Ok(mut f) => {
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_err() {
+                return;
+            }
+            s
+        }
+        Err(_) => return,
+    };
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if let Some(obj) = val.as_object_mut() {
+            let bg = obj
+                .entry("background".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(bgo) = bg.as_object_mut() {
+                bgo.insert(
+                    "wallpaperPath".to_string(),
+                    serde_json::Value::String(clean_path.to_string()),
+                );
+            }
+            if let Ok(out) = serde_json::to_string_pretty(&val) {
+                let _ = solar_common::persistence::atomic_write(&cfg_path, out.as_bytes());
             }
         }
     }
@@ -602,18 +620,77 @@ pub fn sync_wallpaper_config_for_engine(target: ShellEngine) {
     }
 }
 
+pub(crate) fn should_stop_video_loop_on_static_apply(
+    preserve_video_mode: bool,
+    current_mode: solar_common::config::SolarWallpaperMode,
+) -> bool {
+    !preserve_video_mode && current_mode != solar_common::config::SolarWallpaperMode::Static
+}
+
 pub fn apply_wallpaper_everywhere(raw_path: &str, update_gsettings: bool) -> Result<String> {
-    apply_wallpaper_everywhere_inner(raw_path, update_gsettings, false)
+    apply_wallpaper_everywhere_inner(raw_path, update_gsettings, false, false)
+}
+
+/// Internal variant used by `solar_wallpaper.rs` when writing first/last video poster frames
+/// so applying the poster does not cancel an active `SolarWallpaper` video mode.
+pub fn apply_wallpaper_preserve_video_mode(
+    raw_path: &str,
+    update_gsettings: bool,
+) -> Result<String> {
+    apply_wallpaper_everywhere_inner(raw_path, update_gsettings, false, true)
+}
+
+fn dispatch_quickshell_wallpapers_apply_ipc(
+    launch_dir: &Path,
+    clean_path: &str,
+    rt_dir: &str,
+    theme_lock: bool,
+) -> bool {
+    let qs_bin = solar_common::resolve_quickshell_binary_checked()
+        .unwrap_or_else(solar_common::resolve_quickshell_binary);
+    let mut cmd = Command::new(qs_bin);
+    cmd.env_remove("LD_LIBRARY_PATH")
+        .env_remove("QT_PLUGIN_PATH")
+        .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
+        .env_remove("QML2_IMPORT_PATH")
+        .env_remove("QML_IMPORT_PATH")
+        .env("XDG_RUNTIME_DIR", rt_dir)
+        .env("SOLARUI_THEME_LOCK", if theme_lock { "1" } else { "0" })
+        .args(["--path"])
+        .arg(launch_dir)
+        .args(["ipc", "call", "wallpapers", "apply", clean_path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(wd) = std::env::var("WAYLAND_DISPLAY") {
+        cmd.env("WAYLAND_DISPLAY", wd);
+    } else if let Ok(rd) = std::fs::read_dir(rt_dir) {
+        if let Some(sock) = rd.flatten().find_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            (n.starts_with("wayland-") && !n.ends_with(".lock")).then_some(n)
+        }) {
+            cmd.env("WAYLAND_DISPLAY", sock);
+        }
+    }
+    cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
 fn apply_wallpaper_everywhere_inner(
     raw_path: &str,
     update_gsettings: bool,
     blocking_sddm: bool,
+    preserve_video_mode: bool,
 ) -> Result<String> {
     let Some(clean_path) = normalize_wallpaper_path(raw_path) else {
         bail!("Geçerli bir duvar kağıdı dosyası bulunamadı: {}", raw_path);
     };
+
+    let prev_cfg = SolarConfig::load();
+    let exit_video_loop =
+        should_stop_video_loop_on_static_apply(preserve_video_mode, prev_cfg.solar_wallpaper.mode);
+    if exit_video_loop {
+        crate::solar_wallpaper::stop_loop_daemon();
+    }
 
     let home = home_dir();
     let stamp = stamp_path();
@@ -621,10 +698,19 @@ fn apply_wallpaper_everywhere_inner(
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = solar_common::persistence::atomic_write(&stamp, clean_path.as_bytes());
+    let poster_stamp = internal_poster_stamp_path();
+    if preserve_video_mode {
+        let _ = solar_common::persistence::atomic_write(&poster_stamp, clean_path.as_bytes());
+    } else {
+        let _ = std::fs::remove_file(&poster_stamp);
+    }
 
     SolarConfig::update(|c| {
         c.display.wallpaper = clean_path.clone();
         c.shell.we10x_wallpaper = clean_path.clone();
+        if exit_video_loop {
+            c.solar_wallpaper.mode = solar_common::config::SolarWallpaperMode::Static;
+        }
     })?;
 
     let file_uri = percent_encode_file_uri(&clean_path);
@@ -708,59 +794,57 @@ fn apply_wallpaper_everywhere_inner(
 
     // 4. Update end4-pC / ii-p3drovfx state & live shell (if active)
     sync_end4_wallpaper_json(&home, &clean_path);
-    if cfg.shell.engine == ShellEngine::End4Pc {
-        for sw in [
-            "/usr/share/quickshell/end4-pC/scripts/colors/switchwall.sh",
-            "/etc/xdg/quickshell/end4-pC/scripts/colors/switchwall.sh",
-        ] {
-            if Path::new(sw).is_file() {
-                let _ = Command::new("bash")
-                    .env("XDG_RUNTIME_DIR", &rt_dir)
-                    .args([sw, &clean_path])
-                    .status();
-                if cfg.effective_appearance().sync_system_gtk {
-                    crate::appearance_sync::sync_system_appearance_headless(&cfg);
+    let end4_live_dir = crate::providers::find_running_quickshell_path(&["end4-pC"]);
+    let ii_live_dir = crate::providers::find_running_quickshell_path(&["ii-p3drovfx"]);
+
+    if cfg.shell.engine == ShellEngine::End4Pc || end4_live_dir.is_some() {
+        let eff_app = cfg.effective_appearance();
+        let launch_dir = end4_live_dir
+            .unwrap_or_else(crate::providers::End4PcProvider::resolve_active_launch_dir);
+        let ipc_ok = dispatch_quickshell_wallpapers_apply_ipc(
+            &launch_dir,
+            &clean_path,
+            &rt_dir,
+            eff_app.theme_lock_external_shells,
+        );
+        if !ipc_ok {
+            for sw in [
+                "/usr/share/quickshell/end4-pC/scripts/colors/switchwall.sh",
+                "/etc/xdg/quickshell/end4-pC/scripts/colors/switchwall.sh",
+            ] {
+                if Path::new(sw).is_file() {
+                    let _ = Command::new("bash")
+                        .env("XDG_RUNTIME_DIR", &rt_dir)
+                        .env(
+                            "SOLARUI_THEME_LOCK",
+                            if eff_app.theme_lock_external_shells {
+                                "1"
+                            } else {
+                                "0"
+                            },
+                        )
+                        .args([sw, "--image", &clean_path])
+                        .status();
+                    break;
                 }
-                break;
             }
         }
-    } else if cfg.shell.engine == ShellEngine::IiP3drovfx {
-        let qs_bin = solar_common::resolve_quickshell_binary();
-        let ii_dir = [
-            std::env::var("SOLARUI_II_P3DROVFX_DIR").ok(),
-            Some("/usr/share/quickshell/ii-p3drovfx".to_string()),
-            Some("/etc/xdg/quickshell/ii-p3drovfx".to_string()),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|d| Path::new(d).join("shell.qml").is_file())
-        .unwrap_or_else(|| "/usr/share/quickshell/ii-p3drovfx".to_string());
+        let has_custom_icon = !eff_app.icon_theme_override.trim().is_empty()
+            && !eff_app.icon_theme_override.trim().eq_ignore_ascii_case("auto");
+        if eff_app.sync_system_gtk || has_custom_icon {
+            crate::appearance_sync::sync_system_appearance_headless(&cfg);
+        }
+    }
+    if cfg.shell.engine == ShellEngine::IiP3drovfx || ii_live_dir.is_some() {
+        let launch_dir = ii_live_dir
+            .unwrap_or_else(crate::providers::IiP3drovfxProvider::resolve_active_launch_dir);
         let eff_app = cfg.effective_appearance();
-        let _ = Command::new(qs_bin)
-            .env_remove("LD_LIBRARY_PATH")
-            .env_remove("QT_PLUGIN_PATH")
-            .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
-            .env_remove("QML2_IMPORT_PATH")
-            .env_remove("QML_IMPORT_PATH")
-            .env("XDG_RUNTIME_DIR", &rt_dir)
-            .env(
-                "SOLARUI_THEME_LOCK",
-                if eff_app.theme_lock_external_shells {
-                    "1"
-                } else {
-                    "0"
-                },
-            )
-            .args([
-                "--path",
-                &ii_dir,
-                "ipc",
-                "call",
-                "wallpapers",
-                "apply",
-                &clean_path,
-            ])
-            .status();
+        let _ = dispatch_quickshell_wallpapers_apply_ipc(
+            &launch_dir,
+            &clean_path,
+            &rt_dir,
+            eff_app.theme_lock_external_shells,
+        );
         let has_custom_icon = !eff_app.icon_theme_override.trim().is_empty()
             && !eff_app.icon_theme_override.trim().eq_ignore_ascii_case("auto");
         if eff_app.sync_system_gtk || has_custom_icon {
@@ -798,6 +882,41 @@ fn apply_wallpaper_everywhere_inner(
     Ok(clean_path)
 }
 
+static EXTERNAL_WP_BURST: std::sync::OnceLock<
+    std::sync::Mutex<Option<(String, std::time::Instant)>>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn should_skip_external_burst(
+    last_burst: &mut Option<(String, std::time::Instant)>,
+    clean: &str,
+    now: std::time::Instant,
+) -> bool {
+    if let Some((prev_path, prev_at)) = last_burst.as_ref() {
+        if prev_path == clean && now.duration_since(*prev_at) < std::time::Duration::from_millis(800)
+        {
+            return true;
+        }
+    }
+    *last_burst = Some((clean.to_string(), now));
+    false
+}
+
+pub(crate) fn should_ignore_external_gsetting(
+    clean: &str,
+    last_stamp: &str,
+    internal_poster_stamp: &str,
+    video_active: bool,
+) -> bool {
+    if clean != last_stamp {
+        return false;
+    }
+    if !video_active {
+        return true;
+    }
+    // Self-emitted first/last video poster frame during Loop/Transition must NEVER kill the video loop!
+    !internal_poster_stamp.is_empty() && clean == internal_poster_stamp
+}
+
 fn handle_external_gsetting_uri(raw_val: &str) {
     let Some(clean) = normalize_wallpaper_path(raw_val) else {
         return;
@@ -805,11 +924,24 @@ fn handle_external_gsetting_uri(raw_val: &str) {
     if is_builtin_we10x_wallpaper(&clean) {
         return;
     }
+    let burst_lock = EXTERNAL_WP_BURST.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = burst_lock.lock() {
+        if should_skip_external_burst(&mut guard, &clean, std::time::Instant::now()) {
+            return;
+        }
+    }
     let last = std::fs::read_to_string(stamp_path())
         .unwrap_or_default()
         .trim()
         .to_string();
-    if clean == last {
+    let internal_poster = std::fs::read_to_string(internal_poster_stamp_path())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let cfg_now = SolarConfig::load();
+    let video_active =
+        cfg_now.solar_wallpaper.mode != solar_common::config::SolarWallpaperMode::Static;
+    if should_ignore_external_gsetting(&clean, &last, &internal_poster, video_active) {
         return;
     }
     if let Err(e) = apply_wallpaper_everywhere(&clean, false) {
@@ -863,10 +995,10 @@ pub fn spawn_gsettings_wallpaper_watcher() {
         }
     }
 
-    // 1. Real-time line-buffered `stdbuf -oL gsettings monitor` stream
+    // 1. Supervised real-time line-buffered `stdbuf -oL gsettings monitor` stream
     let rt1 = rt_dir.clone();
     let db1 = dbus_addr.clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(move || loop {
         let mut cmd = if Path::new("/usr/bin/stdbuf").is_file() {
             let mut c = Command::new("/usr/bin/stdbuf");
             c.args(["-oL", "gsettings", "monitor", "org.gnome.desktop.background"]);
@@ -881,24 +1013,30 @@ pub fn spawn_gsettings_wallpaper_watcher() {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
 
-        let Ok(mut child) = cmd.spawn() else {
-            warn!("Could not start gsettings monitor for org.gnome.desktop.background");
-            return;
-        };
-        let Some(stdout) = child.stdout.take() else {
-            return;
-        };
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let trimmed = line.trim();
-            let raw_val = if let Some(rest) = trimmed.strip_prefix("picture-uri-dark:") {
-                Some(rest.trim())
-            } else {
-                trimmed.strip_prefix("picture-uri:").map(|r| r.trim())
-            };
-            if let Some(val) = raw_val {
-                handle_external_gsetting_uri(val);
+        match cmd.spawn() {
+            Ok(mut child) => {
+                if let Some(stdout) = child.stdout.take() {
+                    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                        let trimmed = line.trim();
+                        let raw_val = if let Some(rest) = trimmed.strip_prefix("picture-uri-dark:")
+                        {
+                            Some(rest.trim())
+                        } else {
+                            trimmed.strip_prefix("picture-uri:").map(|r| r.trim())
+                        };
+                        if let Some(val) = raw_val {
+                            handle_external_gsetting_uri(val);
+                        }
+                    }
+                }
+                let _ = child.wait();
+                warn!("gsettings wallpaper monitor exited unexpectedly; restarting in 2s");
+            }
+            Err(_) => {
+                warn!("Could not start gsettings monitor for org.gnome.desktop.background; retrying in 2s");
             }
         }
+        std::thread::sleep(std::time::Duration::from_secs(2));
     });
 
     // 2. Deterministic dconf database mtime fallback (catches updates even if D-Bus wasn't up at t=0,
@@ -922,7 +1060,7 @@ pub fn spawn_gsettings_wallpaper_watcher() {
             .and_then(|m| m.modified())
             .ok();
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(5000));
+            std::thread::sleep(std::time::Duration::from_millis(1500));
             let cur_mtime = std::fs::metadata(&dconf_file)
                 .and_then(|m| m.modified())
                 .ok();
@@ -1110,6 +1248,115 @@ path = "/usr/share/backgrounds/blazeos/Wallpaper2s.jpg"
         assert_eq!(
             std::fs::read_to_string(&malformed).unwrap(),
             "{ \"appearance\": { broken"
+        );
+    }
+
+    #[test]
+    fn self_emitted_video_poster_does_not_kill_loop_while_external_static_pick_does() {
+        // Self-emitted first_frame while video loop is active -> MUST be ignored!
+        assert!(should_ignore_external_gsetting(
+            "/cache/first_frame.png",
+            "/cache/first_frame.png",
+            "/cache/first_frame.png",
+            true
+        ));
+        // User explicitly picks a previously-used static wallpaper while video loop is active -> MUST apply!
+        assert!(!should_ignore_external_gsetting(
+            "/Pictures/mountain.jpg",
+            "/Pictures/mountain.jpg",
+            "/cache/first_frame.png",
+            true
+        ));
+        // User picks a brand new static wallpaper while video loop is active -> MUST apply!
+        assert!(!should_ignore_external_gsetting(
+            "/Pictures/new.jpg",
+            "/cache/first_frame.png",
+            "/cache/first_frame.png",
+            true
+        ));
+        // Already-applied static wallpaper in static mode -> ignore duplicate
+        assert!(should_ignore_external_gsetting(
+            "/Pictures/new.jpg",
+            "/Pictures/new.jpg",
+            "",
+            false
+        ));
+    }
+
+    #[test]
+    fn external_static_wallpaper_exits_video_mode_while_internal_poster_preserves_it() {
+        use solar_common::config::SolarWallpaperMode;
+        assert!(should_stop_video_loop_on_static_apply(false, SolarWallpaperMode::Loop));
+        assert!(should_stop_video_loop_on_static_apply(
+            false,
+            SolarWallpaperMode::Transition
+        ));
+        assert!(!should_stop_video_loop_on_static_apply(
+            false,
+            SolarWallpaperMode::Static
+        ));
+        assert!(!should_stop_video_loop_on_static_apply(
+            true,
+            SolarWallpaperMode::Loop
+        ));
+    }
+
+    #[test]
+    fn external_gsettings_burst_dedup_suppresses_immediate_duplicate_only() {
+        let t0 = std::time::Instant::now();
+        let mut last = None;
+        assert!(!should_skip_external_burst(&mut last, "/wp1.jpg", t0));
+        assert!(should_skip_external_burst(
+            &mut last,
+            "/wp1.jpg",
+            t0 + std::time::Duration::from_millis(120)
+        ));
+        assert!(!should_skip_external_burst(
+            &mut last,
+            "/wp2.jpg",
+            t0 + std::time::Duration::from_millis(150)
+        ));
+        assert!(!should_skip_external_burst(
+            &mut last,
+            "/wp2.jpg",
+            t0 + std::time::Duration::from_secs(2)
+        ));
+    }
+
+    #[test]
+    fn parse_quickshell_path_from_args_finds_live_daemon_and_ignores_ipc_clients() {
+        let daemon_args: Vec<String> = vec![
+            "/usr/bin/quickshell",
+            "--path",
+            "/tmp/cache/solarui/ii-p3drovfx-local/quickshell/ii",
+            "--daemonize",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            crate::providers::parse_quickshell_path_from_args(&daemon_args, &["ii-p3drovfx"]),
+            Some(PathBuf::from(
+                "/tmp/cache/solarui/ii-p3drovfx-local/quickshell/ii"
+            ))
+        );
+
+        let ipc_args: Vec<String> = vec![
+            "/usr/bin/quickshell",
+            "--path",
+            "/usr/share/quickshell/end4-pC",
+            "ipc",
+            "call",
+            "wallpapers",
+            "apply",
+            "/tmp/x.jpg",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            crate::providers::parse_quickshell_path_from_args(&ipc_args, &["end4-pC"]),
+            None
         );
     }
 }

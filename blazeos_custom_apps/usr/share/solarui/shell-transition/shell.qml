@@ -1,0 +1,490 @@
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+
+// BlazeOS SolarUI Dimension Shell Transition Overlay (GTA V Stepped 3-Beat Choreography)
+// Spawned per-monitor on WlrLayer.Overlay before the outgoing shell stops so the bare
+// compositor gray surface never flashes. Controlled via atomic JSON state at
+// $SOLAR_RUNTIME_DIR/shell-transition.json, guarded by owner_pid liveness (1.5s),
+// atomic-rename-safe reload timer (120ms), software-renderer fallback, and 45s ceiling.
+ShellRoot {
+    id: root
+
+    readonly property string runtimeDir: Quickshell.env("SOLAR_RUNTIME_DIR")
+        || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/solar")
+    readonly property string statePath: runtimeDir + "/shell-transition.json"
+    readonly property string readyPath: runtimeDir + "/shell-transition-ready"
+    readonly property bool forceSoftwareFallback: Quickshell.env("SOLAR_TRANSITION_NO_EFFECTS") === "1"
+
+    property string phase: "zoom_out" // "zoom_out" | "zoom_in" | "abort"
+    property int ownerPid: 0
+    property string titleText: "Boyut değiştiriliyor..."
+    property string targetLabel: ""
+    property string wallpaperPath: ""
+    property var capturesMap: ({})
+    property bool exitStarted: false
+    property bool readyMarked: false
+
+    // Master animated presentation properties shared cleanly across every monitor window
+    property real desktopScale: 1.0
+    property real desktopOpacity: 1.0
+    property real desktopRadius: 0.0
+    property real wallpaperBlur: 0.0
+    property real wallpaperScale: 1.02
+    property real backdropOpacity: 1.0
+    property real flashOpacity: 0.0
+    property real vignetteOpacity: 0.12
+    property real labelOpacity: 0.0
+    property real labelBlur: 0.45
+    property real labelScale: 0.94
+
+    function fileUrl(path) {
+        if (!path || path.length === 0) return ""
+        if (path.startsWith("file://")) return path
+        return "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F")
+    }
+
+    function resolveCaptureForScreen(screenName) {
+        if (!root.capturesMap || typeof root.capturesMap !== "object") return ""
+        if (screenName && root.capturesMap[screenName]) return String(root.capturesMap[screenName])
+        const keys = Object.keys(root.capturesMap)
+        return keys.length > 0 ? String(root.capturesMap[keys[0]]) : ""
+    }
+
+    function applyStateJson(raw) {
+        const trimmed = (raw || "").trim()
+        if (trimmed.length === 0) return
+        try {
+            const st = JSON.parse(trimmed)
+            if (typeof st.owner_pid === "number" && st.owner_pid > 1) {
+                root.ownerPid = st.owner_pid
+            }
+            if (st.title) root.titleText = String(st.title)
+            if (st.target_label !== undefined) root.targetLabel = String(st.target_label)
+            if (st.wallpaper_path) root.wallpaperPath = String(st.wallpaper_path)
+            if (st.captures && typeof st.captures === "object") root.capturesMap = st.captures
+            const nextPhase = st.phase ? String(st.phase) : "zoom_out"
+            if (nextPhase !== root.phase) {
+                root.phase = nextPhase
+                if (nextPhase === "zoom_in") {
+                    beginZoomIn()
+                } else if (nextPhase === "abort") {
+                    beginAbort()
+                }
+            }
+        } catch (e) {
+        }
+    }
+
+    function beginZoomIn() {
+        if (root.exitStarted) return
+        root.exitStarted = true
+        zoomOutSeq.stop()
+        breatheAnim.stop()
+        zoomInSeq.start()
+    }
+
+    function beginAbort() {
+        if (root.exitStarted) return
+        root.exitStarted = true
+        zoomOutSeq.stop()
+        breatheAnim.stop()
+        abortSeq.start()
+    }
+
+    Process {
+        id: readyMarkerProc
+        running: false
+        command: ["/usr/bin/sh", "-c", ": > \"$1\"", "transition-ready", root.readyPath]
+    }
+
+    Process {
+        id: ownerCheckProc
+        running: false
+        command: ["/usr/bin/sh", "-c", "test -d \"/proc/$1\"", "owner-check", String(root.ownerPid)]
+        onExited: (exitCode) => {
+            if (exitCode !== 0 && !root.exitStarted) {
+                root.beginAbort()
+            }
+        }
+    }
+
+    Timer {
+        id: ownerWatchTimer
+        interval: 1500
+        repeat: true
+        running: root.ownerPid > 1 && !root.exitStarted
+        onTriggered: {
+            if (!ownerCheckProc.running) {
+                ownerCheckProc.running = true
+            }
+        }
+    }
+
+    // Atomic-rename-safe state reload timer (FileView inode watch can miss atomic rename())
+    Timer {
+        id: stateSyncTimer
+        interval: 120
+        repeat: true
+        running: !root.exitStarted
+        onTriggered: stateView.reload()
+    }
+
+    // Hard 45-second safety ceiling: covers cold ii-p3drovfx QML builds & rollbacks while guaranteeing exit
+    Timer {
+        id: hardCeilingTimer
+        interval: 45000
+        repeat: false
+        running: true
+        onTriggered: Qt.quit()
+    }
+
+    FileView {
+        id: stateView
+        path: root.statePath
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            root.applyStateJson(text())
+            if (!root.readyMarked) {
+                root.readyMarked = true
+                readyMarkerProc.running = true
+                if (!root.exitStarted) {
+                    zoomOutSeq.start()
+                }
+            }
+        }
+        onLoadFailed: {
+            if (!root.readyMarked) {
+                root.readyMarked = true
+                readyMarkerProc.running = true
+                root.beginAbort()
+            }
+        }
+    }
+
+    // Phase 1: GTA V 3-Beat Stepped Zoom-Out (1.00 -> 0.86 -> 0.72 -> 0.56)
+    SequentialAnimation {
+        id: zoomOutSeq
+
+        // Beat 1
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "desktopScale"; to: 0.86; duration: 175; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "desktopRadius"; to: 18; duration: 175; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "wallpaperBlur"; to: 0.34; duration: 175; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.32; duration: 175 }
+            SequentialAnimation {
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.16; duration: 45; easing.type: Easing.OutQuad }
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.0; duration: 130; easing.type: Easing.OutCubic }
+            }
+        }
+        PauseAnimation { duration: 45 }
+
+        // Beat 2
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "desktopScale"; to: 0.72; duration: 175; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "desktopRadius"; to: 26; duration: 175; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "wallpaperBlur"; to: 0.64; duration: 175; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "wallpaperScale"; to: 1.05; duration: 175; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.48; duration: 175 }
+            SequentialAnimation {
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.14; duration: 45; easing.type: Easing.OutQuad }
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.0; duration: 130; easing.type: Easing.OutCubic }
+            }
+        }
+        PauseAnimation { duration: 45 }
+
+        // Beat 3: desktop recedes into blurred depth, dimension label materializes
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "desktopScale"; to: 0.56; duration: 200; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "desktopOpacity"; to: 0.0; duration: 200; easing.type: Easing.InQuad }
+            NumberAnimation { target: root; property: "wallpaperBlur"; to: 0.88; duration: 220; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "wallpaperScale"; to: 1.08; duration: 220; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.58; duration: 200 }
+            NumberAnimation { target: root; property: "labelOpacity"; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "labelBlur"; to: 0.0; duration: 240; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "labelScale"; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
+            SequentialAnimation {
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.18; duration: 45; easing.type: Easing.OutQuad }
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.0; duration: 155; easing.type: Easing.OutCubic }
+            }
+        }
+
+        ScriptAction {
+            script: {
+                if (root.phase === "zoom_in") {
+                    root.beginZoomIn()
+                } else if (root.phase === "abort") {
+                    root.beginAbort()
+                } else {
+                    breatheAnim.start()
+                }
+            }
+        }
+    }
+
+    // Phase 2: Gentle atmospheric breathing while target shell mounts invisibly underneath
+    SequentialAnimation {
+        id: breatheAnim
+        loops: Animation.Infinite
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "wallpaperScale"; to: 1.11; duration: 1600; easing.type: Easing.InOutSine }
+            NumberAnimation { target: root; property: "labelScale"; to: 1.02; duration: 1600; easing.type: Easing.InOutSine }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "wallpaperScale"; to: 1.07; duration: 1600; easing.type: Easing.InOutSine }
+            NumberAnimation { target: root; property: "labelScale"; to: 0.99; duration: 1600; easing.type: Easing.InOutSine }
+        }
+    }
+
+    // Phase 3: Label & any remaining frozen capture dissolve + 3-Beat Stepped Zoom-In Portal Reveal
+    SequentialAnimation {
+        id: zoomInSeq
+
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "desktopOpacity"; to: 0.0; duration: 150; easing.type: Easing.InQuad }
+            NumberAnimation { target: root; property: "labelBlur"; to: 1.0; duration: 170; easing.type: Easing.InQuad }
+            NumberAnimation { target: root; property: "labelOpacity"; to: 0.0; duration: 170; easing.type: Easing.InQuad }
+            NumberAnimation { target: root; property: "labelScale"; to: 1.08; duration: 170; easing.type: Easing.InQuad }
+        }
+
+        // Beat 1 In
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "wallpaperScale"; to: 1.16; duration: 155; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "wallpaperBlur"; to: 0.52; duration: 155; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "backdropOpacity"; to: 0.80; duration: 155; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.38; duration: 155 }
+            SequentialAnimation {
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.14; duration: 40; easing.type: Easing.OutQuad }
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.0; duration: 115; easing.type: Easing.OutCubic }
+            }
+        }
+        PauseAnimation { duration: 40 }
+
+        // Beat 2 In
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "wallpaperScale"; to: 1.24; duration: 155; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "wallpaperBlur"; to: 0.22; duration: 155; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "backdropOpacity"; to: 0.44; duration: 155; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.18; duration: 155 }
+            SequentialAnimation {
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.12; duration: 40; easing.type: Easing.OutQuad }
+                NumberAnimation { target: root; property: "flashOpacity"; to: 0.0; duration: 115; easing.type: Easing.OutCubic }
+            }
+        }
+        PauseAnimation { duration: 35 }
+
+        // Beat 3 Final Descent directly onto live new desktop
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "wallpaperScale"; to: 1.34; duration: 190; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "wallpaperBlur"; to: 0.0; duration: 190; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "backdropOpacity"; to: 0.0; duration: 190; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.0; duration: 190 }
+        }
+
+        ScriptAction { script: Qt.quit() }
+    }
+
+    // Fast clean fade-out when switch fails / aborts
+    SequentialAnimation {
+        id: abortSeq
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "labelOpacity"; to: 0.0; duration: 160 }
+            NumberAnimation { target: root; property: "desktopOpacity"; to: 0.0; duration: 160 }
+            NumberAnimation { target: root; property: "backdropOpacity"; to: 0.0; duration: 180 }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.0; duration: 180 }
+        }
+        ScriptAction { script: Qt.quit() }
+    }
+
+    Variants {
+        model: Quickshell.screens
+
+        PanelWindow {
+            id: win
+            required property var modelData
+            screen: modelData
+
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.namespace: "solar-shell-transition"
+            exclusionMode: ExclusionMode.Ignore
+
+            anchors {
+                top: true
+                bottom: true
+                left: true
+                right: true
+            }
+
+            color: "transparent"
+
+            readonly property string screenCapturePath: root.resolveCaptureForScreen(modelData ? modelData.name : "")
+
+            Item {
+                id: stageRoot
+                anchors.fill: parent
+                opacity: root.backdropOpacity
+                clip: true
+                readonly property bool useEffects: !root.forceSoftwareFallback && (!stageRoot.GraphicsInfo || stageRoot.GraphicsInfo.api !== GraphicsInfo.Software)
+
+                // Base deep cosmic backdrop prevents any edge bleed while scaling wallpaper
+                Rectangle {
+                    anchors.fill: parent
+                    color: "#070b14"
+                }
+
+                // Scaled wallpaper container: applies root.wallpaperScale to BOTH GPU MultiEffect and fallback Image!
+                Item {
+                    id: wpStage
+                    anchors.fill: parent
+                    scale: root.wallpaperScale
+                    transformOrigin: Item.Center
+
+                    Image {
+                        id: wpImg
+                        anchors.fill: parent
+                        source: root.fileUrl(root.wallpaperPath)
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: false
+                        smooth: true
+                        visible: wpBlurLoader.status !== Loader.Ready
+                    }
+
+                    Loader {
+                        id: wpBlurLoader
+                        anchors.fill: parent
+                        active: stageRoot.useEffects && wpImg.status === Image.Ready
+                        sourceComponent: MultiEffect {
+                            source: wpImg
+                            blurEnabled: true
+                            blurMax: 64
+                            blur: root.wallpaperBlur
+                            saturation: -0.08 * root.wallpaperBlur
+                            brightness: -0.10 * root.wallpaperBlur
+                        }
+                    }
+                }
+
+                // Atmospheric dark veil & vignette
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: Qt.rgba(0.02, 0.04, 0.09, root.vignetteOpacity * 0.95) }
+                        GradientStop { position: 0.5; color: Qt.rgba(0.03, 0.06, 0.13, root.vignetteOpacity * 0.55) }
+                        GradientStop { position: 1.0; color: Qt.rgba(0.01, 0.02, 0.06, root.vignetteOpacity * 1.0) }
+                    }
+                }
+
+                // Frozen pre-switch live desktop plane receding in 3 GTA V stepped beats
+                Item {
+                    id: desktopFrame
+                    anchors.centerIn: parent
+                    width: parent.width
+                    height: parent.height
+                    scale: root.desktopScale
+                    opacity: root.desktopOpacity
+                    visible: root.desktopOpacity > 0.005 && capImg.status === Image.Ready
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -2
+                        radius: root.desktopRadius + 2
+                        color: "transparent"
+                        border.width: root.desktopRadius > 1 ? 1.5 : 0
+                        border.color: Qt.rgba(0.62, 0.82, 1.0, 0.30)
+                    }
+
+                    Image {
+                        id: capImg
+                        anchors.fill: parent
+                        source: root.fileUrl(win.screenCapturePath)
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: false
+                        cache: false
+                        smooth: true
+                    }
+                }
+
+                // Crisp beat flash pulse on each stepped camera movement
+                Rectangle {
+                    anchors.fill: parent
+                    color: Qt.rgba(0.76, 0.89, 1.0, root.flashOpacity)
+                    visible: root.flashOpacity > 0.002
+                }
+
+                // Centered Dimension Transition Label (gracefully renders directly if MultiEffect unavailable)
+                Item {
+                    id: labelHost
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - 64, 640)
+                    height: 220
+                    scale: root.labelScale
+                    opacity: root.labelOpacity
+                    visible: root.labelOpacity > 0.005
+
+                    Item {
+                        id: labelContent
+                        anchors.fill: parent
+                        visible: labelBlurLoader.status !== Loader.Ready
+
+                        Column {
+                            id: labelCol
+                            anchors.centerIn: parent
+                            spacing: 12
+
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: root.titleText
+                                color: "#f8fafc"
+                                font.family: "DM Sans"
+                                font.pixelSize: 34
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.4
+                            }
+
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                visible: root.targetLabel.length > 0
+                                radius: 999
+                                color: Qt.rgba(0.15, 0.50, 0.96, 0.24)
+                                border.width: 1
+                                border.color: Qt.rgba(0.54, 0.80, 1.0, 0.45)
+                                width: targetTxt.implicitWidth + 32
+                                height: 32
+
+                                Text {
+                                    id: targetTxt
+                                    anchors.centerIn: parent
+                                    text: root.targetLabel
+                                    color: "#dbeafe"
+                                    font.family: "DM Sans"
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    font.letterSpacing: 0.6
+                                }
+                            }
+                        }
+                    }
+
+                    Loader {
+                        id: labelBlurLoader
+                        anchors.fill: parent
+                        active: stageRoot.useEffects
+                        sourceComponent: MultiEffect {
+                            source: labelContent
+                            blurEnabled: root.labelBlur > 0.01
+                            blurMax: 32
+                            blur: root.labelBlur
+                            shadowEnabled: true
+                            shadowColor: Qt.rgba(0.0, 0.0, 0.0, 0.55)
+                            shadowBlur: 0.6
+                            shadowVerticalOffset: 4
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -636,7 +636,7 @@ pub fn apply_solar_wallpaper_mode(
             }
             cfg.save()?;
             // Desktop rests cleanly on exact Final Frame at 0% idle CPU/GPU
-            let _ = crate::wallpaper::apply_wallpaper_everywhere(&pack.last_frame, true);
+            let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(&pack.last_frame, true);
             Ok(cfg.solar_wallpaper)
         }
         SolarWallpaperMode::Loop => {
@@ -649,7 +649,7 @@ pub fn apply_solar_wallpaper_mode(
             // Ensure Niri backdrop layer-rules cover all desktop shells (Noctalia/Caelestia/end4-pC/We10X)
             crate::appearance_sync::sync_system_appearance_headless(&cfg);
             // Keep first frame as static fallback underneath the live background layer
-            let _ = crate::wallpaper::apply_wallpaper_everywhere(&pack.first_frame, true);
+            let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(&pack.first_frame, true);
             spawn_detached_loop_daemon(0);
             Ok(cfg.solar_wallpaper)
         }

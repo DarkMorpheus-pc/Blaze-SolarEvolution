@@ -484,6 +484,75 @@ pub(crate) fn find_uid_process_pids(matches_proc: impl Fn(&str, &str) -> bool) -
         .collect()
 }
 
+/// Parses `--path <dir>` or `-p <dir>` from a NUL-separated `/proc/<pid>/cmdline`.
+pub(crate) fn parse_quickshell_path_from_args(args: &[String], needles: &[&str]) -> Option<std::path::PathBuf> {
+    if args.iter().any(|a| a == "ipc") {
+        return None;
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let candidate = if (args[i] == "--path" || args[i] == "-p") && i + 1 < args.len() {
+            i += 1;
+            Some(args[i].as_str())
+        } else if let Some(rest) = args[i].strip_prefix("--path=") {
+            Some(rest)
+        } else {
+            None
+        };
+        if let Some(p) = candidate {
+            if needles.iter().any(|n| p.contains(n)) {
+                return Some(std::path::PathBuf::from(p));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Inspects live current-UID Quickshell daemon processes and returns the exact `--path`
+/// directory matching any substring in `needles` (ignoring short-lived `ipc` client invocations).
+pub(crate) fn find_running_quickshell_path(needles: &[&str]) -> Option<std::path::PathBuf> {
+    let uid = solar_common::current_uid();
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Ok(_pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        let Ok(metadata) = std::fs::metadata(entry.path()) else {
+            continue;
+        };
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != uid {
+            continue;
+        }
+        let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
+        if !is_quickshell_comm(comm.trim()) {
+            continue;
+        }
+        let status = std::fs::read_to_string(entry.path().join("status")).unwrap_or_default();
+        if status
+            .lines()
+            .any(|l| l.starts_with("State:") && (l.contains("Z (zombie)") || l.contains("X (dead)")))
+        {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<String> = raw
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        if let Some(found) = parse_quickshell_path_from_args(&args, needles) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Outcome of waiting for a `--daemonize` Quickshell child to become IPC-ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DaemonReadyOutcome {

@@ -144,11 +144,25 @@ impl SolarShellSwitcher {
             .context("Cannot persist shell choice")?;
 
         if !SolarShellSupervisor::is_reconciled(target, &previous) {
+            // Launch GTA-style multi-monitor dimension transition ONLY on explicit user switch
+            // when live desktop sync is active (never on autostart/watchdog reconcile or unit tests).
+            let transition_guard = if requested.is_some() && self.profile_sync_enabled {
+                let sound_on = solar_common::SolarConfig::load().shell.transition_sound;
+                crate::shell_transition::TransitionGuard::begin(target, sound_on)
+            } else {
+                None
+            };
+
             if let Err(err) = self.transition_with_rollback(target, &previous).await {
+                drop(transition_guard);
                 if original_desired.desired_engine != target {
                     let _ = self.supervisor.save_desired_state(&original_desired);
                 }
                 return Err(err);
+            }
+
+            if let Some(guard) = transition_guard {
+                guard.finish_success().await;
             }
         } else if target == ShellEngine::We10x && self.profile_sync_enabled {
             // Ensure We10X Niri/GSettings profile stays reconciled even if Quickshell was already alive.

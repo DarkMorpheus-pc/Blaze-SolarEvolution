@@ -129,6 +129,18 @@ impl End4PcProvider {
         Self::default()
     }
 
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    pub fn resolve_active_launch_dir() -> PathBuf {
+        let provider = Self::new();
+        if let Some(live) = crate::providers::find_running_quickshell_path(&["end4-pC"]) {
+            return live;
+        }
+        provider.config_dir
+    }
+
     fn resolved_qs_bin(&self) -> PathBuf {
         solar_common::resolve_quickshell_binary_checked().unwrap_or_else(|| self.qs_bin.clone())
     }

@@ -217,6 +217,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
+  grep -q "cpe:/o:blazeos:solarevolution:5.13.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.10" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.9" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.2" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -253,11 +254,19 @@ REPO
   rm -rf /tmp/bsm-verify-user /tmp/bsm-root.log
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
+  echo "--- 5.13.0 Power Manager, Shell Transition & Multi-Monitor VRR checks:"
+  test -x /usr/libexec/blazeos-power-ctl
+  test -f /usr/share/polkit-1/actions/tr.com.blazeos.PowerControl.policy
+  test -f /usr/share/polkit-1/rules.d/50-blazeos-power-control.rules
+  test -f /usr/share/applications/blaze-power-manager.desktop
+  test -f /usr/share/solarui/shell-transition/shell.qml
+  grep -q "variable-refresh-rate true" /etc/solarui/niri.kdl
+  /usr/bin/solar-shell power status >/dev/null
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.10\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.12.10 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.13.0\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.13.0 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release

@@ -808,6 +808,11 @@ fn resolve_settings_tab_id(initial_tab: Option<&str>) -> &'static str {
         Some(ref t) if t == "taskbar" => "taskbar",
         Some(ref t) if t == "clock" => "clock",
         Some(ref t) if t == "perf" => "perf",
+        Some(ref t)
+            if t == "power" || t == "battery" || t == "pil" || t == "guc" || t == "thermal" =>
+        {
+            "power"
+        }
         Some(ref t) if t == "health" || t == "freeze-guard" || t == "freeze_guard" => "health",
         Some(ref t) if t == "omnibar" => "omnibar",
         Some(ref t)
@@ -947,6 +952,7 @@ fn populate_settings_window(
     let display_tab = build_display_tab();
     let shell_tab = build_shell_tab();
     let perf_tab = build_performance_tab(live_theme.clone());
+    let power_tab = crate::power_manager_gui::build_power_manager_view(false);
     let health_tab = build_health_tab();
     let caelestia_tab = build_caelestia_tab();
     let sddm_tab = build_sddm_tab(fluid_cloud.clone());
@@ -1201,6 +1207,13 @@ fn populate_settings_window(
             "power-profile-performance-symbolic",
             t("Performans", "Performance"),
             perf_tab,
+        ),
+        (
+            "",
+            "power",
+            "battery-good-symbolic",
+            t("Güç ve Pil", "Power & Battery"),
+            power_tab,
         ),
         (
             "",
@@ -2928,6 +2941,40 @@ fn build_shell_tab() -> GtkBox {
 
     sec.append(&btn_box);
     sec.append(&shell_status_lbl);
+
+    let sound_sep = Separator::new(Orientation::Horizontal);
+    sec.append(&sound_sep);
+    let sound_row = GtkBox::new(Orientation::Horizontal, 12);
+    let sound_txt = GtkBox::new(Orientation::Vertical, 2);
+    sound_txt.set_hexpand(true);
+    let sound_lbl = Label::new(Some(t(
+        "Kabuk geçiş vuruş sesi",
+        "Shell transition beat sound",
+    )));
+    sound_lbl.add_css_class("setting-label");
+    sound_lbl.set_halign(gtk4::Align::Start);
+    let sound_sub = Label::new(Some(t(
+        "Boyut değiştirme animasyonundaki 3 ritimli kamera vuruşuna hafif akustik darbe ekler",
+        "Adds a subtle 3-beat low-pass acoustic pulse to the dimension-switch transition",
+    )));
+    sound_sub.add_css_class("setting-subtext");
+    sound_sub.set_halign(gtk4::Align::Start);
+    sound_sub.set_wrap(true);
+    sound_txt.append(&sound_lbl);
+    sound_txt.append(&sound_sub);
+    let sound_sw = Switch::new();
+    sound_sw.set_valign(gtk4::Align::Center);
+    sound_sw.set_active(cfg.shell.transition_sound);
+    sound_sw.connect_state_set(|_, active| {
+        let _ = SolarConfig::update(|c| {
+            c.shell.transition_sound = active;
+        });
+        glib::Propagation::Proceed
+    });
+    sound_row.append(&sound_txt);
+    sound_row.append(&sound_sw);
+    sec.append(&sound_row);
+
     tab.append(&sec);
 
     // 3. Per-Shell Fine-Tuning Cards
@@ -6118,563 +6165,7 @@ fn build_caelestia_tab() -> GtkBox {
 }
 
 fn build_display_tab() -> GtkBox {
-    let tab = GtkBox::new(Orientation::Vertical, 8);
-    tab.append(&build_page_header(
-        t("Ekran", "Display"),
-        t(
-            "Çözünürlük, yenileme hızı ve DPI ölçeğini ekran bazında veya genel olarak ayarlayın",
-            "Configure resolution, refresh rate, and DPI scaling per display or globally",
-        ),
-    ));
-
-    let cfg = SolarConfig::load();
-    let scale_presets = [
-        t("0.75x (%75, kompakt)", "0.75x (75%, compact)"),
-        t(
-            "0.85x (%85, 1280×800 için önerilen)",
-            "0.85x (85%, recommended for 1280×800)",
-        ),
-        t("1.00x (%100, varsayılan)", "1.00x (100%, default)"),
-        t("1.25x (%125)", "1.25x (125%)"),
-        t("1.50x (%150, 2K ekranlar)", "1.50x (150%, 2K displays)"),
-        t("1.75x (%175)", "1.75x (175%)"),
-        t("2.00x (%200, 4K ekranlar)", "2.00x (200%, 4K displays)"),
-    ];
-    let scale_values = [0.75, 0.85, 1.00, 1.25, 1.50, 1.75, 2.00];
-
-    // SECTION 1: Per-Monitor Manual Resolution, Refresh Rate (Hz) & Independent DPI Scaling
-    let sec_mon = GtkBox::new(Orientation::Vertical, 12);
-    sec_mon.add_css_class("section-box");
-
-    let title_mon = Label::new(Some(t("Bağlı ekranlar", "Connected displays")));
-    title_mon.add_css_class("section-title");
-    title_mon.set_halign(gtk4::Align::Start);
-    sec_mon.append(&title_mon);
-
-    let desc_mon = Label::new(Some(t(
-        "Her ekran için çözünürlük, yenileme hızı ve bağımsız DPI ölçeği seçin veya özel mod girin",
-        "Choose resolution, refresh rate, and independent DPI scale for each display or enter a custom mode",
-    )));
-    desc_mon.add_css_class("setting-subtext");
-    desc_mon.set_wrap(true);
-    desc_mon.set_xalign(0.0);
-    desc_mon.set_halign(gtk4::Align::Start);
-    sec_mon.append(&desc_mon);
-
-    let common_resolutions: [(u32, u32); 11] = [
-        (3840, 2160),
-        (2560, 1440),
-        (1920, 1200),
-        (1920, 1080),
-        (1680, 1050),
-        (1600, 900),
-        (1440, 900),
-        (1366, 768),
-        (1280, 800),
-        (1280, 720),
-        (1024, 768),
-    ];
-    let common_hz: [u32; 7] = [60_000, 75_000, 90_000, 120_000, 144_000, 165_000, 240_000];
-
-    let detected_outputs = get_detected_outputs();
-    for out in detected_outputs {
-        let mon_card = GtkBox::new(Orientation::Vertical, 12);
-        mon_card.add_css_class("monitor-card");
-
-        let mon_header = GtkBox::new(Orientation::Horizontal, 8);
-        let mon_icon = create_symbolic_icon("video-display-symbolic", "settings-row-icon");
-        mon_header.append(&mon_icon);
-
-        let info_box = GtkBox::new(Orientation::Vertical, 2);
-        info_box.set_hexpand(true);
-
-        let name_lbl = Label::new(Some(&format!("{} ({})", out.name, out.description)));
-        name_lbl.add_css_class("monitor-name");
-        name_lbl.set_halign(gtk4::Align::Start);
-        name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        info_box.append(&name_lbl);
-
-        let init_res_meta = if ui_lang().is_en() {
-            format!("Active mode: {} · Scale: {:.2}x", out.resolution, out.scale)
-        } else {
-            format!("Etkin mod: {} · Ölçek: {:.2}x", out.resolution, out.scale)
-        };
-        let res_lbl = Label::new(Some(&init_res_meta));
-        res_lbl.add_css_class("settings-meta");
-        res_lbl.set_halign(gtk4::Align::Start);
-        info_box.append(&res_lbl);
-        mon_header.append(&info_box);
-        mon_card.append(&mon_header);
-
-        // Build unique resolution list: EDID hardware resolutions first, then common fallback/custom resolutions
-        let mut res_items: Vec<(u32, u32, bool)> = Vec::new();
-        for m in &out.modes {
-            if !res_items.iter().any(|(w, h, _)| *w == m.width && *h == m.height) {
-                res_items.push((m.width, m.height, true));
-            }
-        }
-        if !res_items
-            .iter()
-            .any(|(w, h, _)| *w == out.current_width && *h == out.current_height)
-        {
-            res_items.push((out.current_width, out.current_height, true));
-        }
-        for (cw, ch) in common_resolutions {
-            if !res_items.iter().any(|(w, h, _)| *w == cw && *h == ch) {
-                res_items.push((cw, ch, false));
-            }
-        }
-        res_items.sort_by(|a, b| (b.0 as u64 * b.1 as u64).cmp(&(a.0 as u64 * a.1 as u64)));
-
-        let res_labels: Vec<String> = res_items
-            .iter()
-            .map(|(w, h, is_hw)| {
-                let tag = if *is_hw {
-                    t("donanım", "hardware")
-                } else {
-                    t("özel", "custom")
-                };
-                format!("{} × {} ({})", w, h, tag)
-            })
-            .collect();
-        let res_label_refs: Vec<&str> = res_labels.iter().map(|s| s.as_str()).collect();
-        let res_dd = DropDown::new(Some(StringList::new(&res_label_refs)), None::<gtk4::Expression>);
-        res_dd.set_hexpand(true);
-
-        let init_res_idx = res_items
-            .iter()
-            .position(|(w, h, _)| *w == out.current_width && *h == out.current_height)
-            .unwrap_or(0);
-        res_dd.set_selected(init_res_idx as u32);
-
-        // Helper closure to compute available refresh rates `(refresh_mhz, is_hw)` for a selected `(w, h)`
-        let hw_modes = out.modes.clone();
-        let build_hz_options = move |w: u32, h: u32| -> Vec<(u32, bool)> {
-            let mut list: Vec<(u32, bool)> = Vec::new();
-            for m in &hw_modes {
-                if m.width == w
-                    && m.height == h
-                    && !list.iter().any(|(r, _)| (*r as i64 - m.refresh_mhz as i64).abs() < 50)
-                {
-                    list.push((m.refresh_mhz, true));
-                }
-            }
-            for chz in common_hz {
-                if !list.iter().any(|(r, _)| (*r as i64 - chz as i64).abs() < 600) {
-                    list.push((chz, false));
-                }
-            }
-            list.sort_by(|a, b| b.0.cmp(&a.0));
-            list
-        };
-
-        let init_pair = res_items.get(init_res_idx).copied().unwrap_or((1920, 1080, true));
-        let init_hz_opts = build_hz_options(init_pair.0, init_pair.1);
-        let hz_state: Rc<std::cell::RefCell<Vec<(u32, bool)>>> =
-            Rc::new(std::cell::RefCell::new(init_hz_opts.clone()));
-
-        let hz_labels_init: Vec<String> = init_hz_opts
-            .iter()
-            .map(|(mhz, is_hw)| {
-                let tag = if *is_hw {
-                    t("donanım", "hardware")
-                } else {
-                    t("özel", "custom")
-                };
-                format!("{:.2} Hz ({})", *mhz as f64 / 1000.0, tag)
-            })
-            .collect();
-        let hz_refs_init: Vec<&str> = hz_labels_init.iter().map(|s| s.as_str()).collect();
-        let hz_dd = DropDown::new(Some(StringList::new(&hz_refs_init)), None::<gtk4::Expression>);
-        hz_dd.set_hexpand(true);
-
-        let init_hz_idx = init_hz_opts
-            .iter()
-            .position(|(mhz, _)| (*mhz as i64 - out.current_refresh_mhz as i64).abs() < 600)
-            .unwrap_or(0);
-        hz_dd.set_selected(init_hz_idx as u32);
-
-        // Refresh Hz dropdown dynamically whenever resolution dropdown changes
-        let res_items_rc = Rc::new(res_items);
-        let res_for_hz = res_items_rc.clone();
-        let hz_dd_ref = hz_dd.clone();
-        let hz_state_ref = hz_state.clone();
-        let build_hz_cb = build_hz_options.clone();
-        let pref_mhz = out.current_refresh_mhz;
-        res_dd.connect_selected_notify(move |dd| {
-            let idx = dd.selected() as usize;
-            let (w, h, _) = res_for_hz.get(idx).copied().unwrap_or((1920, 1080, true));
-            let next_opts = build_hz_cb(w, h);
-            let labels: Vec<String> = next_opts
-                .iter()
-                .map(|(mhz, is_hw)| {
-                    let tag = if *is_hw {
-                        t("donanım", "hardware")
-                    } else {
-                        t("özel", "custom")
-                    };
-                    format!("{:.2} Hz ({})", *mhz as f64 / 1000.0, tag)
-                })
-                .collect();
-            let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
-            hz_dd_ref.set_model(Some(&StringList::new(&refs)));
-            let best_idx = next_opts
-                .iter()
-                .position(|(mhz, _)| (*mhz as i64 - pref_mhz as i64).abs() < 600)
-                .unwrap_or(0);
-            *hz_state_ref.borrow_mut() = next_opts;
-            hz_dd_ref.set_selected(best_idx as u32);
-        });
-
-        // Scale dropdown for this monitor
-        let mon_scale_dd =
-            DropDown::new(Some(StringList::new(&scale_presets)), None::<gtk4::Expression>);
-        mon_scale_dd.set_hexpand(true);
-        let mut mon_sel_idx = 2;
-        for (i, &val) in scale_values.iter().enumerate() {
-            if (out.scale - val).abs() < 0.04 {
-                mon_sel_idx = i as u32;
-                break;
-            }
-        }
-        mon_scale_dd.set_selected(mon_sel_idx);
-
-        // Controls row 1: Resolution + Refresh Rate (Hz)
-        let row_mode_sel = GtkBox::new(Orientation::Horizontal, 12);
-        let l_res = Label::new(Some(t("Çözünürlük", "Resolution")));
-        l_res.add_css_class("setting-label");
-        row_mode_sel.append(&l_res);
-        row_mode_sel.append(&res_dd);
-
-        let l_hz = Label::new(Some(t("Yenileme hızı (Hz)", "Refresh rate (Hz)")));
-        l_hz.add_css_class("setting-label");
-        l_hz.set_margin_start(8);
-        row_mode_sel.append(&l_hz);
-        row_mode_sel.append(&hz_dd);
-        mon_card.append(&row_mode_sel);
-
-        // Controls row 2: DPI Scale + Apply Button
-        let row_scale_sel = GtkBox::new(Orientation::Horizontal, 12);
-        let l_sc = Label::new(Some(t("Monitör ölçeği", "Monitor scale")));
-        l_sc.add_css_class("setting-label");
-        row_scale_sel.append(&l_sc);
-        row_scale_sel.append(&mon_scale_dd);
-
-        let mon_apply = Button::with_label(t("Uygula", "Apply"));
-        mon_apply.add_css_class("action-btn");
-
-        let mon_status = Label::new(None);
-        mon_status.add_css_class("status-text");
-        mon_status.set_halign(gtk4::Align::Start);
-        mon_status.set_visible(false);
-
-        let out_name = out.name.clone();
-        let res_dd_apply = res_dd.clone();
-        let hz_dd_apply = hz_dd.clone();
-        let sc_dd_apply = mon_scale_dd.clone();
-        let res_items_apply = res_items_rc.clone();
-        let hz_state_apply = hz_state.clone();
-        let mon_status_apply = mon_status.clone();
-        let res_lbl_apply = res_lbl.clone();
-
-        mon_apply.connect_clicked(move |_| {
-            let r_idx = res_dd_apply.selected() as usize;
-            let (w, h, is_hw_res) = res_items_apply
-                .get(r_idx)
-                .copied()
-                .unwrap_or((1920, 1080, true));
-            let h_idx = hz_dd_apply.selected() as usize;
-            let (mhz, is_hw_hz) = hz_state_apply
-                .borrow()
-                .get(h_idx)
-                .copied()
-                .unwrap_or((60_000, false));
-            let sc_idx = sc_dd_apply.selected() as usize;
-            let sc_val = scale_values.get(sc_idx).copied().unwrap_or(1.00);
-
-            let mode_spec = format!("{}x{}@{:.3}", w, h, mhz as f64 / 1000.0);
-            let is_custom = !(is_hw_res && is_hw_hz);
-
-            for cls in ["status-text", "status-text-ok", "status-text-warn", "status-text-danger"] {
-                mon_status_apply.remove_css_class(cls);
-            }
-
-            match apply_per_output_mode_dynamically(&out_name, &mode_spec, is_custom) {
-                Ok(()) => {
-                    apply_per_output_scale_dynamically(&out_name, sc_val);
-                    let meta = if ui_lang().is_en() {
-                        format!(
-                            "Active mode: {}×{} @ {:.2} Hz · Scale: {:.2}x",
-                            w,
-                            h,
-                            mhz as f64 / 1000.0,
-                            sc_val
-                        )
-                    } else {
-                        format!(
-                            "Etkin mod: {}×{} @ {:.2} Hz · Ölçek: {:.2}x",
-                            w,
-                            h,
-                            mhz as f64 / 1000.0,
-                            sc_val
-                        )
-                    };
-                    res_lbl_apply.set_text(&meta);
-                    mon_status_apply.add_css_class("status-text-ok");
-                    let ok_msg = if ui_lang().is_en() {
-                        format!(
-                            "Applied and saved {} ({:.2}x scale) for {}",
-                            mode_spec, sc_val, out_name
-                        )
-                    } else {
-                        format!(
-                            "{} için {} ({:.2}x ölçek) uygulandı ve kaydedildi",
-                            out_name, mode_spec, sc_val
-                        )
-                    };
-                    mon_status_apply.set_text(&ok_msg);
-                    mon_status_apply.set_visible(true);
-                }
-                Err(err) => {
-                    mon_status_apply.add_css_class("status-text-warn");
-                    let err_msg = if ui_lang().is_en() {
-                        format!("Failed to apply mode {}: {}", mode_spec, err)
-                    } else {
-                        format!("{} modu uygulanamadı: {}", mode_spec, err)
-                    };
-                    mon_status_apply.set_text(&err_msg);
-                    mon_status_apply.set_visible(true);
-                }
-            }
-        });
-        row_scale_sel.append(&mon_apply);
-        mon_card.append(&row_scale_sel);
-
-        let mon_sep = Separator::new(Orientation::Horizontal);
-        mon_card.append(&mon_sep);
-
-        // Controls row 3: Custom W x H @ Hz Manual Entry
-        let custom_row = GtkBox::new(Orientation::Horizontal, 8);
-        let c_lbl = Label::new(Some(t("Özel mod", "Custom mode")));
-        c_lbl.add_css_class("setting-subtext");
-        custom_row.append(&c_lbl);
-
-        let w_entry = gtk4::Entry::builder()
-            .text(out.current_width.to_string())
-            .width_chars(6)
-            .placeholder_text("1920")
-            .build();
-        w_entry.add_css_class("settings-mono");
-        let x_lbl = Label::new(Some("×"));
-        x_lbl.add_css_class("setting-subtext");
-        let h_entry = gtk4::Entry::builder()
-            .text(out.current_height.to_string())
-            .width_chars(6)
-            .placeholder_text("1080")
-            .build();
-        h_entry.add_css_class("settings-mono");
-        let at_lbl = Label::new(Some("@"));
-        at_lbl.add_css_class("setting-subtext");
-        let hz_entry = gtk4::Entry::builder()
-            .text(format!("{:.0}", out.current_refresh_mhz as f64 / 1000.0))
-            .width_chars(5)
-            .placeholder_text("60")
-            .build();
-        hz_entry.add_css_class("settings-mono");
-        let hz_u_lbl = Label::new(Some("Hz"));
-        hz_u_lbl.add_css_class("setting-subtext");
-
-        let custom_btn = Button::with_label(t("Özel modu uygula", "Apply custom mode"));
-        custom_btn.add_css_class("secondary-btn");
-        let out_custom = out.name.clone();
-        let st_custom = mon_status.clone();
-        let rl_custom = res_lbl.clone();
-        let w_ent_c = w_entry.clone();
-        let h_ent_c = h_entry.clone();
-        let hz_ent_c = hz_entry.clone();
-        let cur_sc = out.scale;
-        custom_btn.connect_clicked(move |_| {
-            for cls in ["status-text", "status-text-ok", "status-text-warn", "status-text-danger"] {
-                st_custom.remove_css_class(cls);
-            }
-            let w_ok = w_ent_c.text().trim().parse::<u32>().unwrap_or(0);
-            let h_ok = h_ent_c.text().trim().parse::<u32>().unwrap_or(0);
-            let hz_ok = hz_ent_c
-                .text()
-                .trim()
-                .replace(',', ".")
-                .parse::<f64>()
-                .unwrap_or(0.0);
-            if !(640..=7680).contains(&w_ok)
-                || !(480..=4320).contains(&h_ok)
-                || !(24.0..=500.0).contains(&hz_ok)
-            {
-                st_custom.add_css_class("status-text-danger");
-                st_custom.set_text(t(
-                    "Geçerli bir çözünürlük (640..7680 × 480..4320) ve yenileme hızı (24..500 Hz) girin",
-                    "Enter a valid resolution (640..7680 × 480..4320) and refresh rate (24..500 Hz)",
-                ));
-                st_custom.set_visible(true);
-                return;
-            }
-            let spec = format!("{}x{}@{:.3}", w_ok, h_ok, hz_ok);
-            match apply_per_output_mode_dynamically(&out_custom, &spec, true) {
-                Ok(()) => {
-                    let meta = if ui_lang().is_en() {
-                        format!(
-                            "Active mode: {}×{} @ {:.2} Hz · Scale: {:.2}x",
-                            w_ok, h_ok, hz_ok, cur_sc
-                        )
-                    } else {
-                        format!(
-                            "Etkin mod: {}×{} @ {:.2} Hz · Ölçek: {:.2}x",
-                            w_ok, h_ok, hz_ok, cur_sc
-                        )
-                    };
-                    rl_custom.set_text(&meta);
-                    st_custom.add_css_class("status-text-ok");
-                    let ok_msg = if ui_lang().is_en() {
-                        format!("Custom mode {} applied and saved", spec)
-                    } else {
-                        format!("Özel mod {} uygulandı ve kaydedildi", spec)
-                    };
-                    st_custom.set_text(&ok_msg);
-                    st_custom.set_visible(true);
-                }
-                Err(e) => {
-                    st_custom.add_css_class("status-text-warn");
-                    let err_msg = if ui_lang().is_en() {
-                        format!("Failed to apply custom mode: {}", e)
-                    } else {
-                        format!("Özel mod uygulanamadı: {}", e)
-                    };
-                    st_custom.set_text(&err_msg);
-                    st_custom.set_visible(true);
-                }
-            }
-        });
-
-        custom_row.append(&w_entry);
-        custom_row.append(&x_lbl);
-        custom_row.append(&h_entry);
-        custom_row.append(&at_lbl);
-        custom_row.append(&hz_entry);
-        custom_row.append(&hz_u_lbl);
-        let spacer = GtkBox::new(Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        custom_row.append(&spacer);
-        custom_row.append(&custom_btn);
-        mon_card.append(&custom_row);
-        mon_card.append(&mon_status);
-
-        sec_mon.append(&mon_card);
-    }
-    tab.append(&sec_mon);
-
-    // SECTION 2: Global DPI Scaling Across All Displays
-    let sec = GtkBox::new(Orientation::Vertical, 12);
-    sec.add_css_class("section-box");
-
-    let title = Label::new(Some(t("Genel ölçek", "Global scale")));
-    title.add_css_class("section-title");
-    title.set_halign(gtk4::Align::Start);
-    sec.append(&title);
-
-    let desc = Label::new(Some(t(
-        "Tüm ekranlardaki pencere ve metin boyutunu tek seferde ölçeklendirin",
-        "Scale window and text size across all displays at once",
-    )));
-    desc.add_css_class("setting-subtext");
-    desc.set_wrap(true);
-    desc.set_xalign(0.0);
-    desc.set_halign(gtk4::Align::Start);
-    sec.append(&desc);
-
-    let row_scale = GtkBox::new(Orientation::Horizontal, 12);
-    let lbl_scale = Label::new(Some(t("Sistem ölçeği", "System scale")));
-    lbl_scale.add_css_class("setting-label");
-    lbl_scale.set_hexpand(true);
-    lbl_scale.set_halign(gtk4::Align::Start);
-    row_scale.append(&lbl_scale);
-
-    let scale_model = StringList::new(&scale_presets);
-    let scale_dd = DropDown::new(Some(scale_model), None::<gtk4::Expression>);
-
-    let cur_scale = cfg.display.scale;
-    let mut selected_idx = 2;
-    for (i, &val) in scale_values.iter().enumerate() {
-        if (cur_scale - val).abs() < 0.04 {
-            selected_idx = i as u32;
-            break;
-        }
-    }
-    scale_dd.set_selected(selected_idx);
-    row_scale.append(&scale_dd);
-    sec.append(&row_scale);
-
-    let status_lbl = Label::new(None);
-    status_lbl.add_css_class("status-text-ok");
-    status_lbl.set_halign(gtk4::Align::Start);
-    status_lbl.set_visible(false);
-
-    let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-    btn_box.set_margin_top(4);
-
-    let apply_btn = Button::with_label(t("Tüm ekranlara uygula", "Apply to all displays"));
-    apply_btn.add_css_class("action-btn");
-
-    let scale_dd_clone = scale_dd.clone();
-    let status_clone = status_lbl.clone();
-
-    apply_btn.connect_clicked(move |_| {
-        let idx = scale_dd_clone.selected() as usize;
-        let chosen_scale = if idx < scale_values.len() {
-            scale_values[idx]
-        } else {
-            1.00
-        };
-
-        let mut c = SolarConfig::load();
-        c.display.scale = chosen_scale;
-        c.display.text_scale = chosen_scale;
-        let _ = c.save();
-
-        apply_display_scale_dynamically(chosen_scale);
-
-        let ok_msg = if ui_lang().is_en() {
-            format!("Global scale {:.2}x applied and saved", chosen_scale)
-        } else {
-            format!("Genel ölçek {:.2}x uygulandı ve kaydedildi", chosen_scale)
-        };
-        status_clone.set_text(&ok_msg);
-        status_clone.set_visible(true);
-    });
-    btn_box.append(&apply_btn);
-
-    let reset_btn = Button::with_label(t("Sıfırla", "Reset"));
-    reset_btn.add_css_class("secondary-btn");
-    let scale_dd_reset = scale_dd.clone();
-    let status_reset = status_lbl.clone();
-    reset_btn.connect_clicked(move |_| {
-        scale_dd_reset.set_selected(2);
-        let mut c = SolarConfig::load();
-        c.display.scale = 1.00;
-        c.display.text_scale = 1.00;
-        let _ = c.save();
-        apply_display_scale_dynamically(1.00);
-        status_reset.set_text(t(
-            "Ölçek varsayılan 1.00x değerine sıfırlandı",
-            "Scale reset to default 1.00x",
-        ));
-        status_reset.set_visible(true);
-    });
-    btn_box.append(&reset_btn);
-
-    sec.append(&btn_box);
-    sec.append(&status_lbl);
-    tab.append(&sec);
-
-    tab
+    crate::display_settings_gui::build_display_tab()
 }
 
 pub fn detect_screen_resolution_and_auto_scale() -> f64 {
@@ -7237,12 +6728,11 @@ pub fn apply_per_output_mode_dynamically(
         cfg.display.outputs[pos].mode = Some(mode_str.to_string());
         cfg.display.outputs[pos].custom_mode = applied_custom;
     } else {
-        cfg.display.outputs.push(solar_common::MonitorOutputConfig {
-            name: output_name.to_string(),
-            scale: cfg.display.scale,
-            mode: Some(mode_str.to_string()),
-            custom_mode: applied_custom,
-        });
+        let mut entry =
+            solar_common::MonitorOutputConfig::with_defaults(output_name.to_string(), cfg.display.scale);
+        entry.mode = Some(mode_str.to_string());
+        entry.custom_mode = applied_custom;
+        cfg.display.outputs.push(entry);
     }
     let _ = cfg.save();
     Ok(())
@@ -7266,23 +6756,34 @@ pub fn apply_per_output_scale_dynamically(output_name: &str, scale: f64) {
     if let Some(pos) = cfg.display.outputs.iter().position(|o| o.name == output_name) {
         cfg.display.outputs[pos].scale = scale;
     } else {
-        cfg.display.outputs.push(solar_common::MonitorOutputConfig {
-            name: output_name.to_string(),
+        cfg.display.outputs.push(solar_common::MonitorOutputConfig::with_defaults(
+            output_name.to_string(),
             scale,
-            mode: None,
-            custom_mode: false,
-        });
+        ));
     }
     let _ = cfg.save();
 }
 
-/// Applies `scale` dynamically only when at least one active Niri output currently differs
-/// from `scale` by more than `0.01`, avoiding unnecessary `niri.kdl` rewrites on hot-swap.
+/// Applies `scale` dynamically only when the user has NOT configured independent per-monitor
+/// settings and only a single active output exists (never clobbers multi-monitor scales).
 pub fn apply_display_scale_if_needed(scale: f64) {
+    let cfg = SolarConfig::load();
+    let mut active_count = 1usize;
     if let Ok(out) = Command::new("niri").args(["msg", "--json", "outputs"]).output() {
         if out.status.success() {
             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                 if let Some(obj) = val.as_object() {
+                    active_count = obj
+                        .values()
+                        .filter(|v| v.get("logical").map(|l| !l.is_null()).unwrap_or(false))
+                        .count()
+                        .max(1);
+                    if !crate::display_settings_gui::should_auto_apply_caelestia_scale(
+                        &cfg,
+                        active_count,
+                    ) {
+                        return;
+                    }
                     if !obj.is_empty() {
                         let all_match = obj.values().all(|v| {
                             v.get("logical")
@@ -7298,6 +6799,9 @@ pub fn apply_display_scale_if_needed(scale: f64) {
                 }
             }
         }
+    }
+    if !crate::display_settings_gui::should_auto_apply_caelestia_scale(&cfg, active_count) {
+        return;
     }
     apply_display_scale_dynamically(scale);
 }
@@ -7359,28 +6863,24 @@ pub fn apply_display_scale_dynamically(scale: f64) {
         cur
     });
 
-    // 3. Set GTK font / interface scaling factor
-    let _ = Command::new("gsettings")
-        .args(["set", "org.gnome.desktop.interface", "text-scaling-factor", &scale_str])
-        .status();
-
+    // 3. Do NOT mutate global `org.gnome.desktop.interface text-scaling-factor`
+    //    (per Spec G2 / 5.2, mutating global GTK text scaling double-scales mixed-DPI outputs).
     // 4. Sync Caelestia configuration
     sync_caelestia_scale(scale);
 
     // 5. Update SolarConfig
     let mut cfg = SolarConfig::load();
     cfg.display.scale = scale;
-    cfg.display.text_scale = scale;
     for op in &outputs_found {
         if let Some(pos) = cfg.display.outputs.iter().position(|o| o.name == *op) {
             cfg.display.outputs[pos].scale = scale;
         } else {
-            cfg.display.outputs.push(solar_common::MonitorOutputConfig {
-                name: op.clone(),
-                scale,
-                mode: None,
-                custom_mode: false,
-            });
+            cfg.display
+                .outputs
+                .push(solar_common::MonitorOutputConfig::with_defaults(
+                    op.clone(),
+                    scale,
+                ));
         }
     }
     let _ = cfg.save();

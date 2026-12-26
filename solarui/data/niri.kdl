@@ -368,6 +368,7 @@ window-rule {
     open-focused true
     open-fullscreen true
     server-titlebar false
+    variable-refresh-rate true
     geometry-corner-radius 0
     clip-to-geometry false
     background-effect {
@@ -379,6 +380,7 @@ window-rule {
     match app-id=r#"^(steam_app_.*|gamescope|cs2|dota2|hl2_linux|lutris)$"#
     open-floating false
     server-titlebar false
+    variable-refresh-rate true
     geometry-corner-radius 0
     clip-to-geometry false
     background-effect {

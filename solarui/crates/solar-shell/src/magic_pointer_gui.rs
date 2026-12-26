@@ -24,6 +24,7 @@ use solar_common::{
     t, BlazeAiProvider, CompanionCharacter, CompanionExpression, CompanionShape, OmnibarConfig,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -164,62 +165,218 @@ pub fn compute_pill_anchor(
 #[derive(Clone)]
 struct CapturedRegion {
     id: u64,
+    output_name: String,
     rect: SelectionRect,
     thumb: gdk_pixbuf::Pixbuf,
     vision: VisionAttachment,
 }
 
-struct OverlayState {
+/// Shared cross-monitor state so users can circle items on any connected monitor,
+/// compare regions across different displays, and dismiss all monitor overlays with one Esc.
+struct SharedOverlayState {
     started_at: Instant,
+    regions: Vec<CapturedRegion>,
+    next_region_id: u64,
+    active_pill_output: Option<String>,
+    windows: Vec<ApplicationWindow>,
+    canvases: Vec<DrawingArea>,
+    pill_refreshers: Vec<(String, Rc<dyn Fn()>)>,
+    closing: bool,
+}
+
+impl SharedOverlayState {
+    fn new() -> Self {
+        Self {
+            started_at: Instant::now(),
+            regions: Vec::new(),
+            next_region_id: 1,
+            active_pill_output: None,
+            windows: Vec::new(),
+            canvases: Vec::new(),
+            pill_refreshers: Vec::new(),
+            closing: false,
+        }
+    }
+
+    fn queue_draw_all(&self) {
+        for cv in &self.canvases {
+            cv.queue_draw();
+        }
+    }
+}
+
+struct MonitorOverlayState {
     mouse_x: f64,
     mouse_y: f64,
     pointer_inside: bool,
     hovering_pill: bool,
     dragging: bool,
     active_points: Vec<(f64, f64)>,
-    regions: Vec<CapturedRegion>,
-    next_region_id: u64,
     canvas_w: f64,
     canvas_h: f64,
 }
 
-impl OverlayState {
-    fn new() -> Self {
+impl MonitorOverlayState {
+    fn new(init_w: f64, init_h: f64, init_inside: bool) -> Self {
         Self {
-            started_at: Instant::now(),
-            mouse_x: 640.0,
-            mouse_y: 360.0,
-            pointer_inside: true,
+            mouse_x: init_w * 0.5,
+            mouse_y: init_h * 0.5,
+            pointer_inside: init_inside,
             hovering_pill: false,
             dragging: false,
             active_points: Vec::new(),
-            regions: Vec::new(),
-            next_region_id: 1,
-            canvas_w: 1280.0,
-            canvas_h: 800.0,
+            canvas_w: init_w.max(1.0),
+            canvas_h: init_h.max(1.0),
         }
     }
 }
 
-fn capture_frozen_screen_pixbuf() -> Option<gdk_pixbuf::Pixbuf> {
+/// Queries active (enabled) Niri output names via `niri msg --json outputs`.
+pub fn query_active_niri_outputs() -> Vec<String> {
+    let Ok(out) = Command::new("niri").args(["msg", "--json", "outputs"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return Vec::new();
+    };
+    let Some(obj) = val.as_object() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = obj
+        .iter()
+        .filter(|(_, data)| data.get("logical").map(|l| !l.is_null()).unwrap_or(false))
+        .map(|(name, _)| name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+fn query_focused_niri_output() -> Option<String> {
+    let out = Command::new("niri")
+        .args(["msg", "--json", "focused-output"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    val.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// Maps each GTK monitor's connector name to its authoritative Niri output name.
+/// Falls back deterministically when GTK omits a connector string or Niri is unavailable.
+pub fn match_monitors_to_outputs(
+    connectors: &[Option<String>],
+    niri_outputs: &[String],
+) -> Vec<Option<String>> {
+    let mut used = std::collections::HashSet::new();
+    let mut result = vec![None; connectors.len()];
+
+    for (idx, conn) in connectors.iter().enumerate() {
+        if let Some(c) = conn.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if niri_outputs.is_empty() || niri_outputs.iter().any(|o| o == c) {
+                used.insert(c.to_string());
+                result[idx] = Some(c.to_string());
+            }
+        }
+    }
+
+    let mut remaining = niri_outputs.iter().filter(|o| !used.contains(o.as_str()));
+    for slot in &mut result {
+        if slot.is_none() {
+            if let Some(next_out) = remaining.next() {
+                *slot = Some(next_out.clone());
+            }
+        }
+    }
+    result
+}
+
+fn capture_single_output_to_png(output_name: Option<&str>, idx: usize) -> Option<PathBuf> {
     let rt_dir = solar_common::get_solar_runtime_dir();
     let _ = fs::create_dir_all(&rt_dir);
     let _ = fs::set_permissions(&rt_dir, fs::Permissions::from_mode(0o700));
-    let tmp_png = rt_dir.join(format!("magic-screen-{}.png", std::process::id()));
+    let tmp_png = rt_dir.join(format!("magic-screen-{}-{}.png", std::process::id(), idx));
 
-    let ok = Command::new("/usr/bin/grim")
+    let mut cmd = Command::new("/usr/bin/grim");
+    if let Some(out) = output_name.filter(|s| !s.trim().is_empty()) {
+        cmd.args(["-o", out]);
+    }
+    let ok = cmd
         .arg(&tmp_png)
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
 
-    let pixbuf = if ok && tmp_png.is_file() {
-        gdk_pixbuf::Pixbuf::from_file(&tmp_png).ok()
+    if ok && tmp_png.is_file() {
+        Some(tmp_png)
     } else {
+        let _ = fs::remove_file(&tmp_png);
         None
-    };
+    }
+}
+
+fn capture_single_output_pixbuf(output_name: Option<&str>, idx: usize) -> Option<gdk_pixbuf::Pixbuf> {
+    let tmp_png = capture_single_output_to_png(output_name, idx)?;
+    let pixbuf = gdk_pixbuf::Pixbuf::from_file(&tmp_png).ok();
     let _ = fs::remove_file(&tmp_png);
     pixbuf
+}
+
+/// Captures each connected output in parallel with `grim -o <output>` so multi-monitor
+/// setups render 1:1 native captures per screen instead of squishing all monitors into one.
+pub fn capture_outputs_parallel(output_names: &[String]) -> HashMap<String, gdk_pixbuf::Pixbuf> {
+    let mut unique: Vec<String> = Vec::new();
+    for name in output_names {
+        if !name.trim().is_empty() && !unique.contains(name) {
+            unique.push(name.clone());
+        }
+    }
+    if unique.is_empty() {
+        return HashMap::new();
+    }
+    if unique.len() == 1 {
+        let mut map = HashMap::new();
+        if let Some(pb) = capture_single_output_pixbuf(Some(&unique[0]), 0) {
+            map.insert(unique[0].clone(), pb);
+        }
+        return map;
+    }
+
+    let handles: Vec<_> = unique
+        .into_iter()
+        .enumerate()
+        .map(|(idx, name)| {
+            std::thread::spawn(move || {
+                let png = capture_single_output_to_png(Some(&name), idx);
+                (name, png)
+            })
+        })
+        .collect();
+
+    let mut map = HashMap::new();
+    for h in handles {
+        if let Ok((name, Some(png))) = h.join() {
+            if let Ok(pb) = gdk_pixbuf::Pixbuf::from_file(&png) {
+                map.insert(name, pb);
+            }
+            let _ = fs::remove_file(&png);
+        }
+    }
+    map
+}
+
+pub(crate) fn push_region_bounded<T>(regions: &mut Vec<T>, item: T, max_regions: usize) {
+    if max_regions == 0 {
+        return;
+    }
+    while regions.len() >= max_regions {
+        regions.remove(0);
+    }
+    regions.push(item);
 }
 
 fn crop_region_from_pixbuf(
@@ -685,7 +842,9 @@ popover.mp-popover > contents {{
     )
 }
 
-/// Launches the fullscreen Wayland Blaze Magic Pointer overlay.
+/// Launches the fullscreen Wayland Blaze Magic Pointer overlay across every active monitor.
+/// Each output receives its own native `grim -o <output>` frozen capture and fullscreen window,
+/// sharing cross-monitor selections so regions can be circled and compared across screens.
 /// Pass `demo_select = true` only for automated visual verification harnesses.
 pub fn launch_magic_pointer_overlay(demo_select: bool) {
     let lock_path = magic_pointer_overlay_lock_path();
@@ -703,7 +862,14 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
     }
     let _ = fs::write(&lock_path, format!("{}\n", std::process::id()));
 
-    let frozen_screen = Rc::new(capture_frozen_screen_pixbuf());
+    let niri_outputs = query_active_niri_outputs();
+    let focused_output = query_focused_niri_output();
+    let per_output_captures = Rc::new(capture_outputs_parallel(&niri_outputs));
+    let fallback_capture = Rc::new(if per_output_captures.is_empty() {
+        capture_single_output_pixbuf(None, 0)
+    } else {
+        None
+    });
 
     let app = Application::builder()
         .application_id("tr.com.blazeos.MagicPointer")
@@ -723,92 +889,205 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         }
         crate::ai_privacy::attach_shared_privacy_css();
 
-        let win = ApplicationWindow::builder()
-            .application(app)
-            .title("Blaze Magic Pointer")
-            .decorated(false)
-            .build();
-        win.add_css_class("magic-pointer-window");
-        win.set_default_size(1280, 800);
-        win.fullscreen();
-
-        let state = Rc::new(RefCell::new(OverlayState::new()));
-        let overlay = Overlay::new();
-        overlay.set_hexpand(true);
-        overlay.set_vexpand(true);
-
-        let canvas = DrawingArea::new();
-        canvas.set_hexpand(true);
-        canvas.set_vexpand(true);
-        if let Some(blank) = gdk::Cursor::from_name("none", None) {
-            canvas.set_cursor(Some(&blank));
-        }
-        overlay.set_child(Some(&canvas));
-
-        // ── Compact Frosted-Glass Blaze AI Motion Prompt Pill ───────────────
-        let pill_card = GtkBox::new(Orientation::Vertical, 10);
-        pill_card.add_css_class("mp-pill-card");
-        pill_card.set_size_request(PILL_WIDTH as i32, -1);
-        pill_card.set_halign(Align::Start);
-        pill_card.set_valign(Align::Start);
-        pill_card.set_visible(false);
-        if let Some(default_cur) = gdk::Cursor::from_name("default", None) {
-            pill_card.set_cursor(Some(&default_cur));
-        }
-
-        let open_popovers = Rc::new(Cell::new(0u32));
-
-        // Track pointer entering/leaving the pill so custom cursor hides over UI controls
-        {
-            let hover_ctrl = EventControllerMotion::new();
-            let st_enter = state.clone();
-            let cv_enter = canvas.clone();
-            hover_ctrl.connect_enter(move |_, _, _| {
-                st_enter.borrow_mut().hovering_pill = true;
-                cv_enter.queue_draw();
-            });
-            let st_leave = state.clone();
-            let cv_leave = canvas.clone();
-            let pops_leave = open_popovers.clone();
-            hover_ctrl.connect_leave(move |_| {
-                if pops_leave.get() == 0 {
-                    st_leave.borrow_mut().hovering_pill = false;
-                    cv_leave.queue_draw();
+        // Enumerate all connected GDK monitors and map each one to its exact Niri output name.
+        let mut gdk_monitors: Vec<gdk::Monitor> = Vec::new();
+        if let Some(display) = gdk::Display::default() {
+            let list = display.monitors();
+            for i in 0..list.n_items() {
+                if let Some(obj) = list.item(i) {
+                    if let Ok(mon) = obj.downcast::<gdk::Monitor>() {
+                        gdk_monitors.push(mon);
+                    }
                 }
-            });
-            pill_card.add_controller(hover_ctrl);
+            }
         }
+        let connectors: Vec<Option<String>> = gdk_monitors
+            .iter()
+            .map(|m| m.connector().map(|s| s.to_string()))
+            .collect();
+        let matched_outputs = match_monitors_to_outputs(&connectors, &niri_outputs);
 
-        // Top row: thumbnails + hint + close button
-        let top_row = GtkBox::new(Orientation::Horizontal, 8);
-        let thumbs_box = GtkBox::new(Orientation::Horizontal, 8);
-        thumbs_box.set_hexpand(true);
-        top_row.append(&thumbs_box);
-
-        let title_col = GtkBox::new(Orientation::Vertical, 2);
-        title_col.set_valign(Align::Center);
-        let brand_lbl = Label::new(Some("Blaze AI Motion"));
-        brand_lbl.add_css_class("mp-title");
-        brand_lbl.set_halign(Align::End);
-        let hint_lbl = Label::new(Some(t(
-            "+ Başka alan seçebilirsiniz",
-            "+ Circle another area to compare",
-        )));
-        hint_lbl.add_css_class("mp-sub");
-        hint_lbl.set_halign(Align::End);
-        title_col.append(&brand_lbl);
-        title_col.append(&hint_lbl);
-        top_row.append(&title_col);
-
-        let close_btn = Button::with_label("×");
-        close_btn.add_css_class("mp-close-btn");
-        close_btn.set_valign(Align::Start);
+        let monitor_specs: Vec<(Option<gdk::Monitor>, String, f64, f64)> = if gdk_monitors.is_empty()
         {
-            let w = win.clone();
-            close_btn.connect_clicked(move |_| w.close());
-        }
-        top_row.append(&close_btn);
-        pill_card.append(&top_row);
+            let name = focused_output
+                .clone()
+                .or_else(|| niri_outputs.first().cloned())
+                .unwrap_or_else(|| "default".to_string());
+            vec![(None, name, 1280.0, 800.0)]
+        } else {
+            gdk_monitors
+                .into_iter()
+                .enumerate()
+                .map(|(idx, mon)| {
+                    let geom = mon.geometry();
+                    let w = (geom.width().max(320)) as f64;
+                    let h = (geom.height().max(240)) as f64;
+                    let out_name = matched_outputs
+                        .get(idx)
+                        .and_then(|o| o.clone())
+                        .or_else(|| mon.connector().map(|s| s.to_string()))
+                        .unwrap_or_else(|| format!("monitor-{}", idx));
+                    (Some(mon), out_name, w, h)
+                })
+                .collect()
+        };
+
+        let primary_focus_output = focused_output
+            .clone()
+            .filter(|f| monitor_specs.iter().any(|(_, n, _, _)| n == f))
+            .unwrap_or_else(|| monitor_specs[0].1.clone());
+
+        let shared = Rc::new(RefCell::new(SharedOverlayState::new()));
+        let close_all_windows: Rc<dyn Fn()> = {
+            let sh = shared.clone();
+            let lp = lock_cleanup.clone();
+            Rc::new(move || {
+                let wins = {
+                    let mut s = sh.borrow_mut();
+                    if s.closing {
+                        return;
+                    }
+                    s.closing = true;
+                    // Break Rc cycles cleanly so every monitor window, Pixbuf, and 60 FPS timer drops immediately.
+                    s.pill_refreshers.clear();
+                    s.canvases.clear();
+                    std::mem::take(&mut s.windows)
+                };
+                let _ = fs::remove_file(&lp);
+                for w in wins {
+                    w.close();
+                }
+            })
+        };
+
+        let refresh_all_pills: Rc<dyn Fn()> = {
+            let sh = shared.clone();
+            Rc::new(move || {
+                let callbacks: Vec<Rc<dyn Fn()>> = sh
+                    .borrow()
+                    .pill_refreshers
+                    .iter()
+                    .map(|(_, cb)| cb.clone())
+                    .collect();
+                for cb in callbacks {
+                    cb();
+                }
+                sh.borrow().queue_draw_all();
+            })
+        };
+
+        for (mon_opt, output_name, init_w, init_h) in monitor_specs {
+            let is_primary_focus = output_name == primary_focus_output;
+            let frozen_screen: Rc<Option<gdk_pixbuf::Pixbuf>> = Rc::new(
+                per_output_captures
+                    .get(&output_name)
+                    .cloned()
+                    .or_else(|| {
+                        if per_output_captures.len() == 1 {
+                            per_output_captures.values().next().cloned()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| (*fallback_capture).clone()),
+            );
+
+            let win = ApplicationWindow::builder()
+                .application(app)
+                .title(format!("Blaze Magic Pointer ({})", output_name))
+                .decorated(false)
+                .build();
+            win.add_css_class("magic-pointer-window");
+            win.set_default_size(init_w as i32, init_h as i32);
+            if let Some(ref mon) = mon_opt {
+                win.fullscreen_on_monitor(mon);
+            } else {
+                win.fullscreen();
+            }
+
+            let state = Rc::new(RefCell::new(MonitorOverlayState::new(
+                init_w,
+                init_h,
+                is_primary_focus,
+            )));
+            let overlay = Overlay::new();
+            overlay.set_hexpand(true);
+            overlay.set_vexpand(true);
+
+            let canvas = DrawingArea::new();
+            canvas.set_hexpand(true);
+            canvas.set_vexpand(true);
+            if let Some(blank) = gdk::Cursor::from_name("none", None) {
+                canvas.set_cursor(Some(&blank));
+            }
+            overlay.set_child(Some(&canvas));
+
+            shared.borrow_mut().windows.push(win.clone());
+            shared.borrow_mut().canvases.push(canvas.clone());
+
+            // ── Compact Frosted-Glass Blaze AI Motion Prompt Pill ───────────────
+            let pill_card = GtkBox::new(Orientation::Vertical, 10);
+            pill_card.add_css_class("mp-pill-card");
+            pill_card.set_size_request(PILL_WIDTH as i32, -1);
+            pill_card.set_halign(Align::Start);
+            pill_card.set_valign(Align::Start);
+            pill_card.set_visible(false);
+            if let Some(default_cur) = gdk::Cursor::from_name("default", None) {
+                pill_card.set_cursor(Some(&default_cur));
+            }
+
+            let open_popovers = Rc::new(Cell::new(0u32));
+
+            {
+                let hover_ctrl = EventControllerMotion::new();
+                let st_enter = state.clone();
+                let cv_enter = canvas.clone();
+                hover_ctrl.connect_enter(move |_, _, _| {
+                    st_enter.borrow_mut().hovering_pill = true;
+                    cv_enter.queue_draw();
+                });
+                let st_leave = state.clone();
+                let cv_leave = canvas.clone();
+                let pops_leave = open_popovers.clone();
+                hover_ctrl.connect_leave(move |_| {
+                    if pops_leave.get() == 0 {
+                        st_leave.borrow_mut().hovering_pill = false;
+                        cv_leave.queue_draw();
+                    }
+                });
+                pill_card.add_controller(hover_ctrl);
+            }
+
+            // Top row: thumbnails + hint + close button
+            let top_row = GtkBox::new(Orientation::Horizontal, 8);
+            let thumbs_box = GtkBox::new(Orientation::Horizontal, 8);
+            thumbs_box.set_hexpand(true);
+            top_row.append(&thumbs_box);
+
+            let title_col = GtkBox::new(Orientation::Vertical, 2);
+            title_col.set_valign(Align::Center);
+            let brand_lbl = Label::new(Some("Blaze AI Motion"));
+            brand_lbl.add_css_class("mp-title");
+            brand_lbl.set_halign(Align::End);
+            let hint_lbl = Label::new(Some(t(
+                "+ Başka alan seçebilirsiniz",
+                "+ Circle another area to compare",
+            )));
+            hint_lbl.add_css_class("mp-sub");
+            hint_lbl.set_halign(Align::End);
+            title_col.append(&brand_lbl);
+            title_col.append(&hint_lbl);
+            top_row.append(&title_col);
+
+            let close_btn = Button::with_label("×");
+            close_btn.add_css_class("mp-close-btn");
+            close_btn.set_valign(Align::Start);
+            {
+                let close_all = close_all_windows.clone();
+                close_btn.connect_clicked(move |_| close_all());
+            }
+            top_row.append(&close_btn);
+            pill_card.append(&top_row);
 
         // Synced Blaze AI Motion Companion Character & Model selector strip
         let selector_row = GtkBox::new(Orientation::Horizontal, 8);
@@ -940,21 +1219,25 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         let show_consent_gate: Rc<dyn Fn(crate::ai_privacy::ConsentGateMode)> = {
             let wrap = consent_overlay_wrap.clone();
             let st_g = state.clone();
+            let sh_g = shared.clone();
             let cv_g = canvas.clone();
             let sync_g = sync_ai_selectors.clone();
-            let win_g = win.clone();
+            let close_all_g = close_all_windows.clone();
             let pill_g = pill_card.clone();
             let pend_g = pending_cloud_selection.clone();
+            let my_out_g = output_name.clone();
             Rc::new(move |mode: crate::ai_privacy::ConsentGateMode| {
                 while let Some(ch) = wrap.first_child() {
                     wrap.remove(&ch);
                 }
                 let wrap_ok = wrap.clone();
                 let st_ok = st_g.clone();
+                let sh_ok = sh_g.clone();
                 let cv_ok = cv_g.clone();
                 let sync_ok = sync_g.clone();
                 let pill_ok = pill_g.clone();
                 let pend_ok = pend_g.clone();
+                let my_out_ok = my_out_g.clone();
                 let on_accepted: Rc<dyn Fn(solar_common::AiPrivacyConsentScope)> = Rc::new(move |scope| {
                     if let Some((prov, model_id)) = pend_ok.borrow_mut().take() {
                         if scope == solar_common::AiPrivacyConsentScope::CloudAndLocal {
@@ -966,7 +1249,12 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     }
                     wrap_ok.set_visible(false);
                     st_ok.borrow_mut().hovering_pill = false;
-                    if !st_ok.borrow().regions.is_empty() {
+                    let should_show_pill = {
+                        let sh = sh_ok.borrow();
+                        !sh.regions.is_empty()
+                            && sh.active_pill_output.as_deref() == Some(my_out_ok.as_str())
+                    };
+                    if should_show_pill {
                         pill_ok.set_visible(true);
                     }
                     sync_ok();
@@ -975,7 +1263,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 let wrap_c = wrap.clone();
                 let st_c = st_g.clone();
                 let cv_c = cv_g.clone();
-                let win_c = win_g.clone();
+                let close_all_c = close_all_g.clone();
                 let pend_c = pend_g.clone();
                 let is_upgrade_or_view = matches!(
                     mode,
@@ -989,7 +1277,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                         st_c.borrow_mut().hovering_pill = false;
                         cv_c.queue_draw();
                     } else {
-                        win_c.close();
+                        close_all_c();
                     }
                 });
                 let card = crate::ai_privacy::build_ai_consent_gate_panel(
@@ -1358,10 +1646,10 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         let open_studio_btn = Button::with_label(t("Blaze AI Motion'da Aç", "Open in Blaze AI Motion"));
         open_studio_btn.add_css_class("mp-chip");
         {
-            let w = win.clone();
+            let close_all = close_all_windows.clone();
             open_studio_btn.connect_clicked(move |_| {
                 let _ = Command::new("solar-shell").arg("omnibar").spawn();
-                w.close();
+                close_all();
             });
         }
         answer_actions.append(&copy_btn);
@@ -1373,26 +1661,35 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
         overlay.add_overlay(&consent_overlay_wrap);
         win.set_child(Some(&overlay));
 
-        // Helper to refresh thumbnails and pill anchor position
+        // Helper to refresh thumbnails and pill anchor position on this monitor
         let refresh_pill: Rc<dyn Fn()> = {
             let state = state.clone();
+            let shared = shared.clone();
+            let refresh_all = refresh_all_pills.clone();
             let thumbs_box = thumbs_box.clone();
             let pill_card = pill_card.clone();
             let chip_compare = chip_compare.clone();
             let canvas = canvas.clone();
             let prompt_entry = prompt_entry.clone();
+            let my_output = output_name.clone();
 
             Rc::new(move || {
                 while let Some(child) = thumbs_box.first_child() {
                     thumbs_box.remove(&child);
                 }
-                let (regions_snap, cw, ch) = {
+                let (regions_snap, active_out) = {
+                    let sh = shared.borrow();
+                    (sh.regions.clone(), sh.active_pill_output.clone())
+                };
+                let (cw, ch) = {
                     let st = state.borrow();
-                    (st.regions.clone(), st.canvas_w, st.canvas_h)
+                    (st.canvas_w, st.canvas_h)
                 };
 
-                if regions_snap.is_empty() {
+                if regions_snap.is_empty() || active_out.as_deref() != Some(my_output.as_str()) {
                     pill_card.set_visible(false);
+                    // GTK4/Wayland does not reliably fire `leave` on hidden widgets; reset hover so cursor stays visible!
+                    state.borrow_mut().hovering_pill = false;
                     canvas.queue_draw();
                     return;
                 }
@@ -1412,42 +1709,33 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     rm.set_halign(Align::End);
                     rm.set_valign(Align::Start);
                     let reg_id = reg.id;
-                    let st_rm = state.clone();
-                    let cv_rm = canvas.clone();
-                    let pill_rm = pill_card.clone();
-                    let tb_rm = thumbs_box.clone();
-                    let cmp_rm = chip_compare.clone();
+                    let sh_rm = shared.clone();
+                    let refresh_rm = refresh_all.clone();
                     rm.connect_clicked(move |_| {
-                        let empty = {
-                            let mut st = st_rm.borrow_mut();
-                            st.regions.retain(|r| r.id != reg_id);
-                            cmp_rm.set_visible(st.regions.len() >= 2);
-                            st.regions.is_empty()
-                        };
-                        if empty {
-                            pill_rm.set_visible(false);
-                        }
-                        if let Some(parent_card) = tb_rm.first_child() {
-                            // Remove corresponding widget cleanly
-                            let mut cur = Some(parent_card);
-                            while let Some(w) = cur {
-                                let next = w.next_sibling();
-                                if w.widget_name().as_str() == format!("reg-{}", reg_id) {
-                                    tb_rm.remove(&w);
-                                    break;
-                                }
-                                cur = next;
+                        {
+                            let mut sh = sh_rm.borrow_mut();
+                            sh.regions.retain(|r| r.id != reg_id);
+                            if sh.regions.is_empty() {
+                                sh.active_pill_output = None;
+                            } else if let Some(last) = sh.regions.last() {
+                                sh.active_pill_output = Some(last.output_name.clone());
                             }
                         }
-                        cv_rm.queue_draw();
+                        refresh_rm();
                     });
                     card.set_widget_name(&format!("reg-{}", reg_id));
                     card.add_overlay(&rm);
                     thumbs_box.append(&card);
                 }
 
-                if let Some(last) = regions_snap.last() {
-                    let (ax, ay) = compute_pill_anchor(last.rect, cw, ch, PILL_WIDTH, PILL_EST_HEIGHT);
+                if let Some(last_here) = regions_snap
+                    .iter()
+                    .rev()
+                    .find(|r| r.output_name == my_output)
+                    .or_else(|| regions_snap.last())
+                {
+                    let (ax, ay) =
+                        compute_pill_anchor(last_here.rect, cw, ch, PILL_WIDTH, PILL_EST_HEIGHT);
                     pill_card.set_margin_start(ax);
                     pill_card.set_margin_top(ay);
                 }
@@ -1456,10 +1744,14 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 canvas.queue_draw();
             })
         };
+        shared
+            .borrow_mut()
+            .pill_refreshers
+            .push((output_name.clone(), refresh_pill.clone()));
 
         // Helper to dispatch multimodal query to Blaze AI Motion's configured provider
         let submit_query: Rc<dyn Fn(String)> = {
-            let state = state.clone();
+            let shared = shared.clone();
             let answer_wrap = answer_wrap.clone();
             let answer_lbl = answer_lbl.clone();
             let send_btn = send_btn.clone();
@@ -1482,7 +1774,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 if prompt.is_empty() {
                     return;
                 }
-                let visions: Vec<VisionAttachment> = state
+                let visions: Vec<VisionAttachment> = shared
                     .borrow()
                     .regions
                     .iter()
@@ -1597,17 +1889,23 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             });
         }
 
-        // Pointer motion tracking on canvas
+        // Pointer motion tracking on canvas (also hides cursor cleanly on monitors pointer left)
         {
             let motion = EventControllerMotion::new();
-            let st = state.clone();
-            let cv = canvas.clone();
+            let st_m = state.clone();
+            let cv_m = canvas.clone();
             motion.connect_motion(move |_, x, y| {
-                let mut s = st.borrow_mut();
+                let mut s = st_m.borrow_mut();
                 s.mouse_x = x;
                 s.mouse_y = y;
                 s.pointer_inside = true;
-                cv.queue_draw();
+                cv_m.queue_draw();
+            });
+            let st_l = state.clone();
+            let cv_l = canvas.clone();
+            motion.connect_leave(move |_| {
+                st_l.borrow_mut().pointer_inside = false;
+                cv_l.queue_draw();
             });
             canvas.add_controller(motion);
         }
@@ -1653,10 +1951,12 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             });
 
             let st_end = state.clone();
+            let sh_end = shared.clone();
             let scr_end = frozen_screen.clone();
-            let refresh_end = refresh_pill.clone();
+            let refresh_end = refresh_all_pills.clone();
             let cv_end = canvas.clone();
             let gate_end = consent_overlay_wrap.clone();
+            let out_end = output_name.clone();
             drag.connect_drag_end(move |g, ox, oy| {
                 if gate_end.is_visible() {
                     return;
@@ -1673,19 +1973,24 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
 
                 if let Some(rect) = compute_selection_rect(&pts, cw, ch) {
                     if let Some(ref screen_pb) = *scr_end {
-                        if let Some((thumb, vision)) = crop_region_from_pixbuf(screen_pb, rect, cw, ch) {
-                            let mut s = st_end.borrow_mut();
-                            if s.regions.len() >= MAX_REGIONS {
-                                s.regions.remove(0);
-                            }
-                            let id = s.next_region_id;
-                            s.next_region_id += 1;
-                            s.regions.push(CapturedRegion {
-                                id,
-                                rect,
-                                thumb,
-                                vision,
-                            });
+                        if let Some((thumb, vision)) =
+                            crop_region_from_pixbuf(screen_pb, rect, cw, ch)
+                        {
+                            let mut sh = sh_end.borrow_mut();
+                            let id = sh.next_region_id;
+                            sh.next_region_id += 1;
+                            push_region_bounded(
+                                &mut sh.regions,
+                                CapturedRegion {
+                                    id,
+                                    output_name: out_end.clone(),
+                                    rect,
+                                    thumb,
+                                    vision,
+                                },
+                                MAX_REGIONS,
+                            );
+                            sh.active_pill_output = Some(out_end.clone());
                         }
                     }
                     refresh_end();
@@ -1696,10 +2001,10 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             canvas.add_controller(drag);
         }
 
-        // Escape key dismisses open popovers / viewer overlay first, then closes overlay instantly
+        // Escape key dismisses open popovers / viewer overlay first, then closes ALL monitor overlays
         {
             let key_ctrl = EventControllerKey::new();
-            let w = win.clone();
+            let close_all_esc = close_all_windows.clone();
             let cp = char_pop.clone();
             let mp = model_pop.clone();
             let gate_esc = consent_overlay_wrap.clone();
@@ -1723,7 +2028,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                         cv_esc.queue_draw();
                         return glib::Propagation::Stop;
                     }
-                    w.close();
+                    close_all_esc();
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
@@ -1731,14 +2036,16 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             win.add_controller(key_ctrl);
         }
 
-        // 60 FPS Cairo Drawing Callback
+        // 60 FPS Cairo Drawing Callback (isolated 1:1 per monitor)
         {
             let st_draw = state.clone();
+            let sh_draw = shared.clone();
             let scr_draw = frozen_screen.clone();
+            let my_out_draw = output_name.clone();
             canvas.set_draw_func(move |_area, cr, width, height| {
                 let w = width as f64;
                 let h = height as f64;
-                let (mx, my, inside, hover_pill, dragging, elapsed_s, active_pts, regions) = {
+                let (mx, my, inside, hover_pill, dragging, active_pts) = {
                     let mut s = st_draw.borrow_mut();
                     s.canvas_w = w;
                     s.canvas_h = h;
@@ -1748,13 +2055,26 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                         s.pointer_inside,
                         s.hovering_pill,
                         s.dragging,
-                        s.started_at.elapsed().as_secs_f64(),
                         s.active_points.clone(),
-                        s.regions.iter().map(|r| (r.id, r.rect)).collect::<Vec<_>>(),
+                    )
+                };
+                let (elapsed_s, total_regions, regions_here) = {
+                    let sh = sh_draw.borrow();
+                    let list: Vec<(usize, SelectionRect)> = sh
+                        .regions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.output_name == my_out_draw)
+                        .map(|(global_idx, r)| (global_idx + 1, r.rect))
+                        .collect();
+                    (
+                        sh.started_at.elapsed().as_secs_f64(),
+                        sh.regions.len(),
+                        list,
                     )
                 };
 
-                // 1. Frozen desktop screenshot
+                // 1. Frozen desktop screenshot for THIS monitor only (1:1 aspect ratio)
                 if let Some(ref pb) = *scr_draw {
                     let sx = w / (pb.width().max(1) as f64);
                     let sy = h / (pb.height().max(1) as f64);
@@ -1768,8 +2088,8 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     let _ = cr.paint();
                 }
 
-                // 2. Soft dim veil outside selected regions (using even-odd cutout)
-                let dim_alpha = if !regions.is_empty() || dragging {
+                // 2. Soft dim veil outside selected regions on this monitor (using even-odd cutout)
+                let dim_alpha = if total_regions > 0 || dragging {
                     0.46
                 } else {
                     0.18
@@ -1777,7 +2097,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 cr.save().ok();
                 cr.set_fill_rule(cairo::FillRule::EvenOdd);
                 cr.rectangle(0.0, 0.0, w, h);
-                for &(_, r) in &regions {
+                for &(_, r) in &regions_here {
                     draw_rounded_rect(cr, r.x, r.y, r.w, r.h, 14.0);
                 }
                 if dragging {
@@ -1789,9 +2109,9 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 let _ = cr.fill();
                 cr.restore().ok();
 
-                // 3. Glowing animated prismatic frame around each captured region
+                // 3. Glowing animated prismatic frame around each captured region on this monitor
                 let phase = (elapsed_s * 0.7).sin() * 0.5 + 0.5;
-                for (idx, &(_, r)) in regions.iter().enumerate() {
+                for &(badge_num, r) in &regions_here {
                     draw_rounded_rect(cr, r.x, r.y, r.w, r.h, 14.0);
                     let grad = cairo::LinearGradient::new(
                         r.x,
@@ -1806,7 +2126,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     cr.set_line_width(2.6);
                     let _ = cr.stroke();
 
-                    // Numbered pill badge at top-left corner
+                    // Global numbered pill badge at top-left corner (matches cross-monitor tray)
                     let bx = r.x + 8.0;
                     let by = r.y + 8.0;
                     draw_rounded_rect(cr, bx, by, 22.0, 22.0, 11.0);
@@ -1819,7 +2139,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     cr.select_font_face("DM Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
                     cr.set_font_size(12.0);
                     cr.move_to(bx + 7.2, by + 15.2);
-                    let _ = cr.show_text(&(idx + 1).to_string());
+                    let _ = cr.show_text(&badge_num.to_string());
                 }
 
                 // 4. Live glowing prismatic lasso trail while dragging
@@ -1860,9 +2180,9 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     }
                 }
 
-                // 5. Custom Magic Pointer cursor + neon sparkle (hidden while interacting with prompt pill)
+                // 5. Custom Magic Pointer cursor + neon sparkle (only on monitor containing pointer)
                 if inside && !hover_pill {
-                    let show_hint = regions.is_empty() && !dragging;
+                    let show_hint = total_regions == 0 && !dragging;
                     draw_magic_cursor(cr, mx, my, elapsed_s, show_hint);
                 }
             });
@@ -1881,66 +2201,83 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
             });
         }
 
-        // Clean up single-instance lock on window close
+        // Closing any monitor window closes all monitor windows and cleans lock cleanly
         {
-            let lp = lock_cleanup.clone();
+            let close_all_req = close_all_windows.clone();
+            let sh_req = shared.clone();
             win.connect_close_request(move |_| {
-                let _ = fs::remove_file(&lp);
+                if !sh_req.borrow().closing {
+                    close_all_req();
+                }
                 glib::Propagation::Proceed
             });
         }
 
-        // Optional deterministic multi-region demo preview (used by QEMU visual verification)
-        if !SolarConfig::load().omnibar.has_valid_ai_consent() {
-            show_consent_gate(crate::ai_privacy::ConsentGateMode::FullCard);
-        } else if demo_select {
-            let st_demo = state.clone();
-            let scr_demo = frozen_screen.clone();
-            let ref_demo = refresh_pill.clone();
-            let ent_demo = prompt_entry.clone();
-            glib::timeout_add_local_once(Duration::from_millis(450), move || {
-                let (cw, ch) = {
-                    let s = st_demo.borrow();
-                    (s.canvas_w, s.canvas_h)
-                };
-                let r1 = SelectionRect {
-                    x: cw * 0.10,
-                    y: ch * 0.14,
-                    w: cw * 0.28,
-                    h: ch * 0.30,
-                };
-                let r2 = SelectionRect {
-                    x: cw * 0.44,
-                    y: ch * 0.18,
-                    w: cw * 0.32,
-                    h: ch * 0.30,
-                };
-                if let Some(ref pb) = *scr_demo {
-                    let mut s = st_demo.borrow_mut();
-                    for rect in [r1, r2] {
-                        if let Some((thumb, vision)) = crop_region_from_pixbuf(pb, rect, cw, ch) {
-                            let id = s.next_region_id;
-                            s.next_region_id += 1;
-                            s.regions.push(CapturedRegion {
-                                id,
-                                rect,
-                                thumb,
-                                vision,
-                            });
+        // Optional deterministic multi-region demo preview / consent gate on focused monitor
+        if is_primary_focus {
+            if !SolarConfig::load().omnibar.has_valid_ai_consent() {
+                show_consent_gate(crate::ai_privacy::ConsentGateMode::FullCard);
+            } else if demo_select {
+                let st_demo = state.clone();
+                let sh_demo = shared.clone();
+                let scr_demo = frozen_screen.clone();
+                let ref_demo = refresh_all_pills.clone();
+                let ent_demo = prompt_entry.clone();
+                let out_demo = output_name.clone();
+                glib::timeout_add_local_once(Duration::from_millis(450), move || {
+                    let (cw, ch) = {
+                        let s = st_demo.borrow();
+                        (s.canvas_w, s.canvas_h)
+                    };
+                    let r1 = SelectionRect {
+                        x: cw * 0.10,
+                        y: ch * 0.14,
+                        w: cw * 0.28,
+                        h: ch * 0.30,
+                    };
+                    let r2 = SelectionRect {
+                        x: cw * 0.44,
+                        y: ch * 0.18,
+                        w: cw * 0.32,
+                        h: ch * 0.30,
+                    };
+                    if let Some(ref pb) = *scr_demo {
+                        let mut sh = sh_demo.borrow_mut();
+                        for rect in [r1, r2] {
+                            if let Some((thumb, vision)) =
+                                crop_region_from_pixbuf(pb, rect, cw, ch)
+                            {
+                                let id = sh.next_region_id;
+                                sh.next_region_id += 1;
+                                push_region_bounded(
+                                    &mut sh.regions,
+                                    CapturedRegion {
+                                        id,
+                                        output_name: out_demo.clone(),
+                                        rect,
+                                        thumb,
+                                        vision,
+                                    },
+                                    MAX_REGIONS,
+                                );
+                            }
                         }
+                        sh.active_pill_output = Some(out_demo.clone());
+                        let mut s = st_demo.borrow_mut();
+                        s.mouse_x = r2.x + r2.w - 28.0;
+                        s.mouse_y = r2.y + 34.0;
                     }
-                    s.mouse_x = r2.x + r2.w - 28.0;
-                    s.mouse_y = r2.y + 34.0;
-                }
-                ent_demo.set_text(t(
-                    "Bu iki alanı karşılaştır ve özetle",
-                    "Compare these two regions and summarize them",
-                ));
-                ref_demo();
-            });
+                    ent_demo.set_text(t(
+                        "Bu iki alanı karşılaştır ve özetle",
+                        "Compare these two regions and summarize them",
+                    ));
+                    ref_demo();
+                });
+            }
         }
 
         win.present();
+        }
     });
 
     app.run_with_args::<&str>(&[]);
@@ -2004,5 +2341,62 @@ mod tests {
         assert_eq!(shape, CompanionShape::Circle);
         assert_eq!(color, "#eab308");
         assert!(glasses);
+    }
+
+    #[test]
+    fn match_monitors_to_outputs_maps_connectors_and_handles_missing_metadata() {
+        let niri = vec!["DP-1".to_string(), "HDMI-A-1".to_string(), "eDP-1".to_string()];
+        let mapped = match_monitors_to_outputs(
+            &[Some("HDMI-A-1".to_string()), None, Some("DP-1".to_string())],
+            &niri,
+        );
+        assert_eq!(
+            mapped,
+            vec![
+                Some("HDMI-A-1".to_string()),
+                Some("eDP-1".to_string()),
+                Some("DP-1".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn crop_region_from_pixbuf_preserves_independent_aspect_ratios_across_landscape_and_portrait_monitors() {
+        // Landscape 2K monitor (2560x1440 scaled 1.25 -> logical 2048x1152)
+        let pb_land = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 2560, 1440)
+            .expect("landscape pixbuf");
+        let sel_land = SelectionRect {
+            x: 100.0,
+            y: 100.0,
+            w: 400.0,
+            h: 200.0,
+        };
+        let (_thumb_l, vis_l) =
+            crop_region_from_pixbuf(&pb_land, sel_land, 2048.0, 1152.0).expect("crop landscape");
+        assert_eq!(vis_l.width, 500);
+        assert_eq!(vis_l.height, 250);
+
+        // Rotated portrait monitor (1080x1920 @ 1.0x)
+        let pb_port = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 1080, 1920)
+            .expect("portrait pixbuf");
+        let sel_port = SelectionRect {
+            x: 80.0,
+            y: 400.0,
+            w: 300.0,
+            h: 600.0,
+        };
+        let (_thumb_p, vis_p) =
+            crop_region_from_pixbuf(&pb_port, sel_port, 1080.0, 1920.0).expect("crop portrait");
+        assert_eq!(vis_p.width, 300);
+        assert_eq!(vis_p.height, 600);
+    }
+
+    #[test]
+    fn shared_region_list_evicts_oldest_across_monitors_at_max_regions() {
+        let mut items: Vec<&str> = Vec::new();
+        for tag in ["DP-1#1", "HDMI-A-1#2", "DP-1#3", "HDMI-A-1#4", "DP-1#5"] {
+            push_region_bounded(&mut items, tag, MAX_REGIONS);
+        }
+        assert_eq!(items, vec!["HDMI-A-1#2", "DP-1#3", "HDMI-A-1#4", "DP-1#5"]);
     }
 }

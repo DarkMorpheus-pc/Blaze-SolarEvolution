@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.12.10
+Version:        5.13.0
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -134,6 +134,7 @@ PY
 /usr/share/applications/blazeos-welcome.desktop
 /usr/share/applications/blaze-style-center.desktop
 /usr/share/applications/blaze-system-monitor.desktop
+/usr/share/applications/blaze-power-manager.desktop
 /usr/share/applications/solar-settings.desktop
 /usr/share/applications/solar-welcome.desktop
 /usr/share/applications/solarui-mimeapps.list
@@ -184,14 +185,17 @@ PY
 /usr/share/plymouth/themes/blazeos
 /usr/share/sounds/blazeos
 /usr/share/sddm/themes/pixie
+%attr(0755,root,root) /usr/libexec/blazeos-power-ctl
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-compositor
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-customize
 %attr(0755,root,root) /usr/libexec/blazeos-sddm-sync-wallpaper
 %attr(0755,root,root) /usr/libexec/blazeos-wallpaper-portal
 %attr(0755,root,root) /usr/libexec/blazeos-plymouth-failsafe
 /usr/share/dbus-1/services/org.blazeos.WallpaperPortal.service
+/usr/share/polkit-1/actions/tr.com.blazeos.PowerControl.policy
 /usr/share/polkit-1/actions/tr.com.blazeos.SddmCustomize.policy
 /usr/share/polkit-1/actions/tr.com.blazeos.SddmSyncWallpaper.policy
+/usr/share/polkit-1/rules.d/50-blazeos-power-control.rules
 /usr/share/polkit-1/rules.d/50-blazeos-sddm-wallpaper.rules
 /usr/share/wayland-sessions/solarui.desktop
 /usr/share/xdg-desktop-portal/portals/blazeos.portal
@@ -294,6 +298,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.13.0-1
+- Ship hardened Polkit power helper (/usr/libexec/blazeos-power-ctl), tr.com.blazeos.PowerControl.policy, 50-blazeos-power-control.rules, and blaze-power-manager.desktop
+- Enable on-demand game VRR window-rules across stock SolarUI niri.kdl templates
 * Thu Dec 24 2026 Blaze Release <release@blazeos.com.tr> - 5.12.10-1
 - Require xdg-desktop-portal, xdg-desktop-portal-gtk, and xdg-desktop-portal-gnome so Wayland ScreenCast (Discord, OBS, Blaze Motion) works out of the box on all Fedora bases
 - Remove disallowed [Added Associations] block from /usr/share/applications/solarui-mimeapps.list per Freedesktop MIME Apps spec

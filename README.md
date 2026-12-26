@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.12.10
+# Blaze SolarEvolution 5.13.0
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.12.10`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.13.0`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -43,7 +43,19 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.10
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.13.0
+
+Bu ozellik ve masaustu deneyimi surumu (`5.13.0`, `+0.01`, Fedora 45 tabanli), coklu monitor destegini uctan uca yeniler, **Blaze Power Manager** donanim/termal guc yoneticisini ekler, manuel kabuk gecislerine sinematik boyut gecisi kazandirir ve Dosyalar uzerinden anlik duvar kagidi senkronizasyonunu duzeltir:
+
+- **Blaze Power Manager (`solarui-5.13.0-1.blaze`, `solarui-config-5.13.0-1.blaze`):** Bagimsiz uygulama (`solar-shell power`, `blaze-power-manager.desktop`) ve SolarUI Ayarlar `Guc ve Pil` sekmesi olarak sunulan yerel GTK4/Cairo guc ve termal kontrol merkezi. Canli pil yuzdesi, pil sagligi, sarj/desarj hizi (`W` / `%/sa`), kalan sure, fan devri (`RPM`) ve CPU sicakligi; 4 kartli **Termal Yonetim** (`Optimize`, `Serin / Cool`, `Sessiz`, `Ultra Performans` + OS guc profili esitleme); 5 modlu **Pil Sarj Ayarlari** (`Uyarlanabilir`, `Oncelikli AC`, `Standart`, `ExpressCharge`, `Ozel` %50-95 / %55-100 histerezisli esikler); geri alinabilir **Pil Uzatici (Battery Extender)**; ve destekleyen donanimlarda Dell WMI sysman firmware kontrolleri icerir. Tum ayricalikli sysfs yazimlari yalnizca izin listeli, `O_NOFOLLOW` ve `python3 -I` korumali Polkit yardimcisi (`/usr/libexec/blazeos-power-ctl`) uzerinden yapilir.
+- **Dinamik Tek/Coklu Monitor Ekran Ayarlari ve 15 sn / `Esc` Siyah Ekran Korumasi (`solarui-5.13.0-1.blaze`):** Tek monitorde sade duzen; 2+ monitorde etkilesimli yerlesim haritasi ve her ekran icin bagimsiz Cozunurluk, Hz, Olcek, Dondurme (`0/90/180/270`), VRR (`Kapali`/`Acik`/`Istege bagli - Oyunlar`), Birincil Ekran ve Ac/Kapa kontrolleri. Degisiklikler once yalnizca gecici olarak Niri'ye uygulanir ve klavye odagi **Geri Al (`Esc`)** dugmesinde olan 15 saniyelik onay cubugu acilir; yalnizca **Koru** secildiginde `niri.kdl` uzerine kalici yazilir.
+- **Gercek Coklu Monitor Circle to Search (`Blaze Magic Pointer`):** Her aktif monitor icin paralel `grim -o <ekran>` yakalamasi ve bagimsiz tam ekran katmani (`fullscreen_on_monitor`) ile coklu ekranlarda goruntu sunmesi giderildi; ekranlar arasi ortak secim (4 bolgeye kadar) ve tek `Esc` ile kapanis eklendi.
+- **3 Vuruslu "Boyut degistiriliyor..." Kabuk Gecis Katmani (`/usr/share/solarui/shell-transition/shell.qml`):** Manuel kabuk degisimlerinde gri ekran gorunmesini engellemek icin `WlrLayer.Overlay` uzerinde 3 ritimli uzaklasma, GPU blurlu duvar kagidi (`MultiEffect` + otomatik yazilim render yedegi) ve yeni kabuk hazir olunca 3 vuruslu yaklasma animasyonu eklendi.
+- **Dosyalar (Nautilus) Anlik Duvar Kagidi Senkronizasyonu:** Dosyalar'dan `"Arka plan olarak ayarla"` secildiginde `end4-pC` ve `ii-p3drovfx` aktif kabuklarina canli Quickshell IPC ile aninda uygulanir; video duvar kagidi dongusunden temizce cikilir.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.12.10
 
 Bu ses/ekran yakalama guvenilirligi, Wayland portal uyumlulugu ve tani dogrulugu guncellemesi (`5.12.10`, `+0.00.1`, Fedora 45 tabanli), **Blaze Motion `0.1.0-5`** ses mikseri ve ekran kontrol panelini tamamlar, GNOME disi sistemlerde Discord/WebRTC ekran paylasimi portal eksigini kapatir ve `blaze-doctor` yetki siniri raporlamasini iyilestirir:
 
@@ -250,7 +262,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.12.10** is an independent Linux desktop distribution built on Fedora Workstation 45 for developers, gamers, and desktop users who want a modular Wayland workflow with cryptographic RPM verification and Btrfs rollback safety.
+**Blaze SolarEvolution 5.13.0** is an independent Linux desktop distribution built on Fedora Workstation 45 for developers, gamers, and desktop users who want a modular Wayland workflow with cryptographic RPM verification and Btrfs rollback safety.
 
 The system ships **SolarUI** (patched hybrid floating-first Niri 26.04 Wayland + 5 live-switchable shells: Noctalia, We10X, Caelestia, end4-pC, and `ii-p3drovfx`) as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -283,7 +295,7 @@ The system ships **SolarUI** (patched hybrid floating-first Niri 26.04 Wayland +
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.12.10
+Blaze-SolarEvolution 5.13.0
 |-- VERIFY.md                   # 5-minute independent verification kit & known limitations
 |-- QA_BENCHMARK_REPORT.md      # Dated QEMU/KVM adversarial QA & memory measurements
 |-- SOURCES.md                  # First-party & third-party binary provenance ledger
@@ -314,7 +326,7 @@ Blaze-SolarEvolution 5.12.10
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit, security & QEMU E2E verification suite
 |-- Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256 # Archive.org base Live ISO checksum
-`-- README.md                   # Release documentation (5.12.10)
+`-- README.md                   # Release documentation (5.13.0)
 ```
 
 ---
@@ -363,7 +375,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official SHA-256 checksums are published alongside each ISO build (`Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256` for the public Archive.org base ISO; `Blaze-SolarEvolution-5-x86_64.iso.sha256` for local/RC builds). Signed `5.12.10` RPM packages can be verified independently using `./packaging/verify-repo.sh` as documented in [VERIFY.md](VERIFY.md).
+Official SHA-256 checksums are published alongside each ISO build (`Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256` for the public Archive.org base ISO; `Blaze-SolarEvolution-5-x86_64.iso.sha256` for local/RC builds). Signed `5.13.0` RPM packages can be verified independently using `./packaging/verify-repo.sh` as documented in [VERIFY.md](VERIFY.md).
 
 ---
 

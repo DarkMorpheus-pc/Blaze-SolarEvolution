@@ -18,6 +18,7 @@ pub mod coding_bridge;
 pub mod companion_avatar;
 pub mod cyber_engine;
 pub mod cyber_tools;
+pub mod display_settings_gui;
 pub mod workspace_agent;
 pub mod engine;
 pub mod firebond_gui;
@@ -42,6 +43,8 @@ pub mod bsm_compositor;
 pub mod bsm_fullscreen;
 pub mod bsm_gui;
 pub mod portadora_gui;
+pub mod power_manager;
+pub mod power_manager_gui;
 pub mod proactive_ai;
 pub mod prompt_enhancer;
 pub mod providers;
@@ -50,6 +53,7 @@ pub mod session_recovery_gui;
 pub mod settings_gui;
 pub mod shelf;
 pub mod shell_settings_sync;
+pub mod shell_transition;
 pub mod snap_gui;
 pub mod solar_wallpaper;
 pub mod studio_agent_ui;
@@ -622,6 +626,65 @@ async fn main() -> Result<()> {
             tokio::task::block_in_place(move || {
                 settings_gui::launch_settings_window_with_tab(initial_tab.as_deref());
             });
+            Ok(())
+        }
+        "power" => {
+            let sub = args.get(2).map(|s| s.as_str());
+            match sub {
+                Some("status") => {
+                    let s = power_manager::PowerSnapshot::probe();
+                    println!(
+                        "vendor={}\nmodel={}\nac_online={}\nplatform_profile={:?}\nchoices={:?}\nfans={:?}\ncpu_temp_c={:?}\nbattery={:?}",
+                        s.vendor,
+                        s.product_name,
+                        s.ac_online,
+                        s.active_platform_profile,
+                        s.platform_profile_choices,
+                        s.fans,
+                        s.cpu_temp_c,
+                        s.battery
+                    );
+                }
+                Some("thermal") => {
+                    let mode_raw = args.get(3).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Usage: solar-shell power thermal <optimized|cool|quiet|ultra-performance>"
+                        )
+                    })?;
+                    let mode = power_manager::ThermalMode::from_config_str(mode_raw);
+                    let sync_os = SolarConfig::load().power.sync_os_power_profile;
+                    let summary = power_manager::apply_thermal_mode(mode, sync_os)?;
+                    println!("{}", summary);
+                }
+                Some("charge") => {
+                    let mode_raw = args.get(3).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Usage: solar-shell power charge <adaptive|primarily-ac|standard|express|custom> [start] [stop]"
+                        )
+                    })?;
+                    let mode = power_manager::BatteryChargeMode::from_config_str(mode_raw);
+                    let start = args
+                        .get(4)
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .unwrap_or(75);
+                    let stop = args
+                        .get(5)
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .unwrap_or(80);
+                    let bat = power_manager::PowerSnapshot::probe()
+                        .battery
+                        .map(|b| b.name)
+                        .unwrap_or_else(|| "BAT0".to_string());
+                    let summary = power_manager::apply_charge_mode(&bat, mode, start, stop)?;
+                    println!("{}", summary);
+                }
+                _ => {
+                    info!("Launching Blaze Power Manager GUI...");
+                    tokio::task::block_in_place(move || {
+                        power_manager_gui::launch_power_manager_window();
+                    });
+                }
+            }
             Ok(())
         }
         "wallpaper" => {
