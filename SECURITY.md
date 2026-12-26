@@ -10,7 +10,7 @@ If you discover a security vulnerability in BlazeOS / Blaze SolarEvolution, Sola
 Please include affected version/package, reproduction steps, and impact assessment. We aim to acknowledge reports within 48 hours and publish signed RPM updates once verified.
 
 ## Release Signing & Verification
-Official Blaze SolarEvolution 5.05.1 RPM packages, repository metadata (`repomd.xml.asc`), and ISO signatures (`.iso.sig`) are signed with our EdDSA (Ed25519) release key:
+Official Blaze SolarEvolution 5.12.10 RPM packages, repository metadata (`repomd.xml.asc`), and ISO signatures (`.iso.sig`) are signed with our EdDSA (Ed25519) release key:
 
 - **Key Fingerprint:** `B4F0 0B95 EEFF 80C8 3731 3708 51A9 C9F8 30E0 24EE`
 - **Public Key Path (installed system):** `/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze`

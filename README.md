@@ -1,8 +1,8 @@
-# Blaze SolarEvolution 5.12.9
+# Blaze SolarEvolution 5.12.10
 
-[**Upgrade to BlazeOS (ISO)**](https://archive.org/details/blaze-solar-evolution-5-test)
+[**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
-<h3 align="center">Next-Generation Hybrid Desktop Ecosystem & High-Performance Linux Distribution</h3>
+<h3 align="center">Fedora 45-Based Modular Wayland Desktop Distribution (SolarUI, Hybrid Niri & EdDSA-Signed DNF5 Updates)</h3>
 
 <table>
   <tr>
@@ -24,7 +24,37 @@
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.9
+## Bagimsiz Dogrulama ve Bilinen Sinirlar / Independent Verification & Known Limitations
+
+BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
+
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.12.10`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
+- **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
+  ```bash
+  gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
+  ./packaging/verify-repo.sh
+  python3 -m unittest tests.test_audit_regressions tests.test_security_audit_regressions
+  ```
+- **Durust Mimari Kapsam ve Bilinen Sinirlar:**
+  1. **Guncelleme Modeli:** SolarEvolution imaj-tabanli A/B atomik OTA (`ostree`/`bootc`) degil, cift GPG kontrolu (`gpgcheck=1`, `repo_gpgcheck=1`), `/boot` alan butcesi ve Btrfs anlik goruntu / GRUB `'r'` geri alma destekli **DNF5 cevrimdisi paket guncellemesi** kullanir.
+  2. **Guvenlik Taramalari:** Raporlanan OpenSCAP CIS Workstation L1 (`%58.16 [171/294]`) ve Lynis (`72`, `0` uyari) sonuclari `5.05.1 RC` uzerinde kosulmus tekrarlanabilir otomatik tarama ciktisidir; resmi bir CIS/FIPS sertifikasi degildir.
+  3. **Donanim Kodlayici ve BSM Kapsami:** Blaze Motion sifir-kopya kaydi su anda Linux `VA-API` (`Intel` / `AMD`) donanim kodlayicilarini destekler (tescilli NVIDIA NVENC arka ucu henuz uygulanmamistir). Portadora macOS (BSM) icine hicbir Apple/OpenCore ikilisi gomulmez; `/dev/kvm`, `reims-vgpu` ve kullanici tarafindan indirilen kurtarma medyasi gerektirir.
+  4. **Ucuncu Taraf Ikili Izleme:** Cekirdek `18` BlazeOS RPM paketi kaynaktan derlenip imzalanirken, [SOURCES.md](SOURCES.md) icinde `"Dogrulanacak"` olarak isaretlenen bazi ucuncu taraf yardimci ikililerin temiz Fedora chroot yeniden derleme sureci devam etmektedir.
+
+---
+
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.12.10
+
+Bu ses/ekran yakalama guvenilirligi, Wayland portal uyumlulugu ve tani dogrulugu guncellemesi (`5.12.10`, `+0.00.1`, Fedora 45 tabanli), **Blaze Motion `0.1.0-5`** ses mikseri ve ekran kontrol panelini tamamlar, GNOME disi sistemlerde Discord/WebRTC ekran paylasimi portal eksigini kapatir ve `blaze-doctor` yetki siniri raporlamasini iyilestirir:
+
+- **Blaze Motion Tek Izli Canli Miks, Coklu Iz ve Ekran/Ses Kontrol Paneli (`blaze-motion-0.1.0-5.blaze`):** Varsayilan olarak masaustu ve mikrofon sesini tek `48 kHz` AAC izinde canli birlestiren (`amix`) mimariye gecildi; boylece kaydedilen her klip Discord, VLC ve tarayicilarda aninda mikrofonlu oynatilirken Ayarlar panelindeki `"Ayri ses izleri (coklu kanal)"` (`separate_tracks`) anahtariyla kurgu icin ayri iz (`-map`) modu acilabilir. PipeWire cikis/mikrofon aygit secici, bagimsiz `%0 - %200` kazanc ayari, sessiz mikrofonlarda kaydin dusmesini onleyen monotonik PTS sessizlik dolgusu, DRM ekran secici, VA-API cikis olcekleme ve fare imleci gorunurluk anahtari eklendi.
+- **Wayland Ekran Paylasimi Portal Bagimliligi & MIME Standart Uyumu (`solarui-config-5.12.10-1.blaze`):** Stok GNOME masaustu bulunmayan kurulumlarda Discord/WebRTC Wayland ekran paylasimi icin zorunlu `xdg-desktop-portal-gnome` arka ucu paket bagimliliklarina dahil edildi; `solarui-mimeapps.list` masaustu-ozel `[Default Applications]` spesifikasyonuna hizalanarak `xdg-desktop-portal` uyarisi giderildi.
+- **Yetki Farkindalikli Sistem Doktoru (`blaze-recovery-5.12.10-1.blaze`):** `blaze-doctor` normal kullanici yetkisiyle calistirildiginda yalnizca `root` okuma iznine sahip nesil ve goc defterlerini (`/var/lib/blaze/generations/registry.json` vb.) hatali `FAIL` yerine aciklayici `SKIP` durumuyla siniflandirir.
+- **Onceki 5.12.4 - 5.12.9 Iyilesmeleri (Tam Dahil):** Saf-Rust WebKitGTK 6.0 Anaconda WebUI ana bilgisayari (`/usr/libexec/blaze-anaconda-webui`), `Text.CurveRendering` optik Liquid/Frosted Glass saat shaderlari, FireHub `5.05.1-5`, saf-Rust Portadora AUR Bridge ve Universe Motion Studio `0.1.0-7` tam olarak korunur.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.12.9
 
 Bu kurulum sihirbazi guvenilirlik ve kaynak kod optimizasyonu guncellemesi (`5.12.9`, `+0.00.1`, Fedora 45 tabanli), varsayilan sistem kurucusunu tum BlazeOS ozellestirmeleri (9 masaustu ortami, Btrfs varsayilani, onyukleyici ve BERE kurtarma kasasi secenekleri) korunan **stok Fedora 45 Anaconda Cockpit WebUI** motoruna geri dondurur ve Anaconda'yi kaynak kodundan uctan uca hizlandirir:
 
@@ -98,7 +128,7 @@ Bu ozellik ve kararlilik surumu (`5.12.1`, `+0.01` yeni alt sistem + `+0.00.1` B
 Bu buyuk ozellik surumu (`5.11.0`, `+0.01` Fedora 45 tabanli), **Blaze Cyber Intelligence (Faz 1)** yerel siber guvenlik denetim motorunu, **Blaze Motion** yerel oyun klip kaydedicisini ve **Universe Motion Studio** yerel gelistirme ortamini imzali birinci parti RPM paketleri ve tam SolarUI entegrasyonu ile BlazeOS ekosistemine dahil eder:
 
 - **Blaze Cyber Intelligence — Faz 1 (`solarui` + `/usr/libexec/blaze-cyber-qemu-bridge`):** Yalnizca Blaze AI Motion Ayarlarindan acilip kapatilan Siber Mod, 3 karakter kilidi (`Persephone`, `Stolas`, `Koz`), kalici non-chatbot uyari bandi, `llama-server` Router Mode (`ModelScheduler`) 4 uzman LoRA yonetimi, saf-JSON uzman semalari + deterministik Rust `EvidenceVault` / `EvidenceGate`, sabit-argv SAST/Diff-Hunter, CaMeL karantinali web istihbarat guvenlik duvari ve basliksiz tek basina calisabilen `blaze-cyber-qemu-bridge` canli QEMU denetim koprusu.
-- **Blaze Motion — Capture the moment with Blaze! (`blaze-motion-0.1.0-1.blaze`):** Sifir-polling Wayland + PipeWire DMA-BUF + VA-API HEVC/H.264 oyun klip kaydedici ve yerel Tauri 2 stüdyo uygulamasi (`/usr/bin/blaze-motion`, `blaze-motiond`, `blaze-capture`, `blazectl`). Varsayilan `in-game` kayit politikasi (masaustunde yuzde 0 kaynak tuketimi), Live ISO korumali kullanici servisi (`ConditionPathExists=!/run/initramfs/live`) ve SolarUI Niri `include optional=true` ile `F8 / Shift+F8 / F10` kuresel klip kisayollari.
+- **Blaze Motion — Capture the moment with Blaze! (`blaze-motion-0.1.0-1.blaze` -> `0.1.0-5.blaze`):** Sifir-polling Wayland + PipeWire DMA-BUF + VA-API HEVC/H.264 oyun klip kaydedici ve yerel Tauri 2 stüdyo uygulamasi (`/usr/bin/blaze-motion`, `blaze-motiond`, `blaze-capture`, `blazectl`). Varsayilan `in-game` kayit politikasi (masaustunde `blaze-capture` kapali tutularak kodlayici yuku olusturmaz; pencere kapatildiginda tam cikis varsayilandir), Live ISO korumali kullanici servisi (`ConditionPathExists=!/run/initramfs/live`) ve SolarUI Niri `include optional=true` ile `F8 / Shift+F8 / F10` kuresel klip kisayollari.
 - **Universe Motion Studio (`universe-motion-studio-0.1.0-6.blaze`):** Rust + Tauri 2 + Monaco Editor + Tree-sitter + LSP (`rust-analyzer` / `typescript-language-server`) + GDB/MI + Blaze AI Motion yerel cok dilli IDE. SHA-256 sabitlenmis siki WebView CSP guvenligi, strip edilmis ve sifir gelistirici yolu iceren dagitim ikilisi.
 
 ---
@@ -181,8 +211,8 @@ Bu surum (`5.05`), SolarEvolution ekosistemine FireHub 1.9.0 BCDL Kinetic Glass 
 - **Atomik Hijyen:** Kurulum sihirbazi tamamlandiginda gecici servisler, autologin kayitlari ve gecici yapilandirmalar otomatik olarak sistemden temizlenir; SDDM dogrudan olusturulan kullanici hesabini karsilar.
 
 ### 4. BlazeHouse Sistem Kontrol Merkezi ve Donanim Telemetrisi
-- **BCDL Kinetic Glass Arayuzu:** Kullanici deneyimi korunan klasik ve ergonomik tasarim duzeni, anlik donanim on belleklemesi ile sekme gecislerindeki gecikmeleri sifirlar.
-- **Tabular Rakam Telemetrisi:** CPU, GPU, ZRAM bellek kullanimi, fan devri ve sicaklik degerleri mikro-saniyelik periyotlarla izlenir.
+- **BCDL Kinetic Glass Arayuzu:** Kullanici deneyimi korunan klasik ve ergonomik tasarim duzeni, bellek-ici donanim onbelleklemesi ile sekme gecislerinde senkron alt-surec bloklamasini onler.
+- **Tabular Rakam Telemetrisi:** CPU, GPU, ZRAM bellek kullanimi, fan devri ve sicaklik degerleri `sysinfo` uzerinden periyodik (saniye ve alt-saniye) araliklarla izlenir.
 - **Fedora / DNF5 Guvenli Cevrimdisi Guncelleme:** Sistem calisirken paket degisimi yapilmaz; guncellemeler hazirlanir ve Plymouth acilisinda dogrulanmis olarak uygulanir.
 
 ### 5. Coklu Masaustu Ortami (DE) ve Kesintisiz SDDM Provizyonu
@@ -210,6 +240,8 @@ Bu surum (`5.05`), SolarEvolution ekosistemine FireHub 1.9.0 BCDL Kinetic Glass 
 
 SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak gelistirilen Rust, Python ve C++ bilesenlerini barindirir: **SolarUI** (Niri tabanli Wayland oturum ve dinamik kabuk motoru), **BlazeHouse** (18 sayfali BCDL sistem yonetim merkezi), **FireHub** (GPL-3.0 uyumlu magaza ve guncelleme motoru), **BERE** (grafiksel kurtarma ortami), **BERP** (TUI acil durum kurtarma), **Blaze Sentinel** (SELinux, guvenlik duvari ve donanim nobetcisi) ve **Blaze GameZone** (tam ekran oyun ve konsol modu).
 
+- 5 dakikalik bagimsiz dogrulama kiti ve bilinen sinirlar: **[VERIFY.md](VERIFY.md)**
+- Dusmanca QA ve QEMU kiyaslama raporu: **[QA_BENCHMARK_REPORT.md](QA_BENCHMARK_REPORT.md)**
 - Dogrulanmis ozellik tablosu ve durumlar: **[docs/FEATURES.md](docs/FEATURES.md)**
 - Bilesen kaynaklari ve lisans dokumu: **[SOURCES.md](SOURCES.md)**
 - Sistem guncelleme mimarisi: **[UPDATE-SYSTEM-5.05.md](docs/UPDATE-SYSTEM-5.05.md)**
@@ -218,9 +250,9 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.12.3** is a high-performance Linux operating system ecosystem built on Fedora Workstation 45, specifically optimized for gamers, developers, and content creators.
+**Blaze SolarEvolution 5.12.10** is an independent Linux desktop distribution built on Fedora Workstation 45 for developers, gamers, and desktop users who want a modular Wayland workflow with cryptographic RPM verification and Btrfs rollback safety.
 
-The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
+The system ships **SolarUI** (patched hybrid floating-first Niri 26.04 Wayland + 5 live-switchable shells: Noctalia, We10X, Caelestia, end4-pC, and `ii-p3drovfx`) as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
 ---
 
@@ -238,22 +270,26 @@ The system ships **SolarUI (Niri Wayland + Noctalia + Caelestia)** as its offlin
   - **KDE Plasma:** Highly customizable Plasma 6 on Wayland
   - **COSMIC:** An independent, modern, Rust-based desktop by System76
   - **Cinnamon:** A classic and practical desktop layout
-  - **XFCE:** An extremely lightweight and fast X11 environment
-  - **Sway:** An i3-compatible, keyboard-driven tiling environment
-- **Limine & GRUB2 Bootloader Support:** GRUB2 remains the Secure Boot compatible default. UEFI installations can select the bundled official Limine release without third-party repository dependencies.
-- **BlazeHouse & System Control:** Modern BCDL Kinetic Glass control center featuring real-time hardware telemetry with tabular numerals, instant cached navigation, and ZRAM tuning.
-- **FireHub 1.9.0 Software Center:** BCDL Kinetic Glass interface, Updates Hub for Flatpak & system packages, and cryptographic Blaze Vault armor under GPL-3.0.
-- **Low Latency & ZRAM Improvements:** DNF5 configurations for faster downloads, default ZRAM optimizations, and low-latency `sysctl` tuning settings.
-- **Online & Offline ISO Architecture:** Build support for a lightweight 3.5 GB Online ISO and a fully bundled 10 GB+ Offline ISO.
+  - **XFCE:** A lightweight X11 desktop environment
+  - **Sway:** An i3-compatible, keyboard-driven Wayland tiling environment
+- **Limine & GRUB2 Bootloader Support:** GRUB2 remains the Secure Boot compatible default (with top-level `'r'` Btrfs rollback shortcut). UEFI installations can select the bundled official Limine release without third-party repository dependencies.
+- **BlazeHouse & System Control:** Tauri v2 control center featuring periodic `sysinfo` hardware telemetry with tabular numerals, cached tab navigation, EdDSA-verified DNF5 offline updates, and ZRAM tuning.
+- **FireHub 1.9.0 (`blaze-firehub 5.05.1-5`) Software Center:** BCDL Kinetic Glass interface, Updates Hub for Flatpak & system packages, and Blaze Vault key sharding under GPL-3.0.
+- **ZRAM & Kernel Sysctl Configuration:** DNF5 parallel download settings, default ZRAM swap configuration, and documented `sysctl` parameters (`vm.max_map_count=2147483642` for Proton/Wine workloads).
+- **Online & Offline ISO Architecture:** Build support for a ~3.6 GB Online Live ISO (tuned for 4 GiB RAM installer budgets via `blaze-anaconda-webui`) and a 10 GB+ Offline ISO.
 
 ---
 
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.12.3
+Blaze-SolarEvolution 5.12.10
+|-- VERIFY.md                   # 5-minute independent verification kit & known limitations
+|-- QA_BENCHMARK_REPORT.md      # Dated QEMU/KVM adversarial QA & memory measurements
+|-- SOURCES.md                  # First-party & third-party binary provenance ledger
 |-- build_f45_final.sh          # Online ISO build script (Squashfs + xorriso + SELinux)
 |-- build_f45_offline.sh        # Offline ISO build script
+|-- packaging/                  # 16 RPM .spec files, ownership manifest & verify-repo.sh
 |-- blazeos_custom_apps/        # Custom-developed system tools and desktop configurations
 |   |-- etc/                    # Systemd, SDDM, PAM, and Anaconda configs
 |   |-- usr/bin/
@@ -264,18 +300,21 @@ Blaze-SolarEvolution 5.12.3
 |   |   |-- blaze-optimize      # ZRAM & kernel optimizations
 |   |   |-- firehub             # FireHub smart Wayland wrapper
 |   |   |-- berp-recovery-gui   # Emergency recovery launcher
-|   |   |-- blaze-house         # Blaze House control center
-|   |   |-- portadora           # Portadora AUR Bridge & Rootless CIL
+|   |   |-- blaze-house         # Blaze House control center (Tauri v2)
+|   |   |-- akrepd / akrep-ui   # Privilege-separated Akrep Security Center
+|   |   |-- portadora / bsm     # Rootless AUR Bridge & Portadora macOS (BSM) CLI
+|   |   |-- blaze-motion        # Wayland DMA-BUF + VA-API clip recorder & studio
+|   |   |-- universe-motion-studio # Local Rust + Tauri 2 multi-language IDE
 |   |   |-- blaze-freeze-guard  # Game & compositor hard-freeze watchdog
-|   |   |-- solar-shell         # SolarUI desktop manager binary
+|   |   |-- solar-shell         # SolarUI desktop supervisor & Blaze AI Motion
 |   |   `-- solar-settings      # SolarUI configuration GUI
 |   |-- usr/share/caelestia/    # Caelestia translations (tr.mo, tr_TR.mo, tr_Latn_TR.mo)
 |   `-- usr/lib64/quickshell/   # Quickshell Caelestia I18n and plugin modules
-|-- solarui/                    # SolarUI Rust crates (solar-shell, session, common, portadora, freeze-guard)
+|-- solarui/                    # SolarUI Rust crates (solar-shell, session, akrep, portadora, bsm, freeze-guard)
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
-|-- tests/                      # System audit & regression verification suite
-|-- Blaze-SolarEvolution-5.12.3-RC-x86_64.iso.sha256 # Official build checksum
-`-- README.md                   # Release documentation (5.12.3)
+|-- tests/                      # System audit, security & QEMU E2E verification suite
+|-- Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256 # Archive.org base Live ISO checksum
+`-- README.md                   # Release documentation (5.12.10)
 ```
 
 ---
@@ -324,7 +363,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official Checksum (SHA-256) is published alongside each release in `Blaze-SolarEvolution-5.12.3-RC-x86_64.iso.sha256`.
+Official SHA-256 checksums are published alongside each ISO build (`Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256` for the public Archive.org base ISO; `Blaze-SolarEvolution-5-x86_64.iso.sha256` for local/RC builds). Signed `5.12.10` RPM packages can be verified independently using `./packaging/verify-repo.sh` as documented in [VERIFY.md](VERIFY.md).
 
 ---
 

@@ -10,7 +10,10 @@ GPL/LGPL bileşenler için kaynak kodu teklifi: upstream bağlantısı ve sürü
 |---|---|---|---|
 | `blaze-sentinel` | [Blaze-Universe-/crates/blaze-sentinel](https://github.com/DarkMorpheus-pc/Blaze-Universe-) | MIT/GPL (depo `LICENSE`) | `cargo build --release -p blaze-sentinel` |
 | `blaze-continuum` | Blaze-Universe-/crates/blaze-continuum | MIT/GPL | `cargo build --release -p blaze-continuum` |
-| `blaze-recovery`, `solar-core` | [SolarUI](https://github.com/DarkMorpheus-pc/SolarUI) `crates/` | Depo lisansı | `cargo build --release` |
+| `blaze-recovery`, `blaze-doctor`, `blaze-bootctl`, `blaze-gen`, `solar-core`, `solar-shell`, `solar-session`, `blaze-anaconda-webui`, `blaze-portadora-webui`, `blaze-bsm-webui`, `portadora`, `blaze-freeze-guard` | Bu depo (`solarui/crates/`) ve [SolarUI](https://github.com/DarkMorpheus-pc/SolarUI) | GPL-3.0-or-later | `cd solarui && cargo build --workspace --release` |
+| `akrepd`, `akrep-privd`, `akrep-ui` | Bu depo (`solarui/crates/akrep-*` / `packaging/specs/blaze-akrep.spec`) | GPL-3.0-or-later | `cd solarui && cargo build --release` |
+| `blaze-motion`, `blaze-motiond`, `blaze-capture`, `blazectl` | [BlazeMotion](https://github.com/DarkMorpheus-pc/BlazeMotion) (`crates/` + `ui/`) | Apache-2.0 | `cd ui && npm run build && cd .. && cargo build --release` |
+| `universe-motion-studio` | [Universe-Studio](https://github.com/DarkMorpheus-pc/Universe-Studio) (`crates/` + `src-tauri/`) | MIT | `./packaging/build-rpm.sh` |
 | `blaze-house` | [BlazeHouse-](https://github.com/DarkMorpheus-pc/BlazeHouse-) (`modern-ui` + `src-tauri`) | GPL-3.0 | `npm run build && cargo build --release` |
 | `firehub` | [Blaze-Fire-Hub](https://github.com/DarkMorpheus-pc/Blaze-Fire-Hub) | Depo lisansı | `npm run dist` (Electron) |
 | Python/Bash araçları (`blaze-setup`, `blaze-style-center`, `blaze-ghost-overlay`, `blaze-death-screen`, `berp-recovery-gui`, `blazeos-*`) | Bu depo | GPL-3.0 | Kaynak betik |
@@ -35,4 +38,4 @@ GPL/LGPL bileşenler için kaynak kodu teklifi: upstream bağlantısı ve sürü
 
 ## Bilinen risk / Known risk
 
-Üçüncü taraf ikililerin bir kısmı Arch/CachyOS üzerinde derlenmiş görünmektedir (derleyici ve kütüphane dizeleri bunu gösteriyor). Fedora'da çalışmaları test edilmiştir, ancak **Fedora konteynerinde kaynaktan yeniden derleme** (RPM paketleme) tamamlanana kadar bu satırlar "Doğrulanacak" kalır.
+Üçüncü taraf ikililerin bir kısmı Arch/CachyOS üzerinde derlenmiş görünmektedir (derleyici ve kütüphane dizeleri bunu gösteriyor). Fedora'da çalışmaları test edilmiştir, ancak **Fedora konteynerinde kaynaktan yeniden derleme** (RPM paketleme) tamamlanana kadar bu satırlar "Doğrulanacak" kalır. Bağımsız imza ve paket doğrulama adımları için ayrıca bkz. **[VERIFY.md](VERIFY.md)**.

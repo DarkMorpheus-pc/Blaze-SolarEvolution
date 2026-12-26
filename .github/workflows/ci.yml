@@ -15,7 +15,7 @@ jobs:
 
       - name: Shell Syntax & Critical Checks
         run: |
-          sudo apt-get update && sudo apt-get install -y shellcheck desktop-file-utils
+          sudo apt-get update && sudo apt-get install -y shellcheck desktop-file-utils python3-yaml gnupg
           find blazeos_custom_apps/usr/bin blazeos_custom_apps/usr/libexec packaging scripts -type f \( -name "*.sh" -o -perm -111 \) | while read -r script; do
             if head -n1 "$script" | grep -qE "bash|/bin/sh|/usr/bin/sh"; then
               bash -n "$script"
@@ -27,17 +27,23 @@ jobs:
         run: |
           find blazeos_custom_apps/usr/share/applications -name "*.desktop" -exec desktop-file-validate {} +
 
-      - name: Python Syntax & Unit/Regression Validation
+      - name: Python Syntax, Security Regressions & Ownership Audit
         run: |
           python3 -m py_compile blazeos_custom_apps/usr/bin/berp-recovery-gui
           python3 -m py_compile blazeos_custom_apps/usr/bin/blaze-ghost-overlay
-          python3 -m unittest tests.test_audit_regressions
+          python3 -m unittest tests.test_audit_regressions tests.test_security_audit_regressions
+          python3 packaging/check_ownership.py
           python3 -m tests.e2e.run_e2e --tier unit
 
-      - name: Verify Repository URL & Hygiene Rules
+      - name: Verify EdDSA Signing Key, VERIFY.md & Hygiene Rules
         run: |
+          test -s VERIFY.md && test -s SOURCES.md
+          gpg --with-colons --show-keys blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze | grep -q "fpr:::::::::B4F00B95EEFF80C83731370851A9C9F830E024EE:"
           if grep -rn "DarkMorpheus-pc/Blaze-Galaxy" README.md packaging/ blazeos_custom_apps/etc/os-release blazeos_custom_apps/usr/share/dnf5/; then
             echo "ERROR: Stale Blaze-Galaxy URL detected!" >&2
             exit 1
           fi
-          ! grep -q "/home/" Blaze-SolarEvolution-5-x86_64.iso.sha256
+          if grep -rnE "/home/[a-zA-Z0-9_-]+" README.md VERIFY.md SOURCES.md Blaze-SolarEvolution-*.iso.sha256; then
+            echo "ERROR: Hardcoded developer home path detected!" >&2
+            exit 1
+          fi

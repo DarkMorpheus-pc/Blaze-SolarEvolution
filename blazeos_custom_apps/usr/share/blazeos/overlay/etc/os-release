@@ -1,13 +1,13 @@
 NAME="Blaze SolarEvolution"
-VERSION="5.12.9"
+VERSION="5.12.10"
 ID=blazeos
 ID_LIKE=fedora
 BLAZE_BASE_ID=fedora
 BLAZE_BASE_VERSION_ID=45
-VERSION_ID=5.12.9
+VERSION_ID=5.12.10
 VERSION_CODENAME="SolarEvolution"
-PRETTY_NAME="Blaze SolarEvolution 5.12.9"
-CPE_NAME="cpe:/o:blazeos:solarevolution:5.12.9"
+PRETTY_NAME="Blaze SolarEvolution 5.12.10"
+CPE_NAME="cpe:/o:blazeos:solarevolution:5.12.10"
 ANSI_COLOR="0;31"
 LOGO=blazeos-logo
 HOME_URL="https://blazeos.com.tr/"

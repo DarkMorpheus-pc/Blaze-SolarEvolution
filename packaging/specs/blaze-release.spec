@@ -1,5 +1,5 @@
 Name:           blaze-release
-Version:        5.12.9
+Version:        5.12.10
 Release:        1%{?dist}
 Summary:        Blaze repository definition, GPG key and OS identity guard
 License:        GPL-3.0-or-later
@@ -18,7 +18,7 @@ Recommends:     blaze-scap-compat
 %description
 Installs the Blaze package repository definition, the public GPG signing key,
 DNF5 releasever=45 pinning and excludepkgs protections, kernel-install hooks,
-and the Blaze SolarEvolution 5.12.9 identity guard so system updates preserve
+and the Blaze SolarEvolution 5.12.10 identity guard so system updates preserve
 BlazeOS branding across release files, GRUB entries, Anaconda, and logos.
 
 %prep
@@ -115,6 +115,8 @@ fi
 %config(noreplace) /etc/blazeos/update-channel.conf
 
 %changelog
+* Thu Dec 24 2026 Blaze Release <release@blazeos.com.tr> - 5.12.10-1
+- Bump Blaze SolarEvolution OS release identity to 5.12.10
 * Wed Dec 23 2026 Blaze Release <release@blazeos.com.tr> - 5.12.9-1
 - Bump Blaze SolarEvolution OS release identity to 5.12.9
 * Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1

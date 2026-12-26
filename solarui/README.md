@@ -1,8 +1,8 @@
 # SolarUI
 
-Next-Generation Modular Desktop Environment for Linux.
+Modular Wayland Desktop Environment and Multi-Shell Supervisor for Linux.
 
-SolarUI is a high-performance, modular desktop ecosystem designed to combine the fluidity and infinite-scrolling ergonomics of the Niri Wayland compositor with independently managed shell engines. Noctalia and Caelestia are currently available; end4-pC integration is in progress. A unified Rust supervisor enforces single-shell ownership, health checks and crash rollback.
+SolarUI is a modular Wayland desktop environment written in Rust that pairs a patched, hybrid floating-first **Niri 26.04** compositor configuration with five live-switchable desktop shell backends (`Noctalia`, `We10X`, `Caelestia`, `end4-pC`, and `ii-p3drovfx`). A unified Rust supervisor (`solar-shell` / `solar-core`) enforces single-shell ownership, Wayland input-mask hygiene, health checks, and automatic crash rollback without terminating active user applications.
 
 ---
 
@@ -10,20 +10,24 @@ SolarUI is a high-performance, modular desktop ecosystem designed to combine the
 
 SolarUI operates on a multi-layer decoupled architecture:
 
-1. Compositor Layer: Niri scrollable-tiling Wayland compositor providing hardware-accelerated animations, spring physics, dynamic column tiling, and layer-shell integration.
+1. Compositor Layer (Hybrid Floating-First Niri 26.04):
+   - Unlike stock scrollable-tiling-only configurations, SolarUI opens standard windows **free-floating by default** (`open-floating true`) with server-side titlebars, Aero Snap, Snap Layouts (`Super+Z`), and minimize (`Super+Y`).
+   - Pressing `Super+F` (or `Super+T`) toggles any focused window between free-floating mode and Niri's horizontal scrollable-tiling strip on demand.
 2. Core Supervisor Layer (Rust):
-   - solar-core: Manages window registration, session tracking, IPC dispatching, and state caching.
-   - solar-shell: Acts as the desktop shell runtime supervisor. Controls live switching between complete shell backends with single-shell ownership, automatic health checks and crash rollback protection.
-   - solar-session: Wayland session bootstrap executable. Prepares runtime environment variables, enforces desktop branding, and launches the compositor with SolarUI configurations.
-   - solar-niri: Asynchronous client implementation of Niri IPC protocol.
-   - solar-common: Shared data structures, configuration parsing, IPC event definitions, and hardware performance profiling.
-   - solar-adapter: Distribution and runtime detection utilities.
-3. Shell Engine Backends:
-   - Noctalia: Native C++ Wayland desktop shell providing unified top status bars, taskbars, application launchers, volume/brightness OSDs, and system tray integration.
-   - Caelestia: High-fidelity QML/Qt6 desktop shell offering collapsible sidebars, media drawers, system status monitors, and extensive localization support.
-   - end4-pC: Material 3 Expressive Quickshell desktop shell currently being adapted to SolarUI's Niri and supervisor contracts.
+   - `solar-core`: Manages window registration, session tracking, IPC dispatching, and state caching.
+   - `solar-shell`: Desktop shell runtime supervisor controlling live hot-swapping across all five shell backends with single-shell ownership, `niri.kdl` / GTK snapshot restoration, health checks, and crash rollback. Also hosts Solar Omnibar and Blaze AI Motion (`Super+Space`).
+   - `solar-session`: Wayland session bootstrap executable preparing runtime environment variables (`XDG_CURRENT_DESKTOP=SolarUI`, `QS_ICON_THEME`) and launching Niri with SolarUI configurations.
+   - `solar-niri`: Asynchronous client implementation of the Niri IPC protocol (`0.0..=100.0` proportion scale).
+   - `solar-common`: Shared data structures, configuration parsing, IPC event definitions, and hardware profiling utilities.
+   - `solar-adapter`: Distribution and runtime detection utilities.
+3. Live-Switchable Shell Engine Backends (5 Engines):
+   - `noctalia`: Native C++ Wayland desktop shell providing floating top bar, application launcher, OSDs, and system tray integration.
+   - `we10x`: Event-driven classic taskbar, desktop icons, and Start menu layout for users transitioning from traditional desktops, with one-click return to modern shells.
+   - `caelestia`: Qt6/QML desktop shell with collapsible sidebars, media drawers, system monitors, and full Turkish (`CaelestiaQTranslator`) + English localization.
+   - `end4-pc`: Material 3 Quickshell desktop shell with central search capsule, quick control center, calendar drawer, and analog/vector clock widgets.
+   - `ii-p3drovfx`: Quickshell Material You desktop shell with dynamic icon theming (`ii-icon-pack`) and shared `BlazeClockFace.qml` lock screen integration.
 4. Branding and Interception:
-   - libsolar_brand.so: Lightweight LD_PRELOAD interceptor that harmonizes toolkit strings and system labels under the SolarUI desktop identity.
+   - `libsolar_brand.so`: Optional lightweight `LD_PRELOAD` helper that harmonizes desktop identity labels inside SolarUI sessions.
 
 ---
 
@@ -159,14 +163,13 @@ sudo install -Dm755 libsolar_brand.so /usr/lib/solarui/libsolar_brand.so
 ### Managing Shell Engines
 SolarUI features live switching between shell providers without restarting the compositor:
 
-Switch to Caelestia Shell:
-```bash
-solar-shell switch caelestia
-```
-
-Switch to Noctalia Shell:
+Switch between any of the 5 shell engines (`noctalia`, `we10x`, `caelestia`, `end4-pc`, `ii-p3drovfx`):
 ```bash
 solar-shell switch noctalia
+solar-shell switch we10x
+solar-shell switch caelestia
+solar-shell switch end4-pc
+solar-shell switch ii-p3drovfx
 ```
 
 Inspect Current Supervisor and Engine Status:
@@ -250,3 +253,12 @@ SolarUI builds on and learns from the work of these open-source projects. Their 
 - [Caelestia Shell](https://github.com/caelestia-dots/shell)
 - [end4-pC](https://github.com/pctrade/end4-pC)
 - [illogical-impulse / dots-hyprland](https://github.com/end-4/dots-hyprland)
+- [We10XOS-kde](https://github.com/yeyushengfan258/We10XOS-kde) & [We10X-icon-theme](https://github.com/yeyushengfan258/We10X-icon-theme)
+
+---
+
+## Independent Verification & Known Limitations
+
+- **Workspace Test Verification:** Run `cargo test --workspace` to verify IPC parsing, shell transition snapshots, and supervisor state invariants locally.
+- **Wayland-Only Session Scope:** SolarUI requires a Wayland session with Niri (`26.04+`). Standalone X11 window management is not supported; X11 applications run via `xwayland-satellite`.
+- **External Shell Binaries & Portals:** Quickshell-based engines (`caelestia`, `end4-pc`, `ii-p3drovfx`, `we10x`) require Qt6 + Quickshell (`0.2.x+`) installed on the host, and WebRTC/Discord Wayland screen sharing on non-GNOME Fedora installations requires `xdg-desktop-portal-gnome` alongside `xdg-desktop-portal-gtk`.

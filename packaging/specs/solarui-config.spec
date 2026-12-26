@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.12.9
+Version:        5.12.10
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -15,6 +15,9 @@ Requires:       solarui = %{version}-%{release}
 Requires:       solarui-shells = %{version}-%{release}
 Requires:       blaze-tools
 Requires:       blaze-icon-theme
+Requires:       xdg-desktop-portal
+Requires:       xdg-desktop-portal-gtk
+Requires:       xdg-desktop-portal-gnome
 Recommends:     adw-gtk3-theme
 
 %description
@@ -291,6 +294,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Thu Dec 24 2026 Blaze Release <release@blazeos.com.tr> - 5.12.10-1
+- Require xdg-desktop-portal, xdg-desktop-portal-gtk, and xdg-desktop-portal-gnome so Wayland ScreenCast (Discord, OBS, Blaze Motion) works out of the box on all Fedora bases
+- Remove disallowed [Added Associations] block from /usr/share/applications/solarui-mimeapps.list per Freedesktop MIME Apps spec
 * Wed Dec 23 2026 Blaze Release <release@blazeos.com.tr> - 5.12.9-1
 - Optimize /etc/anaconda/conf.d/99-blazeos.conf (forbid unused Subscription & Addons.* D-Bus modules, disable geolocation stalls) and set server-titlebar false on liveinst Niri window rules
 * Tue Dec 22 2026 Blaze Release <release@blazeos.com.tr> - 5.12.8-1

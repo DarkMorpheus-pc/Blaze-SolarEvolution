@@ -1,9 +1,39 @@
 #!/usr/bin/env bash
-# Install the freshly built packages from the signed local repo into a clean Fedora
-# container, with gpgcheck and repo_gpgcheck enabled, and smoke-test them.
+# Verify BlazeOS signed RPM repository in a clean Fedora 45 container with gpgcheck=1
+# and repo_gpgcheck=1.
+# - Default: uses local $HERE/out/repo when present (build-time full smoke suite),
+#   and automatically falls back to live public GitHub Pages (--remote) on a fresh
+#   git clone where packaging/out/repo does not exist.
+# - Flags: --local (require local out/repo), --remote (audit live gh-pages repo).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FEDORA_IMAGE="${FEDORA_IMAGE:-registry.fedoraproject.org/fedora:45}"
+REMOTE_REPO_URL="${REMOTE_REPO_URL:-https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo/}"
+EXPECTED_FPR="B4F00B95EEFF80C83731370851A9C9F830E024EE"
+
+MODE="auto"
+for arg in "$@"; do
+  case "$arg" in
+    --local) MODE="local" ;;
+    --remote) MODE="remote" ;;
+    -h|--help)
+      echo "Usage: $0 [--local | --remote]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ "$MODE" = "auto" ]; then
+  if [ -f "$HERE/out/repo/repodata/repomd.xml" ]; then
+    MODE="local"
+  else
+    MODE="remote"
+  fi
+fi
 
 CA_TMP=""
 CA_ARGS=()
@@ -12,6 +42,81 @@ if [ -d /etc/pki/ca-trust/source/anchors ] && ls /etc/pki/ca-trust/source/anchor
   cp -a /etc/pki/ca-trust/source/anchors/*.crt "$CA_TMP/"
   CA_ARGS=(-v "$CA_TMP:/host-ca-anchors:ro,Z")
   trap 'rm -rf "$CA_TMP"' EXIT
+fi
+
+if [ "$MODE" = "remote" ]; then
+  echo "[verify-repo] Auditing live public repository: $REMOTE_REPO_URL"
+  KEY_MOUNT=()
+  LOCAL_KEY="$HERE/../blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze"
+  if [ -f "$LOCAL_KEY" ]; then
+    KEY_MOUNT=(-v "$LOCAL_KEY:/host-RPM-GPG-KEY-blaze:ro,Z")
+  fi
+  podman run --rm "${CA_ARGS[@]}" "${KEY_MOUNT[@]}" \
+    -e "REMOTE_REPO_URL=$REMOTE_REPO_URL" \
+    -e "EXPECTED_FPR=$EXPECTED_FPR" \
+    "$FEDORA_IMAGE" bash -euo pipefail -c '
+      if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
+      if [ -f /host-RPM-GPG-KEY-blaze ]; then
+        cp /host-RPM-GPG-KEY-blaze /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
+      else
+        curl -fsSL "${REMOTE_REPO_URL%/}/RPM-GPG-KEY-blaze" -o /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
+      fi
+      gpg --with-colons --show-keys /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze | grep -q "fpr:::::::::${EXPECTED_FPR}:" || {
+        echo "FATAL: Ed25519 key fingerprint mismatch!" >&2
+        exit 1
+      }
+      rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
+      mkdir -p /usr/share/dnf5/repos.d
+      cat > /usr/share/dnf5/repos.d/blaze.repo <<REPO
+[blaze]
+name=Blaze SolarEvolution - Packages
+baseurl=${REMOTE_REPO_URL}
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
+REPO
+      mkdir -p /tmp/blaze-rpms
+      PKGS=(
+        blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum
+        blaze-house blaze-motion universe-motion-studio solarui solarui-config
+        solarui-shells blaze-oobe blaze-firehub blaze-scap-compat
+        blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-icon-theme
+      )
+      echo "--- verifying repomd.xml.asc (repo_gpgcheck=1) & downloading ${#PKGS[@]} signed RPMs:"
+      dnf5 -y --refresh --setopt=ip_resolve=4 download --repo=blaze --destdir=/tmp/blaze-rpms "${PKGS[@]}"
+      count=$(ls -1 /tmp/blaze-rpms/*.rpm | wc -l)
+      echo "--- verifying rpm -K & %{OPENPGP:pgpsig} on $count RPMs:"
+      for rpmfile in /tmp/blaze-rpms/*.rpm; do
+        rpm -K "$rpmfile"
+        sig=$(rpm -qp --qf "%{OPENPGP:pgpsig}" "$rpmfile")
+        if [ -z "$sig" ] || [ "$sig" = "(none)" ]; then
+          echo "FATAL: unsigned RPM detected: $rpmfile" >&2
+          exit 1
+        fi
+        echo "  OK: $(basename "$rpmfile") -> $sig"
+      done
+      echo "--- tamper test (must be rejected by rpm -K):"
+      cp /tmp/blaze-rpms/blaze-sentinel-*.rpm /tmp/tampered.rpm
+      sz=$(stat -c %s /tmp/tampered.rpm)
+      printf X | dd of=/tmp/tampered.rpm bs=1 seek=$((sz/2)) conv=notrunc 2>/dev/null
+      if rpm -K /tmp/tampered.rpm >/dev/null 2>&1; then
+        echo "FATAL: tampered RPM unexpectedly passed rpm -K!" >&2
+        exit 1
+      fi
+      echo "  OK: tamper-detected"
+      echo "--- verifying full Fedora 45 DNF5 dependency tree resolution:"
+      dnf5 --setopt=ip_resolve=4 --disablerepo=fedora-cisco-openh264 install --assumeno "${PKGS[@]}" >/tmp/dnf-solve.log 2>&1 || true
+      grep -q "Transaction Summary:" /tmp/dnf-solve.log || { cat /tmp/dnf-solve.log >&2; exit 1; }
+      tail -n 12 /tmp/dnf-solve.log
+      echo "REMOTE_SIGNED_REPO_VERIFICATION_PASS ($count/18 Ed25519 RPMs + repomd.xml.asc + DNF5 dependency solve)"
+    '
+  exit 0
+fi
+
+if [ ! -d "$HERE/out/repo" ]; then
+  echo "ERROR: $HERE/out/repo not found for --local mode (run without --local to verify live GitHub Pages repo)." >&2
+  exit 1
 fi
 podman run --rm "${CA_ARGS[@]}" -v "$HERE/out/repo:/repo:ro,Z" "$FEDORA_IMAGE" bash -euo pipefail -c '
   if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
@@ -112,6 +217,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
+  grep -q "cpe:/o:blazeos:solarevolution:5.12.10" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.9" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.2" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -148,8 +254,10 @@ REPO
   blaze-freeze-guard --help >/dev/null 2>&1
   blaze-freeze-guard status --json | grep -q "\"enabled\":"
   echo "--- identity persistence & releasever=45 checks:"
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.9\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.12.9 (SolarEvolution)" /etc/redhat-release
+  rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
+  if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.12.10\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.12.10 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release

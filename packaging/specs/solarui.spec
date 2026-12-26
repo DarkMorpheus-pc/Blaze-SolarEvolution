@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.12.9
+Version:        5.12.10
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -103,6 +103,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Thu Dec 24 2026 Blaze Release <release@blazeos.com.tr> - 5.12.10-1
+- Align with Blaze SolarEvolution 5.12.10 (portal runtime dependency enforcement and Blaze Motion 0.1.0-5 audio/screen control overhaul)
 * Wed Dec 23 2026 Blaze Release <release@blazeos.com.tr> - 5.12.9-1
 - Ship pure-Rust WebKitGTK 6.0 Anaconda WebUI host (/usr/libexec/blaze-anaconda-webui) with strict loopback confinement, borderless Niri liveinst window, and automatic Firefox 158 fallback
 - Fix D-Bus task GetResult NoResultError race in opt-in blaze-installer (anaconda_dbus.rs CacheProperties::No + Stopped signal)

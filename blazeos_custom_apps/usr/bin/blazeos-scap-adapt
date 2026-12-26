@@ -27,6 +27,7 @@ OVAL_LIN_NS = "http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
 XCCDF_12_NS = "http://checklists.nist.gov/xccdf/1.2"
 XCCDF_11_NS = "http://checklists.nist.gov/xccdf/1.1"
 BLAZE_CPE_NAMES = (
+    ("cpe:/o:blazeos:solarevolution:5.12.10", "Blaze SolarEvolution 5.12.10 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.12.9", "Blaze SolarEvolution 5.12.9 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.12.8", "Blaze SolarEvolution 5.12.8 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.12.7", "Blaze SolarEvolution 5.12.7 (Fedora 45 Base)"),
