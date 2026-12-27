@@ -1004,6 +1004,98 @@ pub fn acquire_apply_lock(lock_path: &Path) -> Result<fs::File> {
     Ok(f)
 }
 
+pub fn effective_mode_for_asset(
+    mode: SolarWallpaperMode,
+    kind: SolarWallpaperKind,
+) -> SolarWallpaperMode {
+    if kind == SolarWallpaperKind::Shader && mode == SolarWallpaperMode::Transition {
+        SolarWallpaperMode::Loop
+    } else {
+        mode
+    }
+}
+
+pub fn should_chain_login_transition(cfg: &SolarWallpaperConfig, already_played: bool) -> bool {
+    if already_played || cfg.mode != SolarWallpaperMode::Loop {
+        return false;
+    }
+    let vp = Path::new(&cfg.video_path);
+    if is_shader_path(vp) || !is_supported_video_path(vp) {
+        return false;
+    }
+    resolve_source_video_for_purpose(vp, PackPurpose::Transition) != vp
+}
+
+pub fn resolve_sddm_frame_path_for_cfg(
+    cfg: &SolarConfig,
+    cache_base: &Path,
+) -> Result<PathBuf> {
+    let vp = Path::new(&cfg.solar_wallpaper.video_path);
+    if is_shader_path(vp) {
+        let is_dark = !cfg.effective_appearance().preset.is_light();
+        return resolve_effective_poster(vp, is_dark).ok_or_else(|| {
+            anyhow::anyhow!(
+                "No poster image found alongside shader {}",
+                vp.display()
+            )
+        });
+    }
+    let pack = load_pack_for_purpose(&cfg.solar_wallpaper, cache_base, PackPurpose::Transition)
+        .ok_or_else(|| anyhow::anyhow!("No active SolarWallpaper video pack"))?;
+    Ok(PathBuf::from(pack.first_frame))
+}
+
+pub fn sync_active_wallpaper_to_sddm() -> Result<()> {
+    let cfg = SolarConfig::load();
+    let frame_path = resolve_sddm_frame_path_for_cfg(&cfg, &cache_root_dir())?;
+    sync_first_frame_to_sddm(&frame_path)
+}
+
+fn is_loop_daemon_running() -> bool {
+    let Ok(raw) = fs::read_to_string(loop_daemon_pid_path()) else {
+        return false;
+    };
+    let Ok(pid) = raw.trim().parse::<i32>() else {
+        return false;
+    };
+    pid > 1 && unsafe { libc::kill(pid, 0) == 0 } && !proc_is_zombie(pid)
+}
+
+pub fn probe_video_fps_clamped(path: &Path, max_fps: u32) -> u32 {
+    let out = Command::new("/usr/bin/ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=r_frame_rate",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            let s = String::from_utf8_lossy(&o.stdout);
+            let line = s.trim();
+            let parsed = if let Some((num, den)) = line.split_once('/') {
+                match (num.trim().parse::<f64>(), den.trim().parse::<f64>()) {
+                    (Ok(n), Ok(d)) if d > 0.0 => Some((n / d).round() as u32),
+                    _ => None,
+                }
+            } else {
+                line.parse::<f64>().ok().map(|v| v.round() as u32)
+            };
+            if let Some(fps) = parsed {
+                return fps.clamp(12, max_fps.max(12));
+            }
+        }
+    }
+    PLAYER_FPS.min(max_fps.max(12))
+}
+
 /// Applies SolarWallpaper mode cleanly across config, desktop shells, and loop daemon.
 pub fn apply_solar_wallpaper_mode(
     mode: SolarWallpaperMode,
@@ -1015,21 +1107,27 @@ pub fn apply_solar_wallpaper_mode(
     stop_loop_daemon();
 
     let mut cfg = SolarConfig::load();
-    cfg.solar_wallpaper.mode = mode;
     if let Some(vp) = video_path {
         if !vp.trim().is_empty() {
             cfg.solar_wallpaper.video_path = vp.trim().to_string();
         }
     }
+    let asset_path = PathBuf::from(&cfg.solar_wallpaper.video_path);
+    let kind = if is_shader_path(&asset_path) {
+        SolarWallpaperKind::Shader
+    } else {
+        SolarWallpaperKind::Video
+    };
+    let effective_mode = effective_mode_for_asset(mode, kind);
+    cfg.solar_wallpaper.mode = effective_mode;
 
-    match mode {
+    match effective_mode {
         SolarWallpaperMode::Static => {
             cfg.save()?;
             Ok(cfg.solar_wallpaper)
         }
         SolarWallpaperMode::Transition => {
-            let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
-            let pack = prepare_video_pack_for_mode(&vp, true)?;
+            let pack = prepare_video_pack_for_purpose(&asset_path, true, PackPurpose::Transition)?;
             if let Some(parent) = Path::new(&pack.forward_video).parent() {
                 cfg.solar_wallpaper.cache_dir = parent.to_string_lossy().into_owned();
             }
@@ -1039,16 +1137,37 @@ pub fn apply_solar_wallpaper_mode(
             Ok(cfg.solar_wallpaper)
         }
         SolarWallpaperMode::Loop => {
-            let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
-            let pack = prepare_video_pack_for_mode(&vp, false)?;
+            if kind == SolarWallpaperKind::Shader {
+                if !asset_path.is_file() {
+                    bail!("Shader file missing: {}", asset_path.display());
+                }
+                cfg.solar_wallpaper.cache_dir.clear();
+                cfg.save()?;
+                crate::appearance_sync::sync_system_appearance_headless(&cfg);
+                let is_dark = !cfg.effective_appearance().preset.is_light();
+                if let Some(poster) = resolve_effective_poster(&asset_path, is_dark) {
+                    let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(
+                        &poster.to_string_lossy(),
+                        true,
+                    );
+                }
+                spawn_detached_loop_daemon(0);
+                return Ok(cfg.solar_wallpaper);
+            }
+
+            let pack = prepare_video_pack_for_purpose(&asset_path, false, PackPurpose::Loop)?;
             if let Some(parent) = Path::new(&pack.forward_video).parent() {
                 cfg.solar_wallpaper.cache_dir = parent.to_string_lossy().into_owned();
             }
             cfg.save()?;
             // Ensure Niri backdrop layer-rules cover all desktop shells (Noctalia/Caelestia/end4-pC/We10X)
             crate::appearance_sync::sync_system_appearance_headless(&cfg);
-            // Keep first frame as static fallback underneath the live background layer
-            let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(&pack.first_frame, true);
+            // Prefer open-bloom poster if available, otherwise frame 0 as static fallback underneath the live layer
+            let is_dark = !cfg.effective_appearance().preset.is_light();
+            let fallback_still = resolve_effective_poster(&asset_path, is_dark)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| pack.first_frame.clone());
+            let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(&fallback_still, true);
             spawn_detached_loop_daemon(0);
             Ok(cfg.solar_wallpaper)
         }
@@ -1072,7 +1191,8 @@ pub fn refresh_loop_for_active_shell() {
 
 /// Called once at graphical session startup (`blazeos-wayland-session-ready`).
 pub fn handle_session_start() -> Result<()> {
-    let cfg = SolarConfig::load().solar_wallpaper;
+    let full_cfg = SolarConfig::load();
+    let cfg = &full_cfg.solar_wallpaper;
     match cfg.mode {
         SolarWallpaperMode::Static => Ok(()),
         SolarWallpaperMode::Transition => {
@@ -1088,8 +1208,19 @@ pub fn handle_session_start() -> Result<()> {
             Ok(())
         }
         SolarWallpaperMode::Loop => {
-            let full_cfg = SolarConfig::load();
             crate::appearance_sync::sync_system_appearance_headless(&full_cfg);
+            let stamp = solar_common::get_solar_runtime_dir().join("solarwallpaper-login.played");
+            if should_chain_login_transition(cfg, stamp.exists()) {
+                if let Some(parent) = stamp.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&stamp, "1\n");
+                // Pre-warm the continuous loop surface underneath the fullscreen unfold window
+                // so the 220ms fade-out lands directly on the matching live breathing bloom.
+                spawn_detached_loop_daemon(200);
+                run_transition_player(TransitionDirection::Forward, PostTransitionAction::None);
+                return Ok(());
+            }
             // Allow active desktop shell's static background layer to map first so
             // solar-wallpaper-bg maps cleanly above it in Niri's backdrop layer.
             spawn_detached_loop_daemon(1500);
@@ -1106,27 +1237,45 @@ fn is_fullscreen_or_gamezone() -> bool {
 /// Reverse: Desktop->SDDM/Lock). Streams decoded RGB24 frames via `ffmpeg` stdout
 /// -> `gdk::MemoryTexture`, freezes cleanly on final frame, never loops!
 pub fn run_transition_player(direction: TransitionDirection, action: PostTransitionAction) {
-    let mut pack_opt = load_active_pack();
-    if direction == TransitionDirection::Reverse {
-        let missing_rev = pack_opt
-            .as_ref()
-            .map(|p| p.reverse_video.is_empty() || !Path::new(&p.reverse_video).is_file())
-            .unwrap_or(true);
-        if missing_rev {
-            let vp = PathBuf::from(&SolarConfig::load().solar_wallpaper.video_path);
-            if is_supported_video_path(&vp) {
-                pack_opt = prepare_video_pack_for_mode(&vp, true).ok();
-            }
-        }
+    let cfg = SolarConfig::load();
+    let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
+    if is_shader_path(&vp) {
+        execute_post_action(action);
+        return;
     }
+
+    let was_loop_active = direction == TransitionDirection::Reverse
+        && cfg.solar_wallpaper.mode == SolarWallpaperMode::Loop
+        && is_loop_daemon_running();
+    let resume_loop_after_preview =
+        was_loop_active && action == PostTransitionAction::None;
+
+    let pack_opt = load_pack_for_purpose(
+        &cfg.solar_wallpaper,
+        &cache_root_dir(),
+        PackPurpose::Transition,
+    );
     let Some(pack) = pack_opt else {
         execute_post_action(action);
         return;
     };
 
+    if was_loop_active {
+        stop_loop_daemon();
+    }
+
     let (start_img, end_img, clip_path) = match direction {
         TransitionDirection::Forward => (pack.first_frame, pack.last_frame, pack.forward_video),
         TransitionDirection::Reverse => (pack.last_frame, pack.first_frame, pack.reverse_video),
+    };
+
+    let tier = detect_gpu_decode_tier(Path::new("/sys"), Path::new("/dev/dri"));
+    let (play_w, play_h, play_fps) = match tier {
+        GpuDecodeTier::HardwareGpu { .. } => {
+            let fps = probe_video_fps_clamped(Path::new(&clip_path), 60);
+            (PLAYER_W, PLAYER_H, fps)
+        }
+        GpuDecodeTier::SoftwareAdaptive => (SW_LOOP_W, SW_LOOP_H, 15u32),
     };
 
     let app = Application::builder()
@@ -1140,7 +1289,7 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
             .title("SolarWallpaper Transition")
             .decorated(false)
             .build();
-        win.set_default_size(PLAYER_W, PLAYER_H);
+        win.set_default_size(play_w, play_h);
         win.fullscreen();
 
         let picture = Picture::new();
@@ -1157,7 +1306,7 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
         let (tx, rx) = async_channel::bounded::<Option<Vec<u8>>>(2);
         let clip_bg = clip_path.clone();
         std::thread::spawn(move || {
-            let frame_bytes = (PLAYER_W as usize) * (PLAYER_H as usize) * 3;
+            let frame_bytes = (play_w as usize) * (play_h as usize) * 3;
             let child = Command::new("/usr/bin/ffmpeg")
                 .args([
                     "-hide_banner",
@@ -1168,7 +1317,7 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
                     "-vf",
                     &format!(
                         "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},fps={}",
-                        PLAYER_W, PLAYER_H, PLAYER_W, PLAYER_H, PLAYER_FPS
+                        play_w, play_h, play_w, play_h, play_fps
                     ),
                     "-f",
                     "rawvideo",
@@ -1183,7 +1332,7 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
 
             if let Ok(mut proc) = child {
                 if let Some(mut stdout) = proc.stdout.take() {
-                    let frame_dur = Duration::from_micros(1_000_000 / (PLAYER_FPS as u64));
+                    let frame_dur = Duration::from_micros(1_000_000 / (play_fps.max(1) as u64));
                     let mut next_tick = Instant::now();
                     loop {
                         let mut buf = vec![0u8; frame_bytes];
@@ -1210,14 +1359,14 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
         let win_ui = win.clone();
         let end_img_ui = end_img.clone();
         glib::MainContext::default().spawn_local(async move {
-            let stride = (PLAYER_W as usize) * 3;
+            let stride = (play_w as usize) * 3;
             while let Ok(item) = rx.recv().await {
                 match item {
                     Some(rgb) => {
                         let bytes = glib::Bytes::from_owned(rgb);
                         let tex = gdk::MemoryTexture::new(
-                            PLAYER_W,
-                            PLAYER_H,
+                            play_w,
+                            play_h,
                             gdk::MemoryFormat::R8g8b8,
                             &bytes,
                             stride,
@@ -1239,10 +1388,10 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
                     win_ui.close();
                 });
             } else {
-                // Smooth 240ms fade-out into identical static desktop wallpaper underneath
+                // Smooth 220ms fade-out into identical static desktop or pre-warmed live Loop underneath
                 let start_fade = Instant::now();
                 glib::timeout_add_local(Duration::from_millis(16), move || {
-                    let p = (start_fade.elapsed().as_secs_f64() / 0.24).clamp(0.0, 1.0);
+                    let p = (start_fade.elapsed().as_secs_f64() / 0.22).clamp(0.0, 1.0);
                     win_ui.set_opacity(1.0 - p);
                     if p >= 1.0 {
                         win_ui.close();
@@ -1256,6 +1405,10 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
     });
 
     app.run_with_args::<&str>(&[]);
+
+    if resume_loop_after_preview {
+        spawn_detached_loop_daemon(150);
+    }
 }
 
 fn execute_post_action(action: PostTransitionAction) {
@@ -1368,18 +1521,73 @@ impl WallpaperPauseReason {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+fn default_true_bool() -> bool {
+    true
+}
+
+fn default_accent_hex() -> String {
+    "#38bdf8".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WallpaperRuntimeState {
     pub backend: String,
     pub paused: bool,
     pub pause_reason: Option<String>,
     pub video_path: String,
+    #[serde(default)]
+    pub shader_path: Option<String>,
     pub poster_path: String,
     pub fps: u32,
     pub width: i32,
     pub height: i32,
+    #[serde(default = "default_shader_speed")]
+    pub shader_speed: f32,
+    #[serde(default)]
+    pub shader_software_mode: bool,
+    #[serde(default = "default_true_bool")]
+    pub dark_mode: bool,
+    #[serde(default = "default_accent_hex")]
+    pub accent_hex: String,
     #[serde(default)]
     pub ring_manifest_path: Option<String>,
+}
+
+/// Pushes live BlazeOS Light/Dark & accent updates directly into an active shader loop's
+/// `swp_state.json` without restarting Quickshell or clobbering active pause state.
+pub fn sync_appearance_to_active_loop_in(rt: &Path, cfg: &SolarConfig) -> bool {
+    let state_path = rt.join("swp_state.json");
+    let Ok(raw) = fs::read_to_string(&state_path) else {
+        return false;
+    };
+    let Ok(mut st) = serde_json::from_str::<WallpaperRuntimeState>(&raw) else {
+        return false;
+    };
+    if st.backend != "shader" {
+        return false;
+    }
+    let app = cfg.effective_appearance();
+    let is_dark = !app.preset.is_light();
+    st.dark_mode = is_dark;
+    st.accent_hex = app.accent_hex;
+    if let Some(ref sp) = st.shader_path {
+        if let Some(poster) = resolve_effective_poster(Path::new(sp), is_dark) {
+            st.poster_path = poster.to_string_lossy().into_owned();
+        }
+    }
+    let tmp = rt.join("swp_state.json.tmp");
+    serde_json::to_vec(&st)
+        .ok()
+        .and_then(|bytes| write_atomic_file(&state_path, &tmp, &bytes).ok())
+        .is_some()
+}
+
+pub fn sync_appearance_to_active_loop(cfg: &SolarConfig) {
+    if !is_loop_daemon_running() {
+        return;
+    }
+    let rt = solar_common::get_solar_runtime_dir();
+    let _ = sync_appearance_to_active_loop_in(&rt, cfg);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2079,25 +2287,60 @@ pub fn run_loop_daemon() -> Result<()> {
         return Ok(());
     }
 
-    let Some(pack) = load_active_pack() else {
-        bail!("No prepared SolarWallpaper video pack found");
+    let full_cfg = SolarConfig::load();
+    let asset_path = PathBuf::from(&full_cfg.solar_wallpaper.video_path);
+    let is_shader = is_shader_path(&asset_path);
+    let shader_meta = is_shader.then(|| load_meta_for_asset(&asset_path)).flatten();
+
+    let pack_opt: Option<SolarWallpaperPack> = if is_shader {
+        None
+    } else {
+        Some(
+            load_pack_for_purpose(
+                &full_cfg.solar_wallpaper,
+                &cache_root_dir(),
+                PackPurpose::Loop,
+            )
+            .ok_or_else(|| anyhow::anyhow!("No prepared SolarWallpaper video pack found"))?,
+        )
     };
 
     let tier = detect_gpu_decode_tier(Path::new("/sys"), Path::new("/dev/dri"));
     let (tier_w, tier_h, tier_fps, _, _, _, _, _) = tier.spec();
-    let mut use_qtmultimedia = has_qt6_multimedia_qml(None);
-    let mut cached_ring: Option<CachedFrameRing> = if use_qtmultimedia {
+    let shader_software_mode = matches!(tier, GpuDecodeTier::SoftwareAdaptive);
+    let mut use_qtmultimedia = !is_shader && has_qt6_multimedia_qml(None);
+    let mut cached_ring: Option<CachedFrameRing> = if is_shader || use_qtmultimedia {
         None
+    } else if let Some(ref pack) = pack_opt {
+        Some(ensure_cached_frame_ring(pack, &tier)?)
     } else {
-        Some(ensure_cached_frame_ring(&pack, &tier)?)
+        None
+    };
+
+    let init_app = full_cfg.effective_appearance();
+    let init_dark = !init_app.preset.is_light();
+    let initial_poster = if is_shader {
+        resolve_effective_poster(&asset_path, init_dark)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        resolve_effective_poster(&asset_path, init_dark)
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| pack_opt.as_ref().map(|p| p.first_frame.clone()))
+            .unwrap_or_default()
     };
 
     let ptr_path = loop_current_pointer_path();
     let ptr_tmp = rt.join("swp_current.txt.tmp");
+    let ptr_marker = if initial_poster.is_empty() {
+        asset_path.to_string_lossy().into_owned()
+    } else {
+        initial_poster.clone()
+    };
     if let Err(e) = write_atomic_file(
         &ptr_path,
         &ptr_tmp,
-        format!("active|{}\n", pack.first_frame).as_bytes(),
+        format!("active|{}\n", ptr_marker).as_bytes(),
     ) {
         tracing::warn!("Failed to write current wallpaper pointer {}: {e}", ptr_path.display());
     }
@@ -2114,16 +2357,18 @@ pub fn run_loop_daemon() -> Result<()> {
         .as_ref()
         .and_then(|r| r.frames.first())
         .map(|s| s.as_str())
-        .unwrap_or(&pack.first_frame);
-    if let Err(e) = write_atomic_file(
-        &frame_ptr_path,
-        &frame_ptr_tmp,
-        format!("{}|{}\n", frame_seq, initial_frame).as_bytes(),
-    ) {
-        tracing::warn!("Failed to write frame pointer {}: {e}", frame_ptr_path.display());
+        .unwrap_or(&initial_poster);
+    if !initial_frame.is_empty() {
+        if let Err(e) = write_atomic_file(
+            &frame_ptr_path,
+            &frame_ptr_tmp,
+            format!("{}|{}\n", frame_seq, initial_frame).as_bytes(),
+        ) {
+            tracing::warn!("Failed to write frame pointer {}: {e}", frame_ptr_path.display());
+        }
     }
 
-    let initial_cfg = SolarConfig::load().solar_wallpaper;
+    let initial_cfg = full_cfg.solar_wallpaper.clone();
     let initial_niri = evaluate_niri_pause_reason(
         initial_cfg.pause_on_fullscreen,
         &HashMap::new(),
@@ -2147,6 +2392,16 @@ pub fn run_loop_daemon() -> Result<()> {
         Condvar::new(),
     ));
 
+    let shader_speed = shader_meta.as_ref().map(|m| m.speed).unwrap_or(1.0);
+    let shader_fps_hw = shader_meta
+        .as_ref()
+        .map(|m| m.effective_fps_hw())
+        .unwrap_or(60);
+    let shader_fps_sw = shader_meta
+        .as_ref()
+        .map(|m| m.effective_fps_sw())
+        .unwrap_or(12);
+
     let write_state_snapshot = |backend: &str,
                                 paused: bool,
                                 reason: Option<WallpaperPauseReason>,
@@ -2154,15 +2409,32 @@ pub fn run_loop_daemon() -> Result<()> {
                                 w: i32,
                                 h: i32,
                                 ring_manifest_path: Option<String>| {
+        let live_app = SolarConfig::load().effective_appearance();
+        let live_dark = !live_app.preset.is_light();
+        let live_poster = if is_shader {
+            resolve_effective_poster(&asset_path, live_dark)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| initial_poster.clone())
+        } else {
+            initial_poster.clone()
+        };
         let st = WallpaperRuntimeState {
             backend: backend.to_string(),
             paused,
             pause_reason: reason.map(|r| r.as_str().to_string()),
-            video_path: pack.forward_video.clone(),
-            poster_path: pack.first_frame.clone(),
+            video_path: pack_opt
+                .as_ref()
+                .map(|p| p.forward_video.clone())
+                .unwrap_or_default(),
+            shader_path: is_shader.then(|| asset_path.to_string_lossy().into_owned()),
+            poster_path: live_poster,
             fps,
             width: w,
             height: h,
+            shader_speed,
+            shader_software_mode,
+            dark_mode: live_dark,
+            accent_hex: live_app.accent_hex,
             ring_manifest_path,
         };
         if let Ok(bytes) = serde_json::to_vec(&st) {
@@ -2174,16 +2446,31 @@ pub fn run_loop_daemon() -> Result<()> {
 
     let active_w = cached_ring.as_ref().map(|r| r.width).unwrap_or(tier_w);
     let active_h = cached_ring.as_ref().map(|r| r.height).unwrap_or(tier_h);
-    let active_fps = cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps);
-    let active_ring_path = if use_qtmultimedia {
+    let active_fps = if is_shader {
+        if shader_software_mode {
+            shader_fps_sw
+        } else {
+            shader_fps_hw
+        }
+    } else {
+        cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps)
+    };
+    let active_ring_path = if is_shader || use_qtmultimedia {
         None
     } else {
         cached_ring
             .as_ref()
             .and_then(|r| (!r.ready_path.is_empty()).then(|| r.ready_path.clone()))
     };
+    let init_backend = if is_shader {
+        "shader"
+    } else if use_qtmultimedia {
+        "qtmultimedia"
+    } else {
+        "frame_ring"
+    };
     write_state_snapshot(
-        if use_qtmultimedia { "qtmultimedia" } else { "frame_ring" },
+        init_backend,
         initial_pause.is_some(),
         initial_pause,
         active_fps,
@@ -2244,10 +2531,12 @@ pub fn run_loop_daemon() -> Result<()> {
             break;
         }
 
-        if use_qtmultimedia && fallback_marker.exists() {
+        if !is_shader && use_qtmultimedia && fallback_marker.exists() {
             use_qtmultimedia = false;
             if cached_ring.is_none() {
-                cached_ring = Some(ensure_cached_frame_ring(&pack, &tier)?);
+                if let Some(ref pack) = pack_opt {
+                    cached_ring = Some(ensure_cached_frame_ring(pack, &tier)?);
+                }
             }
         }
 
@@ -2296,16 +2585,31 @@ pub fn run_loop_daemon() -> Result<()> {
         if current_tuple != last_written_state {
             let w = cached_ring.as_ref().map(|r| r.width).unwrap_or(tier_w);
             let h = cached_ring.as_ref().map(|r| r.height).unwrap_or(tier_h);
-            let fps = cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps);
-            let ring_path = if use_qtmultimedia {
+            let fps = if is_shader {
+                if shader_software_mode {
+                    shader_fps_sw
+                } else {
+                    shader_fps_hw
+                }
+            } else {
+                cached_ring.as_ref().map(|r| r.fps).unwrap_or(tier_fps)
+            };
+            let ring_path = if is_shader || use_qtmultimedia {
                 None
             } else {
                 cached_ring
                     .as_ref()
                     .and_then(|r| (!r.ready_path.is_empty()).then(|| r.ready_path.clone()))
             };
+            let cur_backend = if is_shader {
+                "shader"
+            } else if use_qtmultimedia {
+                "qtmultimedia"
+            } else {
+                "frame_ring"
+            };
             write_state_snapshot(
-                if use_qtmultimedia { "qtmultimedia" } else { "frame_ring" },
+                cur_backend,
                 paused,
                 pause_reason,
                 fps,
@@ -2656,10 +2960,15 @@ pause_on_fullscreen = true
             paused: false,
             pause_reason: None,
             video_path: "/tmp/forward.webm".into(),
+            shader_path: None,
             poster_path: "/tmp/first.jpg".into(),
             fps: 24,
             width: 1920,
             height: 1080,
+            shader_speed: 1.0,
+            shader_software_mode: false,
+            dark_mode: true,
+            accent_hex: "#38bdf8".into(),
             ring_manifest_path: Some("/tmp/frames_1920x1080_24fps/ready.json".into()),
         };
         let json = serde_json::to_string(&st).unwrap();
@@ -2872,6 +3181,159 @@ pause_on_fullscreen = true
         assert_ne!(
             pack_cache_key_for_purpose(&loop_clip, PackPurpose::Loop),
             pack_cache_key_for_purpose(&loop_clip, PackPurpose::Transition)
+        );
+    }
+
+    #[test]
+    fn shader_runtime_state_roundtrips_and_appearance_sync_preserves_pause_state() {
+        let td = tempfile::tempdir().unwrap();
+        let rt = td.path();
+        let shader = td.path().join("prism_squircle.frag.qsb");
+        let p_light = td.path().join("prism_squircle.poster.jpg");
+        let p_dark = td.path().join("prism_squircle.poster_dark.jpg");
+        fs::write(&shader, b"qsb").unwrap();
+        fs::write(&p_light, b"light").unwrap();
+        fs::write(&p_dark, b"dark").unwrap();
+        fs::write(
+            td.path().join("prism_squircle.meta.json"),
+            r#"{
+                "id": "prism_squircle",
+                "kind": "shader",
+                "title_tr": "Prizma Squircle",
+                "title_en": "Prism Squircle",
+                "entry": "prism_squircle.frag.qsb",
+                "poster": "prism_squircle.poster.jpg",
+                "poster_dark": "prism_squircle.poster_dark.jpg",
+                "poster_light": "prism_squircle.poster.jpg",
+                "theme_adaptive": true
+            }"#,
+        )
+        .unwrap();
+
+        let init = WallpaperRuntimeState {
+            backend: "shader".into(),
+            paused: true,
+            pause_reason: Some("workspace_occluded".into()),
+            video_path: String::new(),
+            shader_path: Some(shader.to_string_lossy().into_owned()),
+            poster_path: p_dark.to_string_lossy().into_owned(),
+            fps: 60,
+            width: 1920,
+            height: 1080,
+            shader_speed: 1.0,
+            shader_software_mode: false,
+            dark_mode: true,
+            accent_hex: "#38bdf8".into(),
+            ring_manifest_path: None,
+        };
+        fs::write(
+            rt.join("swp_state.json"),
+            serde_json::to_vec(&init).unwrap(),
+        )
+        .unwrap();
+
+        let mut light_cfg = SolarConfig::default();
+        let mut app = light_cfg.effective_appearance();
+        app.preset = solar_common::BlazeThemePreset::PorcelainLight;
+        app.accent_hex = "#10b981".into();
+        light_cfg.set_appearance(app);
+
+        assert!(sync_appearance_to_active_loop_in(rt, &light_cfg));
+        let updated: WallpaperRuntimeState =
+            serde_json::from_str(&fs::read_to_string(rt.join("swp_state.json")).unwrap()).unwrap();
+        assert!(!updated.dark_mode);
+        assert_eq!(updated.accent_hex, "#10b981");
+        assert_eq!(updated.poster_path, p_light.to_string_lossy());
+        assert!(updated.paused, "paused state must be preserved across theme toggle");
+        assert_eq!(updated.pause_reason.as_deref(), Some("workspace_occluded"));
+    }
+
+    #[test]
+    fn apply_mode_normalizes_transition_to_loop_for_shader_assets() {
+        assert_eq!(
+            effective_mode_for_asset(SolarWallpaperMode::Transition, SolarWallpaperKind::Shader),
+            SolarWallpaperMode::Loop
+        );
+        assert_eq!(
+            effective_mode_for_asset(SolarWallpaperMode::Loop, SolarWallpaperKind::Shader),
+            SolarWallpaperMode::Loop
+        );
+        assert_eq!(
+            effective_mode_for_asset(SolarWallpaperMode::Static, SolarWallpaperKind::Shader),
+            SolarWallpaperMode::Static
+        );
+        assert_eq!(
+            effective_mode_for_asset(SolarWallpaperMode::Transition, SolarWallpaperKind::Video),
+            SolarWallpaperMode::Transition
+        );
+    }
+
+    #[test]
+    fn chained_login_transition_triggers_in_loop_mode_only_when_transition_video_exists_and_not_yet_played() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+        let loop_clip = dir.join("kinetic_bloom.webm");
+        let trans_clip = dir.join("kinetic_bloom_transition.webm");
+        let plain_clip = dir.join("solar_eclipse.webm");
+        let shader = dir.join("silk_wave.frag.qsb");
+        fs::write(&loop_clip, b"loop").unwrap();
+        fs::write(&trans_clip, b"trans").unwrap();
+        fs::write(&plain_clip, b"plain").unwrap();
+        fs::write(&shader, b"qsb").unwrap();
+        fs::write(
+            dir.join("kinetic_bloom.meta.json"),
+            r#"{
+                "id": "kinetic_bloom",
+                "kind": "video",
+                "title_tr": "Kinetik Yaprak",
+                "title_en": "Kinetic Bloom",
+                "entry": "kinetic_bloom.webm",
+                "transition_video": "kinetic_bloom_transition.webm"
+            }"#,
+        )
+        .unwrap();
+
+        let chained_cfg = SolarWallpaperConfig {
+            mode: SolarWallpaperMode::Loop,
+            video_path: loop_clip.to_string_lossy().into_owned(),
+            ..SolarWallpaperConfig::default()
+        };
+        assert!(should_chain_login_transition(&chained_cfg, false));
+        assert!(!should_chain_login_transition(&chained_cfg, true));
+
+        let plain_cfg = SolarWallpaperConfig {
+            mode: SolarWallpaperMode::Loop,
+            video_path: plain_clip.to_string_lossy().into_owned(),
+            ..SolarWallpaperConfig::default()
+        };
+        assert!(!should_chain_login_transition(&plain_cfg, false));
+
+        let shader_cfg = SolarWallpaperConfig {
+            mode: SolarWallpaperMode::Loop,
+            video_path: shader.to_string_lossy().into_owned(),
+            ..SolarWallpaperConfig::default()
+        };
+        assert!(!should_chain_login_transition(&shader_cfg, false));
+    }
+
+    #[test]
+    fn standalone_shader_without_poster_rejects_sddm_sync_cleanly() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+        let lone_qsb = dir.join("lone.frag.qsb");
+        fs::write(&lone_qsb, b"qsb").unwrap();
+
+        let mut cfg = SolarConfig::default();
+        cfg.solar_wallpaper.mode = SolarWallpaperMode::Loop;
+        cfg.solar_wallpaper.video_path = lone_qsb.to_string_lossy().into_owned();
+        assert!(resolve_sddm_frame_path_for_cfg(&cfg, dir).is_err());
+
+        // Shader with poster resolves cleanly
+        let poster = dir.join("lone.poster.jpg");
+        fs::write(&poster, b"jpg").unwrap();
+        assert_eq!(
+            resolve_sddm_frame_path_for_cfg(&cfg, dir).unwrap(),
+            poster
         );
     }
 }

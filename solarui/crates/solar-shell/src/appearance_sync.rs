@@ -1019,6 +1019,7 @@ pub fn sync_system_appearance_headless(cfg: &SolarConfig) {
         let home = PathBuf::from(home_str);
         sync_system_appearance_in_home(&home, cfg, true);
     }
+    crate::solar_wallpaper::sync_appearance_to_active_loop(cfg);
 }
 
 /// Applies system-wide side effects whenever `SolarConfig.appearance` (or `PerformanceProfile`) changes:

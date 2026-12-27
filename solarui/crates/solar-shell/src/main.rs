@@ -1259,13 +1259,7 @@ async fn main() -> Result<()> {
                     })
                 }
                 "sync-sddm" => {
-                    tokio::task::block_in_place(|| {
-                        let pack = solar_wallpaper::load_active_pack()
-                            .ok_or_else(|| anyhow::anyhow!("No active SolarWallpaper video pack"))?;
-                        solar_wallpaper::sync_first_frame_to_sddm(std::path::Path::new(
-                            &pack.first_frame,
-                        ))
-                    })
+                    tokio::task::block_in_place(|| solar_wallpaper::sync_active_wallpaper_to_sddm())
                 }
                 other => anyhow::bail!(
                     "Unknown solar-wallpaper subcommand '{}'. Valid: session-start, transition-in, transition-out, loop-daemon, stop-loop, apply, sync-sddm",
