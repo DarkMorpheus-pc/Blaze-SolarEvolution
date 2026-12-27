@@ -1,0 +1,17 @@
+{
+  "id": "kinetic_bloom",
+  "kind": "video",
+  "title_tr": "Kinetik Yaprak",
+  "title_en": "Kinetic Bloom",
+  "entry": "kinetic_bloom.webm",
+  "transition_video": "kinetic_bloom_transition.webm",
+  "poster": "kinetic_bloom.poster.jpg",
+  "thumb": "kinetic_bloom.thumb.jpg",
+  "supports_transition": true,
+  "theme_adaptive": false,
+  "fps_hw": 60,
+  "fps_sw": 12,
+  "speed": 1.0,
+  "accent_reactive": false,
+  "sort_order": 10
+}
