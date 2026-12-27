@@ -52,7 +52,7 @@ void main() {
     float w = (ubuf.uTime / 16.0) * TAU;
 
     // Silky lateral taper to razor-fine tips at both ends
-    float edgeMask = smoothstep(1.02, 0.22, abs(nx));
+    float edgeMask = 1.0 - smoothstep(0.22, 1.02, abs(nx));
     float tipPinch = pow(edgeMask, 0.68);
     float fadeAlpha = pow(edgeMask, 1.25);
 
@@ -70,7 +70,7 @@ void main() {
     float dotFreq = 220.0;
     // Exact analytical horizontal pixel step in nx (uniform-safe, avoids dFdx after non-uniform early return)
     float dNx = 1.0 / (minDim * halfSpan);
-    float dotNyquist = smoothstep(0.024, 0.0025, dNx);
+    float dotNyquist = 1.0 - smoothstep(0.0025, 0.024, dNx);
 
     float energy = 0.0;
     float frontBias = 0.0;

@@ -456,7 +456,7 @@ ShellRoot {
                 right: true
             }
 
-            color: (root.posterPath.length > 0 || (root.backend === "shader" && !root.shaderFailed && !root.anySurfaceSoftwareRhi)) ? "#050810" : "transparent"
+            color: (root.posterPath.length > 0 || (root.backend === "shader" && root.shaderPath.length > 0 && !root.shaderFailed && !root.anySurfaceSoftwareRhi)) ? "#050810" : "transparent"
             mask: Region {}
 
             Loader {
@@ -486,7 +486,7 @@ ShellRoot {
                 right: true
             }
 
-            color: (root.posterPath.length > 0 || (root.backend === "shader" && !root.shaderFailed && !root.anySurfaceSoftwareRhi)) ? "#050810" : "transparent"
+            color: (root.posterPath.length > 0 || (root.backend === "shader" && root.shaderPath.length > 0 && !root.shaderFailed && !root.anySurfaceSoftwareRhi)) ? "#050810" : "transparent"
             mask: Region {}
 
             Loader {

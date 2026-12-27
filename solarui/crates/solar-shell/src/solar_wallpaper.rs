@@ -1019,7 +1019,7 @@ pub fn cleanup_loop_daemon_if_owner(rt: &Path, my_pid: u32, my_qs_pid: Option<u3
     let pid_path = rt.join("solarwallpaper-loop.pid");
     let owner_matches = match fs::read_to_string(&pid_path) {
         Ok(raw) => raw.trim().parse::<u32>().ok() == Some(my_pid),
-        Err(_) => true,
+        Err(_) => false,
     };
     if let Some(qpid) = my_qs_pid {
         let qs_path = rt.join("solarwallpaper-qs.pid");
@@ -1379,6 +1379,43 @@ fn is_fullscreen_or_gamezone() -> bool {
     crate::magic_pointer_evdev::is_fullscreen_or_game_active()
 }
 
+fn resolve_forward_transition_end_image(
+    pack: &SolarWallpaperPack,
+    asset_path: &Path,
+    is_dark: bool,
+) -> String {
+    if !pack.last_frame.is_empty() && pack.last_frame != pack.first_frame {
+        pack.last_frame.clone()
+    } else {
+        resolve_effective_poster(asset_path, is_dark)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+struct LoopDaemonCleanupGuard {
+    rt: PathBuf,
+    my_pid: u32,
+    qs_child: Option<std::process::Child>,
+}
+
+impl Drop for LoopDaemonCleanupGuard {
+    fn drop(&mut self) {
+        let qs_pid = self.qs_child.as_ref().map(|c| c.id());
+        if let Some(ref mut c) = self.qs_child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let wr_fd = LOOP_WAKE_PIPE_WR.swap(-1, Ordering::SeqCst);
+        if wr_fd >= 0 {
+            unsafe {
+                libc::close(wr_fd);
+            }
+        }
+        cleanup_loop_daemon_if_owner(&self.rt, self.my_pid, qs_pid);
+    }
+}
+
 /// Pure-Rust fullscreen cinematic video transition player (Forward: SDDM->Desktop,
 /// Reverse: Desktop->SDDM/Lock). Streams decoded RGB24 frames via `ffmpeg` stdout
 /// -> `gdk::MemoryTexture`, freezes cleanly on final frame, never loops!
@@ -1432,15 +1469,10 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
 
     let (start_img, end_img, clip_path) = match direction {
         TransitionDirection::Forward => {
-            // Forward-only packs may not have reverse.webm yet; prefer open poster if available.
+            // Forward-only packs may not have reverse.webm yet; prefer open poster if available,
+            // otherwise leave empty so the player holds the last decoded frame during fade-out.
             let is_dark = !cfg.effective_appearance().preset.is_light();
-            let final_still = if !pack.last_frame.is_empty() && pack.last_frame != pack.first_frame {
-                pack.last_frame.clone()
-            } else {
-                resolve_effective_poster(&vp, is_dark)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| pack.last_frame.clone())
-            };
+            let final_still = resolve_forward_transition_end_image(&pack, &vp, is_dark);
             (pack.first_frame, final_still, pack.forward_video)
         }
         TransitionDirection::Reverse => (pack.last_frame, pack.first_frame, pack.reverse_video),
@@ -2456,6 +2488,15 @@ pub fn run_loop_daemon() -> Result<()> {
         fs::write(loop_daemon_pid_path(), format!("{my_pid}\n"))?;
     }
 
+    // RAII guard ensures every early return or `?` error path after claiming the PID
+    // tears down any spawned Quickshell child, closes the wake pipe, and removes runtime files
+    // only if this daemon is still the recorded owner.
+    let mut daemon_guard = LoopDaemonCleanupGuard {
+        rt: rt.clone(),
+        my_pid,
+        qs_child: None,
+    };
+
     if let Ok(raw_delay) = std::env::var("SOLAR_WP_START_DELAY_MS") {
         if let Ok(delay_ms) = raw_delay.trim().parse::<u64>() {
             let mut rem = delay_ms.min(5000);
@@ -2464,7 +2505,6 @@ pub fn run_loop_daemon() -> Result<()> {
                 std::thread::sleep(Duration::from_millis(step));
                 rem -= step;
                 if SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop {
-                    cleanup_loop_daemon_if_owner(&rt, my_pid, None);
                     return Ok(());
                 }
             }
@@ -2474,7 +2514,6 @@ pub fn run_loop_daemon() -> Result<()> {
     if LOOP_TERM_REQUESTED.load(Ordering::Relaxed)
         || SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop
     {
-        cleanup_loop_daemon_if_owner(&rt, my_pid, None);
         return Ok(());
     }
 
@@ -2669,9 +2708,13 @@ pub fn run_loop_daemon() -> Result<()> {
         active_ring_path,
     );
 
+    if LOOP_TERM_REQUESTED.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+
     // Spawn native Fedora 45 Quickshell WlrLayer.Background surface
-    let mut qs_child = spawn_quickshell_bg_surface();
-    if let Some(ref c) = qs_child {
+    daemon_guard.qs_child = spawn_quickshell_bg_surface();
+    if let Some(ref c) = daemon_guard.qs_child {
         let _ = fs::write(loop_bg_pid_path(), format!("{}\n", c.id()));
     }
 
@@ -2731,13 +2774,13 @@ pub fn run_loop_daemon() -> Result<()> {
         }
 
         // Reap and auto-recover Quickshell surface if it exited unexpectedly (zero <defunct> zombies)
-        let need_respawn = match qs_child.as_mut() {
+        let need_respawn = match daemon_guard.qs_child.as_mut() {
             Some(c) => matches!(c.try_wait(), Ok(Some(_))),
             None => true,
         };
         if need_respawn {
-            qs_child = spawn_quickshell_bg_surface();
-            if let Some(ref c) = qs_child {
+            daemon_guard.qs_child = spawn_quickshell_bg_surface();
+            if let Some(ref c) = daemon_guard.qs_child {
                 let _ = fs::write(loop_bg_pid_path(), format!("{}\n", c.id()));
             }
         }
@@ -2825,18 +2868,7 @@ pub fn run_loop_daemon() -> Result<()> {
         }
     }
 
-    let qs_pid = qs_child.as_ref().map(|c| c.id());
-    if let Some(ref mut c) = qs_child {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    let wr_fd = LOOP_WAKE_PIPE_WR.swap(-1, Ordering::SeqCst);
-    if wr_fd >= 0 {
-        unsafe {
-            libc::close(wr_fd);
-        }
-    }
-    cleanup_loop_daemon_if_owner(&rt, my_pid, qs_pid);
+    drop(daemon_guard);
     Ok(())
 }
 
@@ -3690,5 +3722,75 @@ pause_on_fullscreen = true
 
         let sddm_frame = resolve_sddm_frame_path_for_cfg(&cfg, td.path()).unwrap();
         assert_eq!(sddm_frame, first);
+    }
+
+    #[test]
+    fn forward_transition_end_image_never_reverts_to_frame_zero_for_legacy_video_without_poster() {
+        let td = tempfile::tempdir().unwrap();
+        let legacy_vid = td.path().join("alpine_aurora.webm");
+        fs::write(&legacy_vid, b"webm").unwrap();
+        let first = td.path().join("frame_first.jpg");
+        fs::write(&first, b"jpg0").unwrap();
+
+        let forward_only_pack = SolarWallpaperPack {
+            source_video: legacy_vid.to_string_lossy().into_owned(),
+            forward_video: legacy_vid.to_string_lossy().into_owned(),
+            reverse_video: String::new(),
+            first_frame: first.to_string_lossy().into_owned(),
+            last_frame: first.to_string_lossy().into_owned(),
+        };
+
+        // Must return empty so TransitionPlayer holds the last decoded video frame instead of flashing Frame 0.
+        assert_eq!(
+            resolve_forward_transition_end_image(&forward_only_pack, &legacy_vid, true),
+            ""
+        );
+
+        // Once a dedicated open poster exists (e.g., kinetic_bloom.poster.jpg), prefer that poster.
+        let poster = td.path().join("alpine_aurora.poster.jpg");
+        fs::write(&poster, b"poster").unwrap();
+        assert_eq!(
+            resolve_forward_transition_end_image(&forward_only_pack, &legacy_vid, true),
+            poster.to_string_lossy()
+        );
+
+        // When pack has a distinct last_frame, prefer pack.last_frame.
+        let last = td.path().join("frame_last.jpg");
+        fs::write(&last, b"jpg_last").unwrap();
+        let full_pack = SolarWallpaperPack {
+            last_frame: last.to_string_lossy().into_owned(),
+            ..forward_only_pack
+        };
+        assert_eq!(
+            resolve_forward_transition_end_image(&full_pack, &legacy_vid, true),
+            last.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn loop_daemon_cleanup_guard_cleans_owner_on_early_exit_and_ignores_missing_pid() {
+        let td = tempfile::tempdir().unwrap();
+        let rt = td.path();
+        fs::write(rt.join("swp_state.json"), "{}\n").unwrap();
+
+        // Missing PID file must not claim ownership or delete runtime state.
+        assert!(!cleanup_loop_daemon_if_owner(rt, 55555, None));
+        assert!(rt.join("swp_state.json").is_file());
+
+        // When PID file belongs to this guard, dropping on early `?` error cleans up runtime files.
+        fs::write(rt.join("solarwallpaper-loop.pid"), "55555\n").unwrap();
+        fs::write(rt.join("swp_current.txt"), "active|poster.jpg\n").unwrap();
+        let simulated_early_error = || -> anyhow::Result<()> {
+            let _guard = LoopDaemonCleanupGuard {
+                rt: rt.to_path_buf(),
+                my_pid: 55555,
+                qs_child: None,
+            };
+            anyhow::bail!("simulated ensure_cached_frame_ring error");
+        };
+        assert!(simulated_early_error().is_err());
+        assert!(!rt.join("solarwallpaper-loop.pid").exists());
+        assert!(!rt.join("swp_current.txt").exists());
+        assert!(!rt.join("swp_state.json").exists());
     }
 }

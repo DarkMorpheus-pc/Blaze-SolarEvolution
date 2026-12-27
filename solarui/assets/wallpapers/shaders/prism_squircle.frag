@@ -162,7 +162,7 @@ void main() {
 
     // Smooth isotropic center seed droplet (pure squircle symmetry, zero diagonal artifact)
     float seedPulse = pow(max(0.0, cos(t * TAU * 3.0 / CYCLE)), 5.0);
-    float seedIn = smoothstep(0.022, 0.006, r);
+    float seedIn = 1.0 - smoothstep(0.006, 0.022, r);
     float seedRing = exp(-pow((r - 0.018) / 0.011, 2.0));
     vec3 seedWarm = mix(vec3(1.0, 0.32, 0.02), vec3(1.0, 0.85, 0.25), smoothstep(-0.016, 0.016, p.y));
     col = mix(col, seedWarm, seedIn * (0.28 + 0.62 * seedPulse));
