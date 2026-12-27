@@ -1393,6 +1393,7 @@ pub fn apply_solar_wallpaper_mode(
                 .unwrap_or_else(|| pack.first_frame.clone());
             let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(&fallback_still, true);
             spawn_detached_loop_daemon(0);
+            spawn_detached_reverse_pack_warmup(&asset_path);
             Ok(cfg.solar_wallpaper)
         }
     }
@@ -1724,11 +1725,9 @@ pub fn prepare_pre_lock_transition(cfg: &SolarConfig) -> Option<PreLockTransitio
 
     let Some(pack) = resolve_cached_reverse_pack_fast(&cfg.solar_wallpaper, &cache_root_dir())
     else {
-        // Warm reverse pack asynchronously for next Super+L without ever delaying this lock
-        let vp_bg = vp.clone();
-        std::thread::spawn(move || {
-            let _ = prepare_video_pack_for_purpose(&vp_bg, true, PackPurpose::Transition);
-        });
+        // Warm reverse pack asynchronously in a detached helper so it survives lock CLI exit
+        // without ever delaying this Super+L lock.
+        spawn_detached_reverse_pack_warmup(&vp);
         return None;
     };
 
@@ -2380,6 +2379,7 @@ pub struct WallpaperRuntimeState {
     pub motion_duration_ms: u32,
 }
 
+#[cfg(test)]
 fn write_state_file_locked(rt: &Path, st: &WallpaperRuntimeState) -> Result<()> {
     let _state_lock = acquire_apply_lock(&rt.join("swp_state.lock"))?;
     let state_path = rt.join("swp_state.json");
@@ -2485,6 +2485,45 @@ pub fn sync_appearance_to_active_loop(cfg: &SolarConfig) {
     }
     let rt = solar_common::get_solar_runtime_dir();
     let _ = sync_appearance_to_active_loop_in(&rt, cfg);
+}
+
+/// Spawns a detached `solar-shell solar-wallpaper warm-reverse <path>` worker to pre-build
+/// the 60 FPS reverse transition pack in the background without blocking `apply` or `Super+L`.
+pub fn spawn_detached_reverse_pack_warmup(asset_path: &Path) {
+    if is_shader_path(asset_path) || !asset_path.is_file() {
+        return;
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("solar-shell"));
+    let mut cmd = Command::new(exe);
+    cmd.args(["solar-wallpaper", "warm-reverse"])
+        .arg(asset_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    let _ = cmd.spawn();
+}
+
+/// Synchronously warms the cached Transition pack (including 60 FPS `reverse.webm`) for a
+/// video asset under a nonblocking flock so concurrent warmups coalesce cleanly.
+pub fn warm_reverse_pack_for_asset(asset_path: &Path) {
+    if is_shader_path(asset_path) || !asset_path.is_file() {
+        return;
+    }
+    let lock_path = solar_common::get_solar_runtime_dir().join("swp_warm_reverse.lock");
+    let Ok(Some(_guard)) = try_acquire_nonblocking_lock(&lock_path) else {
+        return;
+    };
+    let _ = prepare_video_pack_for_purpose(asset_path, true, PackPurpose::Transition);
 }
 
 /// Temporarily pauses or resumes an active `solarwallpaper-bg` surface during a

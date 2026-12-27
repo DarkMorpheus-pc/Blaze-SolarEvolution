@@ -1269,6 +1269,15 @@ async fn main() -> Result<()> {
                     tokio::task::block_in_place(|| solar_wallpaper::handle_session_unlock());
                     Ok(())
                 }
+                "warm-reverse" => {
+                    if let Some(vp) = args.get(3) {
+                        let p = std::path::PathBuf::from(vp);
+                        tokio::task::block_in_place(|| {
+                            solar_wallpaper::warm_reverse_pack_for_asset(&p);
+                        });
+                    }
+                    Ok(())
+                }
                 "loop-daemon" => {
                     tokio::task::block_in_place(|| solar_wallpaper::run_loop_daemon())
                 }
