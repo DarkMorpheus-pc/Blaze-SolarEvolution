@@ -5892,7 +5892,7 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
             pic.set_content_fit(gtk4::ContentFit::Cover);
             inner.append(&pic);
         }
-        let lbl = Label::new(Some(t(item.title_tr, item.title_en)));
+        let lbl = Label::new(Some(t(&item.title_tr, &item.title_en)));
         lbl.add_css_class("kv-val");
         inner.append(&lbl);
         card_btn.set_child(Some(&inner));

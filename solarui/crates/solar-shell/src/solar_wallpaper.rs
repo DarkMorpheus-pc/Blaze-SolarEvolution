@@ -87,35 +87,376 @@ pub struct SolarWallpaperPack {
     pub last_frame: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SolarWallpaperKind {
+    #[default]
+    Video,
+    Shader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackPurpose {
+    Loop,
+    Transition,
+}
+
+fn default_shader_speed() -> f32 {
+    1.0
+}
+
+fn default_sort_order() -> i32 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SolarWallpaperMeta {
+    pub id: String,
+    #[serde(default)]
+    pub kind: SolarWallpaperKind,
+    pub title_tr: String,
+    pub title_en: String,
+    pub entry: String,
+    #[serde(default)]
+    pub transition_video: Option<String>,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub poster_dark: Option<String>,
+    #[serde(default)]
+    pub poster_light: Option<String>,
+    #[serde(default)]
+    pub thumb: Option<String>,
+    #[serde(default)]
+    pub supports_transition: Option<bool>,
+    #[serde(default)]
+    pub theme_adaptive: bool,
+    #[serde(default)]
+    pub fps_hw: Option<u32>,
+    #[serde(default)]
+    pub fps_sw: Option<u32>,
+    #[serde(default = "default_shader_speed")]
+    pub speed: f32,
+    #[serde(default)]
+    pub accent_reactive: bool,
+    #[serde(default = "default_sort_order")]
+    pub sort_order: i32,
+}
+
+impl SolarWallpaperMeta {
+    pub fn effective_supports_transition(&self) -> bool {
+        self.supports_transition
+            .unwrap_or(self.kind == SolarWallpaperKind::Video)
+    }
+
+    pub fn effective_fps_hw(&self) -> u32 {
+        self.fps_hw.unwrap_or(match self.kind {
+            SolarWallpaperKind::Shader => 60,
+            SolarWallpaperKind::Video => HW_LOOP_FPS,
+        })
+    }
+
+    pub fn effective_fps_sw(&self) -> u32 {
+        self.fps_sw.unwrap_or(match self.kind {
+            SolarWallpaperKind::Shader => 12,
+            SolarWallpaperKind::Video => SW_LOOP_FPS,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BuiltinSolarWallpaper {
-    pub id: &'static str,
-    pub title_tr: &'static str,
-    pub title_en: &'static str,
+    pub id: String,
+    pub kind: SolarWallpaperKind,
+    pub title_tr: String,
+    pub title_en: String,
     pub video_path: String,
     pub thumb_path: String,
+    pub poster_path: Option<String>,
+    pub transition_video_path: Option<String>,
+    pub supports_transition: bool,
+    pub theme_adaptive: bool,
+    pub fps_hw: u32,
+    pub fps_sw: u32,
+    pub sort_order: i32,
+}
+
+fn resolve_safe_meta_file(dir: &Path, rel: &str) -> Option<PathBuf> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return None;
+    }
+    for comp in p.components() {
+        match comp {
+            std::path::Component::Normal(_) => {}
+            _ => return None,
+        }
+    }
+    let full = dir.join(p);
+    full.is_file().then_some(full)
+}
+
+pub fn user_solarwallpapers_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("solarui/solarwallpapers");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".local/share/solarui/solarwallpapers")
+}
+
+pub fn is_shader_path(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase().ends_with(".frag.qsb"))
+        .unwrap_or(false)
+}
+
+pub fn is_supported_wallpaper_asset(path: &Path) -> bool {
+    is_supported_video_path(path) || is_shader_path(path)
+}
+
+fn asset_stem_id(path: &Path) -> Option<String> {
+    let fname = path.file_name()?.to_str()?;
+    let lower = fname.to_ascii_lowercase();
+    if lower.ends_with(".frag.qsb") && fname.len() > ".frag.qsb".len() {
+        return Some(fname[..fname.len() - ".frag.qsb".len()].to_string());
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string())
+}
+
+pub fn load_meta_for_asset(asset_path: &Path) -> Option<SolarWallpaperMeta> {
+    let parent = asset_path.parent()?;
+    if let Some(stem) = asset_stem_id(asset_path) {
+        let direct = parent.join(format!("{stem}.meta.json"));
+        if let Ok(raw) = fs::read_to_string(&direct) {
+            if let Ok(meta) = serde_json::from_str::<SolarWallpaperMeta>(&raw) {
+                return Some(meta);
+            }
+        }
+    }
+    let target_name = asset_path.file_name()?.to_str()?;
+    let rd = fs::read_dir(parent).ok()?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !fname.ends_with(".meta.json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<SolarWallpaperMeta>(&raw) else {
+            continue;
+        };
+        if meta.entry == target_name
+            || meta.transition_video.as_deref() == Some(target_name)
+        {
+            return Some(meta);
+        }
+    }
+    None
+}
+
+pub fn resolve_effective_poster(asset_path: &Path, is_dark: bool) -> Option<PathBuf> {
+    let parent = asset_path.parent()?;
+    if let Some(meta) = load_meta_for_asset(asset_path) {
+        let candidates: [Option<&str>; 3] = if is_dark {
+            [
+                meta.poster_dark.as_deref(),
+                meta.poster.as_deref(),
+                meta.poster_light.as_deref(),
+            ]
+        } else {
+            [
+                meta.poster_light.as_deref(),
+                meta.poster.as_deref(),
+                meta.poster_dark.as_deref(),
+            ]
+        };
+        for cand in candidates.into_iter().flatten() {
+            if let Some(p) = resolve_safe_meta_file(parent, cand) {
+                return Some(p);
+            }
+        }
+    }
+
+    let stem = asset_stem_id(asset_path)?;
+    let theme_suffix = if is_dark { "poster_dark" } else { "poster_light" };
+    for name in [
+        format!("{stem}.{theme_suffix}.jpg"),
+        format!("{stem}.{theme_suffix}.png"),
+        format!("{stem}.poster.jpg"),
+        format!("{stem}.poster.jpeg"),
+        format!("{stem}.poster.png"),
+    ] {
+        let cand = parent.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub fn resolve_source_video_for_purpose(asset_path: &Path, purpose: PackPurpose) -> PathBuf {
+    if purpose == PackPurpose::Transition {
+        if let (Some(parent), Some(meta)) = (asset_path.parent(), load_meta_for_asset(asset_path)) {
+            if let Some(ref tv) = meta.transition_video {
+                if let Some(tv_path) = resolve_safe_meta_file(parent, tv) {
+                    return tv_path;
+                }
+            }
+        }
+    }
+    asset_path.to_path_buf()
+}
+
+pub fn discover_solarwallpapers_in(dirs: &[PathBuf]) -> Vec<BuiltinSolarWallpaper> {
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<BuiltinSolarWallpaper> = Vec::new();
+
+    for dir in dirs {
+        let Ok(rd) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut meta_files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.ends_with(".meta.json"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        meta_files.sort();
+
+        for mp in meta_files {
+            let Ok(raw) = fs::read_to_string(&mp) else {
+                continue;
+            };
+            let Ok(meta) = serde_json::from_str::<SolarWallpaperMeta>(&raw) else {
+                tracing::warn!("Skipping malformed SolarWallpaper metadata {}", mp.display());
+                continue;
+            };
+            if meta.id.trim().is_empty() || seen_ids.contains(&meta.id) {
+                continue;
+            }
+            let Some(entry_path) = resolve_safe_meta_file(dir, &meta.entry) else {
+                tracing::warn!(
+                    "Skipping SolarWallpaper '{}' with missing or unsafe entry '{}'",
+                    meta.id,
+                    meta.entry
+                );
+                continue;
+            };
+            let valid_entry = match meta.kind {
+                SolarWallpaperKind::Shader => is_shader_path(&entry_path),
+                SolarWallpaperKind::Video => is_supported_video_path(&entry_path),
+            };
+            if !valid_entry {
+                continue;
+            }
+
+            let thumb_path = meta
+                .thumb
+                .as_deref()
+                .and_then(|t| resolve_safe_meta_file(dir, t))
+                .or_else(|| {
+                    let fallback = dir.join(format!("{}.thumb.jpg", meta.id));
+                    fallback.is_file().then_some(fallback)
+                })
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+
+            let poster_path = meta
+                .poster
+                .as_deref()
+                .and_then(|p| resolve_safe_meta_file(dir, p))
+                .map(|p| p.to_string_lossy().into_owned());
+
+            let transition_video_path = meta
+                .transition_video
+                .as_deref()
+                .and_then(|t| resolve_safe_meta_file(dir, t))
+                .filter(|p| is_supported_video_path(p))
+                .map(|p| p.to_string_lossy().into_owned());
+
+            seen_ids.insert(meta.id.clone());
+            out.push(BuiltinSolarWallpaper {
+                id: meta.id.clone(),
+                kind: meta.kind,
+                title_tr: meta.title_tr.clone(),
+                title_en: meta.title_en.clone(),
+                video_path: entry_path.to_string_lossy().into_owned(),
+                thumb_path,
+                poster_path,
+                transition_video_path,
+                supports_transition: meta.effective_supports_transition(),
+                theme_adaptive: meta.theme_adaptive,
+                fps_hw: meta.effective_fps_hw(),
+                fps_sw: meta.effective_fps_sw(),
+                sort_order: meta.sort_order,
+            });
+        }
+
+        // Preserve legacy built-in clips lacking .meta.json
+        let legacy_defs = [
+            ("solar_eclipse", "Solar Tutulma", "Solar Eclipse", 80),
+            ("alpine_aurora", "Kuzey Işıkları", "Alpine Aurora", 90),
+        ];
+        for (id, tr, en, order) in legacy_defs {
+            if seen_ids.contains(id) {
+                continue;
+            }
+            let vp = dir.join(format!("{id}.webm"));
+            let tp = dir.join(format!("{id}.thumb.jpg"));
+            if vp.is_file() {
+                seen_ids.insert(id.to_string());
+                out.push(BuiltinSolarWallpaper {
+                    id: id.to_string(),
+                    kind: SolarWallpaperKind::Video,
+                    title_tr: tr.to_string(),
+                    title_en: en.to_string(),
+                    video_path: vp.to_string_lossy().into_owned(),
+                    thumb_path: tp.to_string_lossy().into_owned(),
+                    poster_path: None,
+                    transition_video_path: None,
+                    supports_transition: true,
+                    theme_adaptive: false,
+                    fps_hw: HW_LOOP_FPS,
+                    fps_sw: SW_LOOP_FPS,
+                    sort_order: order,
+                });
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.id.cmp(&b.id)));
+    out
 }
 
 pub fn list_builtin_solarwallpapers() -> Vec<BuiltinSolarWallpaper> {
-    let defs = [
-        ("solar_eclipse", "Solar Tutulma", "Solar Eclipse"),
-        ("alpine_aurora", "Kuzey Işıkları", "Alpine Aurora"),
-    ];
-    let mut out = Vec::new();
-    for (id, tr, en) in defs {
-        let vp = Path::new(BUILTIN_SOLARWALLPAPERS_DIR).join(format!("{}.webm", id));
-        let tp = Path::new(BUILTIN_SOLARWALLPAPERS_DIR).join(format!("{}.thumb.jpg", id));
-        if vp.is_file() {
-            out.push(BuiltinSolarWallpaper {
-                id,
-                title_tr: tr,
-                title_en: en,
-                video_path: vp.to_string_lossy().into_owned(),
-                thumb_path: tp.to_string_lossy().into_owned(),
-            });
-        }
-    }
-    out
+    discover_solarwallpapers_in(&[
+        PathBuf::from(BUILTIN_SOLARWALLPAPERS_DIR),
+        user_solarwallpapers_dir(),
+    ])
 }
 
 pub fn is_supported_video_path(path: &Path) -> bool {
@@ -131,8 +472,9 @@ pub fn is_supported_video_path(path: &Path) -> bool {
     )
 }
 
-/// Deterministic 64-bit FNV-1a cache key derived from format version, canonical path, size, and mtime.
-pub fn pack_cache_key(path: &Path) -> String {
+/// Deterministic 64-bit FNV-1a cache key derived from format version, purpose, canonical path, size, and mtime.
+pub fn pack_cache_key_for_purpose(path: &Path, purpose: PackPurpose) -> String {
+    let resolved = resolve_source_video_for_purpose(path, purpose);
     let mut h: u64 = 0xcbf29ce484222325;
     let mut feed = |bytes: &[u8]| {
         for &b in bytes {
@@ -140,9 +482,12 @@ pub fn pack_cache_key(path: &Path) -> String {
             h = h.wrapping_mul(0x100000001b3);
         }
     };
-    // Bump format tag so legacy 720p packs automatically upgrade to crisp 1080p VP9
-    feed(b"swp-v2-1080p:");
-    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tag: &[u8] = match purpose {
+        PackPurpose::Loop => b"swp-v3:loop:",
+        PackPurpose::Transition => b"swp-v3:transition:",
+    };
+    feed(tag);
+    let canon = fs::canonicalize(&resolved).unwrap_or(resolved);
     feed(canon.to_string_lossy().as_bytes());
     if let Ok(meta) = fs::metadata(&canon) {
         feed(&meta.len().to_le_bytes());
@@ -153,6 +498,10 @@ pub fn pack_cache_key(path: &Path) -> String {
         }
     }
     format!("{:016x}", h)
+}
+
+pub fn pack_cache_key(path: &Path) -> String {
+    pack_cache_key_for_purpose(path, PackPurpose::Loop)
 }
 
 fn cache_root_dir() -> PathBuf {
@@ -207,15 +556,17 @@ fn run_ffmpeg(args: &[&str]) -> Result<()> {
 ///   - `frame_last.jpg`  (resting desktop wallpaper in Transition mode)
 ///   - `forward.webm`    (normalized <= 6s or built-in 1080p VP9 clip)
 ///   - `reverse.webm`    (pre-reversed Desktop -> SDDM clip; skipped in `Loop` mode until needed)
-pub fn prepare_video_pack_in_mode(
+pub fn prepare_video_pack_in_mode_for_purpose(
     video_path: &Path,
     cache_base: &Path,
     need_reverse: bool,
+    purpose: PackPurpose,
 ) -> Result<SolarWallpaperPack> {
-    if !is_supported_video_path(video_path) {
-        bail!("Unsupported or missing video file: {}", video_path.display());
+    let resolved_path = resolve_source_video_for_purpose(video_path, purpose);
+    if !is_supported_video_path(&resolved_path) {
+        bail!("Unsupported or missing video file: {}", resolved_path.display());
     }
-    let key = pack_cache_key(video_path);
+    let key = pack_cache_key_for_purpose(video_path, purpose);
     let pack_dir = cache_base.join(&key);
     let manifest_path = pack_dir.join("manifest.json");
     let manifest_tmp = pack_dir.join("manifest.json.tmp");
@@ -239,7 +590,7 @@ pub fn prepare_video_pack_in_mode(
     }
 
     fs::create_dir_all(&pack_dir)?;
-    let src = video_path.to_string_lossy().into_owned();
+    let src = resolved_path.to_string_lossy().into_owned();
     let forward_p = pack_dir.join("forward.webm");
     let forward_tmp = pack_dir.join("tmp.forward.webm");
     let reverse_p = pack_dir.join("reverse.webm");
@@ -261,15 +612,15 @@ pub fn prepare_video_pack_in_mode(
     // 1. Reuse already-cached forward.webm + frame_first.jpg when upgrading Loop -> Transition
     let reuse_forward = cached_pack.is_some() && forward_p.is_file() && first_p.is_file();
     if !reuse_forward {
-        let is_builtin_webm = video_path.starts_with(BUILTIN_SOLARWALLPAPERS_DIR)
-            && video_path
+        let is_builtin_webm = resolved_path.starts_with(BUILTIN_SOLARWALLPAPERS_DIR)
+            && resolved_path
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("webm"))
                 .unwrap_or(false);
 
         if is_builtin_webm {
-            fs::copy(video_path, &forward_tmp)?;
+            fs::copy(&resolved_path, &forward_tmp)?;
             fs::rename(&forward_tmp, &forward_p)?;
         } else {
             let vf_scale = format!(
@@ -325,7 +676,7 @@ pub fn prepare_video_pack_in_mode(
     }
 
     let (final_reverse_s, final_last_s) = if need_reverse {
-        // 3. Generate pre-reversed clip lazily for smooth Desktop -> SDDM rewind
+        // 3. Generate pre-reversed clip lazily for smooth Desktop -> SDDM rewind (preserving native FPS)
         run_ffmpeg(&[
             "-y",
             "-hide_banner",
@@ -404,8 +755,21 @@ pub fn prepare_video_pack_in_mode(
     Ok(pack)
 }
 
+pub fn prepare_video_pack_in_mode(
+    video_path: &Path,
+    cache_base: &Path,
+    need_reverse: bool,
+) -> Result<SolarWallpaperPack> {
+    let purpose = if need_reverse {
+        PackPurpose::Transition
+    } else {
+        PackPurpose::Loop
+    };
+    prepare_video_pack_in_mode_for_purpose(video_path, cache_base, need_reverse, purpose)
+}
+
 pub fn prepare_video_pack_in(video_path: &Path, cache_base: &Path) -> Result<SolarWallpaperPack> {
-    prepare_video_pack_in_mode(video_path, cache_base, true)
+    prepare_video_pack_in_mode_for_purpose(video_path, cache_base, true, PackPurpose::Transition)
 }
 
 pub fn prepare_video_pack_for_mode(
@@ -415,36 +779,71 @@ pub fn prepare_video_pack_for_mode(
     prepare_video_pack_in_mode(video_path, &cache_root_dir(), need_reverse)
 }
 
-pub fn prepare_video_pack(video_path: &Path) -> Result<SolarWallpaperPack> {
-    prepare_video_pack_in_mode(video_path, &cache_root_dir(), true)
+pub fn prepare_video_pack_for_purpose(
+    video_path: &Path,
+    need_reverse: bool,
+    purpose: PackPurpose,
+) -> Result<SolarWallpaperPack> {
+    prepare_video_pack_in_mode_for_purpose(video_path, &cache_root_dir(), need_reverse, purpose)
 }
 
-pub fn load_active_pack_from_cfg(
+pub fn prepare_video_pack(video_path: &Path) -> Result<SolarWallpaperPack> {
+    prepare_video_pack_in_mode_for_purpose(
+        video_path,
+        &cache_root_dir(),
+        true,
+        PackPurpose::Transition,
+    )
+}
+
+pub fn load_pack_for_purpose(
     cfg: &SolarWallpaperConfig,
     cache_base: &Path,
+    purpose: PackPurpose,
 ) -> Option<SolarWallpaperPack> {
-    let need_reverse = cfg.mode == SolarWallpaperMode::Transition;
+    let need_reverse = purpose == PackPurpose::Transition;
+    let vp = Path::new(&cfg.video_path);
+    if is_shader_path(vp) {
+        return None;
+    }
+    let resolved_src = resolve_source_video_for_purpose(vp, purpose);
+
+    // Try explicit cfg.cache_dir only when it matches the resolved purpose source (or source missing on disk)
     if !cfg.cache_dir.trim().is_empty() {
         let m = Path::new(&cfg.cache_dir).join("manifest.json");
         if let Ok(raw) = fs::read_to_string(m) {
             if let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) {
+                let src_matches = !resolved_src.is_file()
+                    || pack.source_video == resolved_src.to_string_lossy();
                 let core_ok = Path::new(&pack.forward_video).is_file()
                     && Path::new(&pack.first_frame).is_file();
                 let rev_ok = !need_reverse
                     || (!pack.reverse_video.is_empty()
                         && Path::new(&pack.reverse_video).is_file()
                         && Path::new(&pack.last_frame).is_file());
-                if core_ok && rev_ok {
+                if src_matches && core_ok && rev_ok {
                     return Some(pack);
                 }
             }
         }
     }
-    let vp = Path::new(&cfg.video_path);
-    if is_supported_video_path(vp) {
-        return prepare_video_pack_in_mode(vp, cache_base, need_reverse).ok();
+
+    if is_supported_video_path(&resolved_src) {
+        return prepare_video_pack_in_mode_for_purpose(vp, cache_base, need_reverse, purpose).ok();
     }
     None
+}
+
+pub fn load_active_pack_from_cfg(
+    cfg: &SolarWallpaperConfig,
+    cache_base: &Path,
+) -> Option<SolarWallpaperPack> {
+    let purpose = if cfg.mode == SolarWallpaperMode::Transition {
+        PackPurpose::Transition
+    } else {
+        PackPurpose::Loop
+    };
+    load_pack_for_purpose(cfg, cache_base, purpose)
 }
 
 pub fn load_active_pack() -> Option<SolarWallpaperPack> {
@@ -2316,5 +2715,163 @@ pause_on_fullscreen = true
         drop(guard);
         let guard2 = acquire_apply_lock(&lock_path).unwrap();
         drop(guard2);
+    }
+
+    #[test]
+    fn shader_path_detection_accepts_frag_qsb_and_rejects_raw_frag() {
+        let td = tempfile::tempdir().unwrap();
+        let qsb = td.path().join("prism_squircle.frag.qsb");
+        let raw_frag = td.path().join("prism_squircle.frag");
+        let clip = td.path().join("kinetic_bloom.webm");
+        fs::write(&qsb, b"qsb").unwrap();
+        fs::write(&raw_frag, b"#version 440").unwrap();
+        fs::write(&clip, b"webm").unwrap();
+
+        assert!(is_shader_path(&qsb));
+        assert!(!is_shader_path(&raw_frag));
+        assert!(!is_shader_path(&clip));
+        assert!(is_supported_wallpaper_asset(&qsb));
+        assert!(is_supported_wallpaper_asset(&clip));
+        assert!(!is_supported_wallpaper_asset(&raw_frag));
+    }
+
+    #[test]
+    fn discover_solarwallpapers_loads_meta_json_skips_corrupt_and_traversal_and_keeps_legacy_webm() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+
+        // Valid shader pack via .meta.json
+        fs::write(dir.join("prism_squircle.frag.qsb"), b"qsb").unwrap();
+        fs::write(dir.join("prism_squircle.poster.jpg"), b"jpg").unwrap();
+        fs::write(dir.join("prism_squircle.thumb.jpg"), b"thumb").unwrap();
+        fs::write(
+            dir.join("prism_squircle.meta.json"),
+            r#"{
+                "id": "prism_squircle",
+                "kind": "shader",
+                "title_tr": "Prizma Squircle",
+                "title_en": "Prism Squircle",
+                "entry": "prism_squircle.frag.qsb",
+                "poster": "prism_squircle.poster.jpg",
+                "thumb": "prism_squircle.thumb.jpg",
+                "supports_transition": false,
+                "theme_adaptive": true,
+                "fps_hw": 60,
+                "fps_sw": 12,
+                "sort_order": 10
+            }"#,
+        )
+        .unwrap();
+
+        // Corrupt JSON must be skipped gracefully
+        fs::write(dir.join("broken.meta.json"), "{not-json").unwrap();
+
+        // Path traversal entry must be rejected
+        fs::write(
+            dir.join("evil.meta.json"),
+            r#"{
+                "id": "evil",
+                "kind": "shader",
+                "title_tr": "Evil",
+                "title_en": "Evil",
+                "entry": "../outside.frag.qsb"
+            }"#,
+        )
+        .unwrap();
+
+        // Legacy built-in webm without .meta.json must still appear
+        fs::write(dir.join("solar_eclipse.webm"), b"webm").unwrap();
+        fs::write(dir.join("solar_eclipse.thumb.jpg"), b"thumb").unwrap();
+
+        let items = discover_solarwallpapers_in(&[dir.to_path_buf()]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "prism_squircle");
+        assert_eq!(items[0].kind, SolarWallpaperKind::Shader);
+        assert!(!items[0].supports_transition);
+        assert!(items[0].theme_adaptive);
+        assert_eq!(items[0].fps_hw, 60);
+        assert_eq!(items[1].id, "solar_eclipse");
+        assert_eq!(items[1].kind, SolarWallpaperKind::Video);
+        assert!(items[1].supports_transition);
+    }
+
+    #[test]
+    fn resolve_effective_poster_selects_dark_light_or_sibling_and_none_for_standalone() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+
+        let qsb = dir.join("prism_squircle.frag.qsb");
+        let p_light = dir.join("prism_squircle.poster.jpg");
+        let p_dark = dir.join("prism_squircle.poster_dark.jpg");
+        fs::write(&qsb, b"qsb").unwrap();
+        fs::write(&p_light, b"light").unwrap();
+        fs::write(&p_dark, b"dark").unwrap();
+        fs::write(
+            dir.join("prism_squircle.meta.json"),
+            r#"{
+                "id": "prism_squircle",
+                "kind": "shader",
+                "title_tr": "Prizma Squircle",
+                "title_en": "Prism Squircle",
+                "entry": "prism_squircle.frag.qsb",
+                "poster": "prism_squircle.poster.jpg",
+                "poster_dark": "prism_squircle.poster_dark.jpg",
+                "poster_light": "prism_squircle.poster.jpg"
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(resolve_effective_poster(&qsb, true), Some(p_dark));
+        assert_eq!(resolve_effective_poster(&qsb, false), Some(p_light));
+
+        // Sibling poster without .meta.json
+        let sib_qsb = dir.join("custom_wave.frag.qsb");
+        let sib_poster = dir.join("custom_wave.poster.png");
+        fs::write(&sib_qsb, b"qsb").unwrap();
+        fs::write(&sib_poster, b"png").unwrap();
+        assert_eq!(resolve_effective_poster(&sib_qsb, true), Some(sib_poster));
+
+        // Standalone custom .frag.qsb with no poster returns None
+        let lone_qsb = dir.join("lone.frag.qsb");
+        fs::write(&lone_qsb, b"qsb").unwrap();
+        assert_eq!(resolve_effective_poster(&lone_qsb, true), None);
+    }
+
+    #[test]
+    fn pack_cache_key_separates_loop_and_transition_and_resolves_transition_video() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+        let loop_clip = dir.join("kinetic_bloom.webm");
+        let trans_clip = dir.join("kinetic_bloom_transition.webm");
+        fs::write(&loop_clip, b"loop-data").unwrap();
+        fs::write(&trans_clip, b"trans-data").unwrap();
+        fs::write(
+            dir.join("kinetic_bloom.meta.json"),
+            r#"{
+                "id": "kinetic_bloom",
+                "kind": "video",
+                "title_tr": "Kinetik Yaprak",
+                "title_en": "Kinetic Bloom",
+                "entry": "kinetic_bloom.webm",
+                "transition_video": "kinetic_bloom_transition.webm",
+                "supports_transition": true,
+                "fps_hw": 60,
+                "fps_sw": 12
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_source_video_for_purpose(&loop_clip, PackPurpose::Loop),
+            loop_clip
+        );
+        assert_eq!(
+            resolve_source_video_for_purpose(&loop_clip, PackPurpose::Transition),
+            trans_clip
+        );
+        assert_ne!(
+            pack_cache_key_for_purpose(&loop_clip, PackPurpose::Loop),
+            pack_cache_key_for_purpose(&loop_clip, PackPurpose::Transition)
+        );
     }
 }
