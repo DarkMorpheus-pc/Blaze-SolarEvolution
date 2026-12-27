@@ -459,6 +459,77 @@ pub fn list_builtin_solarwallpapers() -> Vec<BuiltinSolarWallpaper> {
     ])
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallpaperUiCapabilities {
+    pub kind: SolarWallpaperKind,
+    pub supports_transition: bool,
+    pub can_sync_sddm: bool,
+    pub badge_tr: String,
+    pub badge_en: String,
+}
+
+pub fn ui_capabilities_for_asset(asset_path: &Path, is_dark: bool) -> WallpaperUiCapabilities {
+    let meta = load_meta_for_asset(asset_path);
+    let kind = if is_shader_path(asset_path)
+        || meta
+            .as_ref()
+            .is_some_and(|m| m.kind == SolarWallpaperKind::Shader)
+    {
+        SolarWallpaperKind::Shader
+    } else {
+        SolarWallpaperKind::Video
+    };
+
+    let supports_transition = match kind {
+        SolarWallpaperKind::Shader => false,
+        SolarWallpaperKind::Video => meta
+            .as_ref()
+            .map(|m| m.effective_supports_transition())
+            .unwrap_or(true),
+    };
+
+    let can_sync_sddm = match kind {
+        SolarWallpaperKind::Shader => resolve_effective_poster(asset_path, is_dark).is_some(),
+        SolarWallpaperKind::Video => asset_path.is_file(),
+    };
+
+    let fps_hw = meta
+        .as_ref()
+        .map(|m| m.effective_fps_hw())
+        .unwrap_or(match kind {
+            SolarWallpaperKind::Shader => 60,
+            SolarWallpaperKind::Video => HW_LOOP_FPS,
+        });
+
+    let (badge_tr, badge_en) = match kind {
+        SolarWallpaperKind::Shader => (
+            format!("GPU Shader · {} FPS", fps_hw),
+            format!("GPU Shader · {} FPS", fps_hw),
+        ),
+        SolarWallpaperKind::Video => {
+            if fps_hw >= 60 {
+                (
+                    format!("3D Video · {} FPS", fps_hw),
+                    format!("3D Video · {} FPS", fps_hw),
+                )
+            } else {
+                (
+                    format!("Video · {} FPS", fps_hw),
+                    format!("Video · {} FPS", fps_hw),
+                )
+            }
+        }
+    };
+
+    WallpaperUiCapabilities {
+        kind,
+        supports_transition,
+        can_sync_sddm,
+        badge_tr,
+        badge_en,
+    }
+}
+
 pub fn is_supported_video_path(path: &Path) -> bool {
     if !path.is_file() {
         return false;
@@ -3335,5 +3406,63 @@ pause_on_fullscreen = true
             resolve_sddm_frame_path_for_cfg(&cfg, dir).unwrap(),
             poster
         );
+    }
+
+    #[test]
+    fn wallpaper_ui_capabilities_disable_transition_for_shaders_and_sddm_when_poster_missing() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path();
+
+        let shader_with_poster = dir.join("prism_squircle.frag.qsb");
+        fs::write(&shader_with_poster, b"qsb").unwrap();
+        fs::write(dir.join("prism_squircle.poster.jpg"), b"jpg").unwrap();
+        fs::write(
+            dir.join("prism_squircle.meta.json"),
+            r#"{
+                "id": "prism_squircle",
+                "kind": "shader",
+                "title_tr": "Prizma Squircle",
+                "title_en": "Prism Squircle",
+                "entry": "prism_squircle.frag.qsb",
+                "poster": "prism_squircle.poster.jpg",
+                "fps_hw": 60
+            }"#,
+        )
+        .unwrap();
+
+        let cap_shader = ui_capabilities_for_asset(&shader_with_poster, true);
+        assert_eq!(cap_shader.kind, SolarWallpaperKind::Shader);
+        assert!(!cap_shader.supports_transition);
+        assert!(cap_shader.can_sync_sddm);
+        assert!(cap_shader.badge_en.contains("GPU Shader"));
+        assert!(cap_shader.badge_en.contains("60 FPS"));
+
+        let lone_shader = dir.join("lone.frag.qsb");
+        fs::write(&lone_shader, b"qsb").unwrap();
+        let cap_lone = ui_capabilities_for_asset(&lone_shader, true);
+        assert_eq!(cap_lone.kind, SolarWallpaperKind::Shader);
+        assert!(!cap_lone.supports_transition);
+        assert!(!cap_lone.can_sync_sddm);
+
+        let video = dir.join("kinetic_bloom.webm");
+        fs::write(&video, b"webm").unwrap();
+        fs::write(
+            dir.join("kinetic_bloom.meta.json"),
+            r#"{
+                "id": "kinetic_bloom",
+                "kind": "video",
+                "title_tr": "Kinetik Yaprak",
+                "title_en": "Kinetic Bloom",
+                "entry": "kinetic_bloom.webm",
+                "supports_transition": true,
+                "fps_hw": 60
+            }"#,
+        )
+        .unwrap();
+        let cap_vid = ui_capabilities_for_asset(&video, true);
+        assert_eq!(cap_vid.kind, SolarWallpaperKind::Video);
+        assert!(cap_vid.supports_transition);
+        assert!(cap_vid.can_sync_sddm);
+        assert!(cap_vid.badge_en.contains("60 FPS"));
     }
 }

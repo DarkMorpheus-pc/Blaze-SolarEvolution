@@ -5635,22 +5635,22 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
 
     let hdr = GtkBox::new(Orientation::Horizontal, 10);
     let title = Label::new(Some(t(
-        "SolarWallpaper (Sinematik Video Duvar Kağıdı)",
-        "SolarWallpaper (Cinematic Video Wallpaper)",
+        "SolarWallpaper (Hibrit GPU Shader & Video Duvar Kağıdı)",
+        "SolarWallpaper (Hybrid GPU Shader & Video Wallpaper)",
     )));
     title.add_css_class("section-title");
     title.set_hexpand(true);
     title.set_halign(gtk4::Align::Start);
     hdr.append(&title);
 
-    let choose_btn = Button::with_label(t("Video seç...", "Choose video..."));
+    let choose_btn = Button::with_label(t("Video / Shader seç...", "Choose video / shader..."));
     choose_btn.add_css_class("secondary-btn");
     hdr.append(&choose_btn);
     sec.append(&hdr);
 
     let desc = Label::new(Some(t(
-        "Sinematik Geçiş modunda SDDM videonun 0. karesinde duraklatılır, girişte video akıcı biçimde ilerleyip son karede 0% kaynakla sabitlenir; SDDM'e dönerken geri sarılır. Sürekli Döngü modunda video masaüstünde aralıksız oynar.",
-        "In Cinematic Transition mode, SDDM pauses on Frame 0, login glides smoothly to the final resting frame at 0% idle usage, and logout rewinds back to SDDM. Continuous Loop plays live video seamlessly behind your windows.",
+        "Gerçek zamanlı Qt6 GPU Shader duvar kağıtları 4K/60 FPS sıfır bantlaşma ve canlı Açık/Koyu tema dönüşümüyle akar. Sinematik 3D video duvar kağıtlarında giriş açılımı masaüstündeki canlı döngüye kesintisiz bağlanır; pencere arkayı kapattığında veya oyunda %0 kaynakla duraklatılır.",
+        "Real-time Qt6 GPU Shader wallpapers render natively at 4K/60 FPS with live Light/Dark morphing. Cinematic 3D video packs glide smoothly from SDDM Frame 0 into continuous desktop playback and auto-pause at 0% load when occluded or gaming.",
     )));
     desc.add_css_class("setting-subtext");
     desc.set_wrap(true);
@@ -5658,10 +5658,11 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
     desc.set_halign(gtk4::Align::Start);
     sec.append(&desc);
 
-    let swp_cfg = SolarConfig::load().solar_wallpaper;
+    let init_full_cfg = SolarConfig::load();
+    let swp_cfg = init_full_cfg.solar_wallpaper.clone();
     let status_lbl = Label::new(Some(&format!(
         "{}: {}",
-        t("Seçili video", "Selected video"),
+        t("Seçili duvar kağıdı", "Selected wallpaper"),
         std::path::Path::new(&swp_cfg.video_path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -5670,11 +5671,69 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
     status_lbl.add_css_class("kv-val");
     status_lbl.set_halign(gtk4::Align::Start);
 
-    // 3 Mode selector buttons
+    // 3 Mode selector buttons + action buttons declared upfront so capability sync can toggle them cleanly
     let mode_row = GtkBox::new(Orientation::Horizontal, 8);
     let btn_static = Button::with_label(t("Stok Sabit", "Static Stock"));
     let btn_trans = Button::with_label(t("Sinematik Geçiş", "Cinematic Transition"));
     let btn_loop = Button::with_label(t("Sürekli Döngü", "Continuous Loop"));
+    let btn_sync_sddm = Button::with_label(t("SDDM 0. Kareyi Eşitle", "Sync SDDM Frame 0"));
+    btn_sync_sddm.add_css_class("secondary-btn");
+    let btn_prev_in = Button::with_label(t("Giriş Geçişini Önizle", "Preview Login Glide"));
+    btn_prev_in.add_css_class("secondary-btn");
+    let btn_prev_out = Button::with_label(t("Geri Sarmayı Önizle", "Preview SDDM Rewind"));
+    btn_prev_out.add_css_class("secondary-btn");
+
+    let gallery_cards: std::rc::Rc<std::cell::RefCell<Vec<(String, Button)>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+
+    let update_capabilities = {
+        let bt = btn_trans.clone();
+        let bpi = btn_prev_in.clone();
+        let bpo = btn_prev_out.clone();
+        let bsddm = btn_sync_sddm.clone();
+        let cards_rc = gallery_cards.clone();
+        move |asset_path_str: &str| {
+            let is_dark = !SolarConfig::load().effective_appearance().preset.is_light();
+            let caps = crate::solar_wallpaper::ui_capabilities_for_asset(
+                std::path::Path::new(asset_path_str),
+                is_dark,
+            );
+            bt.set_sensitive(caps.supports_transition);
+            bpi.set_sensitive(caps.supports_transition);
+            bpo.set_sensitive(caps.supports_transition);
+            if caps.supports_transition {
+                bt.set_tooltip_text(None);
+                bpi.set_tooltip_text(None);
+                bpo.set_tooltip_text(None);
+            } else {
+                let tip = t(
+                    "GPU Shader duvar kağıtları gerçek zamanlı Sürekli Döngü modunda çalışır.",
+                    "GPU Shader wallpapers run continuously in real-time Loop mode.",
+                );
+                bt.set_tooltip_text(Some(tip));
+                bpi.set_tooltip_text(Some(tip));
+                bpo.set_tooltip_text(Some(tip));
+            }
+            bsddm.set_sensitive(caps.can_sync_sddm);
+            if caps.can_sync_sddm {
+                bsddm.set_tooltip_text(None);
+            } else {
+                bsddm.set_tooltip_text(Some(t(
+                    "Bu özel shader dosyası yanında poster görseli (.poster.jpg/.png) bulunamadı.",
+                    "No poster image (.poster.jpg/.png) found alongside this standalone shader.",
+                )));
+            }
+            for (vp, card) in cards_rc.borrow().iter() {
+                card.remove_css_class("action-btn");
+                card.remove_css_class("secondary-btn");
+                if vp == asset_path_str {
+                    card.add_css_class("action-btn");
+                } else {
+                    card.add_css_class("secondary-btn");
+                }
+            }
+        }
+    };
 
     let update_mode_styles = {
         let bs = btn_static.clone();
@@ -5706,13 +5765,25 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
 
     let apply_mode_async = {
         let upd = update_mode_styles.clone();
+        let upd_caps = update_capabilities.clone();
         let cloud = fluid_cloud.clone();
         let st_lbl = status_lbl.clone();
         let gen_rc = apply_gen.clone();
         let debounce_rc = pending_debounce.clone();
         let child_arc = active_child.clone();
         move |mode: SolarWallpaperMode, custom_video: Option<String>| {
-            upd(mode);
+            let eff_mode = if let Some(ref vp) = custom_video {
+                if crate::solar_wallpaper::is_shader_path(std::path::Path::new(vp))
+                    && mode == SolarWallpaperMode::Transition
+                {
+                    SolarWallpaperMode::Loop
+                } else {
+                    mode
+                }
+            } else {
+                mode
+            };
+            upd(eff_mode);
             let my_gen = gen_rc.get().wrapping_add(1);
             gen_rc.set(my_gen);
 
@@ -5735,7 +5806,7 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                 }
             }
 
-            let mode_arg = match mode {
+            let mode_arg = match eff_mode {
                 SolarWallpaperMode::Static => "static",
                 SolarWallpaperMode::Transition => "transition",
                 SolarWallpaperMode::Loop => "loop",
@@ -5755,6 +5826,8 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
             let gen_timer = gen_rc.clone();
             let child_timer = child_arc.clone();
             let debounce_clear = debounce_rc.clone();
+            let upd_caps_timer = upd_caps.clone();
+            let upd_mode_timer = upd.clone();
             let src_id = glib::timeout_add_local_once(
                 std::time::Duration::from_millis(150),
                 move || {
@@ -5822,6 +5895,8 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                     let cloud_done = cloud_timer.clone();
                     let lbl_done = lbl_timer.clone();
                     let gen_done = gen_timer.clone();
+                    let upd_caps_done = upd_caps_timer.clone();
+                    let upd_mode_done = upd_mode_timer.clone();
                     glib::MainContext::default().spawn_local(async move {
                         if let Ok(res) = rx.recv().await {
                             if my_gen != gen_done.get() {
@@ -5835,9 +5910,11 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                                         .unwrap_or(&vp);
                                     lbl_done.set_text(&format!(
                                         "{}: {}",
-                                        t("Seçili video", "Selected video"),
+                                        t("Seçili duvar kağıdı", "Selected wallpaper"),
                                         fname
                                     ));
+                                    upd_caps_done(&vp);
+                                    upd_mode_done(SolarConfig::load().solar_wallpaper.mode);
                                     cloud_done.pulse(
                                         t("SolarWallpaper uygulandı", "SolarWallpaper applied"),
                                         FluidCloudTone::Success,
@@ -5880,49 +5957,82 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
     }
     sec.append(&mode_row);
 
-    // Built-in SolarWallpaper thumbnail gallery
-    let builtin_row = GtkBox::new(Orientation::Horizontal, 10);
+    // Responsive wrapping FlowBox gallery for built-in and user SolarWallpapers
+    let builtin_grid = gtk4::FlowBox::new();
+    builtin_grid.set_min_children_per_line(2);
+    builtin_grid.set_max_children_per_line(3);
+    builtin_grid.set_homogeneous(true);
+    builtin_grid.set_column_spacing(10);
+    builtin_grid.set_row_spacing(10);
+    builtin_grid.set_selection_mode(gtk4::SelectionMode::None);
+
+    let init_is_dark = !init_full_cfg.effective_appearance().preset.is_light();
     for item in crate::solar_wallpaper::list_builtin_solarwallpapers() {
         let card_btn = Button::new();
-        card_btn.add_css_class("secondary-btn");
+        card_btn.add_css_class(if item.video_path == swp_cfg.video_path {
+            "action-btn"
+        } else {
+            "secondary-btn"
+        });
         let inner = GtkBox::new(Orientation::Vertical, 4);
         if std::path::Path::new(&item.thumb_path).is_file() {
             let pic = gtk4::Picture::for_filename(&item.thumb_path);
-            pic.set_size_request(152, 86);
+            pic.set_size_request(160, 90);
             pic.set_content_fit(gtk4::ContentFit::Cover);
             inner.append(&pic);
         }
         let lbl = Label::new(Some(t(&item.title_tr, &item.title_en)));
         lbl.add_css_class("kv-val");
         inner.append(&lbl);
+
+        let caps = crate::solar_wallpaper::ui_capabilities_for_asset(
+            std::path::Path::new(&item.video_path),
+            init_is_dark,
+        );
+        let badge = Label::new(Some(t(&caps.badge_tr, &caps.badge_en)));
+        badge.add_css_class("setting-subtext");
+        inner.append(&badge);
+
         card_btn.set_child(Some(&inner));
 
         let vp = item.video_path.clone();
+        let supports_trans = item.supports_transition;
         let apply = apply_mode_async.clone();
         card_btn.connect_clicked(move |_| {
             let cur_mode = SolarConfig::load().solar_wallpaper.mode;
-            let next_mode = if cur_mode == SolarWallpaperMode::Static {
+            let next_mode = if !supports_trans {
+                SolarWallpaperMode::Loop
+            } else if cur_mode == SolarWallpaperMode::Static {
                 SolarWallpaperMode::Loop
             } else {
                 cur_mode
             };
             apply(next_mode, Some(vp.clone()));
         });
-        builtin_row.append(&card_btn);
+        gallery_cards
+            .borrow_mut()
+            .push((item.video_path.clone(), card_btn.clone()));
+        builtin_grid.insert(&card_btn, -1);
     }
-    sec.append(&builtin_row);
+    sec.append(&builtin_grid);
     sec.append(&status_lbl);
 
-    // Custom video picker (.mp4 / .webm / .mkv / .mov)
+    // Custom video / Qt6 shader picker (.mp4 / .webm / .mkv / .mov / .frag.qsb)
     {
         let apply = apply_mode_async.clone();
         choose_btn.connect_clicked(move |btn| {
             let dialog = gtk4::FileDialog::builder()
-                .title(t("SolarWallpaper Videosu Seç", "Choose SolarWallpaper Video"))
+                .title(t(
+                    "SolarWallpaper Video veya Shader Seç",
+                    "Choose SolarWallpaper Video or Shader",
+                ))
                 .build();
             let filter = gtk4::FileFilter::new();
-            filter.set_name(Some(t("Video dosyaları", "Video files")));
-            for pat in ["*.mp4", "*.webm", "*.mkv", "*.mov", "*.m4v"] {
+            filter.set_name(Some(t(
+                "Video ve GPU Shader dosyaları",
+                "Video & GPU Shader files",
+            )));
+            for pat in ["*.mp4", "*.webm", "*.mkv", "*.mov", "*.m4v", "*.frag.qsb"] {
                 filter.add_pattern(pat);
             }
             let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
@@ -5936,7 +6046,9 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                 if let Ok(file) = res {
                     if let Some(p) = file.path() {
                         let cur_mode = SolarConfig::load().solar_wallpaper.mode;
-                        let target_mode = if cur_mode == SolarWallpaperMode::Static {
+                        let target_mode = if crate::solar_wallpaper::is_shader_path(&p) {
+                            SolarWallpaperMode::Loop
+                        } else if cur_mode == SolarWallpaperMode::Static {
                             SolarWallpaperMode::Transition
                         } else {
                             cur_mode
@@ -5950,8 +6062,8 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
 
     // Pause on fullscreen toggle
     let chk_pause_fs = CheckButton::with_label(t(
-        "Tam ekran uygulama ve oyunlarda videoyu duraklat",
-        "Pause video in fullscreen apps and games",
+        "Tam ekran uygulama ve oyunlarda canlı duvar kağıdını duraklat",
+        "Pause live wallpaper in fullscreen apps and games",
     ));
     chk_pause_fs.set_active(swp_cfg.pause_on_fullscreen);
     chk_pause_fs.connect_toggled(|cb| {
@@ -5963,8 +6075,6 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
 
     // SDDM sync + Live Forward/Reverse Preview buttons
     let actions = GtkBox::new(Orientation::Horizontal, 8);
-    let btn_sync_sddm = Button::with_label(t("SDDM 0. Kareyi Eşitle", "Sync SDDM Frame 0"));
-    btn_sync_sddm.add_css_class("secondary-btn");
     {
         let cloud = fluid_cloud.clone();
         btn_sync_sddm.connect_clicked(move |_| {
@@ -5978,21 +6088,18 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                 .spawn();
         });
     }
-    let btn_prev_in = Button::with_label(t("Giriş Geçişini Önizle", "Preview Login Glide"));
-    btn_prev_in.add_css_class("secondary-btn");
     btn_prev_in.connect_clicked(|_| {
         let _ = Command::new("solar-shell")
             .args(["solar-wallpaper", "transition-in"])
             .spawn();
     });
-
-    let btn_prev_out = Button::with_label(t("Geri Sarmayı Önizle", "Preview SDDM Rewind"));
-    btn_prev_out.add_css_class("secondary-btn");
     btn_prev_out.connect_clicked(|_| {
         let _ = Command::new("solar-shell")
             .args(["solar-wallpaper", "transition-out", "--action", "preview"])
             .spawn();
     });
+
+    update_capabilities(&swp_cfg.video_path);
 
     actions.append(&btn_sync_sddm);
     actions.append(&btn_prev_in);
