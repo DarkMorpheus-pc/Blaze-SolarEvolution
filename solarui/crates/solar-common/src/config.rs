@@ -3283,6 +3283,8 @@ pub struct SolarWallpaperConfig {
     pub pause_on_fullscreen: bool,
     #[serde(default = "default_true")]
     pub sync_sddm_first_frame: bool,
+    #[serde(default)]
+    pub accent_override: String,
 }
 
 impl Default for SolarWallpaperConfig {
@@ -3294,6 +3296,7 @@ impl Default for SolarWallpaperConfig {
             cache_dir: String::new(),
             pause_on_fullscreen: true,
             sync_sddm_first_frame: true,
+            accent_override: String::new(),
         }
     }
 }
@@ -3351,6 +3354,25 @@ mod tests {
         let toml_str = toml::to_string(&cfg).expect("Serialize toml");
         let parsed: SolarConfig = toml::from_str(&toml_str).expect("Deserialize toml");
         assert_eq!(cfg, parsed);
+    }
+
+    #[test]
+    fn solar_wallpaper_accent_override_defaults_empty_and_roundtrips() {
+        let legacy: SolarConfig = toml::from_str(
+            r#"
+[solar_wallpaper]
+mode = "transition"
+video_path = "/usr/share/backgrounds/blazeos/solarwallpapers/liquid_glass.frag.qsb"
+"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.solar_wallpaper.accent_override, "");
+
+        let mut updated = legacy;
+        updated.solar_wallpaper.accent_override = "#ff6a24".to_string();
+        let raw = toml::to_string(&updated).unwrap();
+        let roundtrip: SolarConfig = toml::from_str(&raw).unwrap();
+        assert_eq!(roundtrip.solar_wallpaper.accent_override, "#ff6a24");
     }
 
     #[test]

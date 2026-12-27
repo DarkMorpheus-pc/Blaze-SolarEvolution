@@ -109,6 +109,19 @@ fn default_sort_order() -> i32 {
     100
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SolarWallpaperColorVariant {
+    pub id: String,
+    pub label_tr: String,
+    pub label_en: String,
+    #[serde(default)]
+    pub hex: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub poster_light: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SolarWallpaperMeta {
     pub id: String,
@@ -130,6 +143,8 @@ pub struct SolarWallpaperMeta {
     #[serde(default)]
     pub supports_transition: Option<bool>,
     #[serde(default)]
+    pub baked_ease_out: bool,
+    #[serde(default)]
     pub theme_adaptive: bool,
     #[serde(default)]
     pub fps_hw: Option<u32>,
@@ -139,14 +154,15 @@ pub struct SolarWallpaperMeta {
     pub speed: f32,
     #[serde(default)]
     pub accent_reactive: bool,
+    #[serde(default)]
+    pub color_variants: Vec<SolarWallpaperColorVariant>,
     #[serde(default = "default_sort_order")]
     pub sort_order: i32,
 }
 
 impl SolarWallpaperMeta {
     pub fn effective_supports_transition(&self) -> bool {
-        self.supports_transition
-            .unwrap_or(self.kind == SolarWallpaperKind::Video)
+        self.supports_transition.unwrap_or(true)
     }
 
     pub fn effective_fps_hw(&self) -> u32 {
@@ -289,6 +305,43 @@ pub fn load_meta_for_asset(asset_path: &Path) -> Option<SolarWallpaperMeta> {
         }
     }
     None
+}
+
+pub fn normalize_optional_hex_accent(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_lowercase()))
+}
+
+pub fn resolve_effective_poster_with_accent(
+    asset_path: &Path,
+    is_dark: bool,
+    accent_override: &str,
+) -> Option<PathBuf> {
+    if let (Some(norm_hex), Some(parent), Some(meta)) = (
+        normalize_optional_hex_accent(accent_override),
+        asset_path.parent(),
+        load_meta_for_asset(asset_path),
+    ) {
+        if let Some(variant) = meta.color_variants.iter().find(|v| {
+            normalize_optional_hex_accent(&v.hex).as_deref() == Some(norm_hex.as_str())
+        }) {
+            let candidates: [Option<&str>; 2] = if is_dark {
+                [variant.poster.as_deref(), variant.poster_light.as_deref()]
+            } else {
+                [variant.poster_light.as_deref(), variant.poster.as_deref()]
+            };
+            for cand in candidates.into_iter().flatten() {
+                if let Some(p) = resolve_safe_meta_file(parent, cand) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    resolve_effective_poster(asset_path, is_dark)
 }
 
 pub fn resolve_effective_poster(asset_path: &Path, is_dark: bool) -> Option<PathBuf> {
@@ -498,6 +551,7 @@ pub struct WallpaperUiCapabilities {
     pub can_sync_sddm: bool,
     pub badge_tr: String,
     pub badge_en: String,
+    pub color_variants: Vec<SolarWallpaperColorVariant>,
 }
 
 pub fn ui_capabilities_for_asset(asset_path: &Path, is_dark: bool) -> WallpaperUiCapabilities {
@@ -512,13 +566,10 @@ pub fn ui_capabilities_for_asset(asset_path: &Path, is_dark: bool) -> WallpaperU
         SolarWallpaperKind::Video
     };
 
-    let supports_transition = match kind {
-        SolarWallpaperKind::Shader => false,
-        SolarWallpaperKind::Video => meta
-            .as_ref()
-            .map(|m| m.effective_supports_transition())
-            .unwrap_or(true),
-    };
+    let supports_transition = meta
+        .as_ref()
+        .map(|m| m.effective_supports_transition())
+        .unwrap_or(true);
 
     let can_sync_sddm = match kind {
         SolarWallpaperKind::Shader => resolve_effective_poster(asset_path, is_dark).is_some(),
@@ -532,6 +583,11 @@ pub fn ui_capabilities_for_asset(asset_path: &Path, is_dark: bool) -> WallpaperU
             SolarWallpaperKind::Shader => 60,
             SolarWallpaperKind::Video => HW_LOOP_FPS,
         });
+
+    let color_variants = meta
+        .as_ref()
+        .map(|m| m.color_variants.clone())
+        .unwrap_or_default();
 
     let (badge_tr, badge_en) = match kind {
         SolarWallpaperKind::Shader => (
@@ -559,6 +615,7 @@ pub fn ui_capabilities_for_asset(asset_path: &Path, is_dark: bool) -> WallpaperU
         can_sync_sddm,
         badge_tr,
         badge_en,
+        color_variants,
     }
 }
 
@@ -1117,13 +1174,9 @@ pub fn acquire_apply_lock(lock_path: &Path) -> Result<fs::File> {
 
 pub fn effective_mode_for_asset(
     mode: SolarWallpaperMode,
-    kind: SolarWallpaperKind,
+    _kind: SolarWallpaperKind,
 ) -> SolarWallpaperMode {
-    if kind == SolarWallpaperKind::Shader && mode == SolarWallpaperMode::Transition {
-        SolarWallpaperMode::Loop
-    } else {
-        mode
-    }
+    mode
 }
 
 pub fn should_chain_login_transition(cfg: &SolarWallpaperConfig, already_played: bool) -> bool {
@@ -3227,6 +3280,7 @@ pause_on_fullscreen = true
             cache_dir: pack_dir.to_string_lossy().into_owned(),
             pause_on_fullscreen: true,
             sync_sddm_first_frame: false,
+            accent_override: String::new(),
         };
         assert!(load_active_pack_from_cfg(&loop_cfg, td.path()).is_some());
 
@@ -3507,10 +3561,10 @@ pause_on_fullscreen = true
     }
 
     #[test]
-    fn apply_mode_normalizes_transition_to_loop_for_shader_assets() {
+    fn shader_assets_support_transition_and_loop_modes() {
         assert_eq!(
             effective_mode_for_asset(SolarWallpaperMode::Transition, SolarWallpaperKind::Shader),
-            SolarWallpaperMode::Loop
+            SolarWallpaperMode::Transition
         );
         assert_eq!(
             effective_mode_for_asset(SolarWallpaperMode::Loop, SolarWallpaperKind::Shader),
@@ -3619,7 +3673,7 @@ pause_on_fullscreen = true
 
         let cap_shader = ui_capabilities_for_asset(&shader_with_poster, true);
         assert_eq!(cap_shader.kind, SolarWallpaperKind::Shader);
-        assert!(!cap_shader.supports_transition);
+        assert!(cap_shader.supports_transition);
         assert!(cap_shader.can_sync_sddm);
         assert!(cap_shader.badge_en.contains("GPU Shader"));
         assert!(cap_shader.badge_en.contains("60 FPS"));
@@ -3628,7 +3682,7 @@ pause_on_fullscreen = true
         fs::write(&lone_shader, b"qsb").unwrap();
         let cap_lone = ui_capabilities_for_asset(&lone_shader, true);
         assert_eq!(cap_lone.kind, SolarWallpaperKind::Shader);
-        assert!(!cap_lone.supports_transition);
+        assert!(cap_lone.supports_transition);
         assert!(!cap_lone.can_sync_sddm);
 
         let video = dir.join("kinetic_bloom.webm");
@@ -3792,5 +3846,77 @@ pause_on_fullscreen = true
         assert!(!rt.join("solarwallpaper-loop.pid").exists());
         assert!(!rt.join("swp_current.txt").exists());
         assert!(!rt.join("swp_state.json").exists());
+    }
+
+    #[test]
+    fn color_variant_poster_rejects_traversal_and_invalid_accent_override() {
+        let td = tempfile::tempdir().unwrap();
+        let outer_secret = td.path().join("escape.jpg");
+        fs::write(&outer_secret, b"secret").unwrap();
+        let dir = td.path().join("wallpapers");
+        fs::create_dir_all(&dir).unwrap();
+
+        let qsb = dir.join("liquid_glass.frag.qsb");
+        let p_default = dir.join("liquid_glass.poster.jpg");
+        let p_amber = dir.join("liquid_glass.poster_amber.jpg");
+        let p_amber_light = dir.join("liquid_glass.poster_amber_light.jpg");
+        let p_symlink = dir.join("liquid_glass.poster_sym.jpg");
+        fs::write(&qsb, b"qsb").unwrap();
+        fs::write(&p_default, b"def").unwrap();
+        fs::write(&p_amber, b"amb").unwrap();
+        fs::write(&p_amber_light, b"amb_l").unwrap();
+        std::os::unix::fs::symlink(&outer_secret, &p_symlink).unwrap();
+
+        fs::write(
+            dir.join("liquid_glass.meta.json"),
+            r##"{
+                "id": "liquid_glass",
+                "kind": "shader",
+                "title_tr": "Sıvı Cam Küreler",
+                "title_en": "Liquid Glass Spheres",
+                "entry": "liquid_glass.frag.qsb",
+                "poster": "liquid_glass.poster.jpg",
+                "baked_ease_out": false,
+                "color_variants": [
+                    { "id": "sapphire", "label_tr": "Okyanus Mavi", "label_en": "Ocean Blue", "hex": "#2f8cff", "poster": "liquid_glass.poster.jpg" },
+                    { "id": "amber", "label_tr": "Turuncu", "label_en": "Solar Amber", "hex": "#ff6a24", "poster": "liquid_glass.poster_amber.jpg", "poster_light": "liquid_glass.poster_amber_light.jpg" },
+                    { "id": "evil_trav", "label_tr": "Bad1", "label_en": "Bad1", "hex": "#112233", "poster": "../escape.jpg" },
+                    { "id": "evil_sym", "label_tr": "Bad2", "label_en": "Bad2", "hex": "#445566", "poster": "liquid_glass.poster_sym.jpg" }
+                ]
+            }"##,
+        )
+        .unwrap();
+
+        assert_eq!(
+            normalize_optional_hex_accent("#FF6A24"),
+            Some("#ff6a24".to_string())
+        );
+        assert_eq!(normalize_optional_hex_accent("javascript:alert(1)"), None);
+        assert_eq!(normalize_optional_hex_accent("#12"), None);
+        assert_eq!(normalize_optional_hex_accent(""), None);
+
+        assert_eq!(
+            resolve_effective_poster_with_accent(&qsb, true, "#ff6a24"),
+            Some(p_amber)
+        );
+        assert_eq!(
+            resolve_effective_poster_with_accent(&qsb, false, "#FF6A24"),
+            Some(p_amber_light)
+        );
+        assert_eq!(
+            resolve_effective_poster_with_accent(&qsb, true, "#112233"),
+            Some(p_default.clone())
+        );
+        assert_eq!(
+            resolve_effective_poster_with_accent(&qsb, true, "#445566"),
+            Some(p_default.clone())
+        );
+        assert_eq!(
+            resolve_effective_poster_with_accent(&qsb, true, ""),
+            Some(p_default)
+        );
+
+        let cap = ui_capabilities_for_asset(&qsb, true);
+        assert_eq!(cap.color_variants.len(), 4);
     }
 }
