@@ -37,8 +37,23 @@ pub fn resolve_lock_plan(
     clock_style: &str,
     is_live_iso: bool,
 ) -> Vec<LockStrategy> {
+    resolve_lock_plan_with_super_wp(engine, style, clock_style, is_live_iso, false)
+}
+
+pub fn resolve_lock_plan_with_super_wp(
+    engine: ShellEngine,
+    style: &str,
+    clock_style: &str,
+    is_live_iso: bool,
+    super_wallpaper_active: bool,
+) -> Vec<LockStrategy> {
     if is_live_iso {
         return Vec::new();
+    }
+    if super_wallpaper_active {
+        // Option 1A: route all shells to unified crisp unblurred blaze-lock on Frame 0
+        // so SuperWallpaper reverse -> lock -> forward dive has zero visual discontinuity.
+        return vec![LockStrategy::BlazeLock, LockStrategy::ExternalFallback];
     }
     let normalized = style.trim().to_ascii_lowercase();
     let norm_clock = solar_common::lock_clock::normalize_clock_style(clock_style);
@@ -104,10 +119,22 @@ fn discover_blaze_lock_dir() -> PathBuf {
 }
 
 pub fn build_blaze_lock_cmd(cfg: &SolarConfig) -> std::process::Command {
+    build_blaze_lock_cmd_with_override(cfg, None, false)
+}
+
+pub fn build_blaze_lock_cmd_with_override(
+    cfg: &SolarConfig,
+    wallpaper_override: Option<&str>,
+    disable_blur: bool,
+) -> std::process::Command {
     let qs_bin = solar_common::resolve_quickshell_binary();
     let qml_dir = discover_blaze_lock_dir();
     let app = cfg.effective_appearance();
-    let wp = crate::wallpaper::current_effective_wallpaper();
+    let wp = wallpaper_override
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(crate::wallpaper::current_effective_wallpaper);
 
     let clock_style = solar_common::lock_clock::normalize_clock_style(&cfg.lock.clock_style);
     let clock_24h = solar_common::lock_clock::read_system_clock_use_24h();
@@ -124,7 +151,11 @@ pub fn build_blaze_lock_cmd(cfg: &SolarConfig) -> std::process::Command {
         .env("SOLAR_LOCK_WALLPAPER", wp)
         .env(
             "SOLAR_LOCK_BLUR",
-            if cfg.lock.blur_wallpaper { "1" } else { "0" },
+            if !disable_blur && cfg.lock.blur_wallpaper {
+                "1"
+            } else {
+                "0"
+            },
         )
         .env("SOLAR_LOCK_AOD", if cfg.lock.aod_enabled { "1" } else { "0" })
         .env("SOLAR_LOCK_ACCENT", app.accent_hex)
@@ -151,14 +182,18 @@ pub fn build_blaze_lock_cmd(cfg: &SolarConfig) -> std::process::Command {
     cmd
 }
 
-async fn try_spawn_blaze_lock(cfg: &SolarConfig) -> Result<()> {
+async fn try_spawn_blaze_lock(
+    cfg: &SolarConfig,
+    wallpaper_override: Option<&str>,
+    disable_blur: bool,
+) -> Result<()> {
     let qml_dir = discover_blaze_lock_dir();
     anyhow::ensure!(
         qml_dir.join("shell.qml").is_file(),
         "blaze-lock QML missing at {:?}",
         qml_dir
     );
-    let mut cmd = build_blaze_lock_cmd(cfg);
+    let mut cmd = build_blaze_lock_cmd_with_override(cfg, wallpaper_override, disable_blur);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -181,12 +216,35 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
 
     let cfg = SolarConfig::load();
     let _ = solar_common::lock_clock::write_lock_clock_state(&cfg, None);
+    let super_wp_active = crate::solar_wallpaper::is_super_wallpaper_lock_active(&cfg);
+    let lock_wp_override = if super_wp_active {
+        crate::solar_wallpaper::resolve_super_wallpaper_lock_frame(&cfg)
+    } else {
+        None
+    };
+
+    // Play bounded pre-lock SuperWallpaper reverse animation & hold Frame 0 cleanly until locked
+    let pre_lock_guard = if super_wp_active {
+        let cfg_clone = cfg.clone();
+        tokio::task::block_in_place(move || {
+            crate::solar_wallpaper::prepare_pre_lock_transition(&cfg_clone)
+        })
+    } else {
+        None
+    };
+
     let style = if fallback_only {
         "blaze-lock"
     } else {
         cfg.lock.style.as_str()
     };
-    let plan = resolve_lock_plan(cfg.shell.engine, style, &cfg.lock.clock_style, false);
+    let plan = resolve_lock_plan_with_super_wp(
+        cfg.shell.engine,
+        style,
+        &cfg.lock.clock_style,
+        false,
+        super_wp_active,
+    );
 
     for step in plan {
         match step {
@@ -194,6 +252,9 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 let p = NoctaliaProvider::new();
                 if p.lock_session().await.is_ok() {
                     info!("Screen locked via Noctalia native session lock");
+                    if let Some(g) = pre_lock_guard {
+                        g.release_after_lock();
+                    }
                     return Ok(());
                 }
                 warn!("Noctalia native lock failed; falling back to blaze-lock");
@@ -202,6 +263,9 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 let p = CaelestiaProvider::new();
                 if p.lock_session().await.is_ok() && poll_locked(|| p.is_locked()).await {
                     info!("Screen locked via Caelestia native WlSessionLock");
+                    if let Some(g) = pre_lock_guard {
+                        g.release_after_lock();
+                    }
                     return Ok(());
                 }
                 warn!("Caelestia native lock did not confirm active lock; falling back to blaze-lock");
@@ -210,6 +274,9 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 let p = End4PcProvider::new();
                 if p.lock_session().await.is_ok() && poll_locked(|| p.is_locked()).await {
                     info!("Screen locked via end4-pC native WlSessionLock");
+                    if let Some(g) = pre_lock_guard {
+                        g.release_after_lock();
+                    }
                     return Ok(());
                 }
                 warn!("end4-pC native lock did not confirm active lock; falling back to blaze-lock");
@@ -218,13 +285,22 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 let p = IiP3drovfxProvider::new();
                 if p.lock_session().await.is_ok() && poll_locked(|| p.is_locked()).await {
                     info!("Screen locked via ii-p3drovfx native WlSessionLock");
+                    if let Some(g) = pre_lock_guard {
+                        g.release_after_lock();
+                    }
                     return Ok(());
                 }
                 warn!("ii-p3drovfx native lock did not confirm active lock; falling back to blaze-lock");
             }
             LockStrategy::BlazeLock => {
-                if try_spawn_blaze_lock(&cfg).await.is_ok() {
+                if try_spawn_blaze_lock(&cfg, lock_wp_override.as_deref(), super_wp_active)
+                    .await
+                    .is_ok()
+                {
                     info!("Screen locked via unified BlazeOS blaze-lock");
+                    if let Some(g) = pre_lock_guard {
+                        g.release_after_lock();
+                    }
                     return Ok(());
                 }
                 warn!("blaze-lock unavailable; trying external fallback");
@@ -239,6 +315,9 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                     {
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         if child.try_wait().ok().flatten().is_none() {
+                            if let Some(g) = pre_lock_guard {
+                                g.release_after_lock();
+                            }
                             return Ok(());
                         }
                     }
@@ -246,9 +325,15 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 let _ = std::process::Command::new("loginctl")
                     .arg("lock-session")
                     .status();
+                if let Some(g) = pre_lock_guard {
+                    g.release_after_lock();
+                }
                 return Ok(());
             }
         }
+    }
+    if let Some(g) = pre_lock_guard {
+        g.release_after_lock();
     }
     Ok(())
 }
@@ -354,5 +439,51 @@ mod tests {
             .any(|(k, v)| *k == std::ffi::OsStr::new("SOLAR_LOCK_CLOCK_24H") && v.is_some()));
         assert!(envs.iter().any(|(k, v)| *k == std::ffi::OsStr::new("SOLAR_LOCK_CUSTOM_FONT")
             && *v == Some(std::ffi::OsStr::new("/tmp/custom-clock-font.ttf"))));
+    }
+
+    #[test]
+    fn resolve_lock_plan_delegates_to_blaze_lock_when_super_wallpaper_active() {
+        for engine in [
+            ShellEngine::Noctalia,
+            ShellEngine::Caelestia,
+            ShellEngine::End4Pc,
+            ShellEngine::IiP3drovfx,
+            ShellEngine::We10x,
+        ] {
+            assert_eq!(
+                resolve_lock_plan_with_super_wp(engine, "native", "classic", false, true),
+                vec![LockStrategy::BlazeLock, LockStrategy::ExternalFallback],
+                "Option 1A must route {:?} to crisp blaze-lock when SuperWallpaper is active",
+                engine
+            );
+        }
+        assert!(resolve_lock_plan_with_super_wp(
+            ShellEngine::Noctalia,
+            "auto",
+            "classic",
+            true,
+            true
+        )
+        .is_empty());
+        assert_eq!(
+            resolve_lock_plan_with_super_wp(ShellEngine::End4Pc, "auto", "classic", false, false),
+            vec![
+                LockStrategy::End4PcNative,
+                LockStrategy::BlazeLock,
+                LockStrategy::ExternalFallback,
+            ]
+        );
+    }
+
+    #[test]
+    fn build_blaze_lock_cmd_disables_blur_and_uses_frame_zero_for_super_wallpaper() {
+        let mut cfg = SolarConfig::default();
+        cfg.lock.blur_wallpaper = true;
+        let cmd = build_blaze_lock_cmd_with_override(&cfg, Some("/tmp/saturn_frame0.jpg"), true);
+        let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = cmd.get_envs().collect();
+        assert!(envs.iter().any(|(k, v)| *k == std::ffi::OsStr::new("SOLAR_LOCK_WALLPAPER")
+            && *v == Some(std::ffi::OsStr::new("/tmp/saturn_frame0.jpg"))));
+        assert!(envs.iter().any(|(k, v)| *k == std::ffi::OsStr::new("SOLAR_LOCK_BLUR")
+            && *v == Some(std::ffi::OsStr::new("0"))));
     }
 }

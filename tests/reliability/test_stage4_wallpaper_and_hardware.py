@@ -36,6 +36,16 @@ class TestStage4WallpaperAndHardware(unittest.TestCase):
         self.assertIn("swp_frame.txt", text)
         self.assertIn("watchChanges: true", text)
 
+    def test_solarwallpaper_transition_qml_safety_guards(self) -> None:
+        trans_qml = OVERLAY / "usr/share/solarui/solarwallpaper-transition/shell.qml"
+        self.assertTrue(trans_qml.is_file(), "solarwallpaper-transition/shell.qml missing")
+        text = trans_qml.read_text(encoding="utf-8")
+        self.assertIn("owner_pid", text)
+        self.assertIn("hardCeilingTimer", text)
+        self.assertIn("GraphicsInfo.Software", text)
+        self.assertIn("mask: Region", text)
+        self.assertNotRegex(text, r"(?m)^\s*import QtMultimedia\b")
+
     def test_staged_release_binaries_are_clean_and_identical(self) -> None:
         self.assertTrue(SOLAR_SHELL_BIN.is_file())
         self.assertTrue(SOLAR_SETTINGS_BIN.is_file())

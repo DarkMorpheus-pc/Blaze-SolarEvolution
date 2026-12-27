@@ -1505,9 +1505,488 @@ impl Drop for LoopDaemonCleanupGuard {
     }
 }
 
+const SOLARWALLPAPER_TRANSITION_QML: &str = "/usr/share/solarui/solarwallpaper-transition";
+
+pub fn resolve_transition_overlay_qml_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_dir) = std::env::var("SOLARUI_WP_TRANSITION_DIR") {
+        if !env_dir.trim().is_empty() {
+            candidates.push(PathBuf::from(env_dir));
+        }
+    }
+    candidates.push(PathBuf::from(SOLARWALLPAPER_TRANSITION_QML));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(
+                dir.join("../../../blazeos_custom_apps/usr/share/solarui/solarwallpaper-transition"),
+            );
+            candidates.push(
+                dir.join("../../blazeos_custom_apps/usr/share/solarui/solarwallpaper-transition"),
+            );
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|d| d.join("shell.qml").is_file())
+}
+
+pub fn is_super_wallpaper_lock_active(cfg: &SolarConfig) -> bool {
+    let sw = &cfg.solar_wallpaper;
+    let vp = Path::new(&sw.video_path);
+    match sw.mode {
+        SolarWallpaperMode::Static => false,
+        SolarWallpaperMode::Transition => is_shader_path(vp) || is_supported_video_path(vp),
+        SolarWallpaperMode::Loop => {
+            !is_shader_path(vp)
+                && is_supported_video_path(vp)
+                && load_meta_for_asset(vp)
+                    .and_then(|m| m.transition_video)
+                    .is_some()
+        }
+    }
+}
+
+/// Fast non-blocking lookup of a cached transition pack with both forward & reverse clips.
+/// Never runs FFmpeg so `Super+L` pre-lock can never stall on an uncached video.
+pub fn resolve_cached_reverse_pack_fast(
+    cfg: &SolarWallpaperConfig,
+    cache_base: &Path,
+) -> Option<SolarWallpaperPack> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if !cfg.cache_dir.trim().is_empty() {
+        candidates.push(PathBuf::from(&cfg.cache_dir));
+    }
+    let vp = Path::new(&cfg.video_path);
+    candidates.push(cache_base.join(pack_cache_key_for_purpose(vp, PackPurpose::Transition)));
+    for dir in candidates {
+        let Ok(raw) = fs::read_to_string(dir.join("manifest.json")) else {
+            continue;
+        };
+        let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) else {
+            continue;
+        };
+        if !pack.forward_video.is_empty()
+            && !pack.reverse_video.is_empty()
+            && !pack.first_frame.is_empty()
+            && !pack.last_frame.is_empty()
+            && Path::new(&pack.forward_video).is_file()
+            && Path::new(&pack.reverse_video).is_file()
+            && Path::new(&pack.first_frame).is_file()
+            && Path::new(&pack.last_frame).is_file()
+        {
+            return Some(pack);
+        }
+    }
+    None
+}
+
+pub fn resolve_super_wallpaper_lock_frame(cfg: &SolarConfig) -> Option<String> {
+    let sw = &cfg.solar_wallpaper;
+    let vp = Path::new(&sw.video_path);
+    let is_dark = !cfg.effective_appearance().preset.is_light();
+    if is_shader_path(vp) {
+        return resolve_effective_poster_with_accent(vp, is_dark, &sw.accent_override)
+            .map(|p| p.to_string_lossy().into_owned());
+    }
+    if let Some(pack) = resolve_cached_reverse_pack_fast(sw, &cache_root_dir()) {
+        return Some(pack.first_frame);
+    }
+    if let Some(pack) =
+        load_pack_for_purpose_with_reverse(sw, &cache_root_dir(), PackPurpose::Transition, false)
+    {
+        if !pack.first_frame.is_empty() && Path::new(&pack.first_frame).is_file() {
+            return Some(pack.first_frame);
+        }
+    }
+    resolve_effective_poster_with_accent(vp, is_dark, &sw.accent_override)
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_video_transition_state_json(
+    owner_pid: u32,
+    direction: &str,
+    phase: &str,
+    video_path: &str,
+    start_frame: &str,
+    end_frame: &str,
+    baked_ease_out: bool,
+    use_background_layer: bool,
+    hold_at_end: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "owner_pid": owner_pid,
+        "direction": direction,
+        "phase": phase,
+        "video_path": video_path,
+        "start_frame": start_frame,
+        "end_frame": end_frame,
+        "baked_ease_out": baked_ease_out,
+        "use_background_layer": use_background_layer,
+        "hold_at_end": hold_at_end,
+    })
+}
+
+pub struct PreLockTransitionHandle {
+    state_path: PathBuf,
+    rest_marker: PathBuf,
+    child: Option<std::process::Child>,
+    state_template: serde_json::Value,
+    released: bool,
+}
+
+impl PreLockTransitionHandle {
+    pub fn release_after_lock(mut self) {
+        self.cleanup_inner("done");
+        self.released = true;
+    }
+
+    fn cleanup_inner(&mut self, final_phase: &str) {
+        let mut st = self.state_template.clone();
+        st["phase"] = serde_json::Value::String(final_phase.to_string());
+        let tmp = self
+            .state_path
+            .with_extension(format!("json.tmp.{}", std::process::id()));
+        if let Ok(bytes) = serde_json::to_vec(&st) {
+            let _ = write_atomic_file(&self.state_path, &tmp, &bytes);
+        }
+        if let Some(ref mut c) = self.child {
+            let deadline = Instant::now() + Duration::from_millis(450);
+            while Instant::now() < deadline {
+                if matches!(c.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.child = None;
+        let _ = fs::remove_file(&self.state_path);
+        let _ = fs::remove_file(&self.rest_marker);
+    }
+}
+
+impl Drop for PreLockTransitionHandle {
+    fn drop(&mut self) {
+        if !self.released {
+            self.cleanup_inner("abort");
+        }
+    }
+}
+
+fn spawn_quickshell_video_transition_child(
+    qml_dir: &Path,
+    rt_dir: &Path,
+) -> Option<std::process::Child> {
+    let qs_bin = solar_common::resolve_quickshell_binary_checked()?;
+    let mut cmd = Command::new(&qs_bin);
+    cmd.env_remove("LD_LIBRARY_PATH")
+        .env_remove("QT_PLUGIN_PATH")
+        .env_remove("QT_QPA_PLATFORM_PLUGIN_PATH")
+        .env_remove("QML2_IMPORT_PATH")
+        .env_remove("QML_IMPORT_PATH")
+        .env("QT_QPA_PLATFORM", "wayland")
+        .env("QS_NO_RELOAD_POPUP", "1")
+        .env("XDG_RUNTIME_DIR", rt_dir.parent().unwrap_or(rt_dir))
+        .args(["--no-duplicate", "--path"])
+        .arg(qml_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(wd) = std::env::var("WAYLAND_DISPLAY") {
+        cmd.env("WAYLAND_DISPLAY", wd);
+    }
+    cmd.spawn().ok()
+}
+
+/// Runs bounded pre-lock SuperWallpaper reverse animation before `Super+L` locks the screen.
+/// Never blocks on uncached FFmpeg encodes: if `reverse.webm` is missing, spawns background
+/// cache warm-up and returns `None` immediately so locking stays instant.
+pub fn prepare_pre_lock_transition(cfg: &SolarConfig) -> Option<PreLockTransitionHandle> {
+    if !is_super_wallpaper_lock_active(cfg) {
+        return None;
+    }
+    let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
+    if is_shader_path(&vp) {
+        if trigger_shader_motion(cfg, "super_reverse", 900) {
+            std::thread::sleep(Duration::from_millis(920));
+        }
+        return None;
+    }
+
+    let Some(pack) = resolve_cached_reverse_pack_fast(&cfg.solar_wallpaper, &cache_root_dir())
+    else {
+        // Warm reverse pack asynchronously for next Super+L without ever delaying this lock
+        let vp_bg = vp.clone();
+        std::thread::spawn(move || {
+            let _ = prepare_video_pack_for_purpose(&vp_bg, true, PackPurpose::Transition);
+        });
+        return None;
+    };
+
+    if std::env::var("WAYLAND_DISPLAY")
+        .map(|v| v.trim().is_empty())
+        .unwrap_or(true)
+        || !has_qt6_multimedia_qml(None)
+    {
+        return None;
+    }
+    let qml_dir = resolve_transition_overlay_qml_dir()?;
+    let rt = solar_common::get_solar_runtime_dir();
+    let _ = fs::create_dir_all(&rt);
+    let state_path = rt.join("swp_transition.json");
+    let rest_marker = rt.join("swp_transition_at_rest");
+    let _ = fs::remove_file(&rest_marker);
+
+    let baked = load_meta_for_asset(&vp)
+        .map(|m| m.baked_ease_out)
+        .unwrap_or(false);
+    let st = build_video_transition_state_json(
+        std::process::id(),
+        "reverse",
+        "play",
+        &pack.reverse_video,
+        &pack.last_frame,
+        &pack.first_frame,
+        baked,
+        false,
+        true,
+    );
+    let tmp = rt.join(format!("swp_transition.json.tmp.{}", std::process::id()));
+    if write_atomic_file(&state_path, &tmp, &serde_json::to_vec(&st).ok()?).is_err() {
+        return None;
+    }
+
+    if is_loop_daemon_running() {
+        stop_loop_daemon();
+    }
+
+    let mut child = spawn_quickshell_video_transition_child(&qml_dir, &rt)?;
+    // Hard 3.2s ceiling guarantees Super+L can never hang on media decode
+    let deadline = Instant::now() + Duration::from_millis(3200);
+    while Instant::now() < deadline {
+        if rest_marker.is_file() {
+            break;
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    Some(PreLockTransitionHandle {
+        state_path,
+        rest_marker,
+        child: Some(child),
+        state_template: st,
+        released: false,
+    })
+}
+
+fn are_all_outputs_currently_occluded() -> bool {
+    let Ok(out) = Command::new("/usr/bin/niri")
+        .args(["msg", "-j", "windows"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(ws_out) = Command::new("/usr/bin/niri")
+        .args(["msg", "-j", "workspaces"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !ws_out.status.success() {
+        return false;
+    }
+    let Ok(wins) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout) else {
+        return false;
+    };
+    let Ok(wss) = serde_json::from_slice::<Vec<serde_json::Value>>(&ws_out.stdout) else {
+        return false;
+    };
+    let active_ws_ids: std::collections::HashSet<u64> = wss
+        .iter()
+        .filter(|w| w["is_active"].as_bool().unwrap_or(false))
+        .filter_map(|w| w["id"].as_u64())
+        .collect();
+    if active_ws_ids.is_empty() {
+        return false;
+    }
+    let mut covered_ws: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for w in &wins {
+        let Some(ws_id) = w["workspace_id"].as_u64() else {
+            continue;
+        };
+        if !active_ws_ids.contains(&ws_id) {
+            continue;
+        }
+        let is_floating = w["is_floating"].as_bool().unwrap_or(false);
+        if !is_floating {
+            covered_ws.insert(ws_id);
+        }
+    }
+    active_ws_ids.iter().all(|id| covered_ws.contains(id))
+}
+
+fn run_quickshell_video_transition(
+    direction: TransitionDirection,
+    action: PostTransitionAction,
+    clip_path: &str,
+    start_img: &str,
+    end_img: &str,
+    baked_ease_out: bool,
+) -> bool {
+    if std::env::var("WAYLAND_DISPLAY")
+        .map(|v| v.trim().is_empty())
+        .unwrap_or(true)
+        || !has_qt6_multimedia_qml(None)
+    {
+        return false;
+    }
+    let Some(qml_dir) = resolve_transition_overlay_qml_dir() else {
+        return false;
+    };
+    let rt = solar_common::get_solar_runtime_dir();
+    let _ = fs::create_dir_all(&rt);
+    let state_path = rt.join("swp_transition.json");
+    let rest_marker = rt.join("swp_transition_at_rest");
+    let _ = fs::remove_file(&rest_marker);
+
+    let dir_str = match direction {
+        TransitionDirection::Forward => "forward",
+        TransitionDirection::Reverse => "reverse",
+    };
+    let use_bg = direction == TransitionDirection::Forward
+        && action == PostTransitionAction::None
+        && are_all_outputs_currently_occluded();
+    let st = build_video_transition_state_json(
+        std::process::id(),
+        dir_str,
+        "play",
+        clip_path,
+        start_img,
+        end_img,
+        baked_ease_out,
+        use_bg,
+        false,
+    );
+    let tmp = rt.join(format!("swp_transition.json.tmp.{}", std::process::id()));
+    let Ok(bytes) = serde_json::to_vec(&st) else {
+        return false;
+    };
+    if write_atomic_file(&state_path, &tmp, &bytes).is_err() {
+        return false;
+    }
+    let Some(mut child) = spawn_quickshell_video_transition_child(&qml_dir, &rt) else {
+        let _ = fs::remove_file(&state_path);
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_millis(6500);
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(&state_path);
+    let _ = fs::remove_file(&rest_marker);
+    if action != PostTransitionAction::None {
+        execute_post_action(action);
+    }
+    true
+}
+
+pub fn detect_unlock_edge(prev_locked: &mut bool, now_locked: bool) -> bool {
+    let unlocked = *prev_locked && !now_locked;
+    *prev_locked = now_locked;
+    unlocked
+}
+
+pub fn handle_session_unlock() {
+    let cfg = SolarConfig::load();
+    if !is_super_wallpaper_lock_active(&cfg) {
+        return;
+    }
+    let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
+    if is_shader_path(&vp) {
+        if !trigger_shader_motion(&cfg, "super_forward", 2500) {
+            spawn_detached_loop_daemon(0);
+        }
+        return;
+    }
+    match cfg.solar_wallpaper.mode {
+        SolarWallpaperMode::Transition => {
+            run_transition_player(TransitionDirection::Forward, PostTransitionAction::None);
+        }
+        SolarWallpaperMode::Loop => {
+            run_transition_player(TransitionDirection::Forward, PostTransitionAction::None);
+            if !is_loop_daemon_running() {
+                spawn_detached_loop_daemon(150);
+            }
+        }
+        SolarWallpaperMode::Static => {}
+    }
+}
+
+/// Zero-CPU inotify watcher on `$XDG_RUNTIME_DIR/solar/niri-pointer-state.json`
+/// triggering SuperWallpaper forward dives cleanly on every session unlock (`Super+L`,
+/// suspend/lid-close, or shell menu lock).
+pub fn spawn_unlock_transition_watcher() {
+    std::thread::spawn(|| {
+        let rt = solar_common::get_solar_runtime_dir();
+        let _ = fs::create_dir_all(&rt);
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return;
+        }
+        let Ok(c_dir) = std::ffi::CString::new(rt.to_string_lossy().as_bytes()) else {
+            unsafe { libc::close(fd) };
+            return;
+        };
+        let wd = unsafe {
+            libc::inotify_add_watch(
+                fd,
+                c_dir.as_ptr(),
+                libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE,
+            )
+        };
+        if wd < 0 {
+            unsafe { libc::close(fd) };
+            return;
+        }
+
+        let mut prev_locked = crate::magic_pointer_evdev::read_compositor_pointer_state()
+            .map(|st| st.session_locked)
+            .unwrap_or(false);
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let now_locked = crate::magic_pointer_evdev::read_compositor_pointer_state()
+                .map(|st| st.session_locked)
+                .unwrap_or(false);
+            if detect_unlock_edge(&mut prev_locked, now_locked) {
+                std::thread::spawn(handle_session_unlock);
+            }
+        }
+        unsafe { libc::close(fd) };
+    });
+}
+
 /// Pure-Rust fullscreen cinematic video transition player (Forward: SDDM->Desktop,
-/// Reverse: Desktop->SDDM/Lock). Streams decoded RGB24 frames via `ffmpeg` stdout
-/// -> `gdk::MemoryTexture`, freezes cleanly on final frame, never loops!
+/// Reverse: Desktop->SDDM/Lock). Prefers multi-monitor VA-API Quickshell overlay when
+/// available, with GTK4 ffmpeg RGB24 fallback.
 pub fn run_transition_player(direction: TransitionDirection, action: PostTransitionAction) {
     let trans_lock_path = solar_common::get_solar_runtime_dir().join("swp_transition.lock");
     let _transition_guard = match try_acquire_nonblocking_lock(&trans_lock_path) {
@@ -1566,6 +2045,23 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
         }
         TransitionDirection::Reverse => (pack.last_frame, pack.first_frame, pack.reverse_video),
     };
+
+    let baked_ease_out = load_meta_for_asset(&vp)
+        .map(|m| m.baked_ease_out)
+        .unwrap_or(false);
+    if run_quickshell_video_transition(
+        direction,
+        action,
+        &clip_path,
+        &start_img,
+        &end_img,
+        baked_ease_out,
+    ) {
+        if resume_loop_after_preview {
+            spawn_detached_loop_daemon(150);
+        }
+        return;
+    }
 
     let tier = detect_gpu_decode_tier(Path::new("/sys"), Path::new("/dev/dri"));
     let (play_w, play_h, play_fps) = match tier {
@@ -4161,5 +4657,87 @@ pause_on_fullscreen = true
             serde_json::from_str(&fs::read_to_string(rt.join("swp_state.json")).unwrap()).unwrap();
         assert_eq!(after_clear.accent_hex, "#10b981");
         assert_eq!(after_clear.poster_path, p_def.to_string_lossy());
+    }
+
+    #[test]
+    fn pre_lock_skips_rewind_when_reverse_pack_missing() {
+        let td = tempfile::tempdir().unwrap();
+        let pack_dir = td.path().join("forward_only");
+        fs::create_dir_all(&pack_dir).unwrap();
+        let fwd = pack_dir.join("forward.webm");
+        let first = pack_dir.join("frame_first.jpg");
+        fs::write(&fwd, b"webm").unwrap();
+        fs::write(&first, b"jpg").unwrap();
+        let pack = SolarWallpaperPack {
+            source_video: "/nonexistent/super_saturn_transition.webm".into(),
+            forward_video: fwd.to_string_lossy().into_owned(),
+            reverse_video: String::new(),
+            first_frame: first.to_string_lossy().into_owned(),
+            last_frame: first.to_string_lossy().into_owned(),
+        };
+        fs::write(
+            pack_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&pack).unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = SolarConfig::default();
+        cfg.solar_wallpaper.mode = SolarWallpaperMode::Transition;
+        cfg.solar_wallpaper.video_path = "/nonexistent/super_saturn_transition.webm".into();
+        cfg.solar_wallpaper.cache_dir = pack_dir.to_string_lossy().into_owned();
+
+        // Missing reverse.webm must return None immediately without blocking on ffmpeg
+        assert!(resolve_cached_reverse_pack_fast(&cfg.solar_wallpaper, td.path()).is_none());
+
+        // Once reverse.webm + last_frame exist, fast resolver returns the pack cleanly
+        let rev = pack_dir.join("reverse.webm");
+        let last = pack_dir.join("frame_last.jpg");
+        fs::write(&rev, b"rev").unwrap();
+        fs::write(&last, b"last").unwrap();
+        let full_pack = SolarWallpaperPack {
+            reverse_video: rev.to_string_lossy().into_owned(),
+            last_frame: last.to_string_lossy().into_owned(),
+            ..pack
+        };
+        fs::write(
+            pack_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&full_pack).unwrap(),
+        )
+        .unwrap();
+        assert!(resolve_cached_reverse_pack_fast(&cfg.solar_wallpaper, td.path()).is_some());
+    }
+
+    #[test]
+    fn transition_overlay_state_carries_owner_pid_and_ceiling_fields() {
+        let val = build_video_transition_state_json(
+            4242,
+            "reverse",
+            "play",
+            "/tmp/reverse.webm",
+            "/tmp/last.jpg",
+            "/tmp/first.jpg",
+            true,
+            false,
+            true,
+        );
+        assert_eq!(val["owner_pid"], 4242);
+        assert_eq!(val["direction"], "reverse");
+        assert_eq!(val["phase"], "play");
+        assert_eq!(val["video_path"], "/tmp/reverse.webm");
+        assert_eq!(val["start_frame"], "/tmp/last.jpg");
+        assert_eq!(val["end_frame"], "/tmp/first.jpg");
+        assert_eq!(val["baked_ease_out"], true);
+        assert_eq!(val["use_background_layer"], false);
+        assert_eq!(val["hold_at_end"], true);
+    }
+
+    #[test]
+    fn unlock_edge_detector_fires_only_on_true_to_false_transition() {
+        let mut prev_locked = false;
+        assert!(!detect_unlock_edge(&mut prev_locked, false));
+        assert!(!detect_unlock_edge(&mut prev_locked, true));
+        assert!(!detect_unlock_edge(&mut prev_locked, true));
+        assert!(detect_unlock_edge(&mut prev_locked, false));
+        assert!(!detect_unlock_edge(&mut prev_locked, false));
     }
 }

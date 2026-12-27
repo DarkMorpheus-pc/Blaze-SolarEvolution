@@ -482,6 +482,8 @@ async fn main() -> Result<()> {
 
             // Start live GSettings wallpaper bridge (syncs Nautilus "Set as Wallpaper" & BlazeHouse to Noctalia/We10X/Caelestia/end4-pC)
             wallpaper::spawn_gsettings_wallpaper_watcher();
+            // Zero-CPU inotify watcher on niri-pointer-state.json for SuperWallpaper unlock dives
+            solar_wallpaper::spawn_unlock_transition_watcher();
 
             // Re-apply user's saved wallpaper on session startup if configured
             {
@@ -1261,6 +1263,10 @@ async fn main() -> Result<()> {
                             action,
                         );
                     });
+                    Ok(())
+                }
+                "transition-unlock" => {
+                    tokio::task::block_in_place(|| solar_wallpaper::handle_session_unlock());
                     Ok(())
                 }
                 "loop-daemon" => {
