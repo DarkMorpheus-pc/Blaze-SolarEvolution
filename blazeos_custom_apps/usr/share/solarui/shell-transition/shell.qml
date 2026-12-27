@@ -24,6 +24,17 @@ ShellRoot {
     property string targetLabel: ""
     property string wallpaperPath: ""
     property var capturesMap: ({})
+    property var superWallpaper: null
+    readonly property bool superActive: superWallpaper !== null && typeof superWallpaper === "object" && !root.forceSoftwareFallback
+    property string superDirection: "idle" // "idle" | "reverse" | "forward"
+    property int superPhaseNonce: 0
+    property bool superForwardFinished: false
+    property real shaderTime: 2.5
+    property real shaderPhaseStartTime: 2.5
+    property real shaderPhaseTargetTime: 0.0
+    property real shaderPhaseElapsedSec: 0.0
+    property real shaderPhaseDurationSec: 1.8
+    property bool shaderAnimating: false
     property bool exitStarted: false
     property bool readyMarked: false
 
@@ -65,6 +76,11 @@ ShellRoot {
             if (st.target_label !== undefined) root.targetLabel = String(st.target_label)
             if (st.wallpaper_path) root.wallpaperPath = String(st.wallpaper_path)
             if (st.captures && typeof st.captures === "object") root.capturesMap = st.captures
+            if (st.super_wallpaper && typeof st.super_wallpaper === "object") {
+                root.superWallpaper = st.super_wallpaper
+            } else if (st.super_wallpaper === null) {
+                root.superWallpaper = null
+            }
             const nextPhase = st.phase ? String(st.phase) : "zoom_out"
             if (nextPhase !== root.phase) {
                 root.phase = nextPhase
@@ -78,20 +94,103 @@ ShellRoot {
         }
     }
 
+    function beginSuperZoomOut() {
+        root.wallpaperBlur = 0.0
+        root.wallpaperScale = 1.0
+        root.flashOpacity = 0.0
+        root.vignetteOpacity = 0.14
+        root.superDirection = "reverse"
+        root.superPhaseNonce += 1
+        if (root.superWallpaper && root.superWallpaper.kind === "shader") {
+            root.shaderTime = 2.5
+            root.shaderPhaseStartTime = 2.5
+            root.shaderPhaseTargetTime = 0.0
+            root.shaderPhaseElapsedSec = 0.0
+            root.shaderPhaseDurationSec = 1.75
+            root.shaderAnimating = true
+        }
+        superZoomOutSeq.start()
+    }
+
+    function finishSuperForward() {
+        if (root.superForwardFinished) return
+        root.superForwardFinished = true
+        superZoomInCeilingTimer.stop()
+        root.shaderAnimating = false
+        superDissolveSeq.start()
+    }
+
     function beginZoomIn() {
         if (root.exitStarted) return
         root.exitStarted = true
         zoomOutSeq.stop()
+        superZoomOutSeq.stop()
         breatheAnim.stop()
-        zoomInSeq.start()
+        if (root.superActive) {
+            superZoomInLabelSeq.start()
+            root.superDirection = "forward"
+            root.superPhaseNonce += 1
+            if (root.superWallpaper && root.superWallpaper.kind === "shader") {
+                root.shaderPhaseStartTime = root.shaderTime
+                root.shaderPhaseTargetTime = 2.5
+                root.shaderPhaseElapsedSec = 0.0
+                const distFrac = Math.min(1.0, Math.max(0.25, Math.abs(2.5 - root.shaderTime) / 2.5))
+                root.shaderPhaseDurationSec = 1.85 * distFrac
+                root.shaderAnimating = true
+            }
+            superZoomInCeilingTimer.start()
+        } else {
+            zoomInSeq.start()
+        }
     }
 
     function beginAbort() {
         if (root.exitStarted) return
         root.exitStarted = true
         zoomOutSeq.stop()
+        superZoomOutSeq.stop()
         breatheAnim.stop()
+        root.shaderAnimating = false
+        superZoomInCeilingTimer.stop()
         abortSeq.start()
+    }
+
+    // Smooth ease-in-out rewind & cubic ease-out forward driver for SuperWallpaper shaders
+    FrameAnimation {
+        id: shaderMotionDriver
+        running: root.superActive
+            && root.superWallpaper !== null
+            && root.superWallpaper.kind === "shader"
+            && root.shaderAnimating
+        onTriggered: {
+            const dt = Math.min(0.05, Math.max(0.0, frameTime))
+            root.shaderPhaseElapsedSec += dt
+            const p = Math.min(1.0, root.shaderPhaseElapsedSec / Math.max(0.25, root.shaderPhaseDurationSec))
+            let eased = p
+            if (root.superDirection === "reverse") {
+                eased = p < 0.5 ? 2.0 * p * p : 1.0 - Math.pow(-2.0 * p + 2.0, 2.0) / 2.0
+            } else {
+                const inv = 1.0 - p
+                eased = 1.0 - inv * inv * inv
+            }
+            root.shaderTime = root.shaderPhaseStartTime + (root.shaderPhaseTargetTime - root.shaderPhaseStartTime) * eased
+            if (p >= 1.0) {
+                root.shaderTime = root.shaderPhaseTargetTime
+                root.shaderAnimating = false
+                if (root.superDirection === "forward") {
+                    root.finishSuperForward()
+                }
+            }
+        }
+    }
+
+    // Guarantees SuperWallpaper forward dive always dissolves cleanly within Rust's 3400ms wait ceiling
+    Timer {
+        id: superZoomInCeilingTimer
+        interval: 2950
+        repeat: false
+        running: false
+        onTriggered: root.finishSuperForward()
     }
 
     Process {
@@ -152,7 +251,11 @@ ShellRoot {
                 root.readyMarked = true
                 readyMarkerProc.running = true
                 if (!root.exitStarted) {
-                    zoomOutSeq.start()
+                    if (root.superActive) {
+                        root.beginSuperZoomOut()
+                    } else {
+                        zoomOutSeq.start()
+                    }
                 }
             }
         }
@@ -163,6 +266,37 @@ ShellRoot {
                 root.beginAbort()
             }
         }
+    }
+
+    // Option 2A: Clean SuperWallpaper Choreography (no blur, no 1.34x zoom, no beat flashes)
+    SequentialAnimation {
+        id: superZoomOutSeq
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "desktopScale"; to: 0.88; duration: 340; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "desktopRadius"; to: 20; duration: 340; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "desktopOpacity"; to: 0.0; duration: 340; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.22; duration: 320; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "labelOpacity"; to: 1.0; duration: 280; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "labelBlur"; to: 0.0; duration: 280; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "labelScale"; to: 1.0; duration: 280; easing.type: Easing.OutCubic }
+        }
+    }
+
+    ParallelAnimation {
+        id: superZoomInLabelSeq
+        NumberAnimation { target: root; property: "desktopOpacity"; to: 0.0; duration: 160; easing.type: Easing.OutCubic }
+        NumberAnimation { target: root; property: "labelOpacity"; to: 0.0; duration: 220; easing.type: Easing.OutCubic }
+        NumberAnimation { target: root; property: "labelScale"; to: 1.04; duration: 220; easing.type: Easing.OutCubic }
+        NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.06; duration: 260; easing.type: Easing.OutCubic }
+    }
+
+    SequentialAnimation {
+        id: superDissolveSeq
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "backdropOpacity"; to: 0.0; duration: 240; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "vignetteOpacity"; to: 0.0; duration: 240; easing.type: Easing.OutCubic }
+        }
+        ScriptAction { script: Qt.quit() }
     }
 
     // Phase 1: GTA V 3-Beat Stepped Zoom-Out (1.00 -> 0.86 -> 0.72 -> 0.56)
@@ -339,23 +473,42 @@ ShellRoot {
                 Item {
                     id: wpStage
                     anchors.fill: parent
-                    scale: root.wallpaperScale
+                    scale: root.superActive && stageRoot.useEffects ? 1.0 : root.wallpaperScale
                     transformOrigin: Item.Center
+
+                    readonly property bool superVideoOn: root.superActive
+                        && stageRoot.useEffects
+                        && root.superWallpaper !== null
+                        && root.superWallpaper.kind === "video"
+                    readonly property bool superShaderOn: root.superActive
+                        && stageRoot.useEffects
+                        && root.superWallpaper !== null
+                        && root.superWallpaper.kind === "shader"
 
                     Image {
                         id: wpImg
                         anchors.fill: parent
-                        source: root.fileUrl(root.wallpaperPath)
+                        source: {
+                            if (wpStage.superVideoOn) {
+                                return root.fileUrl(root.superDirection === "reverse"
+                                    ? (root.superWallpaper.last_frame || root.wallpaperPath)
+                                    : (root.superWallpaper.first_frame || root.wallpaperPath))
+                            }
+                            if (wpStage.superShaderOn && root.superWallpaper.poster) {
+                                return root.fileUrl(root.superWallpaper.poster)
+                            }
+                            return root.fileUrl(root.wallpaperPath)
+                        }
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: false
                         smooth: true
-                        visible: wpBlurLoader.status !== Loader.Ready
+                        visible: (!wpStage.superShaderOn) && (wpStage.superVideoOn || wpBlurLoader.status !== Loader.Ready)
                     }
 
                     Loader {
                         id: wpBlurLoader
                         anchors.fill: parent
-                        active: stageRoot.useEffects && wpImg.status === Image.Ready
+                        active: !root.superActive && stageRoot.useEffects && wpImg.status === Image.Ready
                         sourceComponent: MultiEffect {
                             source: wpImg
                             blurEnabled: true
@@ -363,6 +516,156 @@ ShellRoot {
                             blur: root.wallpaperBlur
                             saturation: -0.08 * root.wallpaperBlur
                             brightness: -0.10 * root.wallpaperBlur
+                        }
+                    }
+
+                    // Option 2A: Crisp SuperWallpaper Video Rewind -> Mirror-Seek Forward Layer
+                    Item {
+                        id: superVideoHost
+                        anchors.fill: parent
+                        visible: wpStage.superVideoOn
+
+                        property var dynamicVideoItem: null
+                        property var dynamicPlayer: null
+                        property int pendingSeekMs: -1
+                        property string activeDirection: ""
+                        property bool reverseCompleted: false
+
+                        function ensurePlayer() {
+                            if (dynamicPlayer) return dynamicPlayer
+                            try {
+                                const item = Qt.createQmlObject(
+                                    'import QtQuick\n' +
+                                    'import QtMultimedia\n' +
+                                    'Item {\n' +
+                                    '  anchors.fill: parent\n' +
+                                    '  property alias player: mp\n' +
+                                    '  property bool videoReady: false\n' +
+                                    '  signal mediaLoaded()\n' +
+                                    '  signal mediaFinished()\n' +
+                                    '  signal mediaError()\n' +
+                                    '  VideoOutput { id: vo; anchors.fill: parent; fillMode: VideoOutput.PreserveAspectCrop }\n' +
+                                    '  MediaPlayer {\n' +
+                                    '    id: mp\n' +
+                                    '    videoOutput: vo\n' +
+                                    '    loops: 1\n' +
+                                    '    onPositionChanged: (pos) => { if (pos > 0 && !videoReady) videoReady = true }\n' +
+                                    '    onMediaStatusChanged: {\n' +
+                                    '      if (mediaStatus === MediaPlayer.LoadedMedia || mediaStatus === MediaPlayer.BufferedMedia) { videoReady = true; mediaLoaded() }\n' +
+                                    '      if (mediaStatus === MediaPlayer.EndOfMedia) { mediaFinished() }\n' +
+                                    '    }\n' +
+                                    '    onErrorOccurred: (err, errStr) => { mediaError() }\n' +
+                                    '  }\n' +
+                                    '}\n',
+                                    superVideoHost,
+                                    "ShellSuperVideo"
+                                )
+                                item.mediaLoaded.connect(function() {
+                                    if (superVideoHost.pendingSeekMs > 0 && superVideoHost.dynamicPlayer) {
+                                        const targetMs = superVideoHost.pendingSeekMs
+                                        superVideoHost.pendingSeekMs = -1
+                                        superVideoHost.dynamicPlayer.position = targetMs
+                                    }
+                                })
+                                item.mediaFinished.connect(function() {
+                                    if (superVideoHost.activeDirection === "reverse") {
+                                        superVideoHost.reverseCompleted = true
+                                    } else if (superVideoHost.activeDirection === "forward") {
+                                        root.finishSuperForward()
+                                    }
+                                })
+                                item.mediaError.connect(function() {
+                                    if (superVideoHost.activeDirection === "forward") {
+                                        root.finishSuperForward()
+                                    }
+                                })
+                                superVideoHost.dynamicVideoItem = item
+                                superVideoHost.dynamicPlayer = item.player
+                                return item.player
+                            } catch (e) {
+                                if (root.superDirection === "forward") {
+                                    root.finishSuperForward()
+                                }
+                                return null
+                            }
+                        }
+
+                        function syncDirection() {
+                            if (!wpStage.superVideoOn || !root.superWallpaper) return
+                            const dir = root.superDirection
+                            if (dir === "idle" || dir === activeDirection) return
+                            const mp = ensurePlayer()
+                            if (!mp) return
+                            if (dir === "reverse") {
+                                activeDirection = "reverse"
+                                reverseCompleted = false
+                                pendingSeekMs = -1
+                                mp.playbackRate = 1.0
+                                mp.source = root.fileUrl(root.superWallpaper.reverse_video || "")
+                                mp.play()
+                            } else if (dir === "forward") {
+                                const revDur = mp.duration
+                                const revPos = mp.position
+                                const mirrorMs = (!reverseCompleted && revDur > 0 && revPos > 0 && revPos < revDur * 0.92)
+                                    ? Math.max(0, Math.round(revDur - revPos))
+                                    : 0
+                                activeDirection = "forward"
+                                pendingSeekMs = mirrorMs
+                                mp.stop()
+                                mp.playbackRate = 1.0
+                                mp.source = root.fileUrl(root.superWallpaper.forward_video || "")
+                                mp.play()
+                                if (mirrorMs > 0) {
+                                    mp.position = mirrorMs
+                                }
+                            }
+                        }
+
+                        // Smooth tail playbackRate ease-out when the video does not bake cubic ease-out
+                        Timer {
+                            interval: 33
+                            repeat: true
+                            running: wpStage.superVideoOn
+                                && superVideoHost.activeDirection === "forward"
+                                && !(root.superWallpaper && root.superWallpaper.baked_ease_out)
+                                && !!superVideoHost.dynamicPlayer
+                                && !root.superForwardFinished
+                            onTriggered: {
+                                const mp = superVideoHost.dynamicPlayer
+                                if (!mp || mp.duration <= 0) return
+                                const frac = mp.position / mp.duration
+                                if (frac > 0.72) {
+                                    const tail = Math.min(1.0, Math.max(0.0, (frac - 0.72) / 0.28))
+                                    mp.playbackRate = Math.max(0.44, 1.0 - 0.56 * tail * tail)
+                                } else if (mp.playbackRate !== 1.0) {
+                                    mp.playbackRate = 1.0
+                                }
+                            }
+                        }
+
+                        Connections {
+                            target: root
+                            function onSuperPhaseNonceChanged() { superVideoHost.syncDirection() }
+                        }
+                        Component.onCompleted: superVideoHost.syncDirection()
+                    }
+
+                    // Option 2A: Crisp SuperWallpaper Shader Rewind -> Ease-Out Forward Layer (ABI v1)
+                    Loader {
+                        id: superShaderLoader
+                        anchors.fill: parent
+                        active: wpStage.superShaderOn
+                        sourceComponent: ShaderEffect {
+                            anchors.fill: parent
+                            blending: false
+                            property real uTime: root.shaderTime
+                            property real uSpeed: (root.superWallpaper && typeof root.superWallpaper.speed === "number")
+                                ? root.superWallpaper.speed : 1.0
+                            property real uDarkMode: (root.superWallpaper && root.superWallpaper.dark_mode) ? 1.0 : 0.0
+                            property vector2d uResolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
+                            property color uAccent: (root.superWallpaper && root.superWallpaper.accent_hex)
+                                ? root.superWallpaper.accent_hex : "#38bdf8"
+                            fragmentShader: root.fileUrl((root.superWallpaper && root.superWallpaper.shader_path) || "")
                         }
                     }
                 }

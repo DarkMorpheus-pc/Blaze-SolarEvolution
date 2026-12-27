@@ -664,7 +664,7 @@ pub fn pack_cache_key(path: &Path) -> String {
     pack_cache_key_for_purpose(path, PackPurpose::Loop)
 }
 
-fn cache_root_dir() -> PathBuf {
+pub(crate) fn cache_root_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.trim().is_empty() {
             return PathBuf::from(xdg).join("solarui/solarwallpaper");
@@ -2471,6 +2471,42 @@ pub fn sync_appearance_to_active_loop(cfg: &SolarConfig) {
     }
     let rt = solar_common::get_solar_runtime_dir();
     let _ = sync_appearance_to_active_loop_in(&rt, cfg);
+}
+
+/// Temporarily pauses or resumes an active `solarwallpaper-bg` surface during a
+/// shell-switch transition so two decoders/shaders never contend for GPU bandwidth.
+pub(crate) fn set_active_loop_transition_pause(paused: bool) -> bool {
+    if !is_loop_daemon_running() {
+        return false;
+    }
+    let rt = solar_common::get_solar_runtime_dir();
+    let Ok(_state_lock) = acquire_apply_lock(&rt.join("swp_state.lock")) else {
+        return false;
+    };
+    let state_path = rt.join("swp_state.json");
+    let Ok(raw) = fs::read_to_string(&state_path) else {
+        return false;
+    };
+    let Ok(mut st) = serde_json::from_str::<WallpaperRuntimeState>(&raw) else {
+        return false;
+    };
+    if paused {
+        if st.paused {
+            return false;
+        }
+        st.paused = true;
+        st.pause_reason = Some("shell_transition".to_string());
+    } else if st.pause_reason.as_deref() == Some("shell_transition") {
+        st.paused = false;
+        st.pause_reason = None;
+    } else {
+        return false;
+    }
+    let tmp = rt.join(format!("swp_state.json.tmp.{}", std::process::id()));
+    serde_json::to_vec(&st)
+        .ok()
+        .and_then(|bytes| write_atomic_file(&state_path, &tmp, &bytes).ok())
+        .is_some()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

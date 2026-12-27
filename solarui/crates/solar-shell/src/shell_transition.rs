@@ -56,6 +56,64 @@ pub fn resolve_transition_qml_dir() -> Option<PathBuf> {
         .find(|d| d.join("shell.qml").is_file())
 }
 
+pub fn compute_mirror_seek_ms(reverse_pos_ms: u64, duration_ms: u64) -> u64 {
+    if duration_ms == 0 {
+        return 0;
+    }
+    duration_ms.saturating_sub(reverse_pos_ms)
+}
+
+/// Resolves an optional Option 2A SuperWallpaper choreography payload for the
+/// `"Boyut değiştiriliyor..."` shell-switch overlay. Returns `None` in `Static`
+/// mode or when no valid shader/cached reverse video pack is available so the
+/// overlay seamlessly falls back to the classic GTA V 3-beat choreography.
+pub fn resolve_shell_switch_super_wallpaper(
+    cfg: &solar_common::SolarConfig,
+    cache_base: &Path,
+) -> Option<serde_json::Value> {
+    let sw = &cfg.solar_wallpaper;
+    if sw.mode == solar_common::SolarWallpaperMode::Static {
+        return None;
+    }
+    let vp = Path::new(&sw.video_path);
+    if !vp.is_file() {
+        return None;
+    }
+    let is_dark = !cfg.effective_appearance().preset.is_light();
+    if crate::solar_wallpaper::is_shader_path(vp) {
+        let meta = crate::solar_wallpaper::load_meta_for_asset(vp);
+        let poster = crate::solar_wallpaper::resolve_effective_poster_with_accent(
+            vp,
+            is_dark,
+            &sw.accent_override,
+        )
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+        return Some(serde_json::json!({
+            "kind": "shader",
+            "shader_path": vp.to_string_lossy(),
+            "poster": poster,
+            "dark_mode": is_dark,
+            "accent_hex": crate::solar_wallpaper::resolve_active_accent_hex(cfg),
+            "speed": meta.as_ref().map(|m| m.speed).unwrap_or(1.0),
+        }));
+    }
+
+    let pack = crate::solar_wallpaper::resolve_cached_reverse_pack_fast(sw, cache_base)?;
+    let baked_ease_out = crate::solar_wallpaper::load_meta_for_asset(vp)
+        .map(|m| m.baked_ease_out)
+        .unwrap_or(false);
+    Some(serde_json::json!({
+        "kind": "video",
+        "forward_video": pack.forward_video,
+        "reverse_video": pack.reverse_video,
+        "first_frame": pack.first_frame,
+        "last_frame": pack.last_frame,
+        "baked_ease_out": baked_ease_out,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn build_transition_state_json(
     phase: &str,
     owner_pid: u32,
@@ -65,6 +123,7 @@ pub fn build_transition_state_json(
     captures: &HashMap<String, String>,
     sound_enabled: bool,
     nonce: u64,
+    super_wallpaper: Option<&serde_json::Value>,
 ) -> serde_json::Value {
     serde_json::json!({
         "phase": phase,
@@ -75,6 +134,7 @@ pub fn build_transition_state_json(
         "captures": captures,
         "sound_enabled": sound_enabled,
         "nonce": nonce,
+        "super_wallpaper": super_wallpaper.cloned().unwrap_or(serde_json::Value::Null),
     })
 }
 
@@ -232,6 +292,8 @@ pub struct TransitionGuard {
     target_label: String,
     title: String,
     sound_enabled: bool,
+    super_wallpaper: Option<serde_json::Value>,
+    paused_loop_for_transition: bool,
     child: Option<Child>,
     finished: bool,
 }
@@ -261,6 +323,14 @@ impl TransitionGuard {
         let (captures_map, capture_files) = capture_active_outputs_for_transition(&rt_dir);
         let title = transition_title().to_string();
         let target_label = target_display_name(target).to_string();
+        let cfg = solar_common::SolarConfig::load();
+        let super_wallpaper =
+            resolve_shell_switch_super_wallpaper(&cfg, &crate::solar_wallpaper::cache_root_dir());
+        let paused_loop_for_transition = if super_wallpaper.is_some() {
+            crate::solar_wallpaper::set_active_loop_transition_pause(true)
+        } else {
+            false
+        };
 
         let init_json = build_transition_state_json(
             "zoom_out",
@@ -271,6 +341,7 @@ impl TransitionGuard {
             &captures_map,
             sound_enabled,
             1,
+            super_wallpaper.as_ref(),
         );
         if let Ok(bytes) = serde_json::to_vec(&init_json) {
             let _ = solar_common::persistence::atomic_write(&state_path, &bytes);
@@ -302,6 +373,9 @@ impl TransitionGuard {
             Ok(c) => c,
             Err(e) => {
                 warn!("Could not launch shell transition overlay: {e}");
+                if paused_loop_for_transition {
+                    crate::solar_wallpaper::set_active_loop_transition_pause(false);
+                }
                 for p in &capture_files {
                     let _ = fs::remove_file(p);
                 }
@@ -335,6 +409,8 @@ impl TransitionGuard {
             target_label,
             title,
             sound_enabled,
+            super_wallpaper,
+            paused_loop_for_transition,
             child: Some(child),
             finished: false,
         })
@@ -350,6 +426,7 @@ impl TransitionGuard {
             &self.captures_map,
             self.sound_enabled,
             nonce,
+            self.super_wallpaper.as_ref(),
         );
         if let Ok(bytes) = serde_json::to_vec(&payload) {
             // Always atomic_write so QML never observes a 0-byte truncated file (QML polls every 120ms).
@@ -405,7 +482,8 @@ impl TransitionGuard {
         let _ = fs::remove_file(&self.state_path);
     }
 
-    /// Signals QML to blur out "Boyut değiştiriliyor..." and run the 3-beat zoom-in reveal.
+    /// Signals QML to dismiss "Boyut değiştiriliyor..." and run either the clean Option 2A
+    /// SuperWallpaper mirror-forward dive or the classic 3-beat zoom-in reveal.
     pub async fn finish_success(mut self) {
         self.finished = true;
         // Brief settle so the newly healthy shell has committed its first wallpaper + bar frame
@@ -414,8 +492,16 @@ impl TransitionGuard {
         if self.sound_enabled {
             play_optional_beat_audio(&self.rt_dir, true);
         }
-        self.wait_child_or_kill_async(Duration::from_millis(1400))
+        let wait_ms = if self.super_wallpaper.is_some() {
+            3400
+        } else {
+            1400
+        };
+        self.wait_child_or_kill_async(Duration::from_millis(wait_ms))
             .await;
+        if self.paused_loop_for_transition {
+            crate::solar_wallpaper::set_active_loop_transition_pause(false);
+        }
         self.cleanup_files();
     }
 }
@@ -425,6 +511,9 @@ impl Drop for TransitionGuard {
         if !self.finished {
             self.write_phase("abort", 99);
             self.wait_child_or_kill_sync(Duration::from_millis(450));
+            if self.paused_loop_for_transition {
+                crate::solar_wallpaper::set_active_loop_transition_pause(false);
+            }
             self.cleanup_files();
         }
     }
@@ -447,6 +536,7 @@ mod tests {
             &caps,
             false,
             1,
+            None,
         );
         assert_eq!(val["phase"], "zoom_out");
         assert_eq!(val["owner_pid"], 4242);
@@ -477,6 +567,8 @@ mod tests {
                 target_label: "We10X".to_string(),
                 title: "Boyut değiştiriliyor...".to_string(),
                 sound_enabled: false,
+                super_wallpaper: None,
+                paused_loop_for_transition: false,
                 child: None,
                 finished: false,
             };
@@ -514,5 +606,109 @@ mod tests {
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(&wav[36..40], b"data");
+    }
+
+    #[test]
+    fn build_transition_state_includes_super_wallpaper_video_and_shader_payloads() {
+        let td = tempfile::tempdir().unwrap();
+        let mut cfg = solar_common::SolarConfig::default();
+
+        // 1. Static mode emits None / JSON null
+        cfg.solar_wallpaper.mode = solar_common::SolarWallpaperMode::Static;
+        assert_eq!(resolve_shell_switch_super_wallpaper(&cfg, td.path()), None);
+        let caps = HashMap::new();
+        let static_json = build_transition_state_json(
+            "zoom_out",
+            100,
+            "Boyut değiştiriliyor...",
+            "Noctalia",
+            "/tmp/wp.jpg",
+            &caps,
+            false,
+            1,
+            None,
+        );
+        assert!(static_json["super_wallpaper"].is_null());
+
+        // 2. Video mode with cached forward + reverse pack emits kind="video"
+        let vid_src = td.path().join("super_saturn.webm");
+        fs::write(&vid_src, b"dummy").unwrap();
+        let meta_src = td.path().join("super_saturn.meta.json");
+        fs::write(
+            &meta_src,
+            r#"{"id":"super_saturn","kind":"video","title_tr":"Super Satürn","title_en":"Super Saturn","entry":"super_saturn.webm","baked_ease_out":true}"#,
+        )
+        .unwrap();
+        let pack_dir = td.path().join("pack");
+        fs::create_dir_all(&pack_dir).unwrap();
+        let fwd = pack_dir.join("forward.webm");
+        let rev = pack_dir.join("reverse.webm");
+        let first = pack_dir.join("first.jpg");
+        let last = pack_dir.join("last.jpg");
+        for p in [&fwd, &rev, &first, &last] {
+            fs::write(p, b"ok").unwrap();
+        }
+        let pack = crate::solar_wallpaper::SolarWallpaperPack {
+            source_video: vid_src.to_string_lossy().into_owned(),
+            forward_video: fwd.to_string_lossy().into_owned(),
+            reverse_video: rev.to_string_lossy().into_owned(),
+            first_frame: first.to_string_lossy().into_owned(),
+            last_frame: last.to_string_lossy().into_owned(),
+        };
+        fs::write(
+            pack_dir.join("manifest.json"),
+            serde_json::to_vec(&pack).unwrap(),
+        )
+        .unwrap();
+
+        cfg.solar_wallpaper.mode = solar_common::SolarWallpaperMode::Transition;
+        cfg.solar_wallpaper.video_path = vid_src.to_string_lossy().into_owned();
+        cfg.solar_wallpaper.cache_dir = pack_dir.to_string_lossy().into_owned();
+        let video_swp = resolve_shell_switch_super_wallpaper(&cfg, td.path())
+            .expect("cached video transition pack should resolve");
+        assert_eq!(video_swp["kind"], "video");
+        assert_eq!(video_swp["forward_video"], fwd.to_string_lossy().as_ref());
+        assert_eq!(video_swp["reverse_video"], rev.to_string_lossy().as_ref());
+        assert_eq!(video_swp["first_frame"], first.to_string_lossy().as_ref());
+        assert_eq!(video_swp["last_frame"], last.to_string_lossy().as_ref());
+        assert_eq!(video_swp["baked_ease_out"], true);
+
+        let video_state = build_transition_state_json(
+            "zoom_out",
+            100,
+            "Boyut değiştiriliyor...",
+            "Caelestia",
+            "/tmp/wp.jpg",
+            &caps,
+            false,
+            1,
+            Some(&video_swp),
+        );
+        assert_eq!(video_state["super_wallpaper"]["kind"], "video");
+
+        // 3. Shader mode emits kind="shader" honoring accent_override
+        let shader_src = td.path().join("liquid_glass.frag.qsb");
+        let poster_src = td.path().join("liquid_glass.poster.jpg");
+        fs::write(&shader_src, b"QSB").unwrap();
+        fs::write(&poster_src, b"JPG").unwrap();
+        cfg.solar_wallpaper.mode = solar_common::SolarWallpaperMode::Loop;
+        cfg.solar_wallpaper.video_path = shader_src.to_string_lossy().into_owned();
+        cfg.solar_wallpaper.cache_dir.clear();
+        cfg.solar_wallpaper.accent_override = "#ff6a24".to_string();
+
+        let shader_swp = resolve_shell_switch_super_wallpaper(&cfg, td.path())
+            .expect("shader super wallpaper should resolve");
+        assert_eq!(shader_swp["kind"], "shader");
+        assert_eq!(shader_swp["shader_path"], shader_src.to_string_lossy().as_ref());
+        assert_eq!(shader_swp["accent_hex"], "#ff6a24");
+        assert!(shader_swp["dark_mode"].is_boolean());
+    }
+
+    #[test]
+    fn mirror_seek_clamps_mid_rewind_and_zero_duration_safely() {
+        assert_eq!(compute_mirror_seek_ms(1000, 2500), 1500);
+        assert_eq!(compute_mirror_seek_ms(2600, 2500), 0);
+        assert_eq!(compute_mirror_seek_ms(0, 2500), 2500);
+        assert_eq!(compute_mirror_seek_ms(500, 0), 0);
     }
 }
