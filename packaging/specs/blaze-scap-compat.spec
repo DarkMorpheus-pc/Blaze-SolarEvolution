@@ -3,7 +3,7 @@
 %global _build_id_links none
 
 Name:           blaze-scap-compat
-Version:        5.14.0
+Version:        5.14.1
 Release:        1%{?dist}
 Summary:        Blaze SolarEvolution CPE/OVAL compatibility adapter for OpenSCAP SSG
 License:        GPL-3.0-or-later
@@ -48,6 +48,8 @@ fi
 /usr/share/doc/blaze-scap-compat/README.md
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1
+- Add Blaze SolarEvolution 5.14.1 CPE applicability entry
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1
 - Add Blaze SolarEvolution 5.14.0 CPE applicability entry
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.13.0-1

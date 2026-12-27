@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.14.0
+Version:        5.14.1
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -297,6 +297,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1
+- Align with Blaze SolarEvolution 5.14.1 Unified SuperWallpaper patch release
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1
 - Transfer /usr/share/backgrounds/blazeos/solarwallpapers ownership to lockstep-required solarui package to keep all signed RPMs well below GitHub Pages 100 MiB payload budget
 - Align with Blaze SolarEvolution 5.14.0 Hybrid SolarWallpaper release

@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.14.0
+# Blaze SolarEvolution 5.14.1
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.0`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.1`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -43,7 +43,21 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.0
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.1
+
+Bu duvar kagidi motoru ve gorsel iyilestirme surumu (`5.14.1`, `+0.00.1`, Fedora 45 tabanli), **Birlesik SuperWallpaper (%0 Bosta Yuk)** mimarisini, **"Boyut degistiriliyor..."** kabuk gecisi entegrasyonunu, Intel UHD GT2 shader optimizasyonunu ve 3 yeni canli duvar kagidini sunar:
+
+- **Birlesik SuperWallpaper Modu (Video + GPU Shader, %0 Bosta GPU — `solarui-5.14.1-1.blaze`):** Hem 3B gezegen/video paketleri hem de Qt6 GPU shader'lari artik SuperWallpaper (`Transition`) modunu destekler. `Super+L` ile kilitlenirken duvar kagidi yumusakca geri sarip net/bulaniksiz (`SOLAR_LOCK_BLUR=0`) `blaze-lock` uzerinde 0. kareyi tutar; kilit acilinca `inotify` tabanli izleyici ileri dalisi baslatir ve kubik `ease-out` yavaslamayla masaustunde `%0` bosta GPU yukunde durur.
+- **"Boyut degistiriliyor..." SuperWallpaper Koreografisi (`solarui-5.14.1-1.blaze`):** SuperWallpaper aktifken kabuk degisimi sirasinda agir bulaniklik/flas yerine duvar kagidi geri sarar, yeni kabuk hazir oldugunda ayna-zaman (`mirrorMs`) noktasindan yumusakca ileri dalis oynar.
+- **Intel UHD GT2 Optimizasyonu & 3 Yeni Duvar Kagidi (`solarui-5.14.1-1.blaze`):**
+  - **Ipek Dalga (`silk_wave.frag.qsb`):** Omurga sinirli erken cikis, dongu disi sabit tasima ve 22 kalibre lif ile Intel UHD GT2 uzerinde ~6-8x hizlandirildi.
+  - **Sivi Cam Kureler (`liquid_glass.frag.qsb`, `13.9 KiB`):** Sifir dongulu 4 analitik kirilmali cam kure shader'i; SolarUI Ayarlari'ndaki renk noktalariyla (`Okyanus Mavi`, `Gunbatimi Turuncu`, `Kraliyet Moru`, `Zumrut`, `Sistem Rengi`) Quickshell yeniden baslamadan `450ms` canli renk donusumu yapar ve SDDM 0. karesini secili renge gore esitler.
+  - **Super Saturn (`super_saturn.webm` + `super_saturn_transition.webm`, `1080p @ 60 FPS`):** Blender Cycles OptiX ile islenmis yorunge dalisi (gomulu kubik `ease-out`) ve kesintisiz yorunge suruklenme dongusu.
+  - **Super Dunya (`super_earth.webm` + `super_earth_transition.webm`, `1080p @ 60 FPS`):** %100 prosedurel Blender Cycles OptiX mavi gezegen dalisi (okyanus pariltisi, bulut golgeleri, Rayleigh atmosfer halosi, gece sehir isiklari) ve kesintisiz yorunge dongusu.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.14.0
 
 Bu ozellik ve masaustu gorsel motoru surumu (`5.14.0`, `+0.01`, Fedora 45 tabanli), **Hibrit SolarWallpaper Motoru**'nu (yerel Qt6 `.frag.qsb` GPU shader arka ucu + HyperOS tarzi zincirli 60 FPS video gecisi) devreye alir ve 3 yeni amiral gemisi canli duvar kagidi ekler:
 

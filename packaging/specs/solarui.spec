@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.14.0
+Version:        5.14.1
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -105,6 +105,10 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1
+- Add Unified SuperWallpaper zero-idle mode for both 3D video packs and Qt6 GPU shaders with pre-lock rewind, crisp unblurred Frame 0 blaze-lock handoff, and inotify unlock cubic ease-out glide
+- Integrate clean Option 2A SuperWallpaper rewind/mirror-seek forward choreography directly into shell-transition ("Boyut degistiriliyor...")
+- Optimize silk_wave.frag 6-8x for Intel UHD GT2 iGPUs and ship Liquid Glass Spheres (live color swatches + 450ms uAccent morphing), Super Saturn (60 FPS OptiX), and Super Earth (60 FPS OptiX)
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1
 - Add Hybrid SolarWallpaper engine: native Qt6 .frag.qsb GPU ShaderEffect backend with 450ms live Light/Dark theme adaptation, HyperOS-style chained 60 FPS SDDM-to-Desktop transitions, and RAII/flock daemon hardening
 - Upgrade SolarUI Settings SolarWallpaper gallery to responsive FlowBox with capability badges and .frag.qsb asset picker

@@ -217,6 +217,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
+  grep -q "cpe:/o:blazeos:solarevolution:5.14.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.14.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.13.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.10" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -278,11 +279,29 @@ REPO
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/kinetic_bloom_transition.webm
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/kinetic_bloom.meta.json
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/kinetic_bloom.poster.jpg
+  echo "--- 5.14.1 Unified SuperWallpaper, Liquid Glass, Super Saturn & Super Earth checks:"
+  test -s /usr/share/solarui/solarwallpaper-transition/shell.qml
+  grep -q "mask: Region" /usr/share/solarui/solarwallpaper-transition/shell.qml
+  grep -q "super_wallpaper" /usr/share/solarui/shell-transition/shell.qml
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/liquid_glass.frag.qsb
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/liquid_glass.meta.json
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/liquid_glass.poster_sapphire.jpg
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/liquid_glass.poster_amber.jpg
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/liquid_glass.poster_violet.jpg
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/liquid_glass.poster_emerald.jpg
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_saturn.webm
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_saturn_transition.webm
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_saturn.meta.json
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_saturn.poster.jpg
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_earth.webm
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_earth_transition.webm
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_earth.meta.json
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_earth.poster.jpg
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.0\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.14.0 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.1\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.14.1 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release
