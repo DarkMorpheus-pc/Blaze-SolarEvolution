@@ -5920,7 +5920,7 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
     // 3 Mode selector buttons + action buttons declared upfront so capability sync can toggle them cleanly
     let mode_row = GtkBox::new(Orientation::Horizontal, 8);
     let btn_static = Button::with_label(t("Stok Sabit", "Static Stock"));
-    let btn_trans = Button::with_label(t("Sinematik Geçiş", "Cinematic Transition"));
+    let btn_trans = Button::with_label(t("SuperWallpaper (%0 Yük)", "SuperWallpaper (0% Idle)"));
     let btn_loop = Button::with_label(t("Sürekli Döngü", "Continuous Loop"));
     let btn_sync_sddm = Button::with_label(t("SDDM 0. Kareyi Eşitle", "Sync SDDM Frame 0"));
     btn_sync_sddm.add_css_class("secondary-btn");
@@ -5928,6 +5928,21 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
     btn_prev_in.add_css_class("secondary-btn");
     let btn_prev_out = Button::with_label(t("Geri Sarmayı Önizle", "Preview SDDM Rewind"));
     btn_prev_out.add_css_class("secondary-btn");
+
+    // Dynamic color-variant swatch row (visible for color-adaptive shaders like Liquid Glass)
+    let swatch_container = GtkBox::new(Orientation::Vertical, 6);
+    swatch_container.set_visible(false);
+    let swatch_hdr = Label::new(Some(t("Renk Teması", "Color Palette")));
+    swatch_hdr.add_css_class("setting-label");
+    swatch_hdr.set_halign(gtk4::Align::Start);
+    swatch_container.append(&swatch_hdr);
+    let swatch_flow = gtk4::FlowBox::new();
+    swatch_flow.set_selection_mode(gtk4::SelectionMode::None);
+    swatch_flow.set_min_children_per_line(3);
+    swatch_flow.set_max_children_per_line(5);
+    swatch_flow.set_column_spacing(8);
+    swatch_flow.set_row_spacing(8);
+    swatch_container.append(&swatch_flow);
 
     let gallery_cards: std::rc::Rc<std::cell::RefCell<Vec<(String, Button)>>> =
         std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -5938,8 +5953,12 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
         let bpo = btn_prev_out.clone();
         let bsddm = btn_sync_sddm.clone();
         let cards_rc = gallery_cards.clone();
+        let sw_container = swatch_container.clone();
+        let sw_flow = swatch_flow.clone();
+        let cloud_sw = fluid_cloud.clone();
         move |asset_path_str: &str| {
-            let is_dark = !SolarConfig::load().effective_appearance().preset.is_light();
+            let full_cfg = SolarConfig::load();
+            let is_dark = !full_cfg.effective_appearance().preset.is_light();
             let caps = crate::solar_wallpaper::ui_capabilities_for_asset(
                 std::path::Path::new(asset_path_str),
                 is_dark,
@@ -5948,13 +5967,16 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
             bpi.set_sensitive(caps.supports_transition);
             bpo.set_sensitive(caps.supports_transition);
             if caps.supports_transition {
-                bt.set_tooltip_text(None);
+                bt.set_tooltip_text(Some(t(
+                    "Kilit/kabuk geçişlerinde akar, masaüstünde yavaşça durur (%0 boşta GPU).",
+                    "Glides on lock/shell transitions and eases to a halt on desktop (0% idle GPU).",
+                )));
                 bpi.set_tooltip_text(None);
                 bpo.set_tooltip_text(None);
             } else {
                 let tip = t(
-                    "GPU Shader duvar kağıtları gerçek zamanlı Sürekli Döngü modunda çalışır.",
-                    "GPU Shader wallpapers run continuously in real-time Loop mode.",
+                    "Bu duvar kağıdı geçiş paketi içermiyor.",
+                    "This wallpaper does not provide transition support.",
                 );
                 bt.set_tooltip_text(Some(tip));
                 bpi.set_tooltip_text(Some(tip));
@@ -5969,6 +5991,114 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                     "No poster image (.poster.jpg/.png) found alongside this standalone shader.",
                 )));
             }
+
+            // Rebuild color variant swatches dynamically for color-adaptive shaders
+            while let Some(child) = sw_flow.first_child() {
+                sw_flow.remove(&child);
+            }
+            if caps.color_variants.is_empty() {
+                sw_container.set_visible(false);
+            } else {
+                sw_container.set_visible(true);
+                let active_override = full_cfg.solar_wallpaper.accent_override.trim().to_string();
+                let swatch_btns: std::rc::Rc<std::cell::RefCell<Vec<(String, Button)>>> =
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+
+                for variant in &caps.color_variants {
+                    let b = Button::new();
+                    b.add_css_class("swatch-chip");
+                    let is_active = if variant.hex.trim().is_empty() {
+                        active_override.is_empty()
+                    } else {
+                        active_override.eq_ignore_ascii_case(variant.hex.trim())
+                    };
+                    if is_active {
+                        b.add_css_class("swatch-active");
+                    }
+
+                    let inner = GtkBox::new(Orientation::Horizontal, 8);
+                    inner.set_valign(gtk4::Align::Center);
+
+                    let dot = gtk4::DrawingArea::new();
+                    dot.set_content_width(16);
+                    dot.set_content_height(16);
+                    dot.set_valign(gtk4::Align::Center);
+                    let hex_draw = variant.hex.trim().to_string();
+                    dot.set_draw_func(move |_area, cr, w, h| {
+                        let cx = w as f64 / 2.0;
+                        let cy = h as f64 / 2.0;
+                        let r = (w.min(h) as f64 / 2.0) - 1.5;
+                        if hex_draw.is_empty() {
+                            // Spectral ring for System Accent
+                            let segs: [(f64, f64, (f64, f64, f64)); 4] = [
+                                (0.0, std::f64::consts::FRAC_PI_2, (0.18, 0.55, 1.0)),
+                                (std::f64::consts::FRAC_PI_2, std::f64::consts::PI, (1.0, 0.42, 0.14)),
+                                (std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2, (0.62, 0.31, 0.87)),
+                                (3.0 * std::f64::consts::FRAC_PI_2, std::f64::consts::TAU, (0.06, 0.73, 0.51)),
+                            ];
+                            cr.set_line_width(3.0);
+                            for (a0, a1, (rr, gg, bb)) in segs {
+                                cr.set_source_rgb(rr, gg, bb);
+                                cr.arc(cx, cy, r - 1.0, a0, a1);
+                                let _ = cr.stroke();
+                            }
+                        } else {
+                            if let Ok(rgba) = gdk::RGBA::parse(&hex_draw) {
+                                cr.set_source_rgba(
+                                    rgba.red() as f64,
+                                    rgba.green() as f64,
+                                    rgba.blue() as f64,
+                                    1.0,
+                                );
+                            } else {
+                                cr.set_source_rgb(0.22, 0.74, 0.97);
+                            }
+                            cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+                            let _ = cr.fill();
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 0.42);
+                            cr.set_line_width(1.0);
+                            cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+                            let _ = cr.stroke();
+                        }
+                    });
+                    inner.append(&dot);
+
+                    let lbl_txt = t(&variant.label_tr, &variant.label_en).to_string();
+                    let lbl = Label::new(Some(&lbl_txt));
+                    lbl.set_valign(gtk4::Align::Center);
+                    inner.append(&lbl);
+
+                    b.set_child(Some(&inner));
+                    let hex_owned = variant.hex.trim().to_string();
+                    swatch_btns.borrow_mut().push((hex_owned.clone(), b.clone()));
+
+                    let btns_ref = swatch_btns.clone();
+                    let cloud_click = cloud_sw.clone();
+                    let lbl_click = lbl_txt.clone();
+                    b.connect_clicked(move |_| {
+                        let mut cfg = SolarConfig::load();
+                        cfg.solar_wallpaper.accent_override = hex_owned.clone();
+                        let _ = cfg.save();
+                        for (hx, sbtn) in btns_ref.borrow().iter() {
+                            if hx.eq_ignore_ascii_case(&hex_owned) {
+                                sbtn.add_css_class("swatch-active");
+                            } else {
+                                sbtn.remove_css_class("swatch-active");
+                            }
+                        }
+                        crate::solar_wallpaper::sync_appearance_to_active_loop(&cfg);
+                        let msg = if ui_lang().is_en() {
+                            format!("Wallpaper palette updated: {}", lbl_click)
+                        } else {
+                            format!("Duvar kağıdı renk teması güncellendi: {}", lbl_click)
+                        };
+                        cloud_click.pulse(&msg, FluidCloudTone::Success, false);
+                    });
+
+                    sw_flow.insert(&b, -1);
+                }
+            }
+
             for (vp, card) in cards_rc.borrow().iter() {
                 card.remove_css_class("action-btn");
                 card.remove_css_class("secondary-btn");
@@ -6018,17 +6148,7 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
         let debounce_rc = pending_debounce.clone();
         let child_arc = active_child.clone();
         move |mode: SolarWallpaperMode, custom_video: Option<String>| {
-            let eff_mode = if let Some(ref vp) = custom_video {
-                if crate::solar_wallpaper::is_shader_path(std::path::Path::new(vp))
-                    && mode == SolarWallpaperMode::Transition
-                {
-                    SolarWallpaperMode::Loop
-                } else {
-                    mode
-                }
-            } else {
-                mode
-            };
+            let eff_mode = mode;
             upd(eff_mode);
             let my_gen = gen_rc.get().wrapping_add(1);
             gen_rc.set(my_gen);
@@ -6242,17 +6362,10 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
         card_btn.set_child(Some(&inner));
 
         let vp = item.video_path.clone();
-        let supports_trans = item.supports_transition;
         let apply = apply_mode_async.clone();
         card_btn.connect_clicked(move |_| {
             let cur_mode = SolarConfig::load().solar_wallpaper.mode;
-            let next_mode = if !supports_trans {
-                SolarWallpaperMode::Loop
-            } else if cur_mode == SolarWallpaperMode::Static {
-                SolarWallpaperMode::Loop
-            } else {
-                cur_mode
-            };
+            let next_mode = crate::solar_wallpaper::resolve_mode_on_gallery_select(cur_mode);
             apply(next_mode, Some(vp.clone()));
         });
         gallery_cards
@@ -6261,6 +6374,7 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
         builtin_grid.insert(&card_btn, -1);
     }
     sec.append(&builtin_grid);
+    sec.append(&swatch_container);
     sec.append(&status_lbl);
 
     // Custom video / Qt6 shader picker (.mp4 / .webm / .mkv / .mov / .frag.qsb)
@@ -6292,13 +6406,7 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                 if let Ok(file) = res {
                     if let Some(p) = file.path() {
                         let cur_mode = SolarConfig::load().solar_wallpaper.mode;
-                        let target_mode = if crate::solar_wallpaper::is_shader_path(&p) {
-                            SolarWallpaperMode::Loop
-                        } else if cur_mode == SolarWallpaperMode::Static {
-                            SolarWallpaperMode::Transition
-                        } else {
-                            cur_mode
-                        };
+                        let target_mode = crate::solar_wallpaper::resolve_mode_on_gallery_select(cur_mode);
                         apply_cb(target_mode, Some(p.to_string_lossy().into_owned()));
                     }
                 }

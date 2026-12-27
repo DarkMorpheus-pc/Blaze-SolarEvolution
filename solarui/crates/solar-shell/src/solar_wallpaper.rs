@@ -1179,6 +1179,13 @@ pub fn effective_mode_for_asset(
     mode
 }
 
+pub fn resolve_mode_on_gallery_select(current: SolarWallpaperMode) -> SolarWallpaperMode {
+    match current {
+        SolarWallpaperMode::Static => SolarWallpaperMode::Transition,
+        other => other,
+    }
+}
+
 pub fn should_chain_login_transition(cfg: &SolarWallpaperConfig, already_played: bool) -> bool {
     if already_played || cfg.mode != SolarWallpaperMode::Loop {
         return false;
@@ -2009,6 +2016,13 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
     let cfg = SolarConfig::load();
     let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
     if is_shader_path(&vp) {
+        let (motion_mode, dur_ms) = match direction {
+            TransitionDirection::Forward => ("super_forward", 2500),
+            TransitionDirection::Reverse => ("super_reverse", 1800),
+        };
+        if trigger_shader_motion(&cfg, motion_mode, dur_ms) && action != PostTransitionAction::None {
+            std::thread::sleep(Duration::from_millis(dur_ms as u64 + 120));
+        }
         execute_post_action(action);
         return;
     }
@@ -4775,5 +4789,21 @@ pause_on_fullscreen = true
         assert!(!detect_unlock_edge(&mut prev_locked, true));
         assert!(detect_unlock_edge(&mut prev_locked, false));
         assert!(!detect_unlock_edge(&mut prev_locked, false));
+    }
+
+    #[test]
+    fn default_mode_on_card_click_uses_superwallpaper_transition() {
+        assert_eq!(
+            resolve_mode_on_gallery_select(SolarWallpaperMode::Static),
+            SolarWallpaperMode::Transition
+        );
+        assert_eq!(
+            resolve_mode_on_gallery_select(SolarWallpaperMode::Loop),
+            SolarWallpaperMode::Loop
+        );
+        assert_eq!(
+            resolve_mode_on_gallery_select(SolarWallpaperMode::Transition),
+            SolarWallpaperMode::Transition
+        );
     }
 }
