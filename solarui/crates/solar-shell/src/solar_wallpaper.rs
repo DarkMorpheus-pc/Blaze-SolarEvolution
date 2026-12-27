@@ -729,36 +729,50 @@ pub fn prepare_video_pack_in_mode_for_purpose(
     let key = pack_cache_key_for_purpose(video_path, purpose);
     let pack_dir = cache_base.join(&key);
     let manifest_path = pack_dir.join("manifest.json");
-    let manifest_tmp = pack_dir.join("manifest.json.tmp");
+    let pid = std::process::id();
+    let manifest_tmp = pack_dir.join(format!("manifest.json.tmp.{}", pid));
 
-    let mut cached_pack: Option<SolarWallpaperPack> = None;
-    if let Ok(raw) = fs::read_to_string(&manifest_path) {
-        if let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) {
-            let has_core = Path::new(&pack.first_frame).is_file()
-                && Path::new(&pack.forward_video).is_file();
-            let has_rev = !pack.reverse_video.is_empty()
-                && Path::new(&pack.reverse_video).is_file()
-                && !pack.last_frame.is_empty()
-                && Path::new(&pack.last_frame).is_file();
-            if has_core && (!need_reverse || has_rev) {
-                return Ok(pack);
-            }
-            if has_core {
-                cached_pack = Some(pack);
+    let read_valid_cached = |mpath: &Path| -> (Option<SolarWallpaperPack>, Option<SolarWallpaperPack>) {
+        if let Ok(raw) = fs::read_to_string(mpath) {
+            if let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) {
+                let has_core = Path::new(&pack.first_frame).is_file()
+                    && Path::new(&pack.forward_video).is_file();
+                let has_rev = !pack.reverse_video.is_empty()
+                    && Path::new(&pack.reverse_video).is_file()
+                    && !pack.last_frame.is_empty()
+                    && Path::new(&pack.last_frame).is_file();
+                if has_core && (!need_reverse || has_rev) {
+                    return (Some(pack), None);
+                }
+                if has_core {
+                    return (None, Some(pack));
+                }
             }
         }
+        (None, None)
+    };
+
+    if let (Some(ready), _) = read_valid_cached(&manifest_path) {
+        return Ok(ready);
     }
 
     fs::create_dir_all(&pack_dir)?;
+    // Serialize concurrent pack builds (e.g. detached warm-reverse vs apply) with per-pack flock
+    let _pack_lock = acquire_apply_lock(&pack_dir.join(".prepare.lock"))?;
+    let (ready_after_lock, cached_pack) = read_valid_cached(&manifest_path);
+    if let Some(ready) = ready_after_lock {
+        return Ok(ready);
+    }
+
     let src = resolved_path.to_string_lossy().into_owned();
     let forward_p = pack_dir.join("forward.webm");
-    let forward_tmp = pack_dir.join("tmp.forward.webm");
+    let forward_tmp = pack_dir.join(format!("tmp.{}.forward.webm", pid));
     let reverse_p = pack_dir.join("reverse.webm");
-    let reverse_tmp = pack_dir.join("tmp.reverse.webm");
+    let reverse_tmp = pack_dir.join(format!("tmp.{}.reverse.webm", pid));
     let first_p = pack_dir.join("frame_first.jpg");
-    let first_tmp = pack_dir.join("tmp.frame_first.jpg");
+    let first_tmp = pack_dir.join(format!("tmp.{}.frame_first.jpg", pid));
     let last_p = pack_dir.join("frame_last.jpg");
-    let last_tmp = pack_dir.join("tmp.frame_last.jpg");
+    let last_tmp = pack_dir.join(format!("tmp.{}.frame_last.jpg", pid));
 
     let forward_s = forward_p.to_string_lossy().into_owned();
     let forward_tmp_s = forward_tmp.to_string_lossy().into_owned();
@@ -1227,7 +1241,12 @@ pub fn resolve_sddm_frame_path_for_cfg(
     let vp = Path::new(&cfg.solar_wallpaper.video_path);
     if is_shader_path(vp) {
         let is_dark = !cfg.effective_appearance().preset.is_light();
-        return resolve_effective_poster(vp, is_dark).ok_or_else(|| {
+        return resolve_effective_poster_with_accent(
+            vp,
+            is_dark,
+            &cfg.solar_wallpaper.accent_override,
+        )
+        .ok_or_else(|| {
             anyhow::anyhow!(
                 "No poster image found alongside shader {}",
                 vp.display()
@@ -1555,16 +1574,18 @@ pub fn is_super_wallpaper_lock_active(cfg: &SolarConfig) -> bool {
 }
 
 /// Fast non-blocking lookup of a cached transition pack with both forward & reverse clips.
-/// Never runs FFmpeg so `Super+L` pre-lock can never stall on an uncached video.
+/// Verifies `pack.source_video` matches the configured asset so stale `cache_dir` values
+/// never play a previous wallpaper, and never runs FFmpeg on `Super+L`.
 pub fn resolve_cached_reverse_pack_fast(
     cfg: &SolarWallpaperConfig,
     cache_base: &Path,
 ) -> Option<SolarWallpaperPack> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    let vp = Path::new(&cfg.video_path);
+    let resolved_src = resolve_source_video_for_purpose(vp, PackPurpose::Transition);
     if !cfg.cache_dir.trim().is_empty() {
         candidates.push(PathBuf::from(&cfg.cache_dir));
     }
-    let vp = Path::new(&cfg.video_path);
     candidates.push(cache_base.join(pack_cache_key_for_purpose(vp, PackPurpose::Transition)));
     for dir in candidates {
         let Ok(raw) = fs::read_to_string(dir.join("manifest.json")) else {
@@ -1573,6 +1594,11 @@ pub fn resolve_cached_reverse_pack_fast(
         let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) else {
             continue;
         };
+        let src_matches = !resolved_src.is_file()
+            || pack.source_video == resolved_src.to_string_lossy();
+        if !src_matches {
+            continue;
+        }
         if !pack.forward_video.is_empty()
             && !pack.reverse_video.is_empty()
             && !pack.first_frame.is_empty()
@@ -1588,7 +1614,40 @@ pub fn resolve_cached_reverse_pack_fast(
     None
 }
 
-pub fn resolve_super_wallpaper_lock_frame(cfg: &SolarConfig) -> Option<String> {
+/// Strictly cache-read-only lookup of `first_frame` (Frame 0) without invoking FFmpeg.
+fn resolve_cached_first_frame_fast(
+    cfg: &SolarWallpaperConfig,
+    cache_base: &Path,
+) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let vp = Path::new(&cfg.video_path);
+    let resolved_src = resolve_source_video_for_purpose(vp, PackPurpose::Transition);
+    if !cfg.cache_dir.trim().is_empty() {
+        candidates.push(PathBuf::from(&cfg.cache_dir));
+    }
+    candidates.push(cache_base.join(pack_cache_key_for_purpose(vp, PackPurpose::Transition)));
+    candidates.push(cache_base.join(pack_cache_key_for_purpose(vp, PackPurpose::Loop)));
+    for dir in candidates {
+        let Ok(raw) = fs::read_to_string(dir.join("manifest.json")) else {
+            continue;
+        };
+        let Ok(pack) = serde_json::from_str::<SolarWallpaperPack>(&raw) else {
+            continue;
+        };
+        let src_matches = !resolved_src.is_file()
+            || pack.source_video == resolved_src.to_string_lossy()
+            || pack.source_video == vp.to_string_lossy();
+        if src_matches && !pack.first_frame.is_empty() && Path::new(&pack.first_frame).is_file() {
+            return Some(pack.first_frame);
+        }
+    }
+    None
+}
+
+pub fn resolve_super_wallpaper_lock_frame_in(
+    cfg: &SolarConfig,
+    cache_base: &Path,
+) -> Option<String> {
     let sw = &cfg.solar_wallpaper;
     let vp = Path::new(&sw.video_path);
     let is_dark = !cfg.effective_appearance().preset.is_light();
@@ -1596,18 +1655,18 @@ pub fn resolve_super_wallpaper_lock_frame(cfg: &SolarConfig) -> Option<String> {
         return resolve_effective_poster_with_accent(vp, is_dark, &sw.accent_override)
             .map(|p| p.to_string_lossy().into_owned());
     }
-    if let Some(pack) = resolve_cached_reverse_pack_fast(sw, &cache_root_dir()) {
+    if let Some(pack) = resolve_cached_reverse_pack_fast(sw, cache_base) {
         return Some(pack.first_frame);
     }
-    if let Some(pack) =
-        load_pack_for_purpose_with_reverse(sw, &cache_root_dir(), PackPurpose::Transition, false)
-    {
-        if !pack.first_frame.is_empty() && Path::new(&pack.first_frame).is_file() {
-            return Some(pack.first_frame);
-        }
+    if let Some(first) = resolve_cached_first_frame_fast(sw, cache_base) {
+        return Some(first);
     }
     resolve_effective_poster_with_accent(vp, is_dark, &sw.accent_override)
         .map(|p| p.to_string_lossy().into_owned())
+}
+
+pub fn resolve_super_wallpaper_lock_frame(cfg: &SolarConfig) -> Option<String> {
+    resolve_super_wallpaper_lock_frame_in(cfg, &cache_root_dir())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1696,6 +1755,7 @@ fn spawn_quickshell_video_transition_child(
         .env_remove("QML_IMPORT_PATH")
         .env("QT_QPA_PLATFORM", "wayland")
         .env("QS_NO_RELOAD_POPUP", "1")
+        .env("SOLAR_RUNTIME_DIR", rt_dir)
         .env("XDG_RUNTIME_DIR", rt_dir.parent().unwrap_or(rt_dir))
         .args(["--no-duplicate", "--path"])
         .arg(qml_dir)
@@ -1917,6 +1977,44 @@ pub fn detect_unlock_edge(prev_locked: &mut bool, now_locked: bool) -> bool {
     unlocked
 }
 
+/// Ignores transient unreadable/missing pointer-state reads (`None`) so a racing file write
+/// never resets `prev_locked` to `false` or fires spurious/duplicate unlock bursts.
+pub fn update_unlock_watcher_state(prev_locked: &mut bool, now_locked: Option<bool>) -> bool {
+    let Some(locked) = now_locked else {
+        return false;
+    };
+    detect_unlock_edge(prev_locked, locked)
+}
+
+fn inotify_batch_mentions_target(buf: &[u8], target_name: &str) -> bool {
+    let header_sz = std::mem::size_of::<libc::inotify_event>();
+    let mut off = 0usize;
+    while off + header_sz <= buf.len() {
+        let ev = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const libc::inotify_event) };
+        if (ev.mask & libc::IN_Q_OVERFLOW) != 0 {
+            return true;
+        }
+        let name_len = ev.len as usize;
+        let name_start = off + header_sz;
+        let name_end = name_start.saturating_add(name_len).min(buf.len());
+        if name_len > 0 && name_start < name_end {
+            let raw = &buf[name_start..name_end];
+            let nul_pos = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+            if let Ok(name) = std::str::from_utf8(&raw[..nul_pos]) {
+                if name == target_name {
+                    return true;
+                }
+            }
+        }
+        let step = header_sz.saturating_add(name_len);
+        if step == 0 {
+            break;
+        }
+        off = off.saturating_add(step);
+    }
+    false
+}
+
 pub fn handle_session_unlock() {
     let cfg = SolarConfig::load();
     if !is_super_wallpaper_lock_active(&cfg) {
@@ -1976,13 +2074,21 @@ pub fn spawn_unlock_transition_watcher() {
         let mut buf = [0u8; 4096];
         loop {
             let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n <= 0 {
+            if n < 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
                 break;
             }
+            if n == 0 {
+                break;
+            }
+            if !inotify_batch_mentions_target(&buf[..n as usize], "niri-pointer-state.json") {
+                continue;
+            }
             let now_locked = crate::magic_pointer_evdev::read_compositor_pointer_state()
-                .map(|st| st.session_locked)
-                .unwrap_or(false);
-            if detect_unlock_edge(&mut prev_locked, now_locked) {
+                .map(|st| st.session_locked);
+            if update_unlock_watcher_state(&mut prev_locked, now_locked) {
                 std::thread::spawn(handle_session_unlock);
             }
         }
@@ -3184,7 +3290,7 @@ fn spawn_niri_occlusion_watcher(shared: Arc<(Mutex<LoopControlState>, Condvar)>)
                         Path::new("/proc"),
                         solar_common::current_uid(),
                     );
-                    let stop_now = cfg.mode != SolarWallpaperMode::Loop;
+                    let stop_now = !daemon_mode_active(&cfg);
                     let (lock, cvar) = &*shared;
                     if let Ok(mut st) = lock.lock() {
                         let prev_effective = st.effective_pause();
@@ -4828,6 +4934,115 @@ pause_on_fullscreen = true
         assert!(!detect_unlock_edge(&mut prev_locked, true));
         assert!(detect_unlock_edge(&mut prev_locked, false));
         assert!(!detect_unlock_edge(&mut prev_locked, false));
+
+        // Transient None reads must never clear prev_locked or cause duplicate bursts
+        let mut watch_locked = true;
+        assert!(!update_unlock_watcher_state(&mut watch_locked, None));
+        assert!(watch_locked);
+        assert!(!update_unlock_watcher_state(&mut watch_locked, Some(true)));
+        assert!(update_unlock_watcher_state(&mut watch_locked, Some(false)));
+        assert!(!update_unlock_watcher_state(&mut watch_locked, Some(false)));
+    }
+
+    #[test]
+    fn daemon_mode_active_keeps_shader_transition_alive_and_stops_video_transition() {
+        let td = tempfile::tempdir().unwrap();
+        let qsb = td.path().join("liquid_glass.frag.qsb");
+        let vid = td.path().join("super_saturn.webm");
+        fs::write(&qsb, b"QSB").unwrap();
+        fs::write(&vid, b"WEBM").unwrap();
+
+        let mut sw = SolarWallpaperConfig::default();
+        sw.mode = SolarWallpaperMode::Transition;
+        sw.video_path = qsb.to_string_lossy().into_owned();
+        assert!(daemon_mode_active(&sw));
+
+        sw.video_path = vid.to_string_lossy().into_owned();
+        assert!(!daemon_mode_active(&sw));
+
+        sw.mode = SolarWallpaperMode::Loop;
+        assert!(daemon_mode_active(&sw));
+
+        sw.mode = SolarWallpaperMode::Static;
+        assert!(!daemon_mode_active(&sw));
+    }
+
+    #[test]
+    fn stale_cache_dir_is_rejected_and_lock_frame_never_runs_ffmpeg_on_miss() {
+        let td = tempfile::tempdir().unwrap();
+        let vid_a = td.path().join("saturn.webm");
+        let vid_b = td.path().join("earth.webm");
+        let poster_b = td.path().join("earth.poster.jpg");
+        fs::write(&vid_a, b"not-a-real-video-a").unwrap();
+        fs::write(&vid_b, b"not-a-real-video-b").unwrap();
+        fs::write(&poster_b, b"poster-b").unwrap();
+
+        let stale_dir = td.path().join("stale_pack");
+        fs::create_dir_all(&stale_dir).unwrap();
+        let fwd = stale_dir.join("forward.webm");
+        let rev = stale_dir.join("reverse.webm");
+        let f0 = stale_dir.join("frame_first.jpg");
+        let f1 = stale_dir.join("frame_last.jpg");
+        for p in [&fwd, &rev, &f0, &f1] {
+            fs::write(p, b"ok").unwrap();
+        }
+        let stale_pack = SolarWallpaperPack {
+            source_video: vid_a.to_string_lossy().into_owned(),
+            forward_video: fwd.to_string_lossy().into_owned(),
+            reverse_video: rev.to_string_lossy().into_owned(),
+            first_frame: f0.to_string_lossy().into_owned(),
+            last_frame: f1.to_string_lossy().into_owned(),
+        };
+        fs::write(
+            stale_dir.join("manifest.json"),
+            serde_json::to_vec(&stale_pack).unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = SolarConfig::default();
+        cfg.solar_wallpaper.mode = SolarWallpaperMode::Transition;
+        cfg.solar_wallpaper.video_path = vid_b.to_string_lossy().into_owned();
+        cfg.solar_wallpaper.cache_dir = stale_dir.to_string_lossy().into_owned();
+
+        // Stale pack from saturn.webm must NOT match earth.webm
+        assert!(resolve_cached_reverse_pack_fast(&cfg.solar_wallpaper, td.path()).is_none());
+        // Lock frame lookup must NOT invoke FFmpeg on uncached earth.webm; returns poster fallback immediately
+        assert_eq!(
+            resolve_super_wallpaper_lock_frame_in(&cfg, td.path()).as_deref(),
+            Some(poster_b.to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn sddm_frame_resolution_honors_shader_accent_override() {
+        let td = tempfile::tempdir().unwrap();
+        let qsb = td.path().join("liquid_glass.frag.qsb");
+        let default_p = td.path().join("liquid_glass.poster.jpg");
+        let amber_p = td.path().join("liquid_glass.poster_amber.jpg");
+        fs::write(&qsb, b"QSB").unwrap();
+        fs::write(&default_p, b"DEF").unwrap();
+        fs::write(&amber_p, b"AMB").unwrap();
+        fs::write(
+            td.path().join("liquid_glass.meta.json"),
+            r##"{
+  "id": "liquid_glass",
+  "kind": "shader",
+  "title_tr": "Sıvı Cam",
+  "title_en": "Liquid Glass",
+  "entry": "liquid_glass.frag.qsb",
+  "poster": "liquid_glass.poster.jpg",
+  "color_variants": [
+    {"id": "amber", "label_tr": "Turuncu", "label_en": "Amber", "hex": "#ff6a24", "poster": "liquid_glass.poster_amber.jpg"}
+  ]
+}"##,
+        )
+        .unwrap();
+
+        let mut cfg = SolarConfig::default();
+        cfg.solar_wallpaper.video_path = qsb.to_string_lossy().into_owned();
+        cfg.solar_wallpaper.accent_override = "#ff6a24".into();
+        let resolved = resolve_sddm_frame_path_for_cfg(&cfg, td.path()).unwrap();
+        assert_eq!(resolved, amber_p);
     }
 
     #[test]

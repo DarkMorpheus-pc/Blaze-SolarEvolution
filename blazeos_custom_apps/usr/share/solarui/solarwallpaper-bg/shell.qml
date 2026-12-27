@@ -33,6 +33,8 @@ ShellRoot {
     property int motionDurationMs: 2500
     property bool burstActive: false
     property real burstElapsedMs: 0.0
+    property real burstStartTime: 0.0
+    property real burstTargetTime: 2.5
     property real shaderTime: 0.0
     property string posterPath: ""
     property string ringManifestPath: ""
@@ -73,15 +75,17 @@ ShellRoot {
         root.burstElapsedMs += dt * 1000.0
         const p = Math.min(1.0, Math.max(0.0, root.burstElapsedMs / dur))
         if (root.motionMode === "super_forward") {
-            // Smooth cubic ease-out glide: brisk start smoothly decelerating to 0% idle GPU
-            const vel = 0.05 + 2.35 * Math.pow(1.0 - p, 2.4)
-            root.shaderTime = (root.shaderTime + dt * root.shaderSpeed * vel) % 3600.0
+            // Exact cubic ease-out sweep to canonical open pose (t=2.5), halting at 0% idle GPU
+            const inv = 1.0 - p
+            const eased = 1.0 - inv * inv * inv
+            root.shaderTime = root.burstStartTime + (root.burstTargetTime - root.burstStartTime) * eased
         } else if (root.motionMode === "super_reverse") {
-            // Smooth ease-in-out rewind back toward resting lock pose
-            const vel = 2.6 * Math.sin(Math.PI * p)
-            root.shaderTime = (root.shaderTime - dt * root.shaderSpeed * vel + 3600.0) % 3600.0
+            // Smooth ease-in-out rewind all the way back to canonical lock pose (t=0.0)
+            const eased = p < 0.5 ? 2.0 * p * p : 1.0 - Math.pow(-2.0 * p + 2.0, 2.0) / 2.0
+            root.shaderTime = root.burstStartTime + (root.burstTargetTime - root.burstStartTime) * eased
         }
         if (p >= 1.0) {
+            root.shaderTime = root.burstTargetTime
             root.burstActive = false
         }
     }
@@ -171,6 +175,16 @@ ShellRoot {
                     if (nextNonce !== root.motionNonce || root.shaderPath !== prevShader) {
                         root.motionNonce = nextNonce
                         root.burstElapsedMs = 0.0
+                        if (nextMotion === "super_forward") {
+                            root.burstStartTime = 0.0
+                            root.burstTargetTime = 2.5
+                            root.shaderTime = 0.0
+                        } else {
+                            root.burstStartTime = (root.shaderTime > 0.05 && root.shaderTime <= 2.55)
+                                ? root.shaderTime
+                                : 2.5
+                            root.burstTargetTime = 0.0
+                        }
                         root.burstActive = true
                     }
                 } else {

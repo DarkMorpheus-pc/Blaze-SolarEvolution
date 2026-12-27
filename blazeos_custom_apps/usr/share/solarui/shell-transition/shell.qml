@@ -25,7 +25,11 @@ ShellRoot {
     property string wallpaperPath: ""
     property var capturesMap: ({})
     property var superWallpaper: null
-    readonly property bool superActive: superWallpaper !== null && typeof superWallpaper === "object" && !root.forceSoftwareFallback
+    property bool softwareRhiDetected: false
+    readonly property bool superActive: superWallpaper !== null
+        && typeof superWallpaper === "object"
+        && !root.forceSoftwareFallback
+        && !root.softwareRhiDetected
     property string superDirection: "idle" // "idle" | "reverse" | "forward"
     property int superPhaseNonce: 0
     property bool superForwardFinished: false
@@ -461,7 +465,21 @@ ShellRoot {
                 anchors.fill: parent
                 opacity: root.backdropOpacity
                 clip: true
-                readonly property bool useEffects: !root.forceSoftwareFallback && (!stageRoot.GraphicsInfo || stageRoot.GraphicsInfo.api !== GraphicsInfo.Software)
+                readonly property bool isSoftwareRhi: GraphicsInfo.api === GraphicsInfo.Software
+                readonly property bool useEffects: !root.forceSoftwareFallback && !isSoftwareRhi
+                onIsSoftwareRhiChanged: {
+                    if (isSoftwareRhi && !root.softwareRhiDetected) {
+                        root.softwareRhiDetected = true
+                        if (root.phase === "zoom_in") {
+                            root.finishSuperForward()
+                        }
+                    }
+                }
+                Component.onCompleted: {
+                    if (isSoftwareRhi && !root.softwareRhiDetected) {
+                        root.softwareRhiDetected = true
+                    }
+                }
 
                 // Base deep cosmic backdrop prevents any edge bleed while scaling wallpaper
                 Rectangle {
@@ -502,7 +520,8 @@ ShellRoot {
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: false
                         smooth: true
-                        visible: (!wpStage.superShaderOn) && (wpStage.superVideoOn || wpBlurLoader.status !== Loader.Ready)
+                        visible: (!wpStage.superShaderOn || !superShaderLoader.shaderReady)
+                            && (wpStage.superVideoOn || wpStage.superShaderOn || wpBlurLoader.status !== Loader.Ready)
                     }
 
                     Loader {
@@ -562,9 +581,15 @@ ShellRoot {
                                 )
                                 item.mediaLoaded.connect(function() {
                                     if (superVideoHost.pendingSeekMs > 0 && superVideoHost.dynamicPlayer) {
-                                        const targetMs = superVideoHost.pendingSeekMs
+                                        const mpRef = superVideoHost.dynamicPlayer
+                                        const dur = mpRef.duration
+                                        const clampedMs = (dur > 60)
+                                            ? Math.min(superVideoHost.pendingSeekMs, Math.max(0, Math.round(dur) - 60))
+                                            : 0
                                         superVideoHost.pendingSeekMs = -1
-                                        superVideoHost.dynamicPlayer.position = targetMs
+                                        if (clampedMs > 0) {
+                                            mpRef.position = clampedMs
+                                        }
                                     }
                                 })
                                 item.mediaFinished.connect(function() {
@@ -604,20 +629,25 @@ ShellRoot {
                                 mp.source = root.fileUrl(root.superWallpaper.reverse_video || "")
                                 mp.play()
                             } else if (dir === "forward") {
+                                const fwdUrl = root.fileUrl((root.superWallpaper && root.superWallpaper.forward_video) || "")
                                 const revDur = mp.duration
                                 const revPos = mp.position
+                                activeDirection = "forward"
+                                if (!fwdUrl || (!reverseCompleted && revPos <= 0)) {
+                                    // Fast switch finished before rewind even advanced a frame (or missing clip):
+                                    // dissolve smoothly onto the new desktop without snapping to Frame 0 or stalling.
+                                    mp.stop()
+                                    root.finishSuperForward()
+                                    return
+                                }
                                 const mirrorMs = (!reverseCompleted && revDur > 0 && revPos > 0 && revPos < revDur * 0.92)
                                     ? Math.max(0, Math.round(revDur - revPos))
                                     : 0
-                                activeDirection = "forward"
                                 pendingSeekMs = mirrorMs
                                 mp.stop()
                                 mp.playbackRate = 1.0
-                                mp.source = root.fileUrl(root.superWallpaper.forward_video || "")
+                                mp.source = fwdUrl
                                 mp.play()
-                                if (mirrorMs > 0) {
-                                    mp.position = mirrorMs
-                                }
                             }
                         }
 
@@ -655,6 +685,8 @@ ShellRoot {
                         id: superShaderLoader
                         anchors.fill: parent
                         active: wpStage.superShaderOn
+                        property bool shaderReady: false
+                        onActiveChanged: if (!active) shaderReady = false
                         sourceComponent: ShaderEffect {
                             anchors.fill: parent
                             blending: false
@@ -666,6 +698,16 @@ ShellRoot {
                             property color uAccent: (root.superWallpaper && root.superWallpaper.accent_hex)
                                 ? root.superWallpaper.accent_hex : "#38bdf8"
                             fragmentShader: root.fileUrl((root.superWallpaper && root.superWallpaper.shader_path) || "")
+                            onStatusChanged: {
+                                if (status === ShaderEffect.Compiled) {
+                                    superShaderLoader.shaderReady = true
+                                } else if (status === ShaderEffect.Error) {
+                                    superShaderLoader.shaderReady = false
+                                    if (root.superDirection === "forward") {
+                                        root.finishSuperForward()
+                                    }
+                                }
+                            }
                         }
                     }
                 }

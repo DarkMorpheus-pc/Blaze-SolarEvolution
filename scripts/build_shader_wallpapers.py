@@ -91,7 +91,6 @@ SHADER_CATALOG = [
         "fps_sw": 12,
         "speed": 0.45,
         "poster_time": 2.50,
-        "poster_lock_time": 0.0,
         "color_variants": [
             {
                 "id": "sapphire",

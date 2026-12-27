@@ -6069,7 +6069,12 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
                     inner.append(&lbl);
 
                     b.set_child(Some(&inner));
-                    let hex_owned = variant.hex.trim().to_string();
+                    let hex_owned = if variant.hex.trim().is_empty() {
+                        String::new()
+                    } else {
+                        crate::solar_wallpaper::normalize_optional_hex_accent(&variant.hex)
+                            .unwrap_or_default()
+                    };
                     swatch_btns.borrow_mut().push((hex_owned.clone(), b.clone()));
 
                     let btns_ref = swatch_btns.clone();
@@ -6322,6 +6327,7 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
         mode_row.append(btn);
     }
     sec.append(&mode_row);
+    sec.append(&swatch_container);
 
     // Responsive wrapping FlowBox gallery for built-in and user SolarWallpapers
     let builtin_grid = gtk4::FlowBox::new();
@@ -6374,7 +6380,6 @@ fn build_solar_wallpaper_card(fluid_cloud: FluidCloud) -> GtkBox {
         builtin_grid.insert(&card_btn, -1);
     }
     sec.append(&builtin_grid);
-    sec.append(&swatch_container);
     sec.append(&status_lbl);
 
     // Custom video / Qt6 shader picker (.mp4 / .webm / .mkv / .mov / .frag.qsb)

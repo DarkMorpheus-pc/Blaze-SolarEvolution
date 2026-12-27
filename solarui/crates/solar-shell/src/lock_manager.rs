@@ -208,6 +208,25 @@ async fn try_spawn_blaze_lock(
     Ok(())
 }
 
+/// Polls Niri's compositor pointer-state file until `session_locked == true` (up to `max_wait`)
+/// so the SuperWallpaper Frame 0 transition surface never fades out before `WlSessionLock` maps.
+async fn wait_for_compositor_lock_confirmed(max_wait: Duration) {
+    // If compositor pointer-state file isn't present (non-Niri session), skip wait cleanly.
+    if crate::magic_pointer_evdev::read_compositor_pointer_state().is_none() {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + max_wait;
+    while tokio::time::Instant::now() < deadline {
+        if crate::magic_pointer_evdev::read_compositor_pointer_state()
+            .map(|st| st.session_locked)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 pub async fn execute_lock(fallback_only: bool) -> Result<()> {
     if is_live_iso_env() {
         info!("solar-shell lock: Live ISO detected, skipping screen lock.");
@@ -299,6 +318,7 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 {
                     info!("Screen locked via unified BlazeOS blaze-lock");
                     if let Some(g) = pre_lock_guard {
+                        wait_for_compositor_lock_confirmed(Duration::from_millis(1500)).await;
                         g.release_after_lock();
                     }
                     return Ok(());

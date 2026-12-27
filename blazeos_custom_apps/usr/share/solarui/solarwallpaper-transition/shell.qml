@@ -194,10 +194,18 @@ ShellRoot {
                 anchors.fill: parent
                 opacity: root.surfaceOpacity
 
+                readonly property bool rhiKnown: GraphicsInfo.api !== GraphicsInfo.Unknown
                 readonly property bool softwareRhi: GraphicsInfo.api === GraphicsInfo.Software
                 property var dynamicVideoItem: null
                 property var dynamicPlayer: null
                 property bool mediaStarted: false
+                onRhiKnownChanged: stage.tryStartVideo()
+                onSoftwareRhiChanged: {
+                    if (softwareRhi && !root.playbackDone) {
+                        stage.mediaStarted = true
+                        root.markPlaybackFinished()
+                    }
+                }
 
                 Image {
                     id: startImg
@@ -250,7 +258,7 @@ ShellRoot {
                 }
 
                 function tryStartVideo() {
-                    if (stage.mediaStarted || !root.stateLoaded || root.exitStarted) return
+                    if (stage.mediaStarted || !root.stateLoaded || root.exitStarted || !stage.rhiKnown) return
                     if (stage.softwareRhi || root.videoPath.length === 0) {
                         stage.mediaStarted = true
                         root.markPlaybackFinished()

@@ -1301,7 +1301,7 @@ async fn main() -> Result<()> {
                     tokio::task::block_in_place(|| solar_wallpaper::sync_active_wallpaper_to_sddm())
                 }
                 other => anyhow::bail!(
-                    "Unknown solar-wallpaper subcommand '{}'. Valid: session-start, transition-in, transition-out, loop-daemon, stop-loop, apply, sync-sddm",
+                    "Unknown solar-wallpaper subcommand '{}'. Valid: session-start, transition-in, transition-out, transition-unlock, warm-reverse, loop-daemon, stop-loop, apply, sync-sddm",
                     other
                 ),
             }

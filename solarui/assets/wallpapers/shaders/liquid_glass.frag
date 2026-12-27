@@ -168,7 +168,7 @@ void main() {
 
             vec3 edgeCol = mix(accRich * 0.95, accLume, smoothstep(0.42, 0.96, rn) * (0.35 + 0.65 * wrapLight));
             // Subtle periwinkle/lavender optical iridescence on the far-left illuminated flank
-            float iridMask = smoothstep(-0.15, -0.85, n2.x) * (1.0 - abs(n2.y) * 0.55);
+            float iridMask = smoothstep(0.15, 0.85, -n2.x) * (1.0 - abs(n2.y) * 0.55);
             edgeCol = mix(edgeCol, mix(accCool, vec3(0.86, 0.82, 1.0), 0.30), iridMask * 0.45);
 
             vec3 iDark = vec3(0.006, 0.008, 0.016) + accDeep * 0.14;
