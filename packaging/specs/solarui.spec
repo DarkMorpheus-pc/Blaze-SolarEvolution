@@ -3,13 +3,14 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.13.0
+Version:        5.14.0
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
 ExclusiveArch:  x86_64
+Conflicts:      solarui-config < 5.14.0
 Requires:       gtk4
 Requires:       qt6-qtmultimedia
 Requires:       python3-gobject
@@ -85,6 +86,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/quickshell/we10x
 /usr/share/icons/We10X
 /usr/share/backgrounds/blazeos/we10x
+/usr/share/backgrounds/blazeos/solarwallpapers
 /usr/lib64/qt6/qml/M3Shapes
 
 %posttrans
@@ -103,6 +105,10 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1
+- Add Hybrid SolarWallpaper engine: native Qt6 .frag.qsb GPU ShaderEffect backend with 450ms live Light/Dark theme adaptation, HyperOS-style chained 60 FPS SDDM-to-Desktop transitions, and RAII/flock daemon hardening
+- Upgrade SolarUI Settings SolarWallpaper gallery to responsive FlowBox with capability badges and .frag.qsb asset picker
+- Own /usr/share/backgrounds/blazeos/solarwallpapers and ship Prism Squircle (adaptive Qt6 GPU shader), Silk Wave (adaptive Qt6 GPU shader), and Kinetic Bloom (60 FPS Blender Cycles OptiX transition + loop)
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.13.0-1
 - Add Blaze Power Manager (solar-shell power + Settings Power & Battery tab) with live Cairo battery/fan/temp telemetry, 4-tile Thermal Management (Optimized/Cool/Quiet/Ultra Performance), 5 battery charge modes with custom hysteresis sliders, reversible Battery Extender, and Dell WMI sysman firmware controls
 - Upgrade SolarUI Display Settings to dynamic single/multi-monitor layout with visual arrangement canvas, independent per-monitor Resolution/Hz/Scale/Rotation/VRR/Primary/On-Off controls, and 15-second / Esc black-screen revert guard

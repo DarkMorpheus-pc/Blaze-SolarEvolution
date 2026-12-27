@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.13.0
+Version:        5.14.0
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -149,7 +149,6 @@ PY
 /usr/share/backgrounds/blazeos/wallpapergreen.jpeg
 /usr/share/backgrounds/blazeos/wallpaperplant.jpeg
 /usr/share/backgrounds/blazeos/wallpaperyellow.jpeg
-/usr/share/backgrounds/blazeos/solarwallpapers
 /usr/share/blazeos/ascii-logo.txt
 /usr/share/blazeos/clock-styles
 /usr/share/blazeos/defaults/mimeapps.list
@@ -298,6 +297,9 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1
+- Transfer /usr/share/backgrounds/blazeos/solarwallpapers ownership to lockstep-required solarui package to keep all signed RPMs well below GitHub Pages 100 MiB payload budget
+- Align with Blaze SolarEvolution 5.14.0 Hybrid SolarWallpaper release
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.13.0-1
 - Ship hardened Polkit power helper (/usr/libexec/blazeos-power-ctl), tr.com.blazeos.PowerControl.policy, 50-blazeos-power-control.rules, and blaze-power-manager.desktop
 - Enable on-demand game VRR window-rules across stock SolarUI niri.kdl templates

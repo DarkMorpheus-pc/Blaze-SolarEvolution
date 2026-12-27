@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.13.0
+# Blaze SolarEvolution 5.14.0
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.13.0`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.0`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -43,7 +43,21 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.13.0
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.0
+
+Bu ozellik ve masaustu gorsel motoru surumu (`5.14.0`, `+0.01`, Fedora 45 tabanli), **Hibrit SolarWallpaper Motoru**'nu (yerel Qt6 `.frag.qsb` GPU shader arka ucu + HyperOS tarzi zincirli 60 FPS video gecisi) devreye alir ve 3 yeni amiral gemisi canli duvar kagidi ekler:
+
+- **Yerel Qt6 GPU Shader Duvar Kagidi Motoru & Canli Acik/Koyu Tema Gecisi (`solarui-5.14.0-1.blaze`):** `/usr/share/solarui/solarwallpaper-bg/shell.qml` uzerinde `mask: Region {}` korunarak on-derlenmis Vulkan/GLSL `.frag.qsb` shader'larini (`ShaderEffect`) donanimda 60 FPS / yazilim render ortaminda otomatik kisili veya guvenli poster yedegiyle calistiran motor eklendi. `appearance_sync.rs` sistem temasi degistiginde calisan shader duvar kagidina canli sinyal gonderir ve `450ms` yumusak `uDarkMode` donusumu uygular; pencere arkayi kapattiginda veya oyun/tam ekran sirasinda sifir GPU tuketimiyle duraklar.
+- **HyperOS Tarzi Zincirli 60 FPS SDDM -> Masaustu Acilim Gecisi (`solarui-5.14.0-1.blaze`):** `transition_video` tasiyan duvar kagitlari Surekli Dongu modunda bile oturum acilisinda SDDM Kare 0'dan (kapali form) 60 FPS acilarak sifir kesintiyle canli donguye devreder; kilit/cikista geri kapanir. RAII `LoopDaemonCleanupGuard`, `flock` gecis/daemon kilitleri ve symlink/yol kacisi dogrulamasiyla sertlestirildi.
+- **3 Yeni Amiral Gemisi Canli Duvar Kagidi & FlowBox Galeri (`solarui-5.14.0-1.blaze`):**
+  - **Prizma Squircle (`prism_squircle.frag.qsb`, `12.1 KiB`):** 4K/60 FPS sifir bantlasmali kromatik dagilimli optik cam prizma; Acik temada studyo mat gri, Koyu temada obsidyen cama canli donusur.
+  - **Ipek Dalga (`silk_wave.frag.qsb`, `8.3 KiB`):** 4K/60 FPS 44 lifli 3B ipek serit dalgasi; Koyu temada saf OLED siyah uzerinde gumus ipek, Acik temada porselen beyaz uzerinde koyu grafit dalgaya canli donusur.
+  - **Kinetik Yaprak (`kinetic_bloom.webm` + `kinetic_bloom_transition.webm`, `1080p @ 60 FPS`):** Blender Cycles OptiX ile islenmis turkuaz heykelsi yaprak acilimi (`2.5s`) ve kesintisiz nefes alma dongusu (`6.0s`).
+  - **SolarUI Ayarlari FlowBox Galerisi:** Yetenek rozetleri (`GPU Shader`, `3D Video`, `60 FPS`), `.frag.qsb` dosya secici ve posteri olmayan harici shader'lar icin guvenli statik duvar kagidi yedegi eklendi; `/usr/share/backgrounds/blazeos/solarwallpapers` sahipligi 100 MiB depo siniri icinde kalmak uzere `solarui` paketine tasindi.
+
+---
+
+## Onceki Surum — Blaze SolarEvolution 5.13.0
 
 Bu ozellik ve masaustu deneyimi surumu (`5.13.0`, `+0.01`, Fedora 45 tabanli), coklu monitor destegini uctan uca yeniler, **Blaze Power Manager** donanim/termal guc yoneticisini ekler, manuel kabuk gecislerine sinematik boyut gecisi kazandirir ve Dosyalar uzerinden anlik duvar kagidi senkronizasyonunu duzeltir:
 
@@ -262,7 +276,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.13.0** is an independent Linux desktop distribution built on Fedora Workstation 45 for developers, gamers, and desktop users who want a modular Wayland workflow with cryptographic RPM verification and Btrfs rollback safety.
+**Blaze SolarEvolution 5.14.0** is an independent Linux desktop distribution built on Fedora Workstation 45 for developers, gamers, and desktop users who want a modular Wayland workflow with cryptographic RPM verification and Btrfs rollback safety.
 
 The system ships **SolarUI** (patched hybrid floating-first Niri 26.04 Wayland + 5 live-switchable shells: Noctalia, We10X, Caelestia, end4-pC, and `ii-p3drovfx`) as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -295,7 +309,7 @@ The system ships **SolarUI** (patched hybrid floating-first Niri 26.04 Wayland +
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.13.0
+Blaze-SolarEvolution 5.14.0
 |-- VERIFY.md                   # 5-minute independent verification kit & known limitations
 |-- QA_BENCHMARK_REPORT.md      # Dated QEMU/KVM adversarial QA & memory measurements
 |-- SOURCES.md                  # First-party & third-party binary provenance ledger
@@ -326,7 +340,7 @@ Blaze-SolarEvolution 5.13.0
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit, security & QEMU E2E verification suite
 |-- Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256 # Archive.org base Live ISO checksum
-`-- README.md                   # Release documentation (5.13.0)
+`-- README.md                   # Release documentation (5.14.0)
 ```
 
 ---
@@ -375,7 +389,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official SHA-256 checksums are published alongside each ISO build (`Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256` for the public Archive.org base ISO; `Blaze-SolarEvolution-5-x86_64.iso.sha256` for local/RC builds). Signed `5.13.0` RPM packages can be verified independently using `./packaging/verify-repo.sh` as documented in [VERIFY.md](VERIFY.md).
+Official SHA-256 checksums are published alongside each ISO build (`Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256` for the public Archive.org base ISO; `Blaze-SolarEvolution-5-x86_64.iso.sha256` for local/RC builds). Signed `5.14.0` RPM packages can be verified independently using `./packaging/verify-repo.sh` as documented in [VERIFY.md](VERIFY.md).
 
 ---
 

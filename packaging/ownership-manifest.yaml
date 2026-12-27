@@ -1,5 +1,5 @@
 schema_version: 1
-distro: "Blaze SolarEvolution 5.13.0"
+distro: "Blaze SolarEvolution 5.14.0"
 base_distro: "fedora:45"
 
 # Every path under blazeos_custom_apps/ MUST match at least one explicit rule below.
@@ -733,7 +733,7 @@ rules:
     owner_rpm: "solarui-config"
   - prefix: "usr/share/backgrounds/blazeos/solarwallpapers"
     class: "first-party-rpm"
-    owner_rpm: "solarui-config"
+    owner_rpm: "solarui"
   - prefix: "usr/share/blazeos/ascii-logo.txt"
     class: "first-party-rpm"
     owner_rpm: "solarui-config"
