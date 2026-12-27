@@ -1,7 +1,7 @@
 use crate::engine::ShellEngine;
 use crate::providers::{
     CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider, ShellProvider,
-    We10xProvider,
+    SolarNativeProvider, We10xProvider,
 };
 use crate::supervisor::{ActualEngine, SolarShellSupervisor};
 use anyhow::{bail, Context, Result};
@@ -15,6 +15,7 @@ pub struct SolarShellSwitcher {
     end4_pc: Box<dyn ShellProvider>,
     ii_p3drovfx: Box<dyn ShellProvider>,
     we10x: Box<dyn ShellProvider>,
+    solar_native: Box<dyn ShellProvider>,
     profile_sync_enabled: bool,
 }
 
@@ -27,6 +28,7 @@ impl Default for SolarShellSwitcher {
             end4_pc: Box::new(End4PcProvider::new()),
             ii_p3drovfx: Box::new(IiP3drovfxProvider::new()),
             we10x: Box::new(We10xProvider::new()),
+            solar_native: Box::new(SolarNativeProvider::new()),
             profile_sync_enabled: true,
         }
     }
@@ -46,12 +48,13 @@ impl SolarShellSwitcher {
     }
 
     async fn actual(&self) -> ActualEngine {
-        let (n, c_full, e, ii, w) = tokio::join!(
+        let (n, c_full, e, ii, w, sn) = tokio::join!(
             self.noctalia.health_check(),
             self.full_caelestia.health_check(),
             self.end4_pc.health_check(),
             self.ii_p3drovfx.health_check(),
             self.we10x.health_check(),
+            self.solar_native.health_check(),
         );
         match (
             n.unwrap_or(false),
@@ -59,13 +62,15 @@ impl SolarShellSwitcher {
             e.unwrap_or(false),
             ii.unwrap_or(false),
             w.unwrap_or(false),
+            sn.unwrap_or(false),
         ) {
-            (true, false, false, false, false) => ActualEngine::Noctalia,
-            (false, true, false, false, false) => ActualEngine::Caelestia,
-            (false, false, true, false, false) => ActualEngine::End4Pc,
-            (false, false, false, true, false) => ActualEngine::IiP3drovfx,
-            (false, false, false, false, true) => ActualEngine::We10x,
-            (false, false, false, false, false) => ActualEngine::None,
+            (true, false, false, false, false, false) => ActualEngine::Noctalia,
+            (false, true, false, false, false, false) => ActualEngine::Caelestia,
+            (false, false, true, false, false, false) => ActualEngine::End4Pc,
+            (false, false, false, true, false, false) => ActualEngine::IiP3drovfx,
+            (false, false, false, false, true, false) => ActualEngine::We10x,
+            (false, false, false, false, false, true) => ActualEngine::SolarNative,
+            (false, false, false, false, false, false) => ActualEngine::None,
             _ => ActualEngine::Conflict,
         }
     }
@@ -183,6 +188,7 @@ impl SolarShellSwitcher {
             ShellEngine::End4Pc => &self.end4_pc,
             ShellEngine::IiP3drovfx => &self.ii_p3drovfx,
             ShellEngine::We10x => &self.we10x,
+            ShellEngine::SolarNative => &self.solar_native,
         };
         anyhow::ensure!(
             provider.is_installed().await,
@@ -223,16 +229,18 @@ impl SolarShellSwitcher {
     async fn transition(&self, target: ShellEngine) -> Result<()> {
         match target {
             ShellEngine::Noctalia => {
-                let (r1, r2, r3, r4) = tokio::join!(
+                let (r1, r2, r3, r4, r5) = tokio::join!(
                     self.full_caelestia.stop(),
                     self.end4_pc.stop(),
                     self.ii_p3drovfx.stop(),
                     self.we10x.stop(),
+                    self.solar_native.stop(),
                 );
                 r1?;
                 r2?;
                 r3?;
                 r4?;
+                r5?;
                 if self.profile_sync_enabled {
                     let _ = crate::we10x_profile::leave_we10x_profile().await;
                     crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::Noctalia);
@@ -240,16 +248,18 @@ impl SolarShellSwitcher {
                 self.noctalia.start().await?;
             }
             ShellEngine::Caelestia => {
-                let (r1, r2, r3, r4) = tokio::join!(
+                let (r1, r2, r3, r4, r5) = tokio::join!(
                     self.noctalia.stop(),
                     self.end4_pc.stop(),
                     self.ii_p3drovfx.stop(),
                     self.we10x.stop(),
+                    self.solar_native.stop(),
                 );
                 r1?;
                 r2?;
                 r3?;
                 r4?;
+                r5?;
                 if self.profile_sync_enabled {
                     let auto_scale = crate::settings_gui::detect_screen_resolution_and_auto_scale();
                     crate::settings_gui::apply_display_scale_if_needed(auto_scale);
@@ -259,16 +269,18 @@ impl SolarShellSwitcher {
                 self.full_caelestia.start().await?;
             }
             ShellEngine::End4Pc => {
-                let (r1, r2, r3, r4) = tokio::join!(
+                let (r1, r2, r3, r4, r5) = tokio::join!(
                     self.noctalia.stop(),
                     self.full_caelestia.stop(),
                     self.ii_p3drovfx.stop(),
                     self.we10x.stop(),
+                    self.solar_native.stop(),
                 );
                 r1?;
                 r2?;
                 r3?;
                 r4?;
+                r5?;
                 if self.profile_sync_enabled {
                     let _ = crate::we10x_profile::leave_we10x_profile().await;
                     crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::End4Pc);
@@ -276,16 +288,18 @@ impl SolarShellSwitcher {
                 self.end4_pc.start().await?;
             }
             ShellEngine::IiP3drovfx => {
-                let (r1, r2, r3, r4) = tokio::join!(
+                let (r1, r2, r3, r4, r5) = tokio::join!(
                     self.noctalia.stop(),
                     self.full_caelestia.stop(),
                     self.end4_pc.stop(),
                     self.we10x.stop(),
+                    self.solar_native.stop(),
                 );
                 r1?;
                 r2?;
                 r3?;
                 r4?;
+                r5?;
                 if self.profile_sync_enabled {
                     let _ = crate::we10x_profile::leave_we10x_profile().await;
                     crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::IiP3drovfx);
@@ -293,20 +307,41 @@ impl SolarShellSwitcher {
                 self.ii_p3drovfx.start().await?;
             }
             ShellEngine::We10x => {
-                let (r1, r2, r3, r4) = tokio::join!(
+                let (r1, r2, r3, r4, r5) = tokio::join!(
                     self.noctalia.stop(),
                     self.full_caelestia.stop(),
                     self.end4_pc.stop(),
                     self.ii_p3drovfx.stop(),
+                    self.solar_native.stop(),
                 );
                 r1?;
                 r2?;
                 r3?;
                 r4?;
+                r5?;
                 if self.profile_sync_enabled {
                     crate::we10x_profile::enter_we10x_profile().await?;
                 }
                 self.we10x.start().await?;
+            }
+            ShellEngine::SolarNative => {
+                let (r1, r2, r3, r4, r5) = tokio::join!(
+                    self.noctalia.stop(),
+                    self.full_caelestia.stop(),
+                    self.end4_pc.stop(),
+                    self.ii_p3drovfx.stop(),
+                    self.we10x.stop(),
+                );
+                r1?;
+                r2?;
+                r3?;
+                r4?;
+                r5?;
+                if self.profile_sync_enabled {
+                    let _ = crate::we10x_profile::leave_we10x_profile().await;
+                    crate::wallpaper::sync_wallpaper_config_for_engine(ShellEngine::SolarNative);
+                }
+                self.solar_native.start().await?;
             }
         }
         for _ in 0..100 {
@@ -325,6 +360,7 @@ impl SolarShellSwitcher {
             ActualEngine::End4Pc => ShellEngine::End4Pc,
             ActualEngine::IiP3drovfx => ShellEngine::IiP3drovfx,
             ActualEngine::We10x => ShellEngine::We10x,
+            ActualEngine::SolarNative => ShellEngine::SolarNative,
             ActualEngine::Conflict => {
                 bail!("Multiple full shells are active; no safe rollback target")
             }
@@ -382,6 +418,7 @@ mod tests {
         let es = Arc::new(AtomicBool::new(false));
         let iis = Arc::new(AtomicBool::new(false));
         let ws = Arc::new(AtomicBool::new(false));
+        let sns = Arc::new(AtomicBool::new(false));
         SolarShellSwitcher {
             supervisor: SolarShellSupervisor::new(),
             noctalia: Box::new(Fake {
@@ -414,6 +451,13 @@ mod tests {
             }),
             we10x: Box::new(Fake {
                 alive: ws,
+                installed: true,
+                fail_start: false,
+                fail_stop: false,
+                lie_about_start: false,
+            }),
+            solar_native: Box::new(Fake {
+                alive: sns,
                 installed: true,
                 fail_start: false,
                 fail_stop: false,
@@ -530,6 +574,31 @@ mod tests {
         });
         assert!(switcher
             .transition_with_rollback(ShellEngine::We10x, &ActualEngine::Noctalia)
+            .await
+            .is_err());
+        assert_eq!(switcher.actual().await, ActualEngine::Noctalia);
+    }
+
+    #[tokio::test]
+    async fn solar_native_transition_and_rollback_preserve_single_shell_ownership() {
+        let mut switcher = fixture(true, false, false, false);
+        switcher.transition(ShellEngine::SolarNative).await.unwrap();
+        assert_eq!(switcher.actual().await, ActualEngine::SolarNative);
+
+        // Switching back to Noctalia stops SolarNative cleanly
+        switcher.transition(ShellEngine::Noctalia).await.unwrap();
+        assert_eq!(switcher.actual().await, ActualEngine::Noctalia);
+
+        // Failed SolarNative start rolls back to Noctalia cleanly
+        switcher.solar_native = Box::new(Fake {
+            alive: Arc::new(AtomicBool::new(false)),
+            installed: true,
+            fail_start: true,
+            fail_stop: false,
+            lie_about_start: false,
+        });
+        assert!(switcher
+            .transition_with_rollback(ShellEngine::SolarNative, &ActualEngine::Noctalia)
             .await
             .is_err());
         assert_eq!(switcher.actual().await, ActualEngine::Noctalia);

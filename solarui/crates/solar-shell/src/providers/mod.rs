@@ -2,6 +2,7 @@ pub mod caelestia;
 pub mod end4_pc;
 pub mod ii_p3drovfx;
 pub mod noctalia;
+pub mod solar_native;
 pub mod we10x;
 
 use crate::actions::ShellAction;
@@ -12,6 +13,7 @@ pub use caelestia::CaelestiaProvider;
 pub use end4_pc::End4PcProvider;
 pub use ii_p3drovfx::IiP3drovfxProvider;
 pub use noctalia::NoctaliaProvider;
+pub use solar_native::SolarNativeProvider;
 pub use we10x::We10xProvider;
 
 #[async_trait]

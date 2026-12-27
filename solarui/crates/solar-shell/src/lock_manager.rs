@@ -47,7 +47,7 @@ pub fn resolve_lock_plan(
         ShellEngine::Caelestia => Some(LockStrategy::CaelestiaNative),
         ShellEngine::End4Pc => Some(LockStrategy::End4PcNative),
         ShellEngine::IiP3drovfx => Some(LockStrategy::IiP3drovfxNative),
-        ShellEngine::We10x => None,
+        ShellEngine::We10x | ShellEngine::SolarNative => None,
     };
 
     match normalized.as_str() {

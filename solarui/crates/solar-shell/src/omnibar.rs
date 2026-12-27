@@ -11176,7 +11176,8 @@ fn generate_omnibar_items_with_cfg(
         solar_common::ShellEngine::Caelestia
         | solar_common::ShellEngine::End4Pc
         | solar_common::ShellEngine::IiP3drovfx
-        | solar_common::ShellEngine::We10x => "solar-shell switch noctalia",
+        | solar_common::ShellEngine::We10x
+        | solar_common::ShellEngine::SolarNative => "solar-shell switch noctalia",
     };
     let toggle_shell_desc = match cfg.shell.engine {
         solar_common::ShellEngine::Noctalia => t(
@@ -11198,6 +11199,10 @@ fn generate_omnibar_items_with_cfg(
         solar_common::ShellEngine::We10x => t(
             "Etkin: We10X · Noctalia kabuğuna geç",
             "Active: We10X · Switch to Noctalia shell",
+        ),
+        solar_common::ShellEngine::SolarNative => t(
+            "Etkin: SolarUI Native (Beta) · Noctalia kabuğuna geç",
+            "Active: SolarUI Native (Beta) · Switch to Noctalia shell",
         ),
     };
 

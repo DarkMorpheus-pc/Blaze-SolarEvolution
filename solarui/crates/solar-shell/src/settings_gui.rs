@@ -1570,7 +1570,7 @@ pub fn apply_oom_shield_live(enabled: bool) {
     // Apply to current process first
     let _ = std::fs::write("/proc/self/oom_score_adj", score);
     // Apply to core desktop processes owned by user or via privileged helper
-    for proc_name in ["niri", "solar-shell", "noctalia", "quickshell", "solar-core"] {
+    for proc_name in ["niri", "solar-shell", "noctalia", "quickshell", "solar-core", "solarui-layer"] {
         if let Ok(out) = Command::new("pgrep").args(["-x", proc_name]).output() {
             if let Ok(pids) = String::from_utf8(out.stdout) {
                 for pid in pids.lines().map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -1638,6 +1638,13 @@ fn probe_live_health_components() -> Vec<(&'static str, String, &'static str)> {
         .unwrap_or(false)
     {
         (t("Etkin (Noctalia)", "Active (Noctalia)").to_string(), "status-dot-ok")
+    } else if Command::new("pgrep")
+        .args(["-x", "solarui-layer"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        (t("Etkin (SolarUI Native)", "Active (SolarUI Native)").to_string(), "status-dot-ok")
     } else if Command::new("pgrep")
         .args(["-f", "quickshell"])
         .output()
@@ -2344,6 +2351,16 @@ fn build_taskbar_tab() -> GtkBox {
     pos_lbl.set_halign(gtk4::Align::Start);
     pos_row.append(&pos_lbl);
 
+    let is_solar_native = engine == ShellEngine::SolarNative;
+    let native_bar_tip = t(
+        "SolarUI Native (Beta) çubuk ayarları kabuğun kendi Ayarlar penceresinden yönetilir",
+        "SolarUI Native (Beta) bar settings are managed inside its native Settings window",
+    );
+    if is_solar_native {
+        uni_status.set_text(native_bar_tip);
+        uni_status.set_visible(true);
+    }
+
     let pos_dd = DropDown::from_strings(&[t("Üst kenar", "Top edge"), t("Alt kenar", "Bottom edge")]);
     pos_dd.set_selected(if bar_state.position == "bottom" { 1 } else { 0 });
     if engine == ShellEngine::We10x {
@@ -2352,6 +2369,9 @@ fn build_taskbar_tab() -> GtkBox {
             "We10X görev çubuğu klasik alt kenara sabitlidir",
             "We10X taskbar is anchored to the bottom edge",
         )));
+    } else if is_solar_native {
+        pos_dd.set_sensitive(false);
+        pos_dd.set_tooltip_text(Some(native_bar_tip));
     }
     let st_pos = uni_status.clone();
     pos_dd.connect_selected_notify(move |dd| {
@@ -2380,6 +2400,9 @@ fn build_taskbar_tab() -> GtkBox {
     fl_chk.set_active(bar_state.floating);
     if engine == ShellEngine::We10x {
         fl_chk.set_sensitive(false);
+    } else if is_solar_native {
+        fl_chk.set_sensitive(false);
+        fl_chk.set_tooltip_text(Some(native_bar_tip));
     }
     let st_fl = uni_status.clone();
     fl_chk.connect_toggled(move |cb| {
@@ -2403,6 +2426,9 @@ fn build_taskbar_tab() -> GtkBox {
     ah_chk.set_active(bar_state.compact_or_autohide);
     if engine == ShellEngine::We10x {
         ah_chk.set_sensitive(false);
+    } else if is_solar_native {
+        ah_chk.set_sensitive(false);
+        ah_chk.set_tooltip_text(Some(native_bar_tip));
     }
     let st_ah = uni_status.clone();
     ah_chk.connect_toggled(move |cb| {
@@ -2435,6 +2461,10 @@ fn build_taskbar_tab() -> GtkBox {
         .map(|(i, _)| i as u32)
         .unwrap_or(3);
     uop_dd.set_selected(init_uop);
+    if is_solar_native {
+        uop_dd.set_sensitive(false);
+        uop_dd.set_tooltip_text(Some(native_bar_tip));
+    }
     let st_uop = uni_status.clone();
     uop_dd.connect_selected_notify(move |dd| {
         let pct = uop_vals.get(dd.selected() as usize).copied().unwrap_or(95);
@@ -2777,13 +2807,159 @@ fn update_noctalia_shell_settings(engine: &str, launcher: &str, dash: &str) {
     }
 }
 
+pub(crate) fn shell_engine_options(experimental_enabled: bool) -> Vec<(ShellEngine, &'static str)> {
+    let mut opts = vec![
+        (ShellEngine::Noctalia, "Noctalia v5"),
+        (ShellEngine::Caelestia, "Caelestia (Quickshell)"),
+        (ShellEngine::End4Pc, "end4-pC (Material 3)"),
+        (ShellEngine::IiP3drovfx, "ii-p3drovfx (Material 3 + Island)"),
+        (
+            ShellEngine::We10x,
+            t("We10X (klasik düzen)", "We10X (classic layout)"),
+        ),
+    ];
+    if experimental_enabled {
+        opts.push((
+            ShellEngine::SolarNative,
+            t(
+                "SolarUI Native (Beta — Rust/wgpu + Win10X)",
+                "SolarUI Native (Beta — Rust/wgpu + Win10X)",
+            ),
+        ));
+    }
+    opts
+}
+
+pub(crate) fn shell_engine_index(options: &[(ShellEngine, &str)], engine: ShellEngine) -> u32 {
+    options
+        .iter()
+        .position(|(e, _)| *e == engine)
+        .unwrap_or(0) as u32
+}
+
+pub(crate) fn surface_provider_for_engine(engine: ShellEngine) -> SurfaceProvider {
+    match engine {
+        ShellEngine::Noctalia => SurfaceProvider::Noctalia,
+        ShellEngine::Caelestia => SurfaceProvider::Caelestia,
+        ShellEngine::End4Pc => SurfaceProvider::End4Pc,
+        ShellEngine::IiP3drovfx => SurfaceProvider::IiP3drovfx,
+        ShellEngine::We10x => SurfaceProvider::We10x,
+        ShellEngine::SolarNative => SurfaceProvider::SolarUI,
+    }
+}
+
+fn build_solar_native_beta_card(
+    shell_status_lbl: &Label,
+    engine_dd: &DropDown,
+    active_options: &Rc<RefCell<Vec<(ShellEngine, &'static str)>>>,
+) -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 10);
+    card.add_css_class("section-box");
+
+    let header_row = GtkBox::new(Orientation::Horizontal, 8);
+    let title = Label::new(Some(t(
+        "SolarUI Native (Beta — Deneysel)",
+        "SolarUI Native (Beta — Experimental)",
+    )));
+    title.add_css_class("section-title");
+    title.set_hexpand(true);
+    title.set_halign(gtk4::Align::Start);
+    header_row.append(&title);
+
+    let installed = crate::providers::SolarNativeProvider::is_binary_available();
+    let badge = Label::new(Some(if installed {
+        t("Hazır · solarui-layer", "Ready · solarui-layer")
+    } else {
+        t("Kurulu değil · solarui-layer", "Not installed · solarui-layer")
+    }));
+    badge.add_css_class("status-text");
+    badge.set_halign(gtk4::Align::End);
+    header_row.append(&badge);
+    card.append(&header_row);
+
+    let desc = Label::new(Some(t(
+        "Yerel Rust + wgpu masaüstü kabuğu: Dinamik Ada 2.0 (Notch / Sculpted / Island), M3 Expressive yay fiziği ve Win10X tarzı arka plana uygulama atıp yumuşak animasyonla genişleyen görev çubuğu (Ctrl+Space veya görev çubuğu düğmesi).",
+        "Native Rust + wgpu desktop shell featuring Dynamic Island 2.0 (Notch / Sculpted / Island), M3 Expressive spring physics, and a Win10X-style expanding taskbar with window backgrounding (Ctrl+Space or taskbar button).",
+    )));
+    desc.add_css_class("setting-subtext");
+    desc.set_wrap(true);
+    desc.set_xalign(0.0);
+    desc.set_halign(gtk4::Align::Start);
+    card.append(&desc);
+
+    let actions_row = GtkBox::new(Orientation::Horizontal, 8);
+    let switch_beta_btn = Button::with_label(t(
+        "SolarUI Native (Beta) kabuğuna geç",
+        "Switch to SolarUI Native (Beta)",
+    ));
+    switch_beta_btn.add_css_class("action-btn");
+    switch_beta_btn.set_sensitive(installed);
+    if !installed {
+        switch_beta_btn.set_tooltip_text(Some(t(
+            "solarui-layer ikilisi /usr/bin veya ~/.local/bin altında bulunamadı",
+            "solarui-layer binary not found in /usr/bin or ~/.local/bin",
+        )));
+    }
+    let st_beta = shell_status_lbl.clone();
+    let dd_beta = engine_dd.clone();
+    let opts_beta = active_options.clone();
+    switch_beta_btn.connect_clicked(move |_| {
+        let idx = shell_engine_index(&opts_beta.borrow(), ShellEngine::SolarNative);
+        dd_beta.set_selected(idx);
+        update_noctalia_shell_settings("solar-native", "solarui", "solarui");
+        st_beta.set_text(t(
+            "SolarUI Native (Beta) kabuğuna geçiş başlatıldı",
+            "Switching to SolarUI Native (Beta) shell...",
+        ));
+        st_beta.set_visible(true);
+        std::thread::spawn(|| {
+            let _ = Command::new("solar-shell")
+                .args(["switch", "solar-native"])
+                .status();
+        });
+    });
+    actions_row.append(&switch_beta_btn);
+
+    let open_island_btn = Button::with_label(t(
+        "Yerel kabuk ayarlarını aç",
+        "Open native shell settings",
+    ));
+    open_island_btn.add_css_class("secondary-btn");
+    open_island_btn.set_sensitive(installed);
+    let st_open = shell_status_lbl.clone();
+    open_island_btn.connect_clicked(move |_| {
+        if SolarConfig::load().shell.engine != ShellEngine::SolarNative {
+            st_open.set_text(t(
+                "Önce 'SolarUI Native (Beta) kabuğuna geç' ile deneysel kabuğu etkinleştirin",
+                "Switch to SolarUI Native (Beta) first before opening its native settings",
+            ));
+            st_open.set_visible(true);
+            return;
+        }
+        st_open.set_text(t(
+            "SolarUI Native yerel ayarları açılıyor...",
+            "Opening SolarUI Native settings...",
+        ));
+        st_open.set_visible(true);
+        std::thread::spawn(|| {
+            let _ = Command::new("solar-shell")
+                .args(["route", "settings"])
+                .status();
+        });
+    });
+    actions_row.append(&open_island_btn);
+
+    card.append(&actions_row);
+    card
+}
+
 fn build_shell_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
         t("Masaüstü kabuğu", "Desktop shell"),
         t(
-            "Noctalia, Caelestia, end4-pC, ii-p3drovfx ve We10X kabukları arasında geçiş yapın",
-            "Switch between Noctalia, Caelestia, end4-pC, ii-p3drovfx, and We10X desktop shells",
+            "Noctalia, Caelestia, end4-pC, ii-p3drovfx, We10X ve deneysel SolarUI Native kabukları arasında geçiş yapın",
+            "Switch between Noctalia, Caelestia, end4-pC, ii-p3drovfx, We10X, and experimental SolarUI Native shells",
         ),
     ));
 
@@ -2806,6 +2982,8 @@ fn build_shell_tab() -> GtkBox {
     sec.append(&desc);
 
     let cfg = SolarConfig::load();
+    let init_exp = cfg.shell.experimental_features || cfg.shell.engine == ShellEngine::SolarNative;
+    let active_options = Rc::new(RefCell::new(shell_engine_options(init_exp)));
 
     // 1. Shell Engine Selector
     let row1 = GtkBox::new(Orientation::Horizontal, 12);
@@ -2815,22 +2993,10 @@ fn build_shell_tab() -> GtkBox {
     lbl1.set_halign(gtk4::Align::Start);
     row1.append(&lbl1);
 
-    let engines = [
-        "Noctalia v5",
-        "Caelestia (Quickshell)",
-        "end4-pC (Material 3)",
-        "ii-p3drovfx (Material 3 + Island)",
-        t("We10X (klasik düzen)", "We10X (classic layout)"),
-    ];
-    let engine_model = StringList::new(&engines);
+    let init_labels: Vec<&str> = active_options.borrow().iter().map(|(_, lbl)| *lbl).collect();
+    let engine_model = StringList::new(&init_labels);
     let engine_dd = DropDown::new(Some(engine_model), None::<gtk4::Expression>);
-    let active_idx = match cfg.shell.engine {
-        ShellEngine::Noctalia => 0,
-        ShellEngine::Caelestia => 1,
-        ShellEngine::End4Pc => 2,
-        ShellEngine::IiP3drovfx => 3,
-        ShellEngine::We10x => 4,
-    };
+    let active_idx = shell_engine_index(&active_options.borrow(), cfg.shell.engine);
     engine_dd.set_selected(active_idx);
     row1.append(&engine_dd);
     sec.append(&row1);
@@ -2844,6 +3010,7 @@ fn build_shell_tab() -> GtkBox {
     apply_btn.set_halign(gtk4::Align::Start);
 
     let engine_dd_clone = engine_dd.clone();
+    let active_options_apply = active_options.clone();
 
     let shell_status_lbl = Label::new(None);
     shell_status_lbl.add_css_class("status-text");
@@ -2852,20 +3019,13 @@ fn build_shell_tab() -> GtkBox {
 
     let shell_status_clone = shell_status_lbl.clone();
     apply_btn.connect_clicked(move |_| {
-        let target_engine = match engine_dd_clone.selected() {
-            0 => ShellEngine::Noctalia,
-            1 => ShellEngine::Caelestia,
-            2 => ShellEngine::End4Pc,
-            3 => ShellEngine::IiP3drovfx,
-            _ => ShellEngine::We10x,
-        };
-        let target_provider = match target_engine {
-            ShellEngine::Noctalia => SurfaceProvider::Noctalia,
-            ShellEngine::Caelestia => SurfaceProvider::Caelestia,
-            ShellEngine::End4Pc => SurfaceProvider::End4Pc,
-            ShellEngine::IiP3drovfx => SurfaceProvider::IiP3drovfx,
-            ShellEngine::We10x => SurfaceProvider::We10x,
-        };
+        let idx = engine_dd_clone.selected() as usize;
+        let target_engine = active_options_apply
+            .borrow()
+            .get(idx)
+            .map(|(e, _)| *e)
+            .unwrap_or(ShellEngine::Noctalia);
+        let target_provider = surface_provider_for_engine(target_engine);
 
         // Do NOT overwrite cfg.shell.engine before running `solar-shell switch <engine>`
         // so `switcher.rs` knows the true previous engine and can roll back on failure!
@@ -2942,6 +3102,91 @@ fn build_shell_tab() -> GtkBox {
     sec.append(&btn_box);
     sec.append(&shell_status_lbl);
 
+    // 2b. Deneysel Özellikler (Beta) Opt-In Gate for SolarUI Native
+    let beta_card = build_solar_native_beta_card(&shell_status_lbl, &engine_dd, &active_options);
+    beta_card.set_visible(init_exp);
+
+    let exp_sep = Separator::new(Orientation::Horizontal);
+    sec.append(&exp_sep);
+
+    let exp_box = GtkBox::new(Orientation::Vertical, 4);
+    let exp_check = CheckButton::with_label(t(
+        "Deneysel özellikler (Beta)",
+        "Experimental features (Beta)",
+    ));
+    exp_check.add_css_class("setting-label");
+    exp_check.set_active(init_exp);
+    exp_box.append(&exp_check);
+
+    let exp_sub = Label::new(Some(t(
+        "Onaylandığında yerel Rust/wgpu SolarUI Native (Beta) kabuğu (Dinamik Ada 2.0 + Win10X arka plan görev çubuğu) Etkin kabuk listesinde açılır.",
+        "When enabled, unlocks the native Rust/wgpu SolarUI Native (Beta) shell (Dynamic Island 2.0 + Win10X expanding taskbar) in the Active shell selector.",
+    )));
+    exp_sub.add_css_class("setting-subtext");
+    exp_sub.set_wrap(true);
+    exp_sub.set_xalign(0.0);
+    exp_sub.set_halign(gtk4::Align::Start);
+    exp_sub.set_margin_start(28);
+    exp_box.append(&exp_sub);
+
+    {
+        let dd_exp = engine_dd.clone();
+        let opts_exp = active_options.clone();
+        let beta_card_exp = beta_card.clone();
+        let status_exp = shell_status_lbl.clone();
+        exp_check.connect_toggled(move |chk| {
+            let enabled = chk.is_active();
+            let _ = SolarConfig::update(|c| {
+                c.shell.experimental_features = enabled;
+            });
+            let prev_engine = {
+                let cur_opts = opts_exp.borrow();
+                cur_opts
+                    .get(dd_exp.selected() as usize)
+                    .map(|(e, _)| *e)
+                    .unwrap_or(ShellEngine::Noctalia)
+            };
+            let new_opts = shell_engine_options(enabled);
+            let new_labels: Vec<&str> = new_opts.iter().map(|(_, l)| *l).collect();
+            let next_selected = if !enabled && prev_engine == ShellEngine::SolarNative {
+                0
+            } else {
+                shell_engine_index(&new_opts, prev_engine)
+            };
+            *opts_exp.borrow_mut() = new_opts;
+            dd_exp.set_model(Some(&StringList::new(&new_labels)));
+            dd_exp.set_selected(next_selected);
+            beta_card_exp.set_visible(enabled);
+
+            if enabled {
+                status_exp.set_text(t(
+                    "Deneysel özellikler açıldı: SolarUI Native (Beta) artık kabuk listesinden seçilebilir",
+                    "Experimental features enabled: SolarUI Native (Beta) is now available in the shell selector",
+                ));
+                status_exp.set_visible(true);
+            } else if SolarConfig::load().shell.engine == ShellEngine::SolarNative {
+                status_exp.set_text(t(
+                    "Deneysel özellikler kapatıldı — Noctalia kabuğuna dönülüyor...",
+                    "Experimental features disabled — switching back to Noctalia...",
+                ));
+                status_exp.set_visible(true);
+                update_noctalia_shell_settings("noctalia", "noctalia", "noctalia");
+                std::thread::spawn(|| {
+                    let _ = Command::new("solar-shell")
+                        .args(["switch", "noctalia"])
+                        .status();
+                });
+            } else {
+                status_exp.set_text(t(
+                    "Deneysel özellikler kapatıldı: SolarUI Native (Beta) gizlendi",
+                    "Experimental features disabled: SolarUI Native (Beta) hidden",
+                ));
+                status_exp.set_visible(true);
+            }
+        });
+    }
+    sec.append(&exp_box);
+
     let sound_sep = Separator::new(Orientation::Horizontal);
     sec.append(&sound_sep);
     let sound_row = GtkBox::new(Orientation::Horizontal, 12);
@@ -2976,6 +3221,7 @@ fn build_shell_tab() -> GtkBox {
     sec.append(&sound_row);
 
     tab.append(&sec);
+    tab.append(&beta_card);
 
     // 3. Per-Shell Fine-Tuning Cards
     tab.append(&build_noctalia_fine_card());
@@ -9945,6 +10191,23 @@ mod tests {
 
         let cursors = list_installed_cursor_themes_in_dirs(&[root.to_path_buf()]);
         assert_eq!(cursors, vec!["Moga-Cursor".to_string()]);
+    }
+
+    #[test]
+    fn experimental_features_gate_controls_solar_native_visibility() {
+        let stable = shell_engine_options(false);
+        assert_eq!(stable.len(), 5);
+        assert!(!stable.iter().any(|(e, _)| *e == ShellEngine::SolarNative));
+
+        let beta = shell_engine_options(true);
+        assert_eq!(beta.len(), 6);
+        assert_eq!(beta[5].0, ShellEngine::SolarNative);
+        assert_eq!(shell_engine_index(&beta, ShellEngine::SolarNative), 5);
+        assert_eq!(shell_engine_index(&stable, ShellEngine::SolarNative), 0);
+        assert_eq!(
+            surface_provider_for_engine(ShellEngine::SolarNative),
+            SurfaceProvider::SolarUI
+        );
     }
 }
 

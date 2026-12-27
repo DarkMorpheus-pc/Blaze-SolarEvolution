@@ -7,7 +7,7 @@ use tracing::{info, warn};
 use crate::engine::ShellEngine;
 use crate::providers::{
     CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider, ShellProvider,
-    We10xProvider,
+    SolarNativeProvider, We10xProvider,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,6 +38,7 @@ pub enum ActualEngine {
     End4Pc,
     IiP3drovfx,
     We10x,
+    SolarNative,
     Conflict,
     None,
     Failed(String),
@@ -51,6 +52,7 @@ impl ActualEngine {
             ActualEngine::End4Pc => "end4-pc",
             ActualEngine::IiP3drovfx => "ii-p3drovfx",
             ActualEngine::We10x => "we10x",
+            ActualEngine::SolarNative => "solar-native",
             ActualEngine::Conflict => "conflict",
             ActualEngine::None => "none",
             ActualEngine::Failed(_) => "failed",
@@ -65,6 +67,7 @@ pub struct SolarShellSupervisor {
     end4_pc: End4PcProvider,
     ii_p3drovfx: IiP3drovfxProvider,
     we10x: We10xProvider,
+    solar_native: SolarNativeProvider,
 }
 
 impl Default for SolarShellSupervisor {
@@ -77,6 +80,7 @@ impl Default for SolarShellSupervisor {
             end4_pc: End4PcProvider::new(),
             ii_p3drovfx: IiP3drovfxProvider::new(),
             we10x: We10xProvider::new(),
+            solar_native: SolarNativeProvider::new(),
         }
     }
 }
@@ -130,6 +134,7 @@ impl WatchdogCircuitBreaker {
                 | ActualEngine::End4Pc
                 | ActualEngine::IiP3drovfx
                 | ActualEngine::We10x
+                | ActualEngine::SolarNative
         )
     }
 
@@ -240,6 +245,7 @@ impl SolarShellSupervisor {
             ShellEngine::End4Pc => solar_common::SurfaceProvider::End4Pc,
             ShellEngine::IiP3drovfx => solar_common::SurfaceProvider::IiP3drovfx,
             ShellEngine::We10x => solar_common::SurfaceProvider::We10x,
+            ShellEngine::SolarNative => solar_common::SurfaceProvider::SolarUI,
         };
         SolarConfig::update(|cfg| {
             cfg.shell.engine = state.desired_engine;
@@ -444,24 +450,27 @@ impl SolarShellSupervisor {
                 | (ShellEngine::End4Pc, ActualEngine::End4Pc)
                 | (ShellEngine::IiP3drovfx, ActualEngine::IiP3drovfx)
                 | (ShellEngine::We10x, ActualEngine::We10x)
+                | (ShellEngine::SolarNative, ActualEngine::SolarNative)
         )
     }
 
     pub async fn detect_actual_engine_fast(&self) -> ActualEngine {
-        let (n_alive, c_alive, e_alive, ii_alive, w_alive) = tokio::join!(
+        let (n_alive, c_alive, e_alive, ii_alive, w_alive, sn_alive) = tokio::join!(
             self.noctalia.process_alive(),
             self.full_caelestia_or_caelestia_alive(),
             self.end4_pc.process_alive(),
             self.ii_p3drovfx.process_alive(),
             self.we10x.process_alive(),
+            self.solar_native.process_alive(),
         );
-        match (n_alive, c_alive, e_alive, ii_alive, w_alive) {
-            (true, false, false, false, false) => ActualEngine::Noctalia,
-            (false, true, false, false, false) => ActualEngine::Caelestia,
-            (false, false, true, false, false) => ActualEngine::End4Pc,
-            (false, false, false, true, false) => ActualEngine::IiP3drovfx,
-            (false, false, false, false, true) => ActualEngine::We10x,
-            (false, false, false, false, false) => ActualEngine::None,
+        match (n_alive, c_alive, e_alive, ii_alive, w_alive, sn_alive) {
+            (true, false, false, false, false, false) => ActualEngine::Noctalia,
+            (false, true, false, false, false, false) => ActualEngine::Caelestia,
+            (false, false, true, false, false, false) => ActualEngine::End4Pc,
+            (false, false, false, true, false, false) => ActualEngine::IiP3drovfx,
+            (false, false, false, false, true, false) => ActualEngine::We10x,
+            (false, false, false, false, false, true) => ActualEngine::SolarNative,
+            (false, false, false, false, false, false) => ActualEngine::None,
             _ => ActualEngine::Conflict,
         }
     }
@@ -471,26 +480,29 @@ impl SolarShellSupervisor {
     }
 
     pub async fn detect_actual_engine(&self) -> ActualEngine {
-        let (n_res, c_res, e_res, ii_res, w_res) = tokio::join!(
+        let (n_res, c_res, e_res, ii_res, w_res, sn_res) = tokio::join!(
             self.noctalia.health_check(),
             self.caelestia.health_check(),
             self.end4_pc.health_check(),
             self.ii_p3drovfx.health_check(),
             self.we10x.health_check(),
+            self.solar_native.health_check(),
         );
         let n_alive = n_res.unwrap_or(false);
         let c_alive = c_res.unwrap_or(false);
         let e_alive = e_res.unwrap_or(false);
         let ii_alive = ii_res.unwrap_or(false);
         let w_alive = w_res.unwrap_or(false);
+        let sn_alive = sn_res.unwrap_or(false);
 
-        match (n_alive, c_alive, e_alive, ii_alive, w_alive) {
-            (true, false, false, false, false) => ActualEngine::Noctalia,
-            (false, true, false, false, false) => ActualEngine::Caelestia,
-            (false, false, true, false, false) => ActualEngine::End4Pc,
-            (false, false, false, true, false) => ActualEngine::IiP3drovfx,
-            (false, false, false, false, true) => ActualEngine::We10x,
-            (false, false, false, false, false) => ActualEngine::None,
+        match (n_alive, c_alive, e_alive, ii_alive, w_alive, sn_alive) {
+            (true, false, false, false, false, false) => ActualEngine::Noctalia,
+            (false, true, false, false, false, false) => ActualEngine::Caelestia,
+            (false, false, true, false, false, false) => ActualEngine::End4Pc,
+            (false, false, false, true, false, false) => ActualEngine::IiP3drovfx,
+            (false, false, false, false, true, false) => ActualEngine::We10x,
+            (false, false, false, false, false, true) => ActualEngine::SolarNative,
+            (false, false, false, false, false, false) => ActualEngine::None,
             _ => ActualEngine::Conflict,
         }
     }
@@ -723,6 +735,14 @@ mod tests {
             ShellEngine::We10x,
             &ActualEngine::We10x
         ));
+        assert!(SolarShellSupervisor::is_reconciled(
+            ShellEngine::SolarNative,
+            &ActualEngine::SolarNative
+        ));
+        assert!(!SolarShellSupervisor::is_reconciled(
+            ShellEngine::SolarNative,
+            &ActualEngine::Noctalia
+        ));
         // Uyuşmazlık durumları
         assert!(!SolarShellSupervisor::is_reconciled(
             ShellEngine::Noctalia,
@@ -779,6 +799,7 @@ binds {
         assert!(breaker.record_failure(ShellEngine::End4Pc));
         assert!(breaker.is_tripped_for(ShellEngine::End4Pc));
         assert!(breaker.should_skip_reconcile(ShellEngine::End4Pc, &ActualEngine::Noctalia));
+        assert!(breaker.should_skip_reconcile(ShellEngine::End4Pc, &ActualEngine::SolarNative));
         // Repeated failures while tripped do not re-spam notifications
         assert!(!breaker.record_failure(ShellEngine::End4Pc));
 

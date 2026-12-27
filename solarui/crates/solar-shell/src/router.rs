@@ -5,7 +5,7 @@ use crate::actions::ShellAction;
 use crate::engine::{ShellEngine, SolarShellConfig, SurfaceProvider};
 use crate::providers::{
     CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider, ShellProvider,
-    We10xProvider,
+    SolarNativeProvider, We10xProvider,
 };
 
 pub struct SolarSurfaceRouter {
@@ -14,6 +14,7 @@ pub struct SolarSurfaceRouter {
     end4_pc: End4PcProvider,
     ii_p3drovfx: IiP3drovfxProvider,
     we10x: We10xProvider,
+    solar_native: SolarNativeProvider,
 }
 
 impl Default for SolarSurfaceRouter {
@@ -24,6 +25,7 @@ impl Default for SolarSurfaceRouter {
             end4_pc: End4PcProvider::new(),
             ii_p3drovfx: IiP3drovfxProvider::new(),
             we10x: We10xProvider::new(),
+            solar_native: SolarNativeProvider::new(),
         }
     }
 }
@@ -41,6 +43,7 @@ impl SolarSurfaceRouter {
             ShellEngine::End4Pc => SurfaceProvider::End4Pc,
             ShellEngine::IiP3drovfx => SurfaceProvider::IiP3drovfx,
             ShellEngine::We10x => SurfaceProvider::We10x,
+            ShellEngine::SolarNative => SurfaceProvider::SolarUI,
         }
     }
 
@@ -77,6 +80,9 @@ impl SolarSurfaceRouter {
             SurfaceProvider::IiP3drovfx => self.ii_p3drovfx.dispatch(action).await,
             SurfaceProvider::We10x => self.we10x.dispatch(action).await,
             SurfaceProvider::SolarUI => {
+                if shell_cfg.engine == ShellEngine::SolarNative {
+                    return self.solar_native.dispatch(action).await;
+                }
                 match action {
                     ShellAction::Overview => {
                         let _ = tokio::process::Command::new("niri")
@@ -167,5 +173,19 @@ mod tests {
         assert_eq!(router.provider_for(ShellAction::Launcher, &cfg), SurfaceProvider::We10x);
         assert_eq!(router.provider_for(ShellAction::ControlCenter, &cfg), SurfaceProvider::We10x);
         assert_eq!(router.provider_for(ShellAction::WindowSwitcher, &cfg), SurfaceProvider::We10x);
+    }
+
+    #[test]
+    fn test_router_solar_native_mode() {
+        let router = SolarSurfaceRouter::new();
+        let cfg = SolarShellConfig {
+            engine: ShellEngine::SolarNative,
+            ..Default::default()
+        };
+        assert_eq!(router.provider_for(ShellAction::Launcher, &cfg), SurfaceProvider::SolarUI);
+        assert_eq!(router.provider_for(ShellAction::ControlCenter, &cfg), SurfaceProvider::SolarUI);
+        assert_eq!(router.provider_for(ShellAction::Dashboard, &cfg), SurfaceProvider::SolarUI);
+        assert_eq!(router.provider_for(ShellAction::Settings, &cfg), SurfaceProvider::SolarUI);
+        assert_eq!(router.provider_for(ShellAction::WindowSwitcher, &cfg), SurfaceProvider::SolarUI);
     }
 }

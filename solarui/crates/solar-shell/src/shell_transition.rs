@@ -24,6 +24,7 @@ pub fn target_display_name(target: ShellEngine) -> &'static str {
         ShellEngine::End4Pc => "end4-pC",
         ShellEngine::IiP3drovfx => "ii-p3drovfx",
         ShellEngine::We10x => "We10X",
+        ShellEngine::SolarNative => "SolarUI Native (Beta)",
     }
 }
 

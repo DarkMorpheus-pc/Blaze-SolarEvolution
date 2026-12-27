@@ -1100,6 +1100,7 @@ fn shell_display_name(engine: crate::engine::ShellEngine) -> &'static str {
         crate::engine::ShellEngine::End4Pc => "end4-pC",
         crate::engine::ShellEngine::IiP3drovfx => "ii-p3drovfx",
         crate::engine::ShellEngine::We10x => "We10X",
+        crate::engine::ShellEngine::SolarNative => "SolarUI Native (Beta)",
     }
 }
 
@@ -3402,6 +3403,7 @@ fn build_gamezone_ui(main_loop: glib::MainLoop) {
                 crate::engine::ShellEngine::End4Pc => crate::engine::ShellEngine::IiP3drovfx,
                 crate::engine::ShellEngine::IiP3drovfx => crate::engine::ShellEngine::We10x,
                 crate::engine::ShellEngine::We10x => crate::engine::ShellEngine::Noctalia,
+                crate::engine::ShellEngine::SolarNative => crate::engine::ShellEngine::Noctalia,
             };
             let next_prov = match next_eng {
                 crate::engine::ShellEngine::Noctalia => crate::engine::SurfaceProvider::Noctalia,
@@ -3411,6 +3413,7 @@ fn build_gamezone_ui(main_loop: glib::MainLoop) {
                     crate::engine::SurfaceProvider::IiP3drovfx
                 }
                 crate::engine::ShellEngine::We10x => crate::engine::SurfaceProvider::We10x,
+                crate::engine::ShellEngine::SolarNative => crate::engine::SurfaceProvider::SolarUI,
             };
             let _ = solar_common::SolarConfig::update(|c| {
                 c.shell.engine = next_eng;

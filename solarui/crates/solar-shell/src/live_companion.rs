@@ -739,9 +739,12 @@ fn extract_wallpaper_seed_argb(wallpaper_path: &str) -> Option<u32> {
 
 pub fn resolve_live_edge_aurora_palette(cfg: &SolarConfig) -> EdgeAuroraPalette {
     // Active shell's own Material You JSON comes first for Noctalia / Caelestia / end4-pC;
-    // for We10X (which has no Material You JSON writer), sample the active wallpaper directly
-    // before falling back to other shells' cached JSONs.
-    if cfg.shell.engine != solar_common::ShellEngine::We10x {
+    // for We10X and SolarNative (which write no Material You JSON), sample the active wallpaper
+    // directly before falling back to other shells' cached JSONs.
+    if !matches!(
+        cfg.shell.engine,
+        solar_common::ShellEngine::We10x | solar_common::ShellEngine::SolarNative
+    ) {
         if let Ok(home) = std::env::var("HOME") {
             let hp = PathBuf::from(home);
             let active_shell_json = match cfg.shell.engine {
@@ -750,7 +753,9 @@ pub fn resolve_live_edge_aurora_palette(cfg: &SolarConfig) -> EdgeAuroraPalette 
                 solar_common::ShellEngine::End4Pc | solar_common::ShellEngine::IiP3drovfx => {
                     hp.join(".local/state/quickshell/user/generated/colors.json")
                 }
-                solar_common::ShellEngine::We10x => unreachable!(),
+                solar_common::ShellEngine::We10x | solar_common::ShellEngine::SolarNative => {
+                    unreachable!()
+                }
             };
             if let Ok(raw) = fs::read_to_string(&active_shell_json) {
                 if let Some(palette) = EdgeAuroraPalette::parse_shell_palette_json(&raw) {

@@ -1030,6 +1030,7 @@ async fn main() -> Result<()> {
                     engine::ShellEngine::End4Pc => engine::SurfaceProvider::End4Pc,
                     engine::ShellEngine::IiP3drovfx => engine::SurfaceProvider::IiP3drovfx,
                     engine::ShellEngine::We10x => engine::SurfaceProvider::We10x,
+                    engine::ShellEngine::SolarNative => engine::SurfaceProvider::SolarUI,
                 };
                 SolarConfig::update(|c| {
                     c.shell.engine = engine;
@@ -1611,8 +1612,14 @@ async fn run_gamezone_shell_session() -> Result<()> {
     let we10x = providers::We10xProvider::default();
     let _ = we10x.stop().await;
 
+    let solar_native = providers::SolarNativeProvider::default();
+    let _ = solar_native.stop().await;
+
     let _ = std::process::Command::new("pkill")
         .args(["-TERM", "-x", "noctalia"])
+        .status();
+    let _ = std::process::Command::new("pkill")
+        .args(["-TERM", "-x", "solarui-layer"])
         .status();
     let _ = std::process::Command::new("pkill")
         .args(["-TERM", "-f", "(qs|quickshell).*caelestia"])

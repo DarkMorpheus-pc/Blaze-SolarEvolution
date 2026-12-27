@@ -616,7 +616,7 @@ pub fn sync_wallpaper_config_for_engine(target: ShellEngine) {
             update_noctalia_wallpaper_toml(&home.join(".local/state/noctalia/settings.toml"), &clean_path);
             update_noctalia_wallpaper_toml(&home.join(".config/noctalia/settings.toml"), &clean_path);
         }
-        ShellEngine::We10x => {}
+        ShellEngine::We10x | ShellEngine::SolarNative => {}
     }
 }
 

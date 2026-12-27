@@ -457,6 +457,12 @@ pub fn load_unified_bar_in_home(
             compact_or_autohide: false,
             opacity_pct: cfg.shell.we10x_taskbar_opacity_pct.clamp(45, 100),
         },
+        ShellEngine::SolarNative => UnifiedBarSettings {
+            position: "bottom".to_string(),
+            floating: true,
+            compact_or_autohide: false,
+            opacity_pct: 92,
+        },
     }
 }
 
@@ -503,8 +509,8 @@ pub fn save_unified_bar_in_home(
             s.transparency_enable = opacity_pct < 98;
             save_illogical_settings_in_home(home, is_ii, &s)?;
         }
-        ShellEngine::We10x => {
-            // We10X persists opacity via SolarConfig in caller / live save helper
+        ShellEngine::We10x | ShellEngine::SolarNative => {
+            // Managed natively by SolarConfig / solarui-layer's own settings
         }
     }
     Ok(())

@@ -56,6 +56,9 @@ fn is_shell_or_helper_cmdline(cmd: &str) -> Option<&'static str> {
     if lower.contains("noctalia") && !lower.contains("solar-shell") {
         return Some("noctalia");
     }
+    if lower.contains("solarui-layer") && !lower.contains(" msg ") && !lower.contains(" ctl ") {
+        return Some("solarui-layer");
+    }
     if lower.contains("privacy_probe.py") {
         return Some("privacy_probe.py");
     }
@@ -234,6 +237,7 @@ pub async fn run_bsm_fullscreen_session(dry_run: bool) -> Result<()> {
     let _ = providers::End4PcProvider::default().stop().await;
     let _ = providers::IiP3drovfxProvider::default().stop().await;
     let _ = providers::We10xProvider::default().stop().await;
+    let _ = providers::SolarNativeProvider::default().stop().await;
 
     for pattern in [
         "(qs|quickshell).*caelestia",
@@ -249,6 +253,7 @@ pub async fn run_bsm_fullscreen_session(dry_run: bool) -> Result<()> {
         let _ = Command::new("pkill").args(["-TERM", "-f", pattern]).status();
     }
     let _ = Command::new("pkill").args(["-TERM", "-x", "noctalia"]).status();
+    let _ = Command::new("pkill").args(["-TERM", "-x", "solarui-layer"]).status();
 
     // Ensure macOS VM is running (attaches cleanly without interrupting an already live VM).
     if host.verified_pid().is_none() {

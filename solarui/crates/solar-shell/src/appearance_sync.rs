@@ -172,12 +172,21 @@ pub fn apply_managed_blur_block(raw_kdl: &str, cfg: &SolarConfig) -> String {
         EXCLUDED_BLUR_APP_ID_REGEX
     ));
 
-    // Unified Wallpaper Backdrop Layer Rule: keeps Noctalia, Caelestia, end4-pC static
+    // Unified Wallpaper Backdrop Layer Rule: keeps Noctalia, Caelestia, end4-pC, SolarUI Native
     // background surfaces and SolarWallpaper live video together in Niri's Backdrop so
     // both xray-true blurred windows and the empty desktop stay 100% synchronized.
     block.push_str(
-        "layer-rule {\n    match namespace=\"^(noctalia-(desktop-widget|wallpaper).*|quickshell:wallpaper|caelestia-background|solar-wallpaper-bg)$\"\n    place-within-backdrop true\n}\n",
+        "layer-rule {\n    match namespace=\"^(noctalia-(desktop-widget|wallpaper).*|quickshell:wallpaper|caelestia-background|solar-wallpaper-bg|solarui-bg)$\"\n    place-within-backdrop true\n}\n",
     );
+    if tokens.blur_active {
+        block.push_str(
+            "layer-rule {\n    match namespace=\"^(solarui-bar|solarui-shell)$\"\n    background-effect {\n        blur true\n        xray true\n    }\n}\n",
+        );
+    } else {
+        block.push_str(
+            "layer-rule {\n    match namespace=\"^(solarui-bar|solarui-shell)$\"\n    background-effect {\n        blur false\n    }\n}\n",
+        );
+    }
 
     block.push_str(BLUR_BLOCK_END);
     block.push('\n');
@@ -980,7 +989,7 @@ pub fn reload_active_quickshell_for_icon_change(cfg: &SolarConfig) {
         rt.block_on(async move {
             use crate::providers::{
                 CaelestiaProvider, End4PcProvider, IiP3drovfxProvider, NoctaliaProvider,
-                ShellProvider, We10xProvider,
+                ShellProvider, SolarNativeProvider, We10xProvider,
             };
             match engine {
                 ShellEngine::Noctalia => {
@@ -1005,6 +1014,11 @@ pub fn reload_active_quickshell_for_icon_change(cfg: &SolarConfig) {
                 }
                 ShellEngine::We10x => {
                     let p = We10xProvider::new();
+                    let _ = p.stop().await;
+                    let _ = p.start().await;
+                }
+                ShellEngine::SolarNative => {
+                    let p = SolarNativeProvider::new();
                     let _ = p.stop().await;
                     let _ = p.start().await;
                 }

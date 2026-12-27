@@ -1739,6 +1739,7 @@ pub fn resolve_edge_aurora_palette(cfg: &crate::config::SolarConfig) -> EdgeAuro
             crate::config::ShellEngine::End4Pc => [end4, noctalia, caelestia],
             crate::config::ShellEngine::IiP3drovfx => [end4, noctalia, caelestia],
             crate::config::ShellEngine::We10x => [noctalia, caelestia, end4],
+            crate::config::ShellEngine::SolarNative => [noctalia, caelestia, end4],
         };
 
         for path in ordered_paths {

@@ -756,6 +756,8 @@ pub enum ShellEngine {
     #[serde(rename = "ii-p3drovfx")]
     IiP3drovfx,
     We10x,
+    #[serde(rename = "solar-native")]
+    SolarNative,
 }
 
 impl<'de> Deserialize<'de> for ShellEngine {
@@ -776,6 +778,7 @@ impl ShellEngine {
             ShellEngine::End4Pc => "end4-pc",
             ShellEngine::IiP3drovfx => "ii-p3drovfx",
             ShellEngine::We10x => "we10x",
+            ShellEngine::SolarNative => "solar-native",
         }
     }
 }
@@ -795,10 +798,13 @@ impl std::str::FromStr for ShellEngine {
             "end4-pc" | "end4pc" | "end4" => Ok(ShellEngine::End4Pc),
             "ii-p3drovfx" | "p3drovfx" | "ii-vynx" => Ok(ShellEngine::IiP3drovfx),
             "we10x" | "we10xos" | "win10" | "windows10" => Ok(ShellEngine::We10x),
+            "solar-native" | "solarui-native" | "solarui-layer" | "solar-expressive" => {
+                Ok(ShellEngine::SolarNative)
+            }
             // Legacy Hybrid configurations migrate to the safe single-shell mode.
             "hybrid" | "mixed" | "surface-router" => Ok(ShellEngine::Noctalia),
             other => Err(format!(
-                "Bilinmeyen kabuk motoru: '{}'. Geçerli seçenekler: noctalia, caelestia, end4-pc, ii-p3drovfx, we10x",
+                "Bilinmeyen kabuk motoru: '{}'. Geçerli seçenekler: noctalia, caelestia, end4-pc, ii-p3drovfx, we10x, solar-native",
                 other
             )),
         }
@@ -943,6 +949,9 @@ pub struct SolarShellConfig {
     /// Optional subtle low-pass acoustic pulse during GTA-style shell dimension switch (default false)
     #[serde(default)]
     pub transition_sound: bool,
+    /// Opt-in flag unlocking experimental beta shells (such as `solar-native` Rust/wgpu shell) in SolarUI Settings
+    #[serde(default)]
+    pub experimental_features: bool,
 }
 
 fn default_surface_noctalia() -> SurfaceProvider {
@@ -990,6 +999,7 @@ impl Default for SolarShellConfig {
             we10x_show_seconds: false,
             we10x_pinned_apps: default_we10x_pinned_apps(),
             transition_sound: false,
+            experimental_features: false,
         }
     }
 }
@@ -3381,8 +3391,27 @@ mod tests {
             "win10".parse::<ShellEngine>().unwrap(),
             ShellEngine::We10x
         );
+        assert_eq!(
+            "solar-native".parse::<ShellEngine>().unwrap(),
+            ShellEngine::SolarNative
+        );
+        assert_eq!(
+            "solarui-layer".parse::<ShellEngine>().unwrap(),
+            ShellEngine::SolarNative
+        );
+        assert_eq!(ShellEngine::SolarNative.as_str(), "solar-native");
         let err = "invalid_engine".parse::<ShellEngine>().unwrap_err();
-        assert!(err.contains("noctalia, caelestia, end4-pc, ii-p3drovfx, we10x"));
+        assert!(err.contains("noctalia, caelestia, end4-pc, ii-p3drovfx, we10x, solar-native"));
+
+        // Backward-compatibility: experimental_features defaults to false when omitted in TOML
+        let legacy: SolarConfig = toml::from_str("[shell]\nengine = \"noctalia\"\n").unwrap();
+        assert!(!legacy.shell.experimental_features);
+        let beta: SolarConfig = toml::from_str(
+            "[shell]\nengine = \"solar-native\"\nexperimental_features = true\n",
+        )
+        .unwrap();
+        assert_eq!(beta.shell.engine, ShellEngine::SolarNative);
+        assert!(beta.shell.experimental_features);
     }
 
     #[test]

@@ -14,6 +14,7 @@ impl ShellEngineExt for ShellEngine {
             ShellEngine::End4Pc => "end4-pC (Material 3 Expressive Quickshell)",
             ShellEngine::IiP3drovfx => "ii-p3drovfx (Material 3 Expressive + Dynamic Island)",
             ShellEngine::We10x => "We10X (Tanıdık Klasik Düzen)",
+            ShellEngine::SolarNative => "SolarUI Native (Beta — Rust/wgpu + Win10X)",
         }
     }
 }
