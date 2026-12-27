@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (`solar-common`, `solar-shell`, GTK4, `niri_ipc`, `serde_json`), Qt6 / QML / Quickshell (`ShaderEffect`, `FrameAnimation`, `QtMultimedia`, `qsb-qt6 6.12.1`), GLSL 440, Blender 5.3.1 Python (`bpy`, Cycles `OPTIX`, AgX), FFmpeg (VP9 CRF 18).
 
-**Spec:** [2026-12-27-hybrid-solarwallpaper-and-studio-skill-design.md](file:///home/darkmorpheus/BlazeFedora/docs/superpowers/specs/2026-12-27-hybrid-solarwallpaper-and-studio-skill-design.md)
+**Spec:** [2026-12-27-hybrid-solarwallpaper-and-studio-skill-design.md](../specs/2026-12-27-hybrid-solarwallpaper-and-studio-skill-design.md)
 
 ## Global Constraints
 

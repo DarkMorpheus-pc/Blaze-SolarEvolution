@@ -68,7 +68,9 @@ void main() {
 
     float pxY = 1.0 / minDim;
     float dotFreq = 220.0;
-    float dotNyquist = smoothstep(0.024, 0.0025, abs(dFdx(nx)));
+    // Exact analytical horizontal pixel step in nx (uniform-safe, avoids dFdx after non-uniform early return)
+    float dNx = 1.0 / (minDim * halfSpan);
+    float dotNyquist = smoothstep(0.024, 0.0025, dNx);
 
     float energy = 0.0;
     float frontBias = 0.0;

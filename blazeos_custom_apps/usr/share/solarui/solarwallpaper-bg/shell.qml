@@ -17,6 +17,7 @@ ShellRoot {
     property bool isPaused: false
     property bool qtMultimediaFailed: false
     property bool shaderFailed: false
+    property bool anySurfaceSoftwareRhi: false
     property string videoPath: ""
     property string shaderPath: ""
     property real shaderSpeed: 1.0
@@ -44,6 +45,7 @@ ShellRoot {
 
     readonly property bool shaderClockActive: root.backend === "shader"
         && !root.shaderFailed
+        && !root.anySurfaceSoftwareRhi
         && root.shaderPath.length > 0
         && !root.isPaused
 
@@ -206,11 +208,19 @@ ShellRoot {
             property string activeVideoSource: ""
             property var dynamicVideoItem: null
             property var dynamicPlayer: null
-            readonly property bool gpuShadersAvailable: GraphicsInfo.api !== GraphicsInfo.Software
+            readonly property bool softwareRhi: GraphicsInfo.api === GraphicsInfo.Software
+            readonly property bool gpuShadersAvailable: GraphicsInfo.api !== GraphicsInfo.Unknown
+                && GraphicsInfo.api !== GraphicsInfo.Software
             readonly property bool wantShader: root.backend === "shader"
                 && surface.gpuShadersAvailable
                 && !root.shaderFailed
                 && root.shaderPath.length > 0
+
+            onSoftwareRhiChanged: {
+                if (surface.softwareRhi) {
+                    root.anySurfaceSoftwareRhi = true
+                }
+            }
             readonly property bool wantQtMultimedia: root.backend === "qtmultimedia"
                 && !root.qtMultimediaFailed
                 && root.videoPath.length > 0
@@ -268,6 +278,13 @@ ShellRoot {
                         property real uDarkMode: root.animatedDarkMode
                         property vector2d uResolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
                         property color uAccent: Qt.color(root.accentHex || "#38bdf8")
+
+                        Component.onCompleted: {
+                            if (status === ShaderEffect.Error) {
+                                console.warn("SolarWallpaper shader error on init:", log)
+                                root.shaderFailed = true
+                            }
+                        }
 
                         onStatusChanged: {
                             if (status === ShaderEffect.Error) {
@@ -378,6 +395,9 @@ ShellRoot {
             }
 
             Component.onCompleted: {
+                if (surface.softwareRhi) {
+                    root.anySurfaceSoftwareRhi = true
+                }
                 const initPath = root.currentFramePath || root.posterPath
                 if (initPath) {
                     imgA.source = "file://" + initPath
@@ -436,7 +456,7 @@ ShellRoot {
                 right: true
             }
 
-            color: "#050810"
+            color: (root.posterPath.length > 0 || (root.backend === "shader" && !root.shaderFailed && !root.anySurfaceSoftwareRhi)) ? "#050810" : "transparent"
             mask: Region {}
 
             Loader {
@@ -466,7 +486,7 @@ ShellRoot {
                 right: true
             }
 
-            color: "#050810"
+            color: (root.posterPath.length > 0 || (root.backend === "shader" && !root.shaderFailed && !root.anySurfaceSoftwareRhi)) ? "#050810" : "transparent"
             mask: Region {}
 
             Loader {

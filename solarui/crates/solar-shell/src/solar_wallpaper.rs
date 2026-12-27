@@ -181,6 +181,15 @@ pub struct BuiltinSolarWallpaper {
     pub sort_order: i32,
 }
 
+fn is_safe_wallpaper_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed == id
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn resolve_safe_meta_file(dir: &Path, rel: &str) -> Option<PathBuf> {
     let trimmed = rel.trim();
     if trimmed.is_empty() {
@@ -197,7 +206,16 @@ fn resolve_safe_meta_file(dir: &Path, rel: &str) -> Option<PathBuf> {
         }
     }
     let full = dir.join(p);
-    full.is_file().then_some(full)
+    let sym_meta = fs::symlink_metadata(&full).ok()?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        return None;
+    }
+    let canon_dir = fs::canonicalize(dir).ok()?;
+    let canon_file = fs::canonicalize(&full).ok()?;
+    if !canon_file.starts_with(&canon_dir) {
+        return None;
+    }
+    Some(full)
 }
 
 pub fn user_solarwallpapers_dir() -> PathBuf {
@@ -313,6 +331,23 @@ pub fn resolve_effective_poster(asset_path: &Path, is_dark: bool) -> Option<Path
     None
 }
 
+pub fn resolve_runtime_poster_for_shader(
+    asset_path: &Path,
+    is_dark: bool,
+    static_wallpaper_fallback: Option<&str>,
+) -> String {
+    if let Some(p) = resolve_effective_poster(asset_path, is_dark) {
+        return p.to_string_lossy().into_owned();
+    }
+    if let Some(static_path) = static_wallpaper_fallback {
+        let trimmed = static_path.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
+}
+
 pub fn resolve_source_video_for_purpose(asset_path: &Path, purpose: PackPurpose) -> PathBuf {
     if purpose == PackPurpose::Transition {
         if let (Some(parent), Some(meta)) = (asset_path.parent(), load_meta_for_asset(asset_path)) {
@@ -355,7 +390,7 @@ pub fn discover_solarwallpapers_in(dirs: &[PathBuf]) -> Vec<BuiltinSolarWallpape
                 tracing::warn!("Skipping malformed SolarWallpaper metadata {}", mp.display());
                 continue;
             };
-            if meta.id.trim().is_empty() || seen_ids.contains(&meta.id) {
+            if !is_safe_wallpaper_id(&meta.id) || seen_ids.contains(&meta.id) {
                 continue;
             }
             let Some(entry_path) = resolve_safe_meta_file(dir, &meta.entry) else {
@@ -378,10 +413,7 @@ pub fn discover_solarwallpapers_in(dirs: &[PathBuf]) -> Vec<BuiltinSolarWallpape
                 .thumb
                 .as_deref()
                 .and_then(|t| resolve_safe_meta_file(dir, t))
-                .or_else(|| {
-                    let fallback = dir.join(format!("{}.thumb.jpg", meta.id));
-                    fallback.is_file().then_some(fallback)
-                })
+                .or_else(|| resolve_safe_meta_file(dir, &format!("{}.thumb.jpg", meta.id)))
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
 
@@ -867,12 +899,12 @@ pub fn prepare_video_pack(video_path: &Path) -> Result<SolarWallpaperPack> {
     )
 }
 
-pub fn load_pack_for_purpose(
+pub fn load_pack_for_purpose_with_reverse(
     cfg: &SolarWallpaperConfig,
     cache_base: &Path,
     purpose: PackPurpose,
+    need_reverse: bool,
 ) -> Option<SolarWallpaperPack> {
-    let need_reverse = purpose == PackPurpose::Transition;
     let vp = Path::new(&cfg.video_path);
     if is_shader_path(vp) {
         return None;
@@ -903,6 +935,14 @@ pub fn load_pack_for_purpose(
         return prepare_video_pack_in_mode_for_purpose(vp, cache_base, need_reverse, purpose).ok();
     }
     None
+}
+
+pub fn load_pack_for_purpose(
+    cfg: &SolarWallpaperConfig,
+    cache_base: &Path,
+    purpose: PackPurpose,
+) -> Option<SolarWallpaperPack> {
+    load_pack_for_purpose_with_reverse(cfg, cache_base, purpose, purpose == PackPurpose::Transition)
 }
 
 pub fn load_active_pack_from_cfg(
@@ -1097,6 +1137,29 @@ pub fn should_chain_login_transition(cfg: &SolarWallpaperConfig, already_played:
     resolve_source_video_for_purpose(vp, PackPurpose::Transition) != vp
 }
 
+pub fn try_acquire_nonblocking_lock(lock_path: &Path) -> Result<Option<fs::File>> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::WouldBlock
+            || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+            || err.raw_os_error() == Some(libc::EAGAIN)
+        {
+            return Ok(None);
+        }
+        return Err(err).context("flock non-blocking lock failed");
+    }
+    Ok(Some(f))
+}
+
 pub fn resolve_sddm_frame_path_for_cfg(
     cfg: &SolarConfig,
     cache_base: &Path,
@@ -1111,8 +1174,13 @@ pub fn resolve_sddm_frame_path_for_cfg(
             )
         });
     }
-    let pack = load_pack_for_purpose(&cfg.solar_wallpaper, cache_base, PackPurpose::Transition)
-        .ok_or_else(|| anyhow::anyhow!("No active SolarWallpaper video pack"))?;
+    let pack = load_pack_for_purpose_with_reverse(
+        &cfg.solar_wallpaper,
+        cache_base,
+        PackPurpose::Transition,
+        false,
+    )
+    .ok_or_else(|| anyhow::anyhow!("No active SolarWallpaper video pack"))?;
     Ok(PathBuf::from(pack.first_frame))
 }
 
@@ -1286,9 +1354,16 @@ pub fn handle_session_start() -> Result<()> {
                     let _ = fs::create_dir_all(parent);
                 }
                 let _ = fs::write(&stamp, "1\n");
-                // Pre-warm the continuous loop surface underneath the fullscreen unfold window
-                // so the 220ms fade-out lands directly on the matching live breathing bloom.
-                spawn_detached_loop_daemon(200);
+                // Prepare forward transition pack BEFORE spawning the background loop daemon so
+                // cold first-login never shows the open loop before the unfold begins, and give
+                // desktop shells ~1100ms to map underneath the fullscreen transition window.
+                let _ = load_pack_for_purpose_with_reverse(
+                    cfg,
+                    &cache_root_dir(),
+                    PackPurpose::Transition,
+                    false,
+                );
+                spawn_detached_loop_daemon(1100);
                 run_transition_player(TransitionDirection::Forward, PostTransitionAction::None);
                 return Ok(());
             }
@@ -1308,6 +1383,24 @@ fn is_fullscreen_or_gamezone() -> bool {
 /// Reverse: Desktop->SDDM/Lock). Streams decoded RGB24 frames via `ffmpeg` stdout
 /// -> `gdk::MemoryTexture`, freezes cleanly on final frame, never loops!
 pub fn run_transition_player(direction: TransitionDirection, action: PostTransitionAction) {
+    let trans_lock_path = solar_common::get_solar_runtime_dir().join("swp_transition.lock");
+    let _transition_guard = match try_acquire_nonblocking_lock(&trans_lock_path) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            // Another transition player is already running; avoid overlapping windows/pack races.
+            if action != PostTransitionAction::None {
+                execute_post_action(action);
+            }
+            return;
+        }
+        Err(_) => {
+            if action != PostTransitionAction::None {
+                execute_post_action(action);
+            }
+            return;
+        }
+    };
+
     let cfg = SolarConfig::load();
     let vp = PathBuf::from(&cfg.solar_wallpaper.video_path);
     if is_shader_path(&vp) {
@@ -1321,10 +1414,12 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
     let resume_loop_after_preview =
         was_loop_active && action == PostTransitionAction::None;
 
-    let pack_opt = load_pack_for_purpose(
+    let need_reverse = direction == TransitionDirection::Reverse;
+    let pack_opt = load_pack_for_purpose_with_reverse(
         &cfg.solar_wallpaper,
         &cache_root_dir(),
         PackPurpose::Transition,
+        need_reverse,
     );
     let Some(pack) = pack_opt else {
         execute_post_action(action);
@@ -1336,7 +1431,18 @@ pub fn run_transition_player(direction: TransitionDirection, action: PostTransit
     }
 
     let (start_img, end_img, clip_path) = match direction {
-        TransitionDirection::Forward => (pack.first_frame, pack.last_frame, pack.forward_video),
+        TransitionDirection::Forward => {
+            // Forward-only packs may not have reverse.webm yet; prefer open poster if available.
+            let is_dark = !cfg.effective_appearance().preset.is_light();
+            let final_still = if !pack.last_frame.is_empty() && pack.last_frame != pack.first_frame {
+                pack.last_frame.clone()
+            } else {
+                resolve_effective_poster(&vp, is_dark)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| pack.last_frame.clone())
+            };
+            (pack.first_frame, final_still, pack.forward_video)
+        }
         TransitionDirection::Reverse => (pack.last_frame, pack.first_frame, pack.reverse_video),
     };
 
@@ -1624,9 +1730,20 @@ pub struct WallpaperRuntimeState {
     pub ring_manifest_path: Option<String>,
 }
 
+fn write_state_file_locked(rt: &Path, st: &WallpaperRuntimeState) -> Result<()> {
+    let _state_lock = acquire_apply_lock(&rt.join("swp_state.lock"))?;
+    let state_path = rt.join("swp_state.json");
+    let state_tmp = rt.join(format!("swp_state.json.tmp.{}", std::process::id()));
+    let bytes = serde_json::to_vec(st)?;
+    write_atomic_file(&state_path, &state_tmp, &bytes)
+}
+
 /// Pushes live BlazeOS Light/Dark & accent updates directly into an active shader loop's
 /// `swp_state.json` without restarting Quickshell or clobbering active pause state.
 pub fn sync_appearance_to_active_loop_in(rt: &Path, cfg: &SolarConfig) -> bool {
+    let Ok(_state_lock) = acquire_apply_lock(&rt.join("swp_state.lock")) else {
+        return false;
+    };
     let state_path = rt.join("swp_state.json");
     let Ok(raw) = fs::read_to_string(&state_path) else {
         return false;
@@ -1646,7 +1763,7 @@ pub fn sync_appearance_to_active_loop_in(rt: &Path, cfg: &SolarConfig) -> bool {
             st.poster_path = poster.to_string_lossy().into_owned();
         }
     }
-    let tmp = rt.join("swp_state.json.tmp");
+    let tmp = rt.join(format!("swp_state.json.tmp.{}", std::process::id()));
     serde_json::to_vec(&st)
         .ok()
         .and_then(|bytes| write_atomic_file(&state_path, &tmp, &bytes).ok())
@@ -2318,23 +2435,26 @@ fn write_atomic_file(target: &Path, tmp: &Path, contents: &[u8]) -> Result<()> {
 /// GPU playback when available or a one-shot cached frame ring with event-driven
 /// 0%-CPU auto-pause on occlusion, lock, DPMS off, and power-save profiles.
 pub fn run_loop_daemon() -> Result<()> {
-    stop_loop_daemon();
-    LOOP_TERM_REQUESTED.store(false, Ordering::SeqCst);
-    unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            handle_loop_termination_signal as *const () as usize,
-        );
-        libc::signal(
-            libc::SIGINT,
-            handle_loop_termination_signal as *const () as usize,
-        );
-    }
-
     let rt = solar_common::get_solar_runtime_dir();
     fs::create_dir_all(&rt)?;
     let my_pid = std::process::id();
-    fs::write(loop_daemon_pid_path(), format!("{my_pid}\n"))?;
+    {
+        // Serialize overlapping loop-daemon startups so stop -> claim PID is atomic and never orphans Quickshell
+        let _startup_guard = acquire_apply_lock(&rt.join("swp_daemon_start.lock"))?;
+        stop_loop_daemon();
+        LOOP_TERM_REQUESTED.store(false, Ordering::SeqCst);
+        unsafe {
+            libc::signal(
+                libc::SIGTERM,
+                handle_loop_termination_signal as *const () as usize,
+            );
+            libc::signal(
+                libc::SIGINT,
+                handle_loop_termination_signal as *const () as usize,
+            );
+        }
+        fs::write(loop_daemon_pid_path(), format!("{my_pid}\n"))?;
+    }
 
     if let Ok(raw_delay) = std::env::var("SOLAR_WP_START_DELAY_MS") {
         if let Ok(delay_ms) = raw_delay.trim().parse::<u64>() {
@@ -2344,7 +2464,7 @@ pub fn run_loop_daemon() -> Result<()> {
                 std::thread::sleep(Duration::from_millis(step));
                 rem -= step;
                 if SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop {
-                    let _ = fs::remove_file(loop_daemon_pid_path());
+                    cleanup_loop_daemon_if_owner(&rt, my_pid, None);
                     return Ok(());
                 }
             }
@@ -2354,7 +2474,7 @@ pub fn run_loop_daemon() -> Result<()> {
     if LOOP_TERM_REQUESTED.load(Ordering::Relaxed)
         || SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop
     {
-        let _ = fs::remove_file(loop_daemon_pid_path());
+        cleanup_loop_daemon_if_owner(&rt, my_pid, None);
         return Ok(());
     }
 
@@ -2390,10 +2510,13 @@ pub fn run_loop_daemon() -> Result<()> {
 
     let init_app = full_cfg.effective_appearance();
     let init_dark = !init_app.preset.is_light();
+    let static_wall_fallback = crate::wallpaper::current_effective_wallpaper();
     let initial_poster = if is_shader {
-        resolve_effective_poster(&asset_path, init_dark)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        resolve_runtime_poster_for_shader(
+            &asset_path,
+            init_dark,
+            Some(static_wall_fallback.as_str()),
+        )
     } else {
         resolve_effective_poster(&asset_path, init_dark)
             .map(|p| p.to_string_lossy().into_owned())
@@ -2417,9 +2540,7 @@ pub fn run_loop_daemon() -> Result<()> {
     }
 
     let frame_ptr_path = loop_frame_pointer_path();
-    let frame_ptr_tmp = rt.join("swp_frame.txt.tmp");
-    let state_path = loop_state_path();
-    let state_tmp = rt.join("swp_state.json.tmp");
+    let frame_ptr_tmp = rt.join(format!("swp_frame.txt.tmp.{}", my_pid));
     let fallback_marker = loop_backend_fallback_path();
     let _ = fs::remove_file(&fallback_marker);
 
@@ -2508,10 +2629,8 @@ pub fn run_loop_daemon() -> Result<()> {
             accent_hex: live_app.accent_hex,
             ring_manifest_path,
         };
-        if let Ok(bytes) = serde_json::to_vec(&st) {
-            if let Err(e) = write_atomic_file(&state_path, &state_tmp, &bytes) {
-                tracing::warn!("Failed to write wallpaper runtime state {}: {e}", state_path.display());
-            }
+        if let Err(e) = write_state_file_locked(&rt, &st) {
+            tracing::warn!("Failed to write wallpaper runtime state: {e}");
         }
     };
 
@@ -3118,7 +3237,15 @@ pause_on_fullscreen = true
     #[test]
     fn discover_solarwallpapers_loads_meta_json_skips_corrupt_and_traversal_and_keeps_legacy_webm() {
         let td = tempfile::tempdir().unwrap();
-        let dir = td.path();
+        let parent = td.path();
+        let dir = parent.join("wallpapers");
+        fs::create_dir_all(&dir).unwrap();
+
+        // Create REAL outside target files in parent so traversal/symlink checks are genuinely exercised!
+        let outside_qsb = parent.join("outside.frag.qsb");
+        let outside_thumb = parent.join("victim.thumb.jpg");
+        fs::write(&outside_qsb, b"secret-qsb").unwrap();
+        fs::write(&outside_thumb, b"secret-thumb").unwrap();
 
         // Valid shader pack via .meta.json
         fs::write(dir.join("prism_squircle.frag.qsb"), b"qsb").unwrap();
@@ -3146,11 +3273,11 @@ pause_on_fullscreen = true
         // Corrupt JSON must be skipped gracefully
         fs::write(dir.join("broken.meta.json"), "{not-json").unwrap();
 
-        // Path traversal entry must be rejected
+        // Path traversal entry pointing to a REAL parent file must be rejected
         fs::write(
-            dir.join("evil.meta.json"),
+            dir.join("evil_entry.meta.json"),
             r#"{
-                "id": "evil",
+                "id": "evil_entry",
                 "kind": "shader",
                 "title_tr": "Evil",
                 "title_en": "Evil",
@@ -3159,12 +3286,40 @@ pause_on_fullscreen = true
         )
         .unwrap();
 
+        // Traversal inside meta.id with thumb: null must be rejected (cannot reach ../victim.thumb.jpg)
+        fs::write(dir.join("sneaky.frag.qsb"), b"qsb").unwrap();
+        fs::write(
+            dir.join("evil_id.meta.json"),
+            r#"{
+                "id": "../victim",
+                "kind": "shader",
+                "title_tr": "Evil ID",
+                "title_en": "Evil ID",
+                "entry": "sneaky.frag.qsb"
+            }"#,
+        )
+        .unwrap();
+
+        // Symlink inside dir pointing outside dir must be rejected
+        std::os::unix::fs::symlink(&outside_qsb, dir.join("symlink_escape.frag.qsb")).unwrap();
+        fs::write(
+            dir.join("evil_symlink.meta.json"),
+            r#"{
+                "id": "evil_symlink",
+                "kind": "shader",
+                "title_tr": "Evil Symlink",
+                "title_en": "Evil Symlink",
+                "entry": "symlink_escape.frag.qsb"
+            }"#,
+        )
+        .unwrap();
+
         // Legacy built-in webm without .meta.json must still appear
         fs::write(dir.join("solar_eclipse.webm"), b"webm").unwrap();
         fs::write(dir.join("solar_eclipse.thumb.jpg"), b"thumb").unwrap();
 
-        let items = discover_solarwallpapers_in(&[dir.to_path_buf()]);
-        assert_eq!(items.len(), 2);
+        let items = discover_solarwallpapers_in(&[dir]);
+        assert_eq!(items.len(), 2, "unexpected items: {:?}", items);
         assert_eq!(items[0].id, "prism_squircle");
         assert_eq!(items[0].kind, SolarWallpaperKind::Shader);
         assert!(!items[0].supports_transition);
@@ -3464,5 +3619,76 @@ pause_on_fullscreen = true
         assert!(cap_vid.supports_transition);
         assert!(cap_vid.can_sync_sddm);
         assert!(cap_vid.badge_en.contains("60 FPS"));
+    }
+
+    #[test]
+    fn transition_lock_prevents_overlapping_previews_and_releases_cleanly() {
+        let td = tempfile::tempdir().unwrap();
+        let lock_path = td.path().join("swp_transition.lock");
+        let first = try_acquire_nonblocking_lock(&lock_path).unwrap();
+        assert!(first.is_some(), "first transition preview must acquire lock");
+        let second = try_acquire_nonblocking_lock(&lock_path).unwrap();
+        assert!(
+            second.is_none(),
+            "rapid overlapping transition preview must be rejected while first holds lock"
+        );
+        drop(first);
+        let third = try_acquire_nonblocking_lock(&lock_path).unwrap();
+        assert!(
+            third.is_some(),
+            "transition lock must be reacquirable once previous run drops it"
+        );
+    }
+
+    #[test]
+    fn standalone_shader_runtime_poster_falls_back_to_static_wallpaper_while_sddm_stays_disabled() {
+        let td = tempfile::tempdir().unwrap();
+        let lone_qsb = td.path().join("lone.frag.qsb");
+        let static_wall = td.path().join("desktop.jpg");
+        fs::write(&lone_qsb, b"qsb").unwrap();
+        fs::write(&static_wall, b"jpg").unwrap();
+
+        // Explicit poster remains None (keeps SDDM sync disabled in UI & CLI)
+        assert_eq!(resolve_effective_poster(&lone_qsb, true), None);
+
+        // Runtime poster fallback preserves the user's current static wallpaper so QML never blanks to #050810
+        let fallback = resolve_runtime_poster_for_shader(
+            &lone_qsb,
+            true,
+            Some(static_wall.to_string_lossy().as_ref()),
+        );
+        assert_eq!(fallback, static_wall.to_string_lossy());
+    }
+
+    #[test]
+    fn sddm_sync_uses_forward_only_transition_pack_without_requiring_reverse_clip() {
+        let td = tempfile::tempdir().unwrap();
+        let pack_dir = td.path().join("trans_pack");
+        fs::create_dir_all(&pack_dir).unwrap();
+        let fwd = pack_dir.join("forward.webm");
+        let first = pack_dir.join("frame_first.jpg");
+        fs::write(&fwd, b"webm").unwrap();
+        fs::write(&first, b"jpg").unwrap();
+
+        let pack = SolarWallpaperPack {
+            source_video: "/nonexistent/kinetic_bloom_transition.webm".into(),
+            forward_video: fwd.to_string_lossy().into_owned(),
+            reverse_video: String::new(),
+            first_frame: first.to_string_lossy().into_owned(),
+            last_frame: first.to_string_lossy().into_owned(),
+        };
+        fs::write(
+            pack_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&pack).unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = SolarConfig::default();
+        cfg.solar_wallpaper.mode = SolarWallpaperMode::Loop;
+        cfg.solar_wallpaper.video_path = "/nonexistent/kinetic_bloom_transition.webm".into();
+        cfg.solar_wallpaper.cache_dir = pack_dir.to_string_lossy().into_owned();
+
+        let sddm_frame = resolve_sddm_frame_path_for_cfg(&cfg, td.path()).unwrap();
+        assert_eq!(sddm_frame, first);
     }
 }
