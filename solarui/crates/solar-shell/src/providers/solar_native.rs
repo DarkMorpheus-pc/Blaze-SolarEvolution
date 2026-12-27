@@ -164,11 +164,18 @@ impl ShellProvider for SolarNativeProvider {
         };
 
         info!("Starting SolarUI Native (Beta) shell from {:?}", bin);
-        let mut child = self
-            .cmd_for(&bin)
-            .stdin(Stdio::null())
+        let mut cmd = self.cmd_for(&bin);
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("Cannot start SolarUI Native shell ({})", bin.display()))?;
 

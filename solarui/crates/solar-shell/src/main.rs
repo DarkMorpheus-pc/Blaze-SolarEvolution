@@ -94,9 +94,21 @@ use tracing::info;
 
 async fn do_minimize(target_id: Option<u64>) -> Result<()> {
     let cfg = SolarConfig::load();
+    if cfg.shell.engine == engine::ShellEngine::SolarNative {
+        let provider = providers::SolarNativeProvider::new();
+        if let Some(bin) = provider.resolve_binary() {
+            let mut cmd = tokio::process::Command::new(bin);
+            cmd.args(["msg", "minimize"]);
+            if let Some(id) = target_id {
+                cmd.arg(id.to_string());
+            }
+            let _ = cmd.status().await;
+        }
+        return Ok(());
+    }
     if cfg.shell.engine != engine::ShellEngine::We10x {
         tracing::info!(
-            "Minimize skipped: background minimization is enabled only in We10X mode (active={:?})",
+            "Minimize skipped: background minimization is enabled only in We10X/SolarNative mode (active={:?})",
             cfg.shell.engine
         );
         return Ok(());
@@ -134,6 +146,17 @@ async fn do_minimize(target_id: Option<u64>) -> Result<()> {
 }
 
 async fn do_restore(target_id: u64) -> Result<()> {
+    let cfg = SolarConfig::load();
+    if cfg.shell.engine == engine::ShellEngine::SolarNative {
+        let provider = providers::SolarNativeProvider::new();
+        if let Some(bin) = provider.resolve_binary() {
+            let _ = tokio::process::Command::new(bin)
+                .args(["msg", "restore", &target_id.to_string()])
+                .status()
+                .await;
+        }
+        return Ok(());
+    }
     solar_niri::minimized::restore(&solar_niri::NiriClient::new()?, target_id).await
 }
 
