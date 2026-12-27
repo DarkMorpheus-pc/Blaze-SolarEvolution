@@ -1,0 +1,19 @@
+{
+  "id": "silk_wave",
+  "kind": "shader",
+  "title_tr": "İpek Dalga",
+  "title_en": "Silk Wave",
+  "entry": "silk_wave.frag.qsb",
+  "transition_video": null,
+  "poster": "silk_wave.poster.jpg",
+  "poster_dark": "silk_wave.poster.jpg",
+  "poster_light": "silk_wave.poster_light.jpg",
+  "thumb": "silk_wave.thumb.jpg",
+  "supports_transition": false,
+  "theme_adaptive": true,
+  "fps_hw": 60,
+  "fps_sw": 12,
+  "speed": 1.0,
+  "accent_reactive": false,
+  "sort_order": 30
+}
