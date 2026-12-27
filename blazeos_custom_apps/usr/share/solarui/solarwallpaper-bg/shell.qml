@@ -16,7 +16,15 @@ ShellRoot {
     property string backend: "frame_ring"
     property bool isPaused: false
     property bool qtMultimediaFailed: false
+    property bool shaderFailed: false
     property string videoPath: ""
+    property string shaderPath: ""
+    property real shaderSpeed: 1.0
+    property bool shaderSoftwareMode: false
+    property bool darkMode: true
+    property real animatedDarkMode: root.darkMode ? 1.0 : 0.0
+    property string accentHex: "#38bdf8"
+    property real shaderTime: 0.0
     property string posterPath: ""
     property string ringManifestPath: ""
     property int frameFps: 24
@@ -26,6 +34,36 @@ ShellRoot {
     property int renderHeight: 1080
     property string currentFramePath: ""
     property string currentFrameSeq: ""
+
+    Behavior on animatedDarkMode {
+        NumberAnimation {
+            duration: 450
+            easing.type: Easing.InOutCubic
+        }
+    }
+
+    readonly property bool shaderClockActive: root.backend === "shader"
+        && !root.shaderFailed
+        && root.shaderPath.length > 0
+        && !root.isPaused
+
+    FrameAnimation {
+        id: shaderFrameAnim
+        running: root.shaderClockActive && !root.shaderSoftwareMode
+        onTriggered: {
+            root.shaderTime = (root.shaderTime + Math.min(frameTime, 0.1) * root.shaderSpeed) % 3600.0
+        }
+    }
+
+    Timer {
+        id: shaderSwTimer
+        interval: Math.max(50, Math.round(1000 / Math.max(1, root.frameFps)))
+        repeat: true
+        running: root.shaderClockActive && root.shaderSoftwareMode
+        onTriggered: {
+            root.shaderTime = (root.shaderTime + (interval / 1000.0) * root.shaderSpeed) % 3600.0
+        }
+    }
 
     function signalQtMultimediaFallback() {
         if (root.qtMultimediaFailed) return
@@ -57,12 +95,32 @@ ShellRoot {
             try {
                 const st = JSON.parse(raw)
                 const prevPoster = root.posterPath
-                if (st.backend && !root.qtMultimediaFailed) {
+                const prevShader = root.shaderPath
+                if (st.backend && (st.backend === "shader" || !root.qtMultimediaFailed)) {
                     root.backend = st.backend
                 }
                 root.isPaused = !!st.paused
-                if (st.video_path) root.videoPath = st.video_path
-                if (st.poster_path) root.posterPath = st.poster_path
+                root.videoPath = st.video_path ? String(st.video_path) : ""
+                root.shaderPath = st.shader_path ? String(st.shader_path) : ""
+                if (root.shaderPath !== prevShader) {
+                    root.shaderFailed = false
+                    root.shaderTime = 0.0
+                }
+                if (typeof st.shader_speed === "number" && st.shader_speed > 0) {
+                    root.shaderSpeed = st.shader_speed
+                } else {
+                    root.shaderSpeed = 1.0
+                }
+                root.shaderSoftwareMode = !!st.shader_software_mode
+                if (typeof st.dark_mode === "boolean") {
+                    root.darkMode = st.dark_mode
+                }
+                if (st.accent_hex && String(st.accent_hex).length > 0) {
+                    root.accentHex = String(st.accent_hex)
+                }
+                if (st.poster_path !== undefined) {
+                    root.posterPath = String(st.poster_path || "")
+                }
                 if (st.fps > 0) root.frameFps = st.fps
                 if (st.width > 0) root.renderWidth = st.width
                 if (st.height > 0) root.renderHeight = st.height
@@ -148,6 +206,11 @@ ShellRoot {
             property string activeVideoSource: ""
             property var dynamicVideoItem: null
             property var dynamicPlayer: null
+            readonly property bool gpuShadersAvailable: GraphicsInfo.api !== GraphicsInfo.Software
+            readonly property bool wantShader: root.backend === "shader"
+                && surface.gpuShadersAvailable
+                && !root.shaderFailed
+                && root.shaderPath.length > 0
             readonly property bool wantQtMultimedia: root.backend === "qtmultimedia"
                 && !root.qtMultimediaFailed
                 && root.videoPath.length > 0
@@ -184,6 +247,36 @@ ShellRoot {
                 z: 3
                 visible: !!surface.dynamicVideoItem
                 opacity: (!!surface.dynamicVideoItem && !!surface.dynamicVideoItem.videoReady) ? 1.0 : 0.0
+            }
+
+            Loader {
+                id: shaderHost
+                anchors.fill: parent
+                z: 3
+                active: surface.wantShader
+                visible: active
+                sourceComponent: Component {
+                    ShaderEffect {
+                        id: liveShader
+                        anchors.fill: parent
+                        blending: false
+                        fragmentShader: "file://" + root.shaderPath
+                        opacity: status === ShaderEffect.Compiled ? 1.0 : 0.0
+
+                        property real uTime: root.shaderTime
+                        property real uSpeed: root.shaderSpeed
+                        property real uDarkMode: root.animatedDarkMode
+                        property vector2d uResolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
+                        property color uAccent: Qt.color(root.accentHex || "#38bdf8")
+
+                        onStatusChanged: {
+                            if (status === ShaderEffect.Error) {
+                                console.warn("SolarWallpaper shader error:", log)
+                                root.shaderFailed = true
+                            }
+                        }
+                    }
+                }
             }
 
             function loadNextFrame() {
