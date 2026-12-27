@@ -50,12 +50,12 @@ SHADER_CATALOG = [
         "poster_dark_time": 5.35,
         "thumb_dark": 0.0,
         "contact_samples": [
-            ("Light t=0.15s", 0.15, 0.0),
-            ("Light t=1.65s", 1.65, 0.0),
-            ("Light t=5.35s", 5.35, 0.0),
-            ("Dark t=0.15s", 0.15, 1.0),
-            ("Dark t=1.65s", 1.65, 1.0),
-            ("Dark t=5.35s", 5.35, 1.0),
+            ("Light t=0.15s", 0.15, 0.0, "#38bdf8"),
+            ("Light t=1.65s", 1.65, 0.0, "#38bdf8"),
+            ("Light t=5.35s", 5.35, 0.0, "#38bdf8"),
+            ("Dark t=0.15s", 0.15, 1.0, "#38bdf8"),
+            ("Dark t=1.65s", 1.65, 1.0, "#38bdf8"),
+            ("Dark t=5.35s", 5.35, 1.0, "#38bdf8"),
         ],
     },
     {
@@ -72,12 +72,73 @@ SHADER_CATALOG = [
         "poster_light_time": 6.20,
         "thumb_dark": 1.0,
         "contact_samples": [
-            ("Dark t=0.0s", 0.0, 1.0),
-            ("Dark t=2.4s", 2.4, 1.0),
-            ("Dark t=8.0s", 8.0, 1.0),
-            ("Light t=0.0s", 0.0, 0.0),
-            ("Light t=2.4s", 2.4, 0.0),
-            ("Light t=8.0s", 8.0, 0.0),
+            ("Dark t=0.0s", 0.0, 1.0, "#38bdf8"),
+            ("Dark t=2.4s", 2.4, 1.0, "#38bdf8"),
+            ("Dark t=8.0s", 8.0, 1.0, "#38bdf8"),
+            ("Light t=0.0s", 0.0, 0.0, "#38bdf8"),
+            ("Light t=2.4s", 2.4, 0.0, "#38bdf8"),
+            ("Light t=8.0s", 8.0, 0.0, "#38bdf8"),
+        ],
+    },
+    {
+        "id": "liquid_glass",
+        "title_tr": "Sıvı Cam Küreler",
+        "title_en": "Liquid Glass Spheres",
+        "sort_order": 15,
+        "theme_adaptive": True,
+        "accent_reactive": True,
+        "fps_hw": 60,
+        "fps_sw": 12,
+        "speed": 0.45,
+        "poster_time": 2.50,
+        "poster_lock_time": 0.0,
+        "color_variants": [
+            {
+                "id": "sapphire",
+                "label_tr": "Okyanus Mavi",
+                "label_en": "Ocean Blue",
+                "hex": "#2f8cff",
+                "poster": "liquid_glass.poster_sapphire.jpg",
+                "poster_light": "liquid_glass.poster_sapphire_light.jpg",
+            },
+            {
+                "id": "amber",
+                "label_tr": "Günbatımı Turuncu",
+                "label_en": "Sunset Orange",
+                "hex": "#ff6a24",
+                "poster": "liquid_glass.poster_amber.jpg",
+                "poster_light": "liquid_glass.poster_amber_light.jpg",
+            },
+            {
+                "id": "violet",
+                "label_tr": "Kraliyet Moru",
+                "label_en": "Royal Violet",
+                "hex": "#9d4edd",
+                "poster": "liquid_glass.poster_violet.jpg",
+                "poster_light": "liquid_glass.poster_violet_light.jpg",
+            },
+            {
+                "id": "emerald",
+                "label_tr": "Zümrüt",
+                "label_en": "Emerald",
+                "hex": "#10b981",
+                "poster": "liquid_glass.poster_emerald.jpg",
+                "poster_light": "liquid_glass.poster_emerald_light.jpg",
+            },
+            {
+                "id": "system",
+                "label_tr": "Sistem Rengi",
+                "label_en": "System Accent",
+                "hex": "",
+            },
+        ],
+        "contact_samples": [
+            ("Sapphire Lock t=0.0", 0.0, 1.0, "#2f8cff"),
+            ("Sapphire Open t=2.5", 2.5, 1.0, "#2f8cff"),
+            ("Amber Open t=2.5", 2.5, 1.0, "#ff6a24"),
+            ("Violet Open t=2.5", 2.5, 1.0, "#9d4edd"),
+            ("Emerald Open t=2.5", 2.5, 1.0, "#10b981"),
+            ("Sapphire Light t=2.5", 2.5, 0.0, "#2f8cff"),
         ],
     },
 ]
@@ -163,6 +224,13 @@ uniform vec4 uAccent;
     return header + "\n" + body
 
 
+def parse_hex_rgb(hex_color: str) -> tuple[float, float, float]:
+    h = hex_color.strip().lstrip("#")
+    if len(h) != 6:
+        return (0.22, 0.74, 0.97)
+    return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+
+
 def render_webgl2_frame(
     chrome_bin: str,
     webgl_frag: str,
@@ -172,7 +240,9 @@ def render_webgl2_frame(
     dark_mode: float,
     out_png: Path,
     tmpdir: Path,
+    accent_hex: str = "#38bdf8",
 ) -> None:
+    ar, ag, ab = parse_hex_rgb(accent_hex)
     html_path = tmpdir / f"render_{out_png.stem}.html"
     frag_json = json.dumps(webgl_frag)
     html = f"""<!doctype html>
@@ -224,7 +294,7 @@ gl.uniform1f(gl.getUniformLocation(prog, 'uTime'), {time_s:.6f});
 gl.uniform1f(gl.getUniformLocation(prog, 'uSpeed'), 1.0);
 gl.uniform1f(gl.getUniformLocation(prog, 'uDarkMode'), {dark_mode:.6f});
 gl.uniform2f(gl.getUniformLocation(prog, 'uResolution'), {width:.1f}, {height:.1f});
-gl.uniform4f(gl.getUniformLocation(prog, 'uAccent'), 0.22, 0.74, 0.97, 1.0);
+gl.uniform4f(gl.getUniformLocation(prog, 'uAccent'), {ar:.6f}, {ag:.6f}, {ab:.6f}, 1.0);
 gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 gl.finish();
 </script>
@@ -270,7 +340,7 @@ def save_jpg(src_png: Path, dst_jpg: Path, size: tuple[int, int] | None = None, 
 def build_contact_sheet(
     chrome_bin: str,
     webgl_frag: str,
-    samples: list[tuple[str, float, float]],
+    samples: list[tuple[str, float, float, str]],
     out_sheet: Path,
     tmpdir: Path,
 ) -> None:
@@ -278,14 +348,14 @@ def build_contact_sheet(
     cols, rows = 3, 2
     sheet = Image.new("RGB", (tw * cols, th * rows), (12, 14, 18))
     draw = ImageDraw.Draw(sheet)
-    for idx, (label, t_s, dm) in enumerate(samples):
+    for idx, (label, t_s, dm, acc_hex) in enumerate(samples):
         tile_png = tmpdir / f"tile_{out_sheet.stem}_{idx}.png"
-        render_webgl2_frame(chrome_bin, webgl_frag, tw, th, t_s, dm, tile_png, tmpdir)
+        render_webgl2_frame(chrome_bin, webgl_frag, tw, th, t_s, dm, tile_png, tmpdir, accent_hex=acc_hex)
         with Image.open(tile_png) as tile:
             r = idx // cols
             c = idx % cols
             sheet.paste(tile.convert("RGB"), (c * tw, r * th))
-            draw.rectangle([c * tw + 8, r * th + 8, c * tw + 185, r * th + 30], fill=(0, 0, 0))
+            draw.rectangle([c * tw + 8, r * th + 8, c * tw + 225, r * th + 30], fill=(0, 0, 0))
             draw.text((c * tw + 14, r * th + 13), label, fill=(240, 245, 255))
     out_sheet.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out_sheet, format="PNG")
@@ -325,12 +395,58 @@ def build_one(
             "poster_dark": f"{sid}.poster_dark.jpg",
             "poster_light": f"{sid}.poster.jpg",
             "thumb": f"{sid}.thumb.jpg",
-            "supports_transition": False,
+            "supports_transition": True,
             "theme_adaptive": spec["theme_adaptive"],
             "fps_hw": spec["fps_hw"],
             "fps_sw": spec["fps_sw"],
             "speed": spec["speed"],
             "accent_reactive": spec["accent_reactive"],
+            "sort_order": spec["sort_order"],
+        }
+    elif sid == "liquid_glass":
+        variants = spec["color_variants"]
+        default_dark_png = None
+        default_light_png = None
+        for v in variants:
+            if not v.get("hex"):
+                continue
+            vid = v["id"]
+            hex_c = v["hex"]
+            d_png = tmpdir / f"{sid}_{vid}_dark.png"
+            l_png = tmpdir / f"{sid}_{vid}_light.png"
+            render_webgl2_frame(
+                chrome_bin, webgl_frag, 1920, 1080, spec["poster_time"], 1.0, d_png, tmpdir, accent_hex=hex_c
+            )
+            render_webgl2_frame(
+                chrome_bin, webgl_frag, 1920, 1080, spec["poster_time"], 0.0, l_png, tmpdir, accent_hex=hex_c
+            )
+            save_jpg(d_png, OUT_DIR / v["poster"])
+            save_jpg(l_png, OUT_DIR / v["poster_light"])
+            if vid == "sapphire":
+                default_dark_png = d_png
+                default_light_png = l_png
+        assert default_dark_png is not None and default_light_png is not None
+        save_jpg(default_dark_png, OUT_DIR / f"{sid}.poster.jpg")
+        save_jpg(default_light_png, OUT_DIR / f"{sid}.poster_light.jpg")
+        save_jpg(default_dark_png, OUT_DIR / f"{sid}.thumb.jpg", size=(640, 360), quality=92)
+        meta = {
+            "id": sid,
+            "kind": "shader",
+            "title_tr": spec["title_tr"],
+            "title_en": spec["title_en"],
+            "entry": f"{sid}.frag.qsb",
+            "transition_video": None,
+            "poster": f"{sid}.poster.jpg",
+            "poster_dark": f"{sid}.poster.jpg",
+            "poster_light": f"{sid}.poster_light.jpg",
+            "thumb": f"{sid}.thumb.jpg",
+            "supports_transition": True,
+            "theme_adaptive": spec["theme_adaptive"],
+            "fps_hw": spec["fps_hw"],
+            "fps_sw": spec["fps_sw"],
+            "speed": spec["speed"],
+            "accent_reactive": spec["accent_reactive"],
+            "color_variants": variants,
             "sort_order": spec["sort_order"],
         }
     else:
@@ -352,7 +468,7 @@ def build_one(
             "poster_dark": f"{sid}.poster.jpg",
             "poster_light": f"{sid}.poster_light.jpg",
             "thumb": f"{sid}.thumb.jpg",
-            "supports_transition": False,
+            "supports_transition": True,
             "theme_adaptive": spec["theme_adaptive"],
             "fps_hw": spec["fps_hw"],
             "fps_sw": spec["fps_sw"],

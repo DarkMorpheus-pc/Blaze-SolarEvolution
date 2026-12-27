@@ -9,7 +9,7 @@
   "poster_dark": "silk_wave.poster.jpg",
   "poster_light": "silk_wave.poster_light.jpg",
   "thumb": "silk_wave.thumb.jpg",
-  "supports_transition": false,
+  "supports_transition": true,
   "theme_adaptive": true,
   "fps_hw": 60,
   "fps_sw": 12,

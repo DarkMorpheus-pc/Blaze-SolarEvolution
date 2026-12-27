@@ -9,7 +9,7 @@
   "poster_dark": "prism_squircle.poster_dark.jpg",
   "poster_light": "prism_squircle.poster.jpg",
   "thumb": "prism_squircle.thumb.jpg",
-  "supports_transition": false,
+  "supports_transition": true,
   "theme_adaptive": true,
   "fps_hw": 60,
   "fps_sw": 12,

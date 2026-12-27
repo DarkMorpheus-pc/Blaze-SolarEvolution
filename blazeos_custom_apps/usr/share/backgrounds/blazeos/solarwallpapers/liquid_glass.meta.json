@@ -1,0 +1,59 @@
+{
+  "id": "liquid_glass",
+  "kind": "shader",
+  "title_tr": "Sıvı Cam Küreler",
+  "title_en": "Liquid Glass Spheres",
+  "entry": "liquid_glass.frag.qsb",
+  "transition_video": null,
+  "poster": "liquid_glass.poster.jpg",
+  "poster_dark": "liquid_glass.poster.jpg",
+  "poster_light": "liquid_glass.poster_light.jpg",
+  "thumb": "liquid_glass.thumb.jpg",
+  "supports_transition": true,
+  "theme_adaptive": true,
+  "fps_hw": 60,
+  "fps_sw": 12,
+  "speed": 0.45,
+  "accent_reactive": true,
+  "color_variants": [
+    {
+      "id": "sapphire",
+      "label_tr": "Okyanus Mavi",
+      "label_en": "Ocean Blue",
+      "hex": "#2f8cff",
+      "poster": "liquid_glass.poster_sapphire.jpg",
+      "poster_light": "liquid_glass.poster_sapphire_light.jpg"
+    },
+    {
+      "id": "amber",
+      "label_tr": "Günbatımı Turuncu",
+      "label_en": "Sunset Orange",
+      "hex": "#ff6a24",
+      "poster": "liquid_glass.poster_amber.jpg",
+      "poster_light": "liquid_glass.poster_amber_light.jpg"
+    },
+    {
+      "id": "violet",
+      "label_tr": "Kraliyet Moru",
+      "label_en": "Royal Violet",
+      "hex": "#9d4edd",
+      "poster": "liquid_glass.poster_violet.jpg",
+      "poster_light": "liquid_glass.poster_violet_light.jpg"
+    },
+    {
+      "id": "emerald",
+      "label_tr": "Zümrüt",
+      "label_en": "Emerald",
+      "hex": "#10b981",
+      "poster": "liquid_glass.poster_emerald.jpg",
+      "poster_light": "liquid_glass.poster_emerald_light.jpg"
+    },
+    {
+      "id": "system",
+      "label_tr": "Sistem Rengi",
+      "label_en": "System Accent",
+      "hex": ""
+    }
+  ],
+  "sort_order": 15
+}
