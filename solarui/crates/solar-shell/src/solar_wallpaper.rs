@@ -1319,6 +1319,27 @@ pub fn apply_solar_wallpaper_mode(
             Ok(cfg.solar_wallpaper)
         }
         SolarWallpaperMode::Transition => {
+            if kind == SolarWallpaperKind::Shader {
+                if !asset_path.is_file() {
+                    bail!("Shader file missing: {}", asset_path.display());
+                }
+                cfg.solar_wallpaper.cache_dir.clear();
+                cfg.save()?;
+                crate::appearance_sync::sync_system_appearance_headless(&cfg);
+                let is_dark = !cfg.effective_appearance().preset.is_light();
+                if let Some(poster) = resolve_effective_poster_with_accent(
+                    &asset_path,
+                    is_dark,
+                    &cfg.solar_wallpaper.accent_override,
+                ) {
+                    let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(
+                        &poster.to_string_lossy(),
+                        true,
+                    );
+                }
+                spawn_detached_loop_daemon(0);
+                return Ok(cfg.solar_wallpaper);
+            }
             let pack = prepare_video_pack_for_purpose(&asset_path, true, PackPurpose::Transition)?;
             if let Some(parent) = Path::new(&pack.forward_video).parent() {
                 cfg.solar_wallpaper.cache_dir = parent.to_string_lossy().into_owned();
@@ -1337,7 +1358,11 @@ pub fn apply_solar_wallpaper_mode(
                 cfg.save()?;
                 crate::appearance_sync::sync_system_appearance_headless(&cfg);
                 let is_dark = !cfg.effective_appearance().preset.is_light();
-                if let Some(poster) = resolve_effective_poster(&asset_path, is_dark) {
+                if let Some(poster) = resolve_effective_poster_with_accent(
+                    &asset_path,
+                    is_dark,
+                    &cfg.solar_wallpaper.accent_override,
+                ) {
                     let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(
                         &poster.to_string_lossy(),
                         true,
@@ -1366,12 +1391,18 @@ pub fn apply_solar_wallpaper_mode(
     }
 }
 
-/// Restarts the active SolarWallpaper continuous loop daemon after a desktop shell switch
+fn daemon_mode_active(cfg: &SolarWallpaperConfig) -> bool {
+    cfg.mode == SolarWallpaperMode::Loop
+        || (cfg.mode == SolarWallpaperMode::Transition
+            && is_shader_path(Path::new(&cfg.video_path)))
+}
+
+/// Restarts the active SolarWallpaper daemon after a desktop shell switch
 /// so `solar-wallpaper-bg` (and fallback `solar-wallpaper-bottom` for unpatched end4-pC)
 /// always maps cleanly above the newly launched shell's static background surface.
 pub fn refresh_loop_for_active_shell() {
     let cfg = SolarConfig::load();
-    if cfg.solar_wallpaper.mode != SolarWallpaperMode::Loop {
+    if !daemon_mode_active(&cfg.solar_wallpaper) {
         return;
     }
     crate::appearance_sync::sync_system_appearance_headless(&cfg);
@@ -1388,6 +1419,11 @@ pub fn handle_session_start() -> Result<()> {
     match cfg.mode {
         SolarWallpaperMode::Static => Ok(()),
         SolarWallpaperMode::Transition => {
+            if is_shader_path(Path::new(&cfg.video_path)) {
+                crate::appearance_sync::sync_system_appearance_headless(&full_cfg);
+                spawn_detached_loop_daemon(1500);
+                return Ok(());
+            }
             let stamp = solar_common::get_solar_runtime_dir().join("solarwallpaper-login.played");
             if stamp.exists() {
                 return Ok(());
@@ -1791,6 +1827,19 @@ fn default_accent_hex() -> String {
     "#38bdf8".to_string()
 }
 
+fn default_motion_mode() -> String {
+    "loop".to_string()
+}
+
+fn default_motion_duration_ms() -> u32 {
+    2500
+}
+
+pub fn resolve_active_accent_hex(cfg: &SolarConfig) -> String {
+    normalize_optional_hex_accent(&cfg.solar_wallpaper.accent_override)
+        .unwrap_or_else(|| cfg.effective_appearance().accent_hex)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WallpaperRuntimeState {
     pub backend: String,
@@ -1813,6 +1862,12 @@ pub struct WallpaperRuntimeState {
     pub accent_hex: String,
     #[serde(default)]
     pub ring_manifest_path: Option<String>,
+    #[serde(default = "default_motion_mode")]
+    pub motion_mode: String,
+    #[serde(default)]
+    pub motion_nonce: u64,
+    #[serde(default = "default_motion_duration_ms")]
+    pub motion_duration_ms: u32,
 }
 
 fn write_state_file_locked(rt: &Path, st: &WallpaperRuntimeState) -> Result<()> {
@@ -1823,8 +1878,63 @@ fn write_state_file_locked(rt: &Path, st: &WallpaperRuntimeState) -> Result<()> 
     write_atomic_file(&state_path, &state_tmp, &bytes)
 }
 
+/// Triggers a bounded ease-out forward burst or pre-lock reverse rewind on a live shader surface
+/// by incrementing `motion_nonce` atomically under `swp_state.lock`.
+pub fn trigger_shader_motion_in(
+    rt: &Path,
+    cfg: &SolarConfig,
+    motion_mode: &str,
+    duration_ms: u32,
+) -> bool {
+    let Ok(_state_lock) = acquire_apply_lock(&rt.join("swp_state.lock")) else {
+        return false;
+    };
+    let state_path = rt.join("swp_state.json");
+    let Ok(raw) = fs::read_to_string(&state_path) else {
+        return false;
+    };
+    let Ok(mut st) = serde_json::from_str::<WallpaperRuntimeState>(&raw) else {
+        return false;
+    };
+    if st.backend != "shader" {
+        return false;
+    }
+    let is_dark = !cfg.effective_appearance().preset.is_light();
+    st.dark_mode = is_dark;
+    st.accent_hex = resolve_active_accent_hex(cfg);
+    if let Some(ref sp) = st.shader_path {
+        if let Some(poster) = resolve_effective_poster_with_accent(
+            Path::new(sp),
+            is_dark,
+            &cfg.solar_wallpaper.accent_override,
+        ) {
+            st.poster_path = poster.to_string_lossy().into_owned();
+        }
+    }
+    st.motion_mode = motion_mode.to_string();
+    st.motion_nonce = st.motion_nonce.saturating_add(1).max(1);
+    st.motion_duration_ms = duration_ms.clamp(250, 8000);
+    if motion_mode == "super_forward" || motion_mode == "super_reverse" {
+        st.paused = false;
+        st.pause_reason = None;
+    }
+    let tmp = rt.join(format!("swp_state.json.tmp.{}", std::process::id()));
+    serde_json::to_vec(&st)
+        .ok()
+        .and_then(|bytes| write_atomic_file(&state_path, &tmp, &bytes).ok())
+        .is_some()
+}
+
+pub fn trigger_shader_motion(cfg: &SolarConfig, motion_mode: &str, duration_ms: u32) -> bool {
+    if !is_loop_daemon_running() {
+        return false;
+    }
+    let rt = solar_common::get_solar_runtime_dir();
+    trigger_shader_motion_in(&rt, cfg, motion_mode, duration_ms)
+}
+
 /// Pushes live BlazeOS Light/Dark & accent updates directly into an active shader loop's
-/// `swp_state.json` without restarting Quickshell or clobbering active pause state.
+/// `swp_state.json` without restarting Quickshell or clobbering active pause/motion state.
 pub fn sync_appearance_to_active_loop_in(rt: &Path, cfg: &SolarConfig) -> bool {
     let Ok(_state_lock) = acquire_apply_lock(&rt.join("swp_state.lock")) else {
         return false;
@@ -1842,9 +1952,13 @@ pub fn sync_appearance_to_active_loop_in(rt: &Path, cfg: &SolarConfig) -> bool {
     let app = cfg.effective_appearance();
     let is_dark = !app.preset.is_light();
     st.dark_mode = is_dark;
-    st.accent_hex = app.accent_hex;
+    st.accent_hex = resolve_active_accent_hex(cfg);
     if let Some(ref sp) = st.shader_path {
-        if let Some(poster) = resolve_effective_poster(Path::new(sp), is_dark) {
+        if let Some(poster) = resolve_effective_poster_with_accent(
+            Path::new(sp),
+            is_dark,
+            &cfg.solar_wallpaper.accent_override,
+        ) {
             st.poster_path = poster.to_string_lossy().into_owned();
         }
     }
@@ -2557,7 +2671,7 @@ pub fn run_loop_daemon() -> Result<()> {
                 let step = rem.min(100);
                 std::thread::sleep(Duration::from_millis(step));
                 rem -= step;
-                if SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop {
+                if !daemon_mode_active(&SolarConfig::load().solar_wallpaper) {
                     return Ok(());
                 }
             }
@@ -2565,7 +2679,7 @@ pub fn run_loop_daemon() -> Result<()> {
     }
 
     if LOOP_TERM_REQUESTED.load(Ordering::Relaxed)
-        || SolarConfig::load().solar_wallpaper.mode != SolarWallpaperMode::Loop
+        || !daemon_mode_active(&SolarConfig::load().solar_wallpaper)
     {
         return Ok(());
     }
@@ -2604,11 +2718,19 @@ pub fn run_loop_daemon() -> Result<()> {
     let init_dark = !init_app.preset.is_light();
     let static_wall_fallback = crate::wallpaper::current_effective_wallpaper();
     let initial_poster = if is_shader {
-        resolve_runtime_poster_for_shader(
+        resolve_effective_poster_with_accent(
             &asset_path,
             init_dark,
-            Some(static_wall_fallback.as_str()),
+            &full_cfg.solar_wallpaper.accent_override,
         )
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            resolve_runtime_poster_for_shader(
+                &asset_path,
+                init_dark,
+                Some(static_wall_fallback.as_str()),
+            )
+        })
     } else {
         resolve_effective_poster(&asset_path, init_dark)
             .map(|p| p.to_string_lossy().into_owned())
@@ -2686,6 +2808,15 @@ pub fn run_loop_daemon() -> Result<()> {
         .map(|m| m.effective_fps_sw())
         .unwrap_or(12);
 
+    let is_shader_super_mode =
+        is_shader && full_cfg.solar_wallpaper.mode == SolarWallpaperMode::Transition;
+    let initial_motion_mode = if is_shader_super_mode {
+        "super_forward"
+    } else {
+        "loop"
+    };
+    let initial_motion_nonce: u64 = if is_shader_super_mode { 1 } else { 0 };
+
     let write_state_snapshot = |backend: &str,
                                 paused: bool,
                                 reason: Option<WallpaperPauseReason>,
@@ -2693,14 +2824,36 @@ pub fn run_loop_daemon() -> Result<()> {
                                 w: i32,
                                 h: i32,
                                 ring_manifest_path: Option<String>| {
-        let live_app = SolarConfig::load().effective_appearance();
+        let Ok(_state_lock) = acquire_apply_lock(&rt.join("swp_state.lock")) else {
+            return;
+        };
+        let state_path = rt.join("swp_state.json");
+        let existing = fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<WallpaperRuntimeState>(&raw).ok());
+        let live_cfg = SolarConfig::load();
+        let live_app = live_cfg.effective_appearance();
         let live_dark = !live_app.preset.is_light();
         let live_poster = if is_shader {
-            resolve_effective_poster(&asset_path, live_dark)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| initial_poster.clone())
+            resolve_effective_poster_with_accent(
+                &asset_path,
+                live_dark,
+                &live_cfg.solar_wallpaper.accent_override,
+            )
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| initial_poster.clone())
         } else {
             initial_poster.clone()
+        };
+        let (motion_mode, motion_nonce, motion_duration_ms) = match existing {
+            Some(prev) if prev.backend == backend => {
+                (prev.motion_mode, prev.motion_nonce, prev.motion_duration_ms)
+            }
+            _ => (
+                initial_motion_mode.to_string(),
+                initial_motion_nonce,
+                2500u32,
+            ),
         };
         let st = WallpaperRuntimeState {
             backend: backend.to_string(),
@@ -2718,11 +2871,17 @@ pub fn run_loop_daemon() -> Result<()> {
             shader_speed,
             shader_software_mode,
             dark_mode: live_dark,
-            accent_hex: live_app.accent_hex,
+            accent_hex: resolve_active_accent_hex(&live_cfg),
             ring_manifest_path,
+            motion_mode,
+            motion_nonce,
+            motion_duration_ms,
         };
-        if let Err(e) = write_state_file_locked(&rt, &st) {
-            tracing::warn!("Failed to write wallpaper runtime state: {e}");
+        let state_tmp = rt.join(format!("swp_state.json.tmp.{}", std::process::id()));
+        if let Ok(bytes) = serde_json::to_vec(&st) {
+            if let Err(e) = write_atomic_file(&state_path, &state_tmp, &bytes) {
+                tracing::warn!("Failed to write wallpaper runtime state: {e}");
+            }
         }
     };
 
@@ -2842,7 +3001,7 @@ pub fn run_loop_daemon() -> Result<()> {
         if last_slow_poll.elapsed() >= Duration::from_secs(10) {
             last_slow_poll = Instant::now();
             let cfg = SolarConfig::load().solar_wallpaper;
-            if cfg.mode != SolarWallpaperMode::Loop {
+            if !daemon_mode_active(&cfg) {
                 break;
             }
             let sys_reason = evaluate_system_pause_signals(
@@ -3245,6 +3404,9 @@ pause_on_fullscreen = true
             dark_mode: true,
             accent_hex: "#38bdf8".into(),
             ring_manifest_path: Some("/tmp/frames_1920x1080_24fps/ready.json".into()),
+            motion_mode: "loop".into(),
+            motion_nonce: 0,
+            motion_duration_ms: 2500,
         };
         let json = serde_json::to_string(&st).unwrap();
         let parsed: WallpaperRuntimeState = serde_json::from_str(&json).unwrap();
@@ -3537,6 +3699,9 @@ pause_on_fullscreen = true
             dark_mode: true,
             accent_hex: "#38bdf8".into(),
             ring_manifest_path: None,
+            motion_mode: "loop".into(),
+            motion_nonce: 0,
+            motion_duration_ms: 2500,
         };
         fs::write(
             rt.join("swp_state.json"),
@@ -3918,5 +4083,83 @@ pause_on_fullscreen = true
 
         let cap = ui_capabilities_for_asset(&qsb, true);
         assert_eq!(cap.color_variants.len(), 4);
+    }
+
+    #[test]
+    fn shader_superwallpaper_motion_state_and_accent_override_sync() {
+        let td = tempfile::tempdir().unwrap();
+        let rt = td.path();
+        let qsb = rt.join("liquid_glass.frag.qsb");
+        let p_def = rt.join("liquid_glass.poster.jpg");
+        let p_amber = rt.join("liquid_glass.poster_amber.jpg");
+        fs::write(&qsb, b"qsb").unwrap();
+        fs::write(&p_def, b"def").unwrap();
+        fs::write(&p_amber, b"amb").unwrap();
+        fs::write(
+            rt.join("liquid_glass.meta.json"),
+            r##"{
+                "id": "liquid_glass",
+                "kind": "shader",
+                "title_tr": "Sıvı Cam",
+                "title_en": "Liquid Glass",
+                "entry": "liquid_glass.frag.qsb",
+                "poster": "liquid_glass.poster.jpg",
+                "color_variants": [
+                    { "id": "amber", "label_tr": "Turuncu", "label_en": "Amber", "hex": "#ff6a24", "poster": "liquid_glass.poster_amber.jpg" }
+                ]
+            }"##,
+        )
+        .unwrap();
+
+        let init = WallpaperRuntimeState {
+            backend: "shader".into(),
+            paused: false,
+            pause_reason: None,
+            video_path: String::new(),
+            shader_path: Some(qsb.to_string_lossy().into_owned()),
+            poster_path: p_def.to_string_lossy().into_owned(),
+            fps: 60,
+            width: 1920,
+            height: 1080,
+            shader_speed: 1.0,
+            shader_software_mode: false,
+            dark_mode: true,
+            accent_hex: "#38bdf8".into(),
+            ring_manifest_path: None,
+            motion_mode: "super_rest".into(),
+            motion_nonce: 1,
+            motion_duration_ms: 2500,
+        };
+        write_state_file_locked(rt, &init).unwrap();
+
+        let mut cfg = SolarConfig::default();
+        cfg.solar_wallpaper.mode = SolarWallpaperMode::Transition;
+        cfg.solar_wallpaper.video_path = qsb.to_string_lossy().into_owned();
+        cfg.solar_wallpaper.accent_override = "#ff6a24".into();
+
+        assert!(trigger_shader_motion_in(rt, &cfg, "super_forward", 2500));
+        let after_burst: WallpaperRuntimeState =
+            serde_json::from_str(&fs::read_to_string(rt.join("swp_state.json")).unwrap()).unwrap();
+        assert_eq!(after_burst.motion_mode, "super_forward");
+        assert_eq!(after_burst.motion_nonce, 2);
+        assert_eq!(after_burst.motion_duration_ms, 2500);
+        assert_eq!(after_burst.accent_hex, "#ff6a24");
+        assert_eq!(after_burst.poster_path, p_amber.to_string_lossy());
+
+        // Appearance sync preserves motion_nonce without re-triggering burst, and honors accent_override
+        assert!(sync_appearance_to_active_loop_in(rt, &cfg));
+        let after_sync: WallpaperRuntimeState =
+            serde_json::from_str(&fs::read_to_string(rt.join("swp_state.json")).unwrap()).unwrap();
+        assert_eq!(after_sync.motion_nonce, 2);
+        assert_eq!(after_sync.accent_hex, "#ff6a24");
+
+        // Clearing accent_override returns to system accent and default poster
+        cfg.solar_wallpaper.accent_override.clear();
+        cfg.appearance.accent_hex = "#10b981".into();
+        assert!(sync_appearance_to_active_loop_in(rt, &cfg));
+        let after_clear: WallpaperRuntimeState =
+            serde_json::from_str(&fs::read_to_string(rt.join("swp_state.json")).unwrap()).unwrap();
+        assert_eq!(after_clear.accent_hex, "#10b981");
+        assert_eq!(after_clear.poster_path, p_def.to_string_lossy());
     }
 }

@@ -24,7 +24,15 @@ ShellRoot {
     property bool shaderSoftwareMode: false
     property bool darkMode: true
     property real animatedDarkMode: root.darkMode ? 1.0 : 0.0
+    property bool themeMorphing: false
     property string accentHex: "#38bdf8"
+    property color animatedAccent: Qt.color(root.accentHex || "#38bdf8")
+    property bool accentMorphing: false
+    property string motionMode: "loop" // "loop" | "super_forward" | "super_reverse" | "super_rest"
+    property int motionNonce: -1
+    property int motionDurationMs: 2500
+    property bool burstActive: false
+    property real burstElapsedMs: 0.0
     property real shaderTime: 0.0
     property string posterPath: ""
     property string ringManifestPath: ""
@@ -40,6 +48,41 @@ ShellRoot {
         NumberAnimation {
             duration: 450
             easing.type: Easing.InOutCubic
+            onRunningChanged: root.themeMorphing = running
+        }
+    }
+
+    Behavior on animatedAccent {
+        ColorAnimation {
+            duration: 450
+            easing.type: Easing.InOutCubic
+            onRunningChanged: root.accentMorphing = running
+        }
+    }
+
+    function stepShaderClock(dtSec) {
+        const dt = Math.min(Math.max(dtSec, 0.0), 0.1)
+        if (root.motionMode === "loop") {
+            root.shaderTime = (root.shaderTime + dt * root.shaderSpeed) % 3600.0
+            return
+        }
+        if (!root.burstActive) {
+            return
+        }
+        const dur = Math.max(250.0, root.motionDurationMs)
+        root.burstElapsedMs += dt * 1000.0
+        const p = Math.min(1.0, Math.max(0.0, root.burstElapsedMs / dur))
+        if (root.motionMode === "super_forward") {
+            // Smooth cubic ease-out glide: brisk start smoothly decelerating to 0% idle GPU
+            const vel = 0.05 + 2.35 * Math.pow(1.0 - p, 2.4)
+            root.shaderTime = (root.shaderTime + dt * root.shaderSpeed * vel) % 3600.0
+        } else if (root.motionMode === "super_reverse") {
+            // Smooth ease-in-out rewind back toward resting lock pose
+            const vel = 2.6 * Math.sin(Math.PI * p)
+            root.shaderTime = (root.shaderTime - dt * root.shaderSpeed * vel + 3600.0) % 3600.0
+        }
+        if (p >= 1.0) {
+            root.burstActive = false
         }
     }
 
@@ -48,13 +91,12 @@ ShellRoot {
         && !root.anySurfaceSoftwareRhi
         && root.shaderPath.length > 0
         && !root.isPaused
+        && (root.motionMode === "loop" || root.burstActive || root.themeMorphing || root.accentMorphing)
 
     FrameAnimation {
         id: shaderFrameAnim
         running: root.shaderClockActive && !root.shaderSoftwareMode
-        onTriggered: {
-            root.shaderTime = (root.shaderTime + Math.min(frameTime, 0.1) * root.shaderSpeed) % 3600.0
-        }
+        onTriggered: root.stepShaderClock(frameTime)
     }
 
     Timer {
@@ -62,9 +104,7 @@ ShellRoot {
         interval: Math.max(50, Math.round(1000 / Math.max(1, root.frameFps)))
         repeat: true
         running: root.shaderClockActive && root.shaderSoftwareMode
-        onTriggered: {
-            root.shaderTime = (root.shaderTime + (interval / 1000.0) * root.shaderSpeed) % 3600.0
-        }
+        onTriggered: root.stepShaderClock(interval / 1000.0)
     }
 
     function signalQtMultimediaFallback() {
@@ -119,6 +159,23 @@ ShellRoot {
                 }
                 if (st.accent_hex && String(st.accent_hex).length > 0) {
                     root.accentHex = String(st.accent_hex)
+                }
+                const nextMotion = st.motion_mode ? String(st.motion_mode) : "loop"
+                const nextDur = (typeof st.motion_duration_ms === "number" && st.motion_duration_ms >= 250)
+                    ? Math.round(st.motion_duration_ms)
+                    : 2500
+                const nextNonce = (typeof st.motion_nonce === "number") ? Math.round(st.motion_nonce) : 0
+                root.motionMode = nextMotion
+                root.motionDurationMs = nextDur
+                if (nextMotion === "super_forward" || nextMotion === "super_reverse") {
+                    if (nextNonce !== root.motionNonce || root.shaderPath !== prevShader) {
+                        root.motionNonce = nextNonce
+                        root.burstElapsedMs = 0.0
+                        root.burstActive = true
+                    }
+                } else {
+                    root.motionNonce = nextNonce
+                    root.burstActive = false
                 }
                 if (st.poster_path !== undefined) {
                     root.posterPath = String(st.poster_path || "")
@@ -277,7 +334,7 @@ ShellRoot {
                         property real uSpeed: root.shaderSpeed
                         property real uDarkMode: root.animatedDarkMode
                         property vector2d uResolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
-                        property color uAccent: Qt.color(root.accentHex || "#38bdf8")
+                        property color uAccent: root.animatedAccent
 
                         Component.onCompleted: {
                             if (status === ShaderEffect.Error) {
