@@ -7,7 +7,7 @@
 
 Name:           solarui-shells
 Version:        5.14.2
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -70,6 +70,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-2
+- Align release with solarui-config 5.14.2-2 Caelestia Niri hotfix
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
 - Update Caelestia Turkish translation catalogs (tr_TR.mo, tr_Latn_TR.mo) to complete 873-entry v2.6.0 catalog and align with 5.14.2
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1

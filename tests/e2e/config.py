@@ -119,10 +119,10 @@ EXPECTED_CORE_RPMS = (
     "blaze-scap-compat-5.14.2-1.blaze.noarch.rpm",
     "blaze-sentinel-0.3.1-6.blaze.x86_64.rpm",
     "blaze-tools-5.14.2-1.blaze.noarch.rpm",
-    "solarui-5.14.2-1.blaze.x86_64.rpm",
-    "solarui-caelestia-5.14.2-1.blaze.x86_64.rpm",
-    "solarui-config-5.14.2-1.blaze.noarch.rpm",
-    "solarui-shells-5.14.2-1.blaze.noarch.rpm",
+    "solarui-5.14.2-2.blaze.x86_64.rpm",
+    "solarui-caelestia-5.14.2-2.blaze.x86_64.rpm",
+    "solarui-config-5.14.2-2.blaze.noarch.rpm",
+    "solarui-shells-5.14.2-2.blaze.noarch.rpm",
     "universe-motion-studio-0.1.0-7.blaze.x86_64.rpm",
 )
 EXPECTED_8_RPMS = EXPECTED_CORE_RPMS

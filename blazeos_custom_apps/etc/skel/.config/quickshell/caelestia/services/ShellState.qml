@@ -21,11 +21,22 @@ Singleton {
     }
 
     function forActive(): ScreenState {
+        if (NiriService.isNiri) {
+            const out = NiriService.focusedOutput;
+            if (out) {
+                for (const s of states.instances)
+                    if (s.modelData?.name === out)
+                        return s;
+            }
+            return states.instances.length > 0 ? states.instances[0] : null;
+        }
         const mon = Hypr.focusedMonitor;
-        for (const s of states.instances)
-            if (Hypr.monitorFor(s.modelData) === mon)
-                return s;
-        return null;
+        if (mon) {
+            for (const s of states.instances)
+                if (Hypr.monitorFor(s.modelData) === mon)
+                    return s;
+        }
+        return states.instances.length > 0 ? states.instances[0] : null;
     }
 
     function componentsFor(screen: ShellScreen): Components {
@@ -36,11 +47,22 @@ Singleton {
     }
 
     function componentsForActive(): Components {
+        if (NiriService.isNiri) {
+            const out = NiriService.focusedOutput;
+            if (out) {
+                for (const c of components.instances)
+                    if (c.modelData?.name === out)
+                        return c;
+            }
+            return components.instances.length > 0 ? components.instances[0] : null;
+        }
         const mon = Hypr.focusedMonitor;
-        for (const c of components.instances)
-            if (Hypr.monitorFor(c.modelData) === mon)
-                return c;
-        return null;
+        if (mon) {
+            for (const c of components.instances)
+                if (Hypr.monitorFor(c.modelData) === mon)
+                    return c;
+        }
+        return components.instances.length > 0 ? components.instances[0] : null;
     }
 
     Variants {

@@ -83,6 +83,8 @@ Singleton {
     }
 
     function reloadHyprRules(): void {
+        if (NiriService.isNiri)
+            return;
         const rule = `eval hl.layer_rule({ match = { namespace = "caelestia-drawers" }, %1 = %2 })`;
         Hypr.extras.batchMessage([rule.arg("blur").arg(transparency.enabled), rule.arg("ignore_alpha").arg(Math.max(0, transparency.base - 0.03))]);
     }

@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.14.2
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -298,6 +298,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-2
+- Fix Caelestia v2.6.0 Niri startup (ShellState.forActive, Shortcuts/OsIcon null guards, GameMode PersistentState.doNotDisturb, Colours Hypr guard)
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
 - Bundle upgraded Caelestia Shell v2.6.0 Niri/SolarUI QML tree in /etc/skel/.config/quickshell/caelestia and require solarui-caelestia 5.14.2
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1

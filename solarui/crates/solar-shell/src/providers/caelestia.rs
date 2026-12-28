@@ -85,7 +85,24 @@ impl CaelestiaProvider {
         Self::discover_config_dir()
     }
 
-    const SYNC_STAMP: &str = ".blaze-sync-5142-r1";
+    const SYNC_STAMP: &str = ".blaze-sync-5142-r2";
+    const SYNC_STAMP_CONTENT: &[u8] = b"5.14.2-v2.6.0-r2\n";
+    const OBSOLETE_LEGACY_FILES: &[&str] = &[
+        ".blaze-sync-5094-r2",
+        ".blaze-sync-5101-r1",
+        ".blaze-sync-5128-r1",
+        ".blaze-sync-5142-r1",
+        "components/StyledClippingRect.qml",
+        "components/images/CachingIconImage.qml",
+        "components/images/CachingImage.qml",
+        "modules/BatteryMonitor.qml",
+        "modules/GSFLoader.qml",
+        "modules/IdleMonitors.qml",
+        "modules/ServiceLoader.qml",
+        "modules/Shortcuts.qml",
+        "services/GameMode.qml",
+        "services/IdleInhibitor.qml",
+    ];
 
     fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         if let Ok(meta) = std::fs::symlink_metadata(dst) {
@@ -101,8 +118,7 @@ impl CaelestiaProvider {
             let dst_path = dst.join(entry.file_name());
             if let Ok(meta) = std::fs::symlink_metadata(&dst_path) {
                 if meta.file_type().is_symlink() {
-                    warn!("Refusing to overwrite symlinked Caelestia target {}", dst_path.display());
-                    continue;
+                    bail!("Refusing to overwrite symlinked Caelestia target {}", dst_path.display());
                 }
             }
             if file_type.is_symlink() {
@@ -133,7 +149,9 @@ impl CaelestiaProvider {
             "utils",
         ];
         const SYNC_FILES: &[&str] = &["shell.qml", "LICENSE", "BLAZEOS-CHANGES.md"];
-        if Self::is_symlink_path(user_dir) {
+        if Self::is_symlink_path(user_dir)
+            || user_dir.parent().map(Self::is_symlink_path).unwrap_or(false)
+        {
             warn!("Refusing to sync into symlinked Caelestia user_dir {}", user_dir.display());
             return;
         }
@@ -235,8 +253,46 @@ impl CaelestiaProvider {
         for rel in SYNC_FILES {
             sync_file(&skel_dir.join(rel), &user_dir.join(rel), rel, &mut all_ok);
         }
+        // Remove obsolete pre-v2.6.0 QML files so directory imports cannot expose stale types.
+        for rel in Self::OBSOLETE_LEGACY_FILES {
+            let target = user_dir.join(rel);
+            let mut ancestor_symlink = false;
+            if let Some(parent) = Path::new(rel).parent() {
+                let mut cur = user_dir.to_path_buf();
+                for comp in parent.components() {
+                    cur.push(comp);
+                    if Self::is_symlink_path(&cur) {
+                        warn!("Refusing to prune obsolete Caelestia file under symlinked dir {rel}");
+                        ancestor_symlink = true;
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if ancestor_symlink {
+                continue;
+            }
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    warn!("Refusing to prune symlinked obsolete Caelestia path {rel}");
+                    all_ok = false;
+                }
+                Ok(meta) if meta.file_type().is_file() => {
+                    if let Err(e) = std::fs::remove_file(&target) {
+                        warn!("Failed to prune obsolete Caelestia file {rel}: {e}");
+                        all_ok = false;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    warn!("Failed to inspect obsolete Caelestia file {rel}: {e}");
+                    all_ok = false;
+                }
+            }
+        }
         if all_ok {
-            if let Err(e) = solar_common::persistence::atomic_write(&stamp_path, b"5.14.2-v2.6.0-r1\n") {
+            if let Err(e) = solar_common::persistence::atomic_write(&stamp_path, Self::SYNC_STAMP_CONTENT) {
                 warn!("Caelestia sync stamp write failed: {e}");
             }
         }
@@ -263,7 +319,7 @@ impl CaelestiaProvider {
             if user_dir.join("shell.qml").is_file() {
                 let _ = solar_common::persistence::atomic_write(
                     &user_dir.join(Self::SYNC_STAMP),
-                    b"5.14.2-v2.6.0-r1\n",
+                    Self::SYNC_STAMP_CONTENT,
                 );
                 return user_dir;
             }
@@ -723,9 +779,20 @@ mod tests {
         )
         .unwrap();
         std::fs::write(user.join("modules/lock/center/Clock.qml"), "// old clock\n").unwrap();
+        std::fs::write(user.join("modules/ServiceLoader.qml"), "// stale pre-2.6\n").unwrap();
+        std::fs::write(user.join("services/GameMode.qml"), "// stale pre-2.6\n").unwrap();
+        std::fs::write(user.join(".blaze-sync-5101-r1"), "old\n").unwrap();
+        std::fs::write(user.join("custom-user-note.txt"), "keep me\n").unwrap();
 
         CaelestiaProvider::sync_updated_user_files(&skel, &user);
-        assert!(user.join(".blaze-sync-5142-r1").is_file());
+        assert!(user.join(".blaze-sync-5142-r2").is_file());
+        assert!(!user.join("modules/ServiceLoader.qml").exists());
+        assert!(!user.join("services/GameMode.qml").exists());
+        assert!(!user.join(".blaze-sync-5101-r1").exists());
+        assert_eq!(
+            std::fs::read_to_string(user.join("custom-user-note.txt")).unwrap(),
+            "keep me\n"
+        );
         assert_eq!(
             std::fs::read_to_string(user.join("modules/utilities/toasts/ToastItem.qml")).unwrap(),
             "// Tr.trMarked\n"
@@ -771,13 +838,21 @@ mod tests {
         std::fs::write(&victim, "// untouched\n").unwrap();
         let dir_victim = outside_dir.join("NiriService.qml");
         std::fs::write(&dir_victim, "// dir untouched\n").unwrap();
+        let obs_dir_victim = outside_dir.join("GameMode.qml");
+        std::fs::write(&obs_dir_victim, "// obsolete under symlink untouched\n").unwrap();
         std::os::unix::fs::symlink(&victim, user.join("modules/lock/center/Clock.qml")).unwrap();
         std::os::unix::fs::symlink(&outside_dir, user.join("services")).unwrap();
+        std::os::unix::fs::symlink(&victim, user.join("modules/ServiceLoader.qml")).unwrap();
 
         CaelestiaProvider::sync_updated_user_files(&skel, &user);
 
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "// untouched\n");
         assert_eq!(std::fs::read_to_string(&dir_victim).unwrap(), "// dir untouched\n");
+        assert_eq!(
+            std::fs::read_to_string(&obs_dir_victim).unwrap(),
+            "// obsolete under symlink untouched\n"
+        );
+        assert!(user.join("modules/ServiceLoader.qml").symlink_metadata().unwrap().file_type().is_symlink());
         assert!(
             !user.join(CaelestiaProvider::SYNC_STAMP).exists(),
             "stamp must not be written when any symlink refusal occurs"

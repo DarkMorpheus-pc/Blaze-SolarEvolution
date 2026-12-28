@@ -7,7 +7,7 @@
 
 Name:           solarui-caelestia
 Version:        5.14.2
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Caelestia Shell v2.6.0 Qt6 QML plugins and Turkish catalog for SolarUI
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -52,5 +52,7 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/caelestia/translations/tr.mo
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-2
+- Align lockstep Requires with solarui 5.14.2-2 Caelestia Niri hotfix
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
 - Initial standalone x86_64 RPM packaging of Caelestia Shell v2.6.0 Qt6 QML plugins (including Multimedia, Shaders, State, I18n) and complete 873-entry Turkish catalog for Blaze SolarEvolution 5.14.2

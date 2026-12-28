@@ -13,6 +13,18 @@ Singleton {
     property var windows: []
     property var activeWindow: null
     property var occupied: ({})
+    readonly property string focusedOutput: {
+        const ws = root.workspaces.find(w => w.is_focused);
+        if (ws?.output)
+            return ws.output;
+        const win = root.activeWindow;
+        if (win?.workspace_id !== null && win?.workspace_id !== undefined) {
+            const wws = root.workspaces.find(w => w.id === win.workspace_id);
+            if (wws?.output)
+                return wws.output;
+        }
+        return "";
+    }
     property var keyboardLayouts: []
     property int keyboardLayoutIndex: 0
     readonly property string kbLayout: {

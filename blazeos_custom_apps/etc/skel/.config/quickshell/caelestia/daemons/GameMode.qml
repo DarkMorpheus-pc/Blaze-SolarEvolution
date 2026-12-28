@@ -19,8 +19,10 @@ Scope {
     function syncState(enableDisable: bool): void {
         if (RuntimeState.gameMode) {
             if (NiriService.isNiri) {
-                root._prevDndState = Notifs.dnd;
-                Notifs.dnd = true;
+                if (enableDisable) {
+                    root._prevDndState = PersistentState.doNotDisturb;
+                    PersistentState.doNotDisturb = true;
+                }
                 Quickshell.execDetached(["bash", "-c", "command -v powerprofilesctl >/dev/null && powerprofilesctl set performance || true"]);
             } else {
                 root.applyGameMode();
@@ -29,7 +31,7 @@ Scope {
                 Toaster.toast(Tr.tr("Game mode enabled"), NiriService.isNiri ? Tr.tr("Performance power profile and Do Not Disturb active") : Tr.tr("Disabled Hyprland animations, blur, gaps and shadows"), "gamepad");
         } else if (enableDisable) {
             if (NiriService.isNiri) {
-                Notifs.dnd = root._prevDndState;
+                PersistentState.doNotDisturb = root._prevDndState;
                 Quickshell.execDetached(["bash", "-c", "command -v powerprofilesctl >/dev/null && powerprofilesctl set balanced || true"]);
             } else {
                 Hypr.extras.message("reload");
