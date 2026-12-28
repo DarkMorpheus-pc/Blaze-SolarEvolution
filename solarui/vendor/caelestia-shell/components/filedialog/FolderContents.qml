@@ -4,12 +4,13 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Caelestia.Config
+import Caelestia.I18n
 import Caelestia.Models
+import Caelestia.Multimedia
 import qs.components
 import qs.components.controls
 import qs.components.effects
 import qs.components.filedialog
-import qs.components.images
 import qs.services
 import qs.utils
 
@@ -60,7 +61,7 @@ Item {
             }
 
             StyledText {
-                text: qsTr("This folder is empty")
+                text: Tr.tr("This folder is empty")
                 color: Colours.palette.m3outline
                 font: Tokens.font.body.builders.large.weight(Font.Medium).build()
             }
@@ -159,7 +160,7 @@ Item {
         required property int index
         required property FileSystemEntry modelData
 
-        readonly property real nonAnimHeight: iconArea.implicitHeight + name.anchors.topMargin + name.implicitHeight + Tokens.padding.medium * 2
+        readonly property real nonAnimHeight: icon.implicitHeight + name.anchors.topMargin + name.implicitHeight + Tokens.padding.medium * 2
 
         implicitWidth: Sizes.itemWidth
         implicitHeight: nonAnimHeight
@@ -179,10 +180,8 @@ Item {
             }
         }
 
-        readonly property bool isImageEntry: item.modelData.isImage || /\.(jpe?g|png|webp|gif|svg|bmp|ico)$/i.test(item.modelData.name)
-
-        Item {
-            id: iconArea
+        Visual {
+            id: icon
 
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
@@ -190,38 +189,18 @@ Item {
 
             implicitWidth: Sizes.itemWidth - Tokens.padding.medium * 2
             implicitHeight: implicitWidth
+            fillMode: VisualSource.PreserveAspectFit
 
-            CachingIconImage {
-                anchors.fill: parent
-                visible: item.isImageEntry
-                source: item.isImageEntry ? Qt.resolvedUrl(item.modelData.path) : ""
-            }
-
-            MaterialIcon {
-                anchors.centerIn: parent
-                visible: !item.isImageEntry
-                fontStyle: Tokens.font.icon.builders.extraLarge.scale(1.8).build()
-                color: item.modelData.isDir ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
-                fill: item.modelData.isDir ? 1 : 0
-
-                text: {
-                    if (!item.modelData.isDir)
-                        return "description";
-                    const n = item.modelData.name.toLowerCase();
-                    if (["downloads", "indirilenler", "i̇ndirilenler"].includes(n))
-                        return "file_download";
-                    if (["desktop", "masaüstü", "masaustu"].includes(n))
-                        return "desktop_windows";
-                    if (["documents", "belgeler"].includes(n))
-                        return "description";
-                    if (["pictures", "resimler", "photos", "fotoğraflar"].includes(n))
-                        return "image";
-                    if (["music", "müzik", "muzik"].includes(n))
-                        return "music_note";
-                    if (["videos", "videolar"].includes(n))
-                        return "video_library";
-                    return "folder";
-                }
+            Component.onCompleted: {
+                const file = item.modelData;
+                if (file.isImage)
+                    source = Qt.resolvedUrl(file.path);
+                else if (!file.isDir)
+                    source = Quickshell.iconPath(file.mimeType.replace("/", "-"), "application-x-zerosize");
+                else if (root.dialog.cwd.length === 1 && ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos"].includes(file.name))
+                    source = Quickshell.iconPath(`folder-${file.name.toLowerCase()}`);
+                else
+                    source = Quickshell.iconPath("inode-directory");
             }
         }
 
@@ -230,7 +209,7 @@ Item {
 
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: iconArea.bottom
+            anchors.top: icon.bottom
             anchors.topMargin: Tokens.spacing.small
             anchors.margins: Tokens.padding.medium
 

@@ -28,6 +28,7 @@ Singleton {
 
     FileView {
         path: `${root.home}/.config/user-dirs.dirs`
+        printErrors: false
         onLoaded: {
             const dirs = {};
             const lines = text().split("\n");
@@ -38,8 +39,7 @@ Singleton {
                 const m = trimmed.match(/^XDG_([A-Z]+)_DIR="?([^"\n]+)"?/);
                 if (m) {
                     const key = m[1].toLowerCase();
-                    const path = m[2].replace("$HOME", root.home);
-                    dirs[key] = path;
+                    dirs[key] = m[2].replace("$HOME", root.home);
                 }
             }
             root.xdgDirs = dirs;
@@ -47,35 +47,29 @@ Singleton {
     }
 
     function getUserDir(name: string): string {
-        const lower = name.toLowerCase();
-        if (xdgDirs[lower]) return xdgDirs[lower];
-        if (lower === "downloads" && xdgDirs["download"]) return xdgDirs["download"];
-        if (lower === "pictures" && xdgDirs["pictures"]) return xdgDirs["pictures"];
-        if (lower === "desktop" && xdgDirs["desktop"]) return xdgDirs["desktop"];
-        if (lower === "documents" && xdgDirs["documents"]) return xdgDirs["documents"];
-        if (lower === "music" && xdgDirs["music"]) return xdgDirs["music"];
-        if (lower === "videos" && xdgDirs["videos"]) return xdgDirs["videos"];
-
-        const turkishMap = {
-            "downloads": "İndirilenler",
-            "desktop": "Masaüstü",
-            "documents": "Belgeler",
-            "pictures": "Resimler",
-            "music": "Müzik",
-            "videos": "Videolar"
+        const lower = String(name || "").toLowerCase();
+        if (lower === "home")
+            return root.home;
+        if (root.xdgDirs[lower])
+            return root.xdgDirs[lower];
+        if (lower === "downloads" && root.xdgDirs["download"])
+            return root.xdgDirs["download"];
+        const fallbacks = {
+            desktop: "Desktop",
+            documents: "Documents",
+            downloads: "Downloads",
+            music: "Music",
+            pictures: "Pictures",
+            videos: "Videos"
         };
-        if (turkishMap[lower]) {
-            return `${root.home}/${turkishMap[lower]}`;
-        }
-        return `${root.home}/${name}`;
+        const envKey = lower === "downloads" ? "XDG_DOWNLOAD_DIR" : `XDG_${lower.toUpperCase()}_DIR`;
+        return Quickshell.env(envKey) || `${root.home}/${fallbacks[lower] || name}`;
     }
 
     function getUserDirName(name: string): string {
         const full = getUserDir(name);
-        if (full.startsWith(root.home + "/")) {
-            return full.slice(root.home.length + 1);
-        }
-        return name;
+        const parts = full.split("/").filter(Boolean);
+        return parts.length > 0 ? parts[parts.length - 1] : name;
     }
 
     function toLocalFile(path: url): string {

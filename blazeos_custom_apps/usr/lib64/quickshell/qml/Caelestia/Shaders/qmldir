@@ -1,0 +1,8 @@
+module Caelestia.Shaders
+export 254.254
+linktarget caelestia-shadersplugin
+optional plugin caelestia-shadersplugin
+classname Caelestia_ShadersPlugin
+typeinfo caelestia-shaders.qmltypes
+prefer :/qt/qml/Caelestia/Shaders/
+

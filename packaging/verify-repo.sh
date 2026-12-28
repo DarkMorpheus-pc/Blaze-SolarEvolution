@@ -80,7 +80,7 @@ REPO
       PKGS=(
         blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum
         blaze-house blaze-motion universe-motion-studio solarui solarui-config
-        solarui-shells blaze-oobe blaze-firehub blaze-scap-compat
+        solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat
         blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-icon-theme
       )
       echo "--- verifying repomd.xml.asc (repo_gpgcheck=1) & downloading ${#PKGS[@]} signed RPMs:"
@@ -129,9 +129,9 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///repo/RPM-GPG-KEY-blaze
 REPO
-  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep 2>&1 | tail -8
+  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep 2>&1 | tail -8
   echo "--- installed:"
-  rpm -q blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui
+  rpm -q blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui
   echo "--- sentinel & akrep smoke test:"
   blaze-sentinel status | head -6
   blaze-gen --help >/dev/null 2>&1
@@ -217,7 +217,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
-  grep -q "cpe:/o:blazeos:solarevolution:5.14.1" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.14.2" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.14.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.13.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.10" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -300,9 +300,14 @@ REPO
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.1\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.14.1 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.2\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.14.2 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
+  test -s /usr/share/caelestia/translations/tr.mo
+  test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-multimedia.so
+  test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-shaders.so
+  test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-state.so
+  test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-i18n.so
   grep -qx "BLAZE_BASE_ID=fedora" /etc/os-release
   grep -qx "BLAZE_BASE_VERSION_ID=45" /etc/os-release
   grep -qx "45" /etc/dnf/vars/releasever
@@ -310,7 +315,7 @@ REPO
   grep -qF "excludepkgs=fedora-release*" /etc/dnf/libdnf5.conf.d/10-blaze-identity.conf
   dnf5 check --dependencies
   echo "--- rpm -V first-party suite:"
-  rpm -V blaze-sentinel blaze-continuum blaze-house blaze-motion universe-motion-studio blaze-recovery blaze-tools solarui solarui-config solarui-shells blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-release
+  rpm -V blaze-sentinel blaze-continuum blaze-house blaze-motion universe-motion-studio blaze-recovery blaze-tools solarui solarui-config solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-release
   echo "--- blaze-akrep upgrade/remove/reinstall roundtrip:"
   rpm -V blaze-akrep-daemon blaze-akrep-ui
   dnf -y -q remove blaze-akrep blaze-akrep-ui blaze-akrep-daemon >/dev/null

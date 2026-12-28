@@ -17,7 +17,7 @@ Q_LOGGING_CATEGORY(lcSessionManager, "caelestia.services.sessionmanager", QtInfo
 
 } // namespace
 
-namespace caelestia::services {
+namespace caelestia::shell::services {
 
 using Qt::StringLiterals::operator""_s;
 using util::i18n::mark;
@@ -33,6 +33,13 @@ const QString k_sessionIface = u"org.freedesktop.login1.Session"_s;
 
 SessionManager::SessionManager(QObject* parent)
     : QObject(parent) {
+    QObject::connect(this, &SessionManager::lockRequested, this, [this] {
+        setLocked(true);
+    });
+    QObject::connect(this, &SessionManager::unlockRequested, this, [this] {
+        setLocked(false);
+    });
+
     auto bus = getSystemBus();
     if (!bus)
         return;
@@ -58,6 +65,18 @@ SessionManager::SessionManager(QObject* parent)
     ok = bus->connect(k_loginService, m_sessionPath, k_sessionIface, u"Unlock"_s, this, SLOT(handleUnlockRequested()));
     if (!ok)
         qCWarning(lcSessionManager) << "Failed to connect to Unlock signal:" << bus->lastError().message();
+}
+
+bool SessionManager::locked() const {
+    return m_locked;
+}
+
+void SessionManager::setLocked(bool locked) {
+    if (m_locked == locked)
+        return;
+
+    m_locked = locked;
+    emit lockedChanged();
 }
 
 bool SessionManager::exec(const QStringList& command) {
@@ -144,7 +163,8 @@ bool SessionManager::queryHibernateAvailable() {
     if (!bus)
         return false;
 
-    auto hibernateMsg = QDBusMessage::createMethodCall(k_loginService, k_loginPath, k_loginIface, u"CanHibernate"_s);
+    const auto hibernateMsg =
+        QDBusMessage::createMethodCall(k_loginService, k_loginPath, k_loginIface, u"CanHibernate"_s);
     const QDBusReply<QString> hibernateReply = bus->call(hibernateMsg);
     if (!hibernateReply.isValid()) {
         qCWarning(lcSessionManager) << "Failed to query hibernate support:" << hibernateReply.error().message();
@@ -164,7 +184,7 @@ void SessionManager::call(const QString& path, const QString& iface, const QStri
     auto msg = QDBusMessage::createMethodCall(k_loginService, path, iface, method);
     msg.setArguments(args);
 
-    auto* watcher = new QDBusPendingCallWatcher(bus->asyncCall(msg), this);
+    const auto* watcher = new QDBusPendingCallWatcher(bus->asyncCall(msg), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [method](QDBusPendingCallWatcher* self) {
         const QDBusPendingReply<> reply = *self;
         if (reply.isError())
@@ -203,4 +223,4 @@ void SessionManager::handleUnlockRequested() {
     emit unlockRequested();
 }
 
-} // namespace caelestia::services
+} // namespace caelestia::shell::services

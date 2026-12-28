@@ -7,27 +7,9 @@ import QtQuick.tooling 1.2
 
 Module {
     Component {
-        file: "iutils.hpp"
-        lineNumber: 11
-        name: "caelestia::images::IUtils"
-        accessSemantics: "reference"
-        prototype: "QObject"
-        exports: ["Caelestia.Images/IUtils 254.0"]
-        isCreatable: false
-        isSingleton: true
-        exportMetaObjectRevisions: [65024]
-        Method {
-            name: "urlForPath"
-            type: "QUrl"
-            lineNumber: 19
-            Parameter { name: "path"; type: "QString" }
-            Parameter { name: "fillMode"; type: "int" }
-        }
-    }
-    Component {
         file: "imageanalyser.hpp"
         lineNumber: 12
-        name: "caelestia::images::ImageAnalyser"
+        name: "caelestia::shell::images::ImageAnalyser"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Images/ImageAnalyser 254.0"]

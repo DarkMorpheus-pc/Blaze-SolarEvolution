@@ -17,34 +17,30 @@ Singleton {
         for (const s of states.instances)
             if (s.modelData === screen)
                 return s;
-        return states.instances[0] ?? null;
+        return null;
     }
 
     function forActive(): ScreenState {
         const mon = Hypr.focusedMonitor;
-        if (mon) {
-            for (const s of states.instances)
-                if (Hypr.monitorFor(s.modelData) === mon)
-                    return s;
-        }
-        return states.instances[0] ?? null;
+        for (const s of states.instances)
+            if (Hypr.monitorFor(s.modelData) === mon)
+                return s;
+        return null;
     }
 
     function componentsFor(screen: ShellScreen): Components {
         for (const c of components.instances)
             if (c.modelData === screen)
                 return c;
-        return components.instances[0] ?? null;
+        return null;
     }
 
     function componentsForActive(): Components {
         const mon = Hypr.focusedMonitor;
-        if (mon) {
-            for (const c of components.instances)
-                if (Hypr.monitorFor(c.modelData) === mon)
-                    return c;
-        }
-        return components.instances[0] ?? null;
+        for (const c of components.instances)
+            if (Hypr.monitorFor(c.modelData) === mon)
+                return c;
+        return null;
     }
 
     Variants {

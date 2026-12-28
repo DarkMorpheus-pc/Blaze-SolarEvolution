@@ -7,11 +7,12 @@ import qs.components.controls
 import qs.services
 import qs.modules.nexus.common
 import Caelestia.Config
+import Caelestia.I18n
 
 PageBase {
     id: root
     
-    title: qsTr("Noctalia Settings")
+    title: Tr.tr("Noctalia Settings")
     
     property var settingsData: ({})
     property bool isLoading: true
@@ -77,7 +78,7 @@ PageBase {
             StyledText {
                 id: warningLabel
                 anchors.centerIn: parent
-                text: qsTr("Noctalia motoru şu an kapalı! Ayarları değiştirebilmek için 'SolarUI Engine' sekmesinden Noctalia veya Hibrit moduna geçmelisiniz.")
+                text: Tr.tr("Noctalia engine is currently disabled. Switch to Noctalia or Hybrid mode in the SolarUI Engine tab to modify settings.")
                 color: Colours.palette.m3onErrorContainer
                 font: Tokens.font.body.medium
                 wrapMode: Text.WordWrap
@@ -91,12 +92,12 @@ PageBase {
             Layout.fillWidth: true
             
             SectionHeader {
-                text: qsTr("Animations & Visuals")
+                text: Tr.tr("Animations & Visuals")
             }
             
             RowButton {
-                text: qsTr("Animation Speed")
-                subtext: qsTr("Current multiplier: ") + (root.settingsData?.shell?.animation?.speed ?? 1.0)
+                text: Tr.tr("Animation Speed")
+                subtext: Tr.tr("Current multiplier: %1").arg(root.settingsData?.shell?.animation?.speed ?? 1.0)
                 icon: "animation"
                 onClicked: {
                     let current = root.settingsData?.shell?.animation?.speed ?? 1.0;
@@ -107,8 +108,8 @@ PageBase {
             }
             
             RowButton {
-                text: qsTr("Corner Radius Scale")
-                subtext: qsTr("Scale: ") + (root.settingsData?.shell?.corner_radius_scale ?? 1.0)
+                text: Tr.tr("Corner Radius Scale")
+                subtext: Tr.tr("Scale: %1").arg(root.settingsData?.shell?.corner_radius_scale ?? 1.0)
                 icon: "rounded_corner"
                 onClicked: {
                     let current = root.settingsData?.shell?.corner_radius_scale ?? 1.0;
@@ -119,8 +120,8 @@ PageBase {
             }
             
             RowButton {
-                text: qsTr("Panel Transparency Mode")
-                subtext: qsTr("Mode: ") + (root.settingsData?.shell?.panel?.transparency_mode ?? "glass")
+                text: Tr.tr("Panel Transparency Mode")
+                subtext: Tr.tr("Mode: %1").arg(root.settingsData?.shell?.panel?.transparency_mode ?? "glass")
                 icon: "opacity"
                 onClicked: {
                     let current = root.settingsData?.shell?.panel?.transparency_mode ?? "glass";
@@ -136,12 +137,12 @@ PageBase {
             Layout.fillWidth: true
             
             SectionHeader {
-                text: qsTr("Accessibility")
+                text: Tr.tr("Accessibility")
             }
             
             RowButton {
-                text: qsTr("UI Scale")
-                subtext: qsTr("Global scaling factor: ") + (root.settingsData?.accessibility?.ui_scale ?? 1.0)
+                text: Tr.tr("UI Scale")
+                subtext: Tr.tr("Global scaling factor: %1").arg(root.settingsData?.accessibility?.ui_scale ?? 1.0)
                 icon: "format_size"
                 onClicked: {
                     let current = root.settingsData?.accessibility?.ui_scale ?? 1.0;
@@ -157,12 +158,12 @@ PageBase {
             Layout.fillWidth: true
             
             SectionHeader {
-                text: qsTr("Widgets & Features")
+                text: Tr.tr("Widgets & Features")
             }
             
             ToggleRow {
-                text: qsTr("Screen Time Tracking")
-                subtext: qsTr("Enabled: ") + (root.settingsData?.shell?.screen_time_enabled ?? true)
+                text: Tr.tr("Screen Time Tracking")
+                subtext: Tr.tr("Enabled: %1").arg(root.settingsData?.shell?.screen_time_enabled ?? true)
                 checked: root.settingsData?.shell?.screen_time_enabled ?? true
                 onClicked: {
                     let current = root.settingsData?.shell?.screen_time_enabled ?? true;
@@ -172,8 +173,8 @@ PageBase {
             }
             
             ToggleRow {
-                text: qsTr("Desktop Grid Widgets")
-                subtext: qsTr("Visible: ") + (root.settingsData?.desktop_widgets?.grid?.visible ?? true)
+                text: Tr.tr("Desktop Grid Widgets")
+                subtext: Tr.tr("Visible: %1").arg(root.settingsData?.desktop_widgets?.grid?.visible ?? true)
                 checked: root.settingsData?.desktop_widgets?.grid?.visible ?? true
                 onClicked: {
                     let current = root.settingsData?.desktop_widgets?.grid?.visible ?? true;
@@ -188,12 +189,12 @@ PageBase {
             Layout.fillWidth: true
             
             SectionHeader {
-                text: qsTr("Advanced Config")
+                text: Tr.tr("Advanced Config")
             }
             
             RowButton {
-                text: qsTr("Open Native Noctalia Settings")
-                subtext: qsTr("Launch the full C++ native configuration app for complex layouts.")
+                text: Tr.tr("Open Native Noctalia Settings")
+                subtext: Tr.tr("Launch the full C++ native configuration app for complex layouts.")
                 icon: "settings_applications"
                 onClicked: {
                     Quickshell.execDetached(["noctalia", "msg", "settings-toggle"]);

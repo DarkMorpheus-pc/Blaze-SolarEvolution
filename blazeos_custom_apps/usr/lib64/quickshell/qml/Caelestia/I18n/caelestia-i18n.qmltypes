@@ -8,8 +8,8 @@ import QtQuick.tooling 1.2
 Module {
     Component {
         file: "translator.hpp"
-        lineNumber: 10
-        name: "caelestia::i18n::Translator"
+        lineNumber: 11
+        name: "caelestia::shell::i18n::Translator"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.I18n/TranslatorInternal 254.0"]
@@ -20,7 +20,7 @@ Module {
             read: "trsChangedFlag"
             notify: "languageChanged"
             index: 0
-            lineNumber: 14
+            lineNumber: 15
             isReadonly: true
         }
         Property {
@@ -28,7 +28,7 @@ Module {
             type: "QStringList"
             read: "supportedLanguages"
             index: 1
-            lineNumber: 16
+            lineNumber: 17
             isReadonly: true
             isPropertyConstant: true
         }
@@ -39,19 +39,23 @@ Module {
             write: "setLanguageQml"
             notify: "languageChanged"
             index: 2
-            lineNumber: 17
+            lineNumber: 18
         }
-        Signal { name: "languageChanged"; lineNumber: 52 }
-        Method {
-            name: "setLanguageQml"
-            lineNumber: 26
-            Parameter { name: "language"; type: "QString" }
+        Property {
+            name: "locale"
+            type: "QLocale"
+            read: "locale"
+            notify: "languageChanged"
+            index: 3
+            lineNumber: 19
+            isReadonly: true
         }
+        Signal { name: "languageChanged"; lineNumber: 46 }
         Method {
             name: "_tr"
             type: "QString"
             isMethodConstant: true
-            lineNumber: 29
+            lineNumber: 32
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "context"; type: "QString" }
             Parameter { name: "markedOnly"; type: "bool" }
@@ -60,7 +64,7 @@ Module {
             name: "_trN"
             type: "QString"
             isMethodConstant: true
-            lineNumber: 30
+            lineNumber: 33
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "plural"; type: "QString" }
             Parameter { name: "n"; type: "int" }
@@ -69,7 +73,7 @@ Module {
         Method {
             name: "mark"
             type: "QString"
-            lineNumber: 34
+            lineNumber: 37
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "args"; type: "QStringList" }
         }
@@ -77,13 +81,13 @@ Module {
             name: "mark"
             type: "QString"
             isCloned: true
-            lineNumber: 34
+            lineNumber: 37
             Parameter { name: "text"; type: "QString" }
         }
         Method {
             name: "markCtx"
             type: "QString"
-            lineNumber: 35
+            lineNumber: 38
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "context"; type: "QString" }
             Parameter { name: "args"; type: "QStringList" }
@@ -92,14 +96,14 @@ Module {
             name: "markCtx"
             type: "QString"
             isCloned: true
-            lineNumber: 35
+            lineNumber: 38
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "context"; type: "QString" }
         }
         Method {
             name: "markN"
             type: "QString"
-            lineNumber: 37
+            lineNumber: 40
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "plural"; type: "QString" }
             Parameter { name: "n"; type: "int" }
@@ -109,7 +113,7 @@ Module {
             name: "markN"
             type: "QString"
             isCloned: true
-            lineNumber: 37
+            lineNumber: 40
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "plural"; type: "QString" }
             Parameter { name: "n"; type: "int" }
@@ -117,7 +121,7 @@ Module {
         Method {
             name: "markCtxN"
             type: "QString"
-            lineNumber: 39
+            lineNumber: 42
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "plural"; type: "QString" }
             Parameter { name: "n"; type: "int" }
@@ -128,7 +132,7 @@ Module {
             name: "markCtxN"
             type: "QString"
             isCloned: true
-            lineNumber: 39
+            lineNumber: 42
             Parameter { name: "text"; type: "QString" }
             Parameter { name: "plural"; type: "QString" }
             Parameter { name: "n"; type: "int" }

@@ -1,0 +1,10 @@
+module Caelestia.Multimedia
+export 254.254
+linktarget caelestia-multimediaplugin
+optional plugin caelestia-multimediaplugin
+classname Caelestia_MultimediaPlugin
+typeinfo caelestia-multimedia.qmltypes
+prefer :/qt/qml/Caelestia/Multimedia/
+Visual 254.0 Visual.qml
+depends QtQuick
+

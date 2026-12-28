@@ -6,7 +6,7 @@
 %global __provides_exclude_from ^/usr/share/(quickshell|ii-icon-pack|icons)/.*$
 
 Name:           solarui-shells
-Version:        5.14.1
+Version:        5.14.2
 Release:        1%{?dist}
 Summary:        SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack
 License:        GPL-3.0-or-later
@@ -70,6 +70,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
+- Update Caelestia Turkish translation catalogs (tr_TR.mo, tr_Latn_TR.mo) to complete 873-entry v2.6.0 catalog and align with 5.14.2
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1
 - Align with Blaze SolarEvolution 5.14.1 patch release
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1

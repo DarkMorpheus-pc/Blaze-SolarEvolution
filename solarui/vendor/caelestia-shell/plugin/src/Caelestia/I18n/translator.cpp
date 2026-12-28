@@ -1,14 +1,10 @@
 #include "translator.hpp"
 
-#include <qcoreapplication.h>
-#include <qcoreevent.h>
 #include <qdirlisting.h>
 #include <qendian.h>
 #include <qfile.h>
 #include <qlocale.h>
 #include <qloggingcategory.h>
-#include <qtranslator.h>
-#include <qqmlengine.h>
 
 #include <cstring>
 
@@ -21,7 +17,7 @@ Q_LOGGING_CATEGORY(lcI18n, "caelestia.i18n", QtInfoMsg)
 
 } // namespace
 
-namespace caelestia::i18n {
+namespace caelestia::shell::i18n {
 
 using Qt::StringLiterals::operator""_s;
 
@@ -46,7 +42,7 @@ QString resourceDir() {
 }
 
 // Substitutes the count into a plural form. `%n` is plain, `%Ln` is localised
-void substitutePercentN(QString& text, int n) {
+void substitutePercentN(QString& text, int n, const QLocale& locale) {
     qsizetype pos = 0;
     while ((pos = text.indexOf(u'%', pos)) >= 0) {
         auto len = 1;
@@ -59,79 +55,24 @@ void substitutePercentN(QString& text, int n) {
             continue;
         }
 
-        const auto count = localised ? QLocale().toString(n) : QString::number(n);
+        const auto count = localised ? locale.toString(n) : QString::number(n);
         text.replace(pos, len + 1, count);
         pos += count.size();
     }
 }
-
-class CaelestiaQTranslator : public QTranslator {
-public:
-    explicit CaelestiaQTranslator(Translator* t) : QTranslator(t), m_translator(t) {}
-
-    // The catalog is gettext-backed, not QTranslator's internal .qm data.
-    bool isEmpty() const override { return false; }
-
-    QString translate(const char* context, const char* sourceText,
-                      const char* disambiguation = nullptr, int n = -1) const override {
-        Q_UNUSED(disambiguation);
-        if (!m_translator || !sourceText || !*sourceText)
-            return QString();
-
-        // 1. If English is selected, ALWAYS return sourceText directly!
-        // This locks the English translation and prevents Qt from falling back to
-        // any system locale / Qt translation that might turn it back to Turkish.
-        if (m_translator->language() == u"en"_s)
-            return QString::fromUtf8(sourceText);
-
-        if (m_translator->catalogCount() == 0)
-            return QString();
-
-        const QString text = QString::fromUtf8(sourceText);
-        const QString ctx = context ? QString::fromUtf8(context) : QString();
-
-        bool found = false;
-        QString res;
-
-        // 2. Catalogs are gettext-based and mostly context-free.
-        // First check with context if provided:
-        if (!ctx.isEmpty()) {
-            res = (n >= 0) ? m_translator->lookupPlural(text, text, n, ctx, &found)
-                           : m_translator->lookupSingle(text, ctx, &found);
-        }
-
-        // If not found with context, query without context (primary for gettext catalogues):
-        if (!found) {
-            res = (n >= 0) ? m_translator->lookupPlural(text, text, n, {}, &found)
-                           : m_translator->lookupSingle(text, {}, &found);
-        }
-
-        if (found) {
-            return res;
-        }
-
-        return QString();
-    }
-private:
-    Translator* m_translator = nullptr;
-};
 
 } // namespace
 
 Translator::Translator(QObject* parent)
     : QObject(parent)
     , m_supportedLanguages(findSupportedLangs()) {
-    auto* const general = config::ConfigSingleton::instance()->general();
-    QObject::connect(general, &config::GeneralConfig::languageChanged, this, [this, general]() {
+    const auto* general = config::ConfigSingleton::instance()->general();
+    QObject::connect(general, &config::GeneralConfig::languageChanged, this, [this, general] {
         setLanguage(resolveLanguage(general->language()));
     });
 
     m_language = resolveLanguage(general->language());
     loadTranslations();
-
-    if (QCoreApplication::instance()) {
-        QCoreApplication::installTranslator(new CaelestiaQTranslator(this));
-    }
 }
 
 bool Translator::trsChangedFlag() {
@@ -144,6 +85,13 @@ QStringList Translator::supportedLanguages() const {
 
 QString Translator::language() const {
     return m_language;
+}
+
+QLocale Translator::locale() const {
+    const auto system = QLocale::system();
+    if (m_language.isEmpty() || system.name() == m_language || system.bcp47Name() == m_language)
+        return system;
+    return QLocale(m_language);
 }
 
 void Translator::setLanguageQml(const QString& language) {
@@ -206,16 +154,16 @@ QString Translator::markCtxN(
 
 QStringList Translator::findSupportedLangs() {
     QStringList langs { u"en"_s };
-    const QDirListing listing(resourceDir(), { u"*.mo"_s }, QDirListing::IteratorFlag::FilesOnly);
-    for (const auto& f : listing)
-        langs << f.completeBaseName();
-
-    const QDirListing fsListing(u"/usr/share/caelestia/translations"_s, { u"*.mo"_s }, QDirListing::IteratorFlag::FilesOnly);
-    for (const auto& f : fsListing) {
-        const auto base = f.completeBaseName();
-        if (!langs.contains(base))
-            langs << base;
-    }
+    const auto addFromDir = [&langs](const QString& dir) {
+        const QDirListing listing(dir, { u"*.mo"_s }, QDirListing::IteratorFlag::FilesOnly);
+        for (const auto& f : listing) {
+            const auto base = f.completeBaseName();
+            if (!langs.contains(base))
+                langs << base;
+        }
+    };
+    addFromDir(resourceDir());
+    addFromDir(u"/usr/share/caelestia/translations"_s);
     return langs;
 }
 
@@ -226,10 +174,9 @@ void Translator::loadTranslations() {
     if (m_language.isEmpty() || m_language == u"en"_s)
         return;
 
-    QFile file(resourceDir() + m_language + u".mo"_s);
-    if (!file.exists()) {
-        file.setFileName(u"/usr/share/caelestia/translations/"_s + m_language + u".mo"_s);
-    }
+    const QString resPath = resourceDir() + m_language + u".mo"_s;
+    const QString fsPath = u"/usr/share/caelestia/translations/"_s + m_language + u".mo"_s;
+    QFile file(QFile::exists(resPath) ? resPath : fsPath);
     if (!file.open(QIODevice::ReadOnly)) {
         qCWarning(lcI18n) << "Failed to open catalog for" << m_language;
         return;
@@ -344,46 +291,25 @@ QString Translator::lookup(QByteArrayView key, quint32 index) const {
     return blob.isNull() ? QString() : segment(blob, index);
 }
 
-QString Translator::lookupSingle(const QString& text, const QString& context, bool* found) const {
-    if (found)
-        *found = false;
-    if (m_count == 0 || text.isEmpty())
+QString Translator::translate(const QString& text, const QString& context) const {
+    if (m_count == 0)
         return text;
 
-    const auto blob = lookupRaw(catalogKey(text, context));
-    if (!blob.isNull()) {
-        if (found)
-            *found = true;
-        return segment(blob, 0);
-    }
-    return text;
-}
-
-QString Translator::lookupPlural(
-    const QString& text, const QString& plural, int n, const QString& context, bool* found) const {
-    if (found)
-        *found = false;
-    auto result = n == 1 ? text : plural;
-
-    if (m_count > 0 && !text.isEmpty()) {
-        const auto blob = lookupRaw(catalogKey(text, context));
-        if (!blob.isNull()) {
-            if (found)
-                *found = true;
-            result = segment(blob, m_plurals.evaluate(n));
-        }
-    }
-
-    substitutePercentN(result, n);
-    return result;
-}
-
-QString Translator::translate(const QString& text, const QString& context) const {
-    return lookupSingle(text, context);
+    const auto translated = lookup(catalogKey(text, context));
+    return translated.isNull() ? text : translated;
 }
 
 QString Translator::translatePlural(const QString& text, const QString& plural, int n, const QString& context) const {
-    return lookupPlural(text, plural, n, context);
+    auto result = n == 1 ? text : plural; // Default English plural rule
+
+    if (m_count > 0) {
+        const auto translated = lookup(catalogKey(text, context), m_plurals.evaluate(n));
+        if (!translated.isNull())
+            result = translated;
+    }
+
+    substitutePercentN(result, n, locale());
+    return result;
 }
 
 QString Translator::langForLocale() const {
@@ -391,13 +317,7 @@ QString Translator::langForLocale() const {
     for (const auto& lang : langs) {
         if (m_supportedLanguages.contains(lang))
             return lang;
-        if (lang.startsWith(u"tr"_s) && m_supportedLanguages.contains(u"tr"_s))
-            return u"tr"_s;
     }
-
-    const auto name = QLocale::system().name();
-    if (name.startsWith(u"tr"_s) && m_supportedLanguages.contains(u"tr"_s))
-        return u"tr"_s;
 
     qCDebug(lcI18n) << "No catalog for any of the system UI languages";
     return {};
@@ -406,16 +326,6 @@ QString Translator::langForLocale() const {
 QString Translator::resolveLanguage(const QString& language) const {
     if (language.isEmpty())
         return langForLocale();
-
-    if (language == u"en"_s)
-        return u"en"_s;
-
-    const auto normalised = QString(language).replace(u'-', u'_');
-    if (m_supportedLanguages.contains(normalised))
-        return normalised;
-    const auto base = normalised.section(u'_', 0, 0);
-    if (m_supportedLanguages.contains(base))
-        return base;
 
     if (!m_supportedLanguages.contains(language)) {
         qCWarning(lcI18n) << "Unsupported language" << language << "- falling back to the system locale";
@@ -432,13 +342,6 @@ void Translator::setLanguage(const QString& language) {
     m_language = language;
     loadTranslations(); // Load before emitting cause trsChangedFlag reuses the signal
     emit languageChanged();
-    // LanguageChange alone is not sufficient for every QQmlEngine host.
-    if (auto* engine = qmlEngine(this))
-        engine->retranslate();
-
-    if (auto* app = QCoreApplication::instance()) {
-        QCoreApplication::postEvent(app, new QEvent(QEvent::LanguageChange));
-    }
 }
 
-} // namespace caelestia::i18n
+} // namespace caelestia::shell::i18n

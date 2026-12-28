@@ -9,7 +9,7 @@ Module {
     Component {
         file: "cutils.hpp"
         lineNumber: 11
-        name: "caelestia::CUtils"
+        name: "caelestia::shell::CUtils"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia/CUtils 254.0"]
@@ -35,8 +35,13 @@ Module {
             isPropertyConstant: true
         }
         Method {
+            name: "dependency"
+            lineNumber: 21
+            Parameter { name: "value"; type: "QVariant" }
+        }
+        Method {
             name: "saveItem"
-            lineNumber: 20
+            lineNumber: 23
             Parameter { name: "target"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "path"; type: "QUrl" }
             Parameter { name: "onSaved"; type: "QJSValue" }
@@ -45,7 +50,7 @@ Module {
         Method {
             name: "saveItem"
             isCloned: true
-            lineNumber: 20
+            lineNumber: 23
             Parameter { name: "target"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "path"; type: "QUrl" }
             Parameter { name: "onSaved"; type: "QJSValue" }
@@ -53,13 +58,13 @@ Module {
         Method {
             name: "saveItem"
             isCloned: true
-            lineNumber: 20
+            lineNumber: 23
             Parameter { name: "target"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "path"; type: "QUrl" }
         }
         Method {
             name: "saveItem"
-            lineNumber: 22
+            lineNumber: 25
             Parameter { name: "target"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "path"; type: "QUrl" }
             Parameter { name: "rect"; type: "QRect" }
@@ -69,7 +74,7 @@ Module {
         Method {
             name: "saveItem"
             isCloned: true
-            lineNumber: 22
+            lineNumber: 25
             Parameter { name: "target"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "path"; type: "QUrl" }
             Parameter { name: "rect"; type: "QRect" }
@@ -78,7 +83,7 @@ Module {
         Method {
             name: "saveItem"
             isCloned: true
-            lineNumber: 22
+            lineNumber: 25
             Parameter { name: "target"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "path"; type: "QUrl" }
             Parameter { name: "rect"; type: "QRect" }
@@ -86,7 +91,7 @@ Module {
         Method {
             name: "copyFile"
             type: "bool"
-            lineNumber: 25
+            lineNumber: 28
             Parameter { name: "source"; type: "QUrl" }
             Parameter { name: "target"; type: "QUrl" }
             Parameter { name: "overwrite"; type: "bool" }
@@ -95,26 +100,26 @@ Module {
             name: "copyFile"
             type: "bool"
             isCloned: true
-            lineNumber: 25
+            lineNumber: 28
             Parameter { name: "source"; type: "QUrl" }
             Parameter { name: "target"; type: "QUrl" }
         }
         Method {
             name: "deleteFile"
             type: "bool"
-            lineNumber: 26
+            lineNumber: 29
             Parameter { name: "path"; type: "QUrl" }
         }
         Method {
             name: "toLocalFile"
             type: "QString"
-            lineNumber: 27
+            lineNumber: 30
             Parameter { name: "url"; type: "QUrl" }
         }
         Method {
             name: "clamp"
             type: "double"
-            lineNumber: 29
+            lineNumber: 32
             Parameter { name: "value"; type: "double" }
             Parameter { name: "min"; type: "double" }
             Parameter { name: "max"; type: "double" }
@@ -122,7 +127,7 @@ Module {
         Method {
             name: "enumToString"
             type: "QString"
-            lineNumber: 31
+            lineNumber: 34
             Parameter { name: "target"; type: "QObject"; isPointer: true }
             Parameter { name: "property"; type: "QString" }
             Parameter { name: "value"; type: "QVariant" }
@@ -131,7 +136,7 @@ Module {
             name: "enumToString"
             type: "QString"
             isCloned: true
-            lineNumber: 31
+            lineNumber: 34
             Parameter { name: "target"; type: "QObject"; isPointer: true }
             Parameter { name: "property"; type: "QString" }
         }
@@ -139,29 +144,29 @@ Module {
             name: "findChild"
             type: "QQuickItem"
             isPointer: true
-            lineNumber: 33
+            lineNumber: 36
             Parameter { name: "root"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "name"; type: "QString" }
         }
         Method {
             name: "findChildren"
             type: "QList<QQuickItem*>"
-            lineNumber: 34
+            lineNumber: 37
             Parameter { name: "root"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "name"; type: "QString" }
         }
         Method {
             name: "findChildrenMatching"
             type: "QList<QQuickItem*>"
-            lineNumber: 35
+            lineNumber: 38
             Parameter { name: "root"; type: "QQuickItem"; isPointer: true }
             Parameter { name: "pattern"; type: "QString" }
         }
     }
     Component {
         file: "circularbuffer.hpp"
-        lineNumber: 9
-        name: "caelestia::CircularBuffer"
+        lineNumber: 10
+        name: "caelestia::shell::CircularBuffer"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia/CircularBuffer 254.0"]
@@ -173,7 +178,7 @@ Module {
             write: "setCapacity"
             notify: "capacityChanged"
             index: 0
-            lineNumber: 13
+            lineNumber: 14
         }
         Property {
             name: "count"
@@ -181,16 +186,6 @@ Module {
             read: "count"
             notify: "countChanged"
             index: 1
-            lineNumber: 14
-            isReadonly: true
-        }
-        Property {
-            name: "values"
-            type: "double"
-            isList: true
-            read: "values"
-            notify: "valuesChanged"
-            index: 2
             lineNumber: 15
             isReadonly: true
         }
@@ -198,32 +193,33 @@ Module {
             name: "maximum"
             type: "double"
             read: "maximum"
-            notify: "valuesChanged"
-            index: 3
+            notify: "maximumChanged"
+            index: 2
             lineNumber: 16
             isReadonly: true
         }
-        Signal { name: "capacityChanged"; lineNumber: 33 }
-        Signal { name: "countChanged"; lineNumber: 34 }
+        Signal { name: "capacityChanged"; lineNumber: 32 }
+        Signal { name: "countChanged"; lineNumber: 33 }
+        Signal { name: "maximumChanged"; lineNumber: 34 }
         Signal { name: "valuesChanged"; lineNumber: 35 }
         Method {
             name: "push"
-            lineNumber: 28
+            lineNumber: 27
             Parameter { name: "value"; type: "double" }
         }
-        Method { name: "clear"; lineNumber: 29 }
+        Method { name: "clear"; lineNumber: 28 }
         Method {
             name: "at"
             type: "double"
             isMethodConstant: true
-            lineNumber: 30
+            lineNumber: 29
             Parameter { name: "index"; type: "int" }
         }
     }
     Component {
         file: "qalculator.hpp"
         lineNumber: 10
-        name: "caelestia::Qalculator"
+        name: "caelestia::shell::Qalculator"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia/Qalculator 254.0"]
@@ -283,7 +279,7 @@ Module {
     Component {
         file: "requests.hpp"
         lineNumber: 9
-        name: "caelestia::Requests"
+        name: "caelestia::shell::Requests"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia/Requests 254.0"]
@@ -321,7 +317,7 @@ Module {
     Component {
         file: "toaster.hpp"
         lineNumber: 12
-        name: "caelestia::Toast"
+        name: "caelestia::shell::Toast"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia/Toast 254.0"]
@@ -405,7 +401,7 @@ Module {
     Component {
         file: "toaster.hpp"
         lineNumber: 61
-        name: "caelestia::Toaster"
+        name: "caelestia::shell::Toaster"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia/Toaster 254.0"]
@@ -414,7 +410,7 @@ Module {
         exportMetaObjectRevisions: [65024]
         Property {
             name: "toasts"
-            type: "caelestia::Toast"
+            type: "caelestia::shell::Toast"
             isList: true
             read: "toasts"
             notify: "toastsChanged"
@@ -429,7 +425,7 @@ Module {
             Parameter { name: "title"; type: "QString" }
             Parameter { name: "message"; type: "QString" }
             Parameter { name: "icon"; type: "QString" }
-            Parameter { name: "type"; type: "caelestia::Toast::Type" }
+            Parameter { name: "type"; type: "caelestia::shell::Toast::Type" }
             Parameter { name: "timeout"; type: "int" }
         }
         Method {
@@ -439,7 +435,7 @@ Module {
             Parameter { name: "title"; type: "QString" }
             Parameter { name: "message"; type: "QString" }
             Parameter { name: "icon"; type: "QString" }
-            Parameter { name: "type"; type: "caelestia::Toast::Type" }
+            Parameter { name: "type"; type: "caelestia::shell::Toast::Type" }
         }
         Method {
             name: "toast"
@@ -457,4 +453,5 @@ Module {
             Parameter { name: "message"; type: "QString" }
         }
     }
+    Component { isTypeOpaque: true; name: "QList<QQuickItem*>"; accessSemantics: "value" }
 }

@@ -1,6 +1,8 @@
 set(po_files
-    tr.po
+    trs/tr.po
 )
+
+find_program(MSGFMT_EXECUTABLE msgfmt REQUIRED)
 
 # Compile .po -> .mo and alias each one to <lang>.mo in the module's resources
 set(mo_files)
@@ -12,7 +14,7 @@ foreach(po IN LISTS po_files)
 
     add_custom_command(
         OUTPUT "${mo}"
-        COMMAND msgfmt --check --check-format -o "${mo}" "${CMAKE_CURRENT_SOURCE_DIR}/${po}"
+        COMMAND "${MSGFMT_EXECUTABLE}" --check --check-format -o "${mo}" "${CMAKE_CURRENT_SOURCE_DIR}/${po}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${po}"
         COMMENT "Compiling translations for ${lang}"
         VERBATIM
@@ -40,18 +42,18 @@ endif()
 qml_module(caelestia-i18n
     URI Caelestia.I18n
     INCLUDE_PREFIX i18n
-    NO_CACHEGEN
-    QML_SINGLETONS
-        Tr.qml
-        Units.qml
     SOURCES
         translator.cpp
         pluralrules.cpp
+    QML_SINGLETONS
+        Tr.qml
+        Units.qml
     RESOURCES
         ${mo_files}
     LIBRARIES
         caelestia-util
         caelestia-config
     DEPENDENCIES
+        Caelestia
         Caelestia.Config
 )

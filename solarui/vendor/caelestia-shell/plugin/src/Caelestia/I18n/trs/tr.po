@@ -1,0 +1,3255 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Caelestia Shell 2.6.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-28 16:00+0300\n"
+"PO-Revision-Date: 2026-12-28 16:00+0300\n"
+"Last-Translator: Bulut Ars. E. (DarkMorpheus) <contact@blazeos.com.tr>\n"
+"Language-Team: Turkish\n"
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. TRANSLATORS: %1 = name of the selected file
+#, qt-format
+msgctxt "selected file"
+msgid "\"%1\" selected"
+msgstr "\"%1\" seçildi"
+
+#
+msgctxt "file filter"
+msgid "Filter:"
+msgstr "Filtre:"
+
+msgctxt "file filter separator"
+msgid ", "
+msgstr ", "
+
+#. TRANSLATORS: %1 = filter label, %2 = file patterns
+#, qt-format
+msgctxt "file filter label and patterns"
+msgid "%1 (%2)"
+msgstr "%1 (%2)"
+
+#
+msgctxt "button"
+msgid "Select"
+msgstr "Seç"
+
+#
+msgctxt "button"
+msgid "Cancel"
+msgstr "İptal"
+
+#
+msgid "All files"
+msgstr "Tüm dosyalar"
+
+msgid "Select a file"
+msgstr "Bir dosya seçin"
+
+msgid "This folder is empty"
+msgstr "Bu klasör boş"
+
+#
+msgctxt "file dialog sidebar heading"
+msgid "Files"
+msgstr "Dosyalar"
+
+msgid "Home"
+msgstr "Başlangıç"
+
+msgid "Battery warning"
+msgstr "Pil uyarısı"
+
+msgid "Battery level is low"
+msgstr "Pil seviyesi düşük"
+
+msgid "Hibernating in 5 seconds"
+msgstr "5 saniye içinde hazırda bekletilecek"
+
+msgid "Hibernating to prevent data loss"
+msgstr "Veri kaybını önlemek için hazırda bekletiliyor"
+
+msgid "Charger unplugged"
+msgstr "Şarj aleti çıkarıldı"
+
+msgid "Battery is discharging"
+msgstr "Pil boşalıyor"
+
+msgid "Charger plugged in"
+msgstr "Şarj aleti takıldı"
+
+msgid "Battery is charging"
+msgstr "Pil şarj ediliyor"
+
+msgid "Game mode enabled"
+msgstr "Oyun modu etkin"
+
+msgid "Performance power profile and Do Not Disturb active"
+msgstr "Performans güç profili ve Rahatsız Etme modu etkin"
+
+msgid "Disabled Hyprland animations, blur, gaps and shadows"
+msgstr "Hyprland animasyonları, bulanıklık, boşluklar ve gölgeler devre dışı bırakıldı"
+
+msgid "Game mode disabled"
+msgstr "Oyun modu devre dışı"
+
+msgid "Balanced power profile and notifications restored"
+msgstr "Dengeli güç profili ve bildirimler geri yüklendi"
+
+msgid "Hyprland settings restored"
+msgstr "Hyprland ayarları geri yüklendi"
+
+msgid "Screenshot taken"
+msgstr "Ekran görüntüsü alındı"
+
+msgid "Screenshot copied to clipboard"
+msgstr "Ekran görüntüsü panoya kopyalandı"
+
+msgid "Wallpaper missing?"
+msgstr "Duvar kağıdı bulunamadı mı?"
+
+msgid "Select a wallpaper"
+msgstr "Bir duvar kağıdı seçin"
+
+msgid "Image files"
+msgstr "Görsel dosyaları"
+
+msgid "Set it now!"
+msgstr "Şimdi ayarla!"
+
+#
+msgctxt "shown when no window is focused"
+msgid "Desktop"
+msgstr "Masaüstü"
+
+#
+msgctxt "audio output device"
+msgid "Output device"
+msgstr "Çıkış aygıtı"
+
+#
+msgctxt "audio input device"
+msgid "Input device"
+msgstr "Giriş aygıtı"
+
+#
+msgid "Volume (muted)"
+msgstr "Ses düzeyi (sessiz)"
+
+#, qt-format
+msgid "Volume (%1%)"
+msgstr "Ses düzeyi (%%1)"
+
+msgid "Open settings"
+msgstr "Ayarları aç"
+
+#, qt-plural-format
+msgid "%n day"
+msgid_plural "%n days"
+msgstr[0] "%n gün"
+msgstr[1] "%n gün"
+
+#, qt-plural-format
+msgid "%n hour"
+msgid_plural "%n hours"
+msgstr[0] "%n saat"
+msgstr[1] "%n saat"
+
+#, qt-plural-format
+msgid "%n min"
+msgid_plural "%n mins"
+msgstr[0] "%n dk"
+msgstr[1] "%n dk"
+
+msgctxt "duration component separator"
+msgid ", "
+msgstr ", "
+
+msgctxt "power profile"
+msgid "Balanced"
+msgstr "Dengeli"
+
+#
+msgctxt "power profile"
+msgid "Performance"
+msgstr "Performans"
+
+msgctxt "power profile"
+msgid "Power saver"
+msgstr "Güç tasarrufu"
+
+#
+msgctxt "power profile"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+msgid "The device is too hot"
+msgstr "Cihaz çok sıcak"
+
+msgid "The device is on a lap"
+msgstr "Cihaz kucakta"
+
+#
+msgid "Unknown reason"
+msgstr "Bilinmeyen neden"
+
+#, qt-format
+msgctxt "battery remaining"
+msgid "Remaining: %1%"
+msgstr "Kalan: %%1"
+
+msgid "No battery detected"
+msgstr "Pil algılanmadı"
+
+#, qt-format
+msgid "Power profile: %1"
+msgstr "Güç profili: %1"
+
+#, qt-format
+msgid "Time remaining: %1"
+msgstr "Kalan süre: %1"
+
+msgid "Calculating remaining battery life..."
+msgstr "Kalan pil süresi hesaplanıyor..."
+
+#, qt-format
+msgid "Time until charged: %1"
+msgstr "Şarj tamamlanma süresi: %1"
+
+msgid "Fully charged!"
+msgstr "Tam şarj oldu!"
+
+msgid "Calculating time until charged..."
+msgstr "Şarj tamamlanma süresi hesaplanıyor..."
+
+#. TRANSLATORS: charger or thermal warning: the battery cannot draw full power
+#
+msgid "Performance degraded"
+msgstr "Performans düştü"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+#
+msgctxt "toggle label"
+msgid "Enabled"
+msgstr "Etkin"
+
+#
+msgctxt "bluetooth adapter state"
+msgid "Discovering"
+msgstr "Aranıyor"
+
+#. TRANSLATORS: %n = total paired devices, %1 = how many of them are connected
+#, qt-format, qt-plural-format
+msgid "%n device available (%1 connected)"
+msgid_plural "%n devices available (%1 connected)"
+msgstr[0] "%n cihaz kullanılabilir (%1 bağlı)"
+msgstr[1] "%n cihaz kullanılabilir (%1 bağlı)"
+
+#, qt-plural-format
+msgid "%n device available"
+msgid_plural "%n devices available"
+msgstr[0] "%n cihaz kullanılabilir"
+msgstr[1] "%n cihaz kullanılabilir"
+
+msgid "Caps lock enabled"
+msgstr "Caps Lock açık"
+
+msgid "Caps lock disabled"
+msgstr "Caps Lock kapalı"
+
+msgid "Num lock enabled"
+msgstr "Num Lock açık"
+
+msgid "Num lock disabled"
+msgstr "Num Lock kapalı"
+
+msgid "Wireless"
+msgstr "Kablosuz Ağ"
+
+#, qt-plural-format
+msgid "%n network available"
+msgid_plural "%n networks available"
+msgstr[0] "%n ağ kullanılabilir"
+msgstr[1] "%n ağ kullanılabilir"
+
+msgid "Rescan networks"
+msgstr "Ağları yeniden tara"
+
+msgid "Ethernet"
+msgstr "Kablolu Ağ"
+
+#
+msgctxt "unknown network interface"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+#
+msgctxt "button"
+msgid "Back"
+msgstr "Geri"
+
+msgid "Connect"
+msgstr "Bağlan"
+
+msgid "Enter password"
+msgstr "Şifre girin"
+
+#. TRANSLATORS: %1 = the network SSID
+#, qt-format
+msgid "Network: %1"
+msgstr "Ağ: %1"
+
+#
+msgid "Unknown network"
+msgstr "Bilinmeyen ağ"
+
+msgid "Connection failed. Please check your password and try again."
+msgstr "Bağlantı başarısız oldu. Lütfen şifrenizi kontrol edip tekrar deneyin."
+
+msgid "Connecting..."
+msgstr "Bağlanıyor..."
+
+msgid "Password"
+msgstr "Şifre"
+
+#
+msgid "Keyboard layouts"
+msgstr "Klavye düzenleri"
+
+msgid "XKB limitation: maximum 4 layouts allowed"
+msgstr "XKB sınırı: en fazla 4 düzen kullanılabilir"
+
+#. TRANSLATORS: %1 = layout code, %2 = layout name
+#, qt-format
+msgctxt "keyboard layout code and name"
+msgid "%1 - %2"
+msgstr "%1 - %2"
+
+#. TRANSLATORS: %1 = language, %2 = layout code
+#, qt-format
+msgctxt "keyboard layout language and code"
+msgid "%1 (%2)"
+msgstr "%1 (%2)"
+
+msgid "Keyboard layout limit"
+msgstr "Klavye düzeni sınırı"
+
+msgid "XKB supports only 4 layouts at a time"
+msgstr "XKB aynı anda en fazla 4 düzeni destekler"
+
+msgid "Dashboard"
+msgstr "Kontrol Paneli"
+
+msgid "Media"
+msgstr "Medya"
+
+msgid "Performance"
+msgstr "Performans"
+
+msgid "Weather"
+msgstr "Hava Durumu"
+
+msgid "Nothing playing"
+msgstr "Hiçbir şey çalmıyor"
+
+msgid "Play something for it to show up here!"
+msgstr "Burada görünmesi için bir şeyler çalın!"
+
+msgid "No widgets enabled"
+msgstr "Etkinleştirilmiş bileşen yok"
+
+msgid "Enable widgets in the dashboard settings"
+msgstr "Kontrol paneli ayarlarından bileşenleri etkinleştirin"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "GPU"
+msgstr "GPU"
+
+#
+msgid "Detecting GPU..."
+msgstr "GPU algılanıyor..."
+
+#
+msgctxt "GPU name"
+msgid "None"
+msgstr "Yok"
+
+msgid "Loading..."
+msgstr "Yükleniyor..."
+
+msgid "Sunrise"
+msgstr "Gün Doğumu"
+
+msgid "Sunset"
+msgstr "Gün Batımı"
+
+msgid "Humidity"
+msgstr "Nem"
+
+#
+msgctxt "apparent temperature"
+msgid "Feels like"
+msgstr "Hissedilen"
+
+msgid "Wind"
+msgstr "Rüzgar"
+
+#, qt-format
+msgid "%1 km/h"
+msgstr "%1 km/sa"
+
+#
+msgid "7-day forecast"
+msgstr "7 günlük tahmin"
+
+#
+msgctxt "forecast column"
+msgid "Today"
+msgstr "Bugün"
+
+#, qt-format
+msgctxt "min/max temperature"
+msgid "%1 / %2"
+msgstr "%1 / %2"
+
+msgid "Select a profile picture"
+msgstr "Bir profil resmi seçin"
+
+#. TRANSLATORS: %1 = a file path
+#, qt-format
+msgid "Profile picture changed"
+msgstr "Profil resmi değiştirildi"
+
+#, qt-format
+msgid "Profile picture changed to %1"
+msgstr "Profil resmi %1 olarak değiştirildi"
+
+#. TRANSLATORS: %1 = a file path
+#, qt-format
+msgid "Unable to change profile picture"
+msgstr "Profil resmi değiştirilemedi"
+
+#, qt-format
+msgid "Failed to change profile picture to %1"
+msgstr "Profil resmi %1 olarak değiştirilemedi"
+
+msgid "No media"
+msgstr "Medya yok"
+
+msgid "Unknown title"
+msgstr "Bilinmeyen parça"
+
+msgid "Unknown album"
+msgstr "Bilinmeyen albüm"
+
+msgid "Unknown artist"
+msgstr "Bilinmeyen sanatçı"
+
+#. TRANSLATORS: %1 = system uptime, e.g. "2 days, 3 hours"
+#, qt-format
+msgctxt "system uptime"
+msgid "up %1"
+msgstr "%1 açık"
+
+msgid "Loading lyrics..."
+msgstr "Şarkı sözleri yükleniyor..."
+
+msgid "No lyrics found"
+msgstr "Şarkı sözü bulunamadı"
+
+msgid "Lyrics"
+msgstr "Şarkı Sözleri"
+
+#
+msgctxt "no media players active"
+msgid "No players"
+msgstr "Oynatıcı yok"
+
+#. TRANSLATORS: %1 = lyrics backend name, e.g. LRCLIB
+#, qt-format
+msgid "Backend: %1"
+msgstr "Sağlayıcı: %1"
+
+#. TRANSLATORS: %1/%2/%3 = matched track title, artist and album
+#, qt-format
+msgid "Selected candidate: %1 | %2 | %3"
+msgstr "Seçilen aday: %1 | %2 | %3"
+
+#. TRANSLATORS: %1 = lyric timing offset; ms is the millisecond unit, leave untranslated
+#, qt-format
+msgid "Offset: %1 ms"
+msgstr "Sapma: %1 ms"
+
+msgid "Battery"
+msgstr "Pil"
+
+#
+msgctxt "battery state"
+msgid "Full"
+msgstr "Dolu"
+
+#
+msgctxt "battery state"
+msgid "Charging"
+msgstr "Şarj oluyor"
+
+#. TRANSLATORS: %1 = hours, %2 = minutes
+#, qt-format
+msgctxt "battery time remaining"
+msgid "%1h %2m"
+msgstr "%1 sa %2 dk"
+
+#. TRANSLATORS: %1 = minutes
+#, qt-format
+msgctxt "battery time remaining"
+msgid "%1m"
+msgstr "%1 dk"
+
+#. TRANSLATORS: labels the CPU or GPU utilisation percentage shown below it
+#
+msgctxt "resource usage"
+msgid "Usage"
+msgstr "Kullanım"
+
+msgid "Memory"
+msgstr "Bellek"
+
+#
+msgctxt "memory used"
+msgid "Used"
+msgstr "Kullanılan"
+
+msgid "Network"
+msgstr "Ağ"
+
+msgid "Collecting data..."
+msgstr "Veri toplanıyor..."
+
+#
+msgctxt "network throughput"
+msgid "Download"
+msgstr "İndirme"
+
+#
+msgctxt "network throughput"
+msgid "Upload"
+msgstr "Yükleme"
+
+#
+msgctxt "total network data transferred"
+msgid "Total"
+msgstr "Toplam"
+
+#. TRANSLATORS: %1 = downloaded total, %2 = uploaded total
+#, qt-format
+msgid "↓%1 ↑%2"
+msgstr "↓%1 ↑%2"
+
+#
+msgctxt "storage used"
+msgid "Used"
+msgstr "Kullanılan"
+
+msgid "Storage"
+msgstr "Depolama"
+
+msgid "No disks detected"
+msgstr "Disk algılanmadı"
+
+msgid "No disks"
+msgstr "Disk yok"
+
+#, qt-format
+msgid "Type \"%1\" for commands"
+msgstr "Komutlar için \"%1\" yazın"
+
+msgid "No wallpapers found"
+msgstr "Duvar kağıdı bulunamadı"
+
+msgid "No results"
+msgstr "Sonuç yok"
+
+#, qt-format
+msgid "Try putting some wallpapers in %1"
+msgstr "%1 konumuna duvar kağıtları eklemeyi deneyin"
+
+msgid "Try searching for something else"
+msgstr "Başka bir şey aramayı deneyin"
+
+msgid "Calculating..."
+msgstr "Hesaplanıyor..."
+
+msgid "Type an expression to calculate"
+msgstr "Hesaplamak için bir ifade yazın"
+
+msgid "Open in calculator"
+msgstr "Hesap makinesinde aç"
+
+#
+msgctxt "launcher action with no name"
+msgid "Unnamed"
+msgstr "İsimsiz"
+
+#
+msgctxt "launcher action with no description"
+msgid "No description"
+msgstr "Açıklama yok"
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Vibrant"
+msgstr "Canlı"
+
+msgid "A high chroma palette. The primary palette's chroma is at maximum."
+msgstr "Yüksek kromalı bir palet. Birincil paletin kroma değeri maksimumdadır."
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Tonal Spot"
+msgstr "Tonal Nokta"
+
+msgid "Default for Material theme colours. A pastel palette with a low chroma."
+msgstr "Material tema renkleri için varsayılan. Düşük kromalı pastel bir palet."
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Expressive"
+msgstr "Dışavurumcu"
+
+msgid "A medium chroma palette. The primary palette's hue is different from the seed colour, for variety."
+msgstr "Orta kromalı bir palet. Çeşitlilik için birincil paletin tonu tohum renginden farklıdır."
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Fidelity"
+msgstr "Doğruluk"
+
+msgid "Matches the seed colour, even if the seed colour is very bright (high chroma)."
+msgstr "Tohum rengi çok parlak olsa bile tohum rengiyle eşleşir."
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Content"
+msgstr "İçerik"
+
+msgid "Almost identical to fidelity."
+msgstr "Doğruluk şeması ile neredeyse aynıdır."
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Fruit Salad"
+msgstr "Meyve Salatası"
+
+msgid "A playful theme - the seed colour's hue does not appear in the theme."
+msgstr "Neşeli bir tema - tohum renginin tonu temada yer almaz."
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Rainbow"
+msgstr "Gökkuşağı"
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Neutral"
+msgstr "Nötr"
+
+#
+msgid "Close to greyscale, a hint of chroma."
+msgstr "Gri tonlamaya yakın, hafif renk doygunluğu içerir."
+
+#
+msgctxt "M3 scheme variant name"
+msgid "Monochrome"
+msgstr "Tek renkli"
+
+#
+msgid "All colours are greyscale, no chroma."
+msgstr "Tüm renkler gri tonlamalıdır, renk doygunluğu içermez."
+
+#. TRANSLATORS: keep the label padded to 4 chars so the column stays aligned
+#, qt-format
+msgid "OS  : %1"
+msgstr "İS  : %1"
+
+#. TRANSLATORS: keep the label padded to 4 chars so the column stays aligned
+#, qt-format
+msgid "WM  : %1"
+msgstr "PY  : %1"
+
+#. TRANSLATORS: keep the label padded to 4 chars so the column stays aligned
+#, qt-format
+msgid "USER: %1"
+msgstr "KULL: %1"
+
+#. TRANSLATORS: keep the label padded to 4 chars so the column stays aligned
+#, qt-format
+msgid "UP  : %1"
+msgstr "AÇIK: %1"
+
+#. TRANSLATORS: keep the label padded to 4 chars, (+) marks charging
+#, qt-format
+msgid "BATT: (+) %1%"
+msgstr "PİL : (+) %%1"
+
+#, qt-format
+msgid "BATT: %1%"
+msgstr "PİL : %%1"
+
+msgid "Unknown track"
+msgstr "Bilinmeyen parça"
+
+msgid "Try playing some music!"
+msgstr "Müzik çalmayı deneyin!"
+
+#, qt-plural-format
+msgid "%n notification"
+msgid_plural "%n notifications"
+msgstr[0] "%n bildirim"
+msgstr[1] "%n bildirim"
+
+msgid "Notifications"
+msgstr "Bildirimler"
+
+#
+msgid "Unlock for notifications"
+msgstr "Bildirimler için kilidi açın"
+
+msgid "No notifications"
+msgstr "Bildirim yok"
+
+msgid "Scanning face..."
+msgstr "Yüz taranıyor..."
+
+msgid "Max tries reached"
+msgstr "Maksimum deneme sayısına ulaşıldı"
+
+msgid "Enter your password"
+msgstr "Şifrenizi girin"
+
+#, qt-format
+msgid "FP ERROR: %1"
+msgstr "PARMAK İZİ HATASI: %1"
+
+#, qt-format
+msgid "FACE ERROR: %1"
+msgstr "YÜZ TANIMA HATASI: %1"
+
+#, qt-format
+msgid "PW ERROR: %1"
+msgstr "ŞİFRE HATASI: %1"
+
+#. TRANSLATORS: %1 = attempts used so far, %2 = maximum attempts allowed
+#, qt-format
+msgid "Fingerprint not recognised (%1/%2). Please try again or use password."
+msgstr "Parmak izi tanınmadı (%1/%2). Lütfen tekrar deneyin veya parola kullanın."
+
+#. TRANSLATORS: %1 = attempts used so far, %2 = maximum attempts allowed
+#, qt-format
+msgid "Face not recognised (%1/%2). Please try again or use password."
+msgstr "Yüz tanınmadı (%1/%2). Lütfen tekrar deneyin veya parola kullanın."
+
+#. TRANSLATORS: %1 = attempts used so far, %2 = maximum attempts allowed
+#, qt-format
+msgid "Fingerprint not recognised (%1/%2). Please try again."
+msgstr "Parmak izi tanınmadı (%1/%2). Lütfen tekrar deneyin."
+
+#. TRANSLATORS: %1 = attempts used so far, %2 = maximum attempts allowed
+#, qt-format
+msgid "Face not recognised (%1/%2). Please try again."
+msgstr "Yüz tanınmadı (%1/%2). Lütfen tekrar deneyin."
+
+msgid "Incorrect password. Please try again or use fingerprint."
+msgstr "Yanlış şifre. Lütfen tekrar deneyin veya parmak izi kullanın."
+
+msgid "Incorrect password. Please try again or use face."
+msgstr "Yanlış şifre. Lütfen tekrar deneyin veya yüz tanıma kullanın."
+
+msgid "Incorrect password. Please try again."
+msgstr "Yanlış şifre. Lütfen tekrar deneyin."
+
+msgid "Maximum password attempts reached. Please use fingerprint."
+msgstr "Maksimum şifre denemesine ulaşıldı. Lütfen parmak izi kullanın."
+
+msgid "Maximum password attempts reached. Please use face."
+msgstr "Maksimum şifre denemesine ulaşıldı. Lütfen yüz tanıma kullanın."
+
+msgid "Maximum attempts for all authentication methods reached."
+msgstr "Tüm kimlik doğrulama yöntemleri için maksimum denemeye ulaşıldı."
+
+msgid "Maximum password attempts reached."
+msgstr "Maksimum şifre denemesine ulaşıldı."
+
+msgid "Maximum fingerprint attempts reached. Please use password."
+msgstr "Maksimum parmak izi denemesine ulaşıldı. Lütfen şifre kullanın."
+
+msgid "Maximum face attempts reached. Please use password."
+msgstr "Maksimum yüz tanıma denemesine ulaşıldı. Lütfen şifre kullanın."
+
+#. TRANSLATORS: %1 = the active keyboard layout name, e.g. "English (US)"
+#, qt-format
+msgid ""
+"Caps lock and Num lock are ON.\n"
+"Keyboard layout: %1"
+msgstr ""
+"Caps lock ve Num lock AÇIK.\n"
+"Klavye düzeni: %1"
+
+#. TRANSLATORS: %1 = the active keyboard layout name, e.g. "English (US)"
+#, qt-format
+msgid "Caps lock is ON. Keyboard layout: %1"
+msgstr "Caps Lock AÇIK. Klavye düzeni: %1"
+
+#. TRANSLATORS: %1 = the active keyboard layout name, e.g. "English (US)"
+#, qt-format
+msgid "Num lock is ON. Keyboard layout: %1"
+msgstr "Num Lock AÇIK. Klavye düzeni: %1"
+
+#. TRANSLATORS: %1 = the active keyboard layout name, e.g. "English (US)"
+#, qt-format
+msgid "Keyboard layout: %1"
+msgstr "Klavye düzeni: %1"
+
+msgid "Caps lock and Num lock are ON."
+msgstr "Caps lock ve Num lock AÇIK."
+
+msgid "Caps lock is ON."
+msgstr "Caps lock AÇIK."
+
+msgid "Num lock is ON."
+msgstr "Num lock AÇIK."
+
+#. TRANSLATORS: %1 = apparent temperature, unit already included
+#, qt-format
+msgid "Feels like %1"
+msgstr "Hissedilen %1"
+
+#. TRANSLATORS: %1/%2 = today's max and min temperature, units already included
+#, qt-format
+msgid "High %1 • Low %2"
+msgstr "En Yüksek %1 • En Düşük %2"
+
+msgid "Hourly forecast"
+msgstr "Saatlik hava durumu"
+
+#
+msgctxt "forecast column"
+msgid "Now"
+msgstr "Şimdi"
+
+msgid "Search settings"
+msgstr "Ayarlarda ara"
+
+msgid "Page under construction"
+msgstr "Sayfa yapım aşamasında"
+
+msgid "This page will be available in a future update."
+msgstr "Bu sayfa gelecek bir güncellemede kullanıma sunulacaktır."
+
+msgid "Wallpaper & style"
+msgstr "Duvar Kağıdı ve Stil"
+
+msgid "Wallpaper, fonts, colours"
+msgstr "Duvar kağıdı, yazı tipleri, renkler"
+
+msgid "Wi-Fi, ethernet, VPN"
+msgstr "Wi-Fi, kablolu ağ, VPN"
+
+msgid "Connected devices"
+msgstr "Bağlı Cihazlar"
+
+msgid "Bluetooth, pairing"
+msgstr "Bluetooth, eşleme"
+
+msgid "Audio"
+msgstr "Ses"
+
+msgid "App volumes, sound devices"
+msgstr "Uygulama sesleri, ses aygıtları"
+
+msgid "Updates"
+msgstr "Güncellemeler"
+
+msgid "System updates"
+msgstr "Sistem güncellemeleri"
+
+msgid "SolarUI Engine"
+msgstr "SolarUI Motoru"
+
+msgid "Active shell engine and taskbar"
+msgstr "Etkin kabuk motoru ve görev çubuğu"
+
+msgid "Noctalia Settings"
+msgstr "Noctalia Ayarları"
+
+#
+msgid "Advanced Noctalia Shell configuration"
+msgstr "Gelişmiş Noctalia Kabuk yapılandırması"
+
+msgid "Plugins"
+msgstr "Eklentiler"
+
+msgid "Manage plugins"
+msgstr "Eklentileri yönet"
+
+msgid "Panels"
+msgstr "Paneller"
+
+msgid "Dashboard, taskbar, launcher, sidebar"
+msgstr "Kontrol paneli, görev çubuğu, başlatıcı, kenar çubuğu"
+
+msgid "Apps"
+msgstr "Uygulamalar"
+
+msgid "Default apps, favourites, hidden apps"
+msgstr "Varsayılan uygulamalar, favoriler, gizli uygulamalar"
+
+msgid "Services"
+msgstr "Servisler"
+
+msgid "Poll intervals, lyrics backend"
+msgstr "Yoklama aralıkları, şarkı sözü servisi"
+
+msgid "Language & region"
+msgstr "Dil ve Bölge"
+
+msgid "UI language, weather location, display units"
+msgstr "Arayüz dili, hava durumu konumu, görüntüleme birimleri"
+
+msgid "About"
+msgstr "Hakkında"
+
+msgid "System information, credits"
+msgstr "Sistem bilgisi, katkıda bulunanlar"
+
+#, qt-format
+msgid "Nexus — %1"
+msgstr "Nexus — %1"
+
+#
+msgctxt "unknown audio device"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+#
+msgctxt "ethernet link state"
+msgid "Connected"
+msgstr "Bağlı"
+
+#
+msgctxt "ethernet link state"
+msgid "Not connected"
+msgstr "Bağlı değil"
+
+#. TRANSLATORS: %1 = data transferred, already formatted with a unit
+#, qt-format
+msgid "Data usage: %1"
+msgstr "Veri kullanımı: %1"
+
+msgid "Wired connection"
+msgstr "Kablolu bağlantı"
+
+#, qt-format
+msgctxt "ethernet link state with interface name"
+msgid "Not connected • %1"
+msgstr "Bağlı değil • %1"
+
+msgid "Local IP Address"
+msgstr "Yerel IP Adresi"
+
+msgid "Primary DNS"
+msgstr "Birincil DNS"
+
+msgid "No networks found"
+msgstr "Ağ bulunamadı"
+
+msgid "Wi-Fi disabled"
+msgstr "Wi-Fi devre dışı"
+
+#
+msgctxt "network connected"
+msgid "Connected"
+msgstr "Bağlı"
+
+#
+msgctxt "network saved"
+msgid "Saved"
+msgstr "Kayıtlı"
+
+#. TRANSLATORS: %1 = security type, %2 = connection status
+#, qt-format
+msgctxt "network security and status"
+msgid "Security: %1 • %2"
+msgstr "Güvenlik: %1 • %2"
+
+#, qt-format
+msgctxt "network security"
+msgid "Security: %1"
+msgstr "Güvenlik: %1"
+
+msgid "System"
+msgstr "Sistem"
+
+msgid "Hostname"
+msgstr "Ana Bilgisayar Adı"
+
+#
+msgctxt "system model name"
+msgid "Device"
+msgstr "Cihaz"
+
+msgid "Distro"
+msgstr "Dağıtım"
+
+msgid "Kernel"
+msgstr "Çekirdek"
+
+#. TRANSLATORS: BIOS or UEFI firmware version
+msgid "Firmware"
+msgstr "Bellenim (Firmware)"
+
+msgid "Software"
+msgstr "Yazılım"
+
+#
+msgctxt "the caelestia shell itself, not a unix shell"
+msgid "Shell"
+msgstr "Kabuk"
+
+#
+msgctxt "the caelestia command line tool"
+msgid "CLI"
+msgstr "Komut Satırı"
+
+msgid "Loaded plugins"
+msgstr "Yüklü eklentiler"
+
+msgid "Default applications"
+msgstr "Varsayılan uygulamalar"
+
+#
+msgctxt "default app category"
+msgid "Terminal"
+msgstr "Uçbirim"
+
+#
+msgctxt "default app category"
+msgid "Audio"
+msgstr "Ses"
+
+#
+msgctxt "default app category"
+msgid "Media playback"
+msgstr "Medya oynatıcı"
+
+#
+msgctxt "default app category"
+msgid "File manager"
+msgstr "Dosya yöneticisi"
+
+#
+msgctxt "app library"
+msgid "Library"
+msgstr "Kütüphane"
+
+msgid "All apps"
+msgstr "Tüm uygulamalar"
+
+msgid "Browse installed apps, set favourites and hidden"
+msgstr "Yüklü uygulamalara göz atın, favorileri ve gizlileri belirleyin"
+
+#
+msgctxt "audio output"
+msgid "Output"
+msgstr "Çıkış"
+
+#
+msgctxt "audio output muted"
+msgid "Muted"
+msgstr "Sessiz"
+
+#
+msgctxt "no audio outputs"
+msgid "No output devices"
+msgstr "Çıkış aygıtı yok"
+
+#
+msgctxt "audio input"
+msgid "Input"
+msgstr "Giriş"
+
+#
+msgctxt "audio input muted"
+msgid "Muted"
+msgstr "Sessiz"
+
+#
+msgctxt "no audio inputs"
+msgid "No input devices"
+msgstr "Giriş aygıtı yok"
+
+msgid "App volumes"
+msgstr "Uygulama sesleri"
+
+msgid "No apps playing audio"
+msgstr "Ses çalan uygulama yok"
+
+#, qt-plural-format
+msgid "%n app playing audio"
+msgid_plural "%n apps playing audio"
+msgstr[0] "%n uygulama ses çalıyor"
+msgstr[1] "%n uygulama ses çalıyor"
+
+msgid "No saved devices"
+msgstr "Kayıtlı cihaz yok"
+
+msgid "Bluetooth disabled"
+msgstr "Bluetooth devre dışı"
+
+#
+msgctxt "unknown bluetooth device"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+#
+msgctxt "bluetooth device state"
+msgid "Connecting..."
+msgstr "Bağlanıyor..."
+
+#
+msgctxt "bluetooth device state"
+msgid "Disconnecting..."
+msgstr "Bağlantı kesiliyor..."
+
+#
+msgctxt "bluetooth device state"
+msgid "Saved"
+msgstr "Kayıtlı"
+
+#. TRANSLATORS: %1 = battery level, already formatted as a percentage
+#, qt-format
+msgctxt "bluetooth device state with battery"
+msgid "Connected • %1"
+msgstr "Bağlı • %1"
+
+#
+msgctxt "bluetooth device state"
+msgid "Connected"
+msgstr "Bağlı"
+
+msgid "Pair new device"
+msgstr "Yeni cihaz eşle"
+
+#. TRANSLATORS: adjective: other devices can find this computer
+#
+msgctxt "bluetooth setting"
+msgid "Discoverable"
+msgstr "Keşfedilebilir"
+
+msgid "Allow nearby devices to find this one"
+msgstr "Yakındaki cihazların bu cihazı bulmasına izin ver"
+
+#. TRANSLATORS: adjective: other devices are allowed to pair with this computer
+#
+msgctxt "bluetooth setting"
+msgid "Pairable"
+msgstr "Eşlenebilir"
+
+msgid "Allow nearby devices to pair with this one"
+msgstr "Yakındaki cihazların bu cihazla eşleşmesine izin ver"
+
+msgid "Auto"
+msgstr "Otomatik"
+
+#
+msgid "°C"
+msgstr "°C"
+
+#
+msgid "°F"
+msgstr "°F"
+
+msgid "K"
+msgstr "K"
+
+msgid "Binary (KiB, MiB)"
+msgstr "İkili (KiB, MiB)"
+
+msgid "Decimal (KB, MB)"
+msgstr "Ondalık (KB, MB)"
+
+msgid "12-hour"
+msgstr "12 saat"
+
+msgid "24-hour"
+msgstr "24 saat"
+
+msgid "Language"
+msgstr "Dil"
+
+#
+msgid "UI language"
+msgstr "Arayüz dili"
+
+msgid "The language used in the shell UI"
+msgstr "Kabuk arayüzünde kullanılan dil"
+
+msgid "Location picker coming soon"
+msgstr "Konum seçici yakında eklenecek"
+
+msgid "Choose your weather location on a map in a future update"
+msgstr "Gelecek güncellemede hava durumu konumunuzu haritadan seçebileceksiniz"
+
+msgid "Units"
+msgstr "Birimler"
+
+msgid "Temperature"
+msgstr "Sıcaklık"
+
+msgid "Units for weather temperatures"
+msgstr "Hava durumu sıcaklık birimi"
+
+msgid "System temperatures"
+msgstr "Sistem sıcaklıkları"
+
+msgid "Units for CPU and GPU temperatures"
+msgstr "İşlemci ve ekran kartı sıcaklık birimi"
+
+#
+msgid "Data sizes"
+msgstr "Veri boyutları"
+
+msgid "Units for data sizes and network speeds"
+msgstr "Veri boyutları ve ağ hızları için birimler"
+
+msgid "Time & date"
+msgstr "Saat ve Tarih"
+
+msgid "Clock format"
+msgstr "Saat biçimi"
+
+msgid "How times are shown across the shell"
+msgstr "Saatin kabuk genelinde nasıl gösterileceği"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+#. TRANSLATORS: %1 = number of networks found
+#, qt-format
+msgid "Show all networks (%1)"
+msgstr "Tüm ağları göster (%1)"
+
+msgid "Saved networks"
+msgstr "Kayıtlı ağlar"
+
+msgid "Add network"
+msgstr "Ağ ekle"
+
+msgid "VPN"
+msgstr "VPN"
+
+msgid "No VPN providers configured"
+msgstr "Yapılandırılmış VPN sağlayıcısı yok"
+
+msgid "Tap to select"
+msgstr "Seçmek için dokunun"
+
+msgid "Disconnecting..."
+msgstr "Bağlantı kesiliyor..."
+
+#
+msgctxt "vpn state"
+msgid "Connected"
+msgstr "Bağlı"
+
+msgid "Authentication required"
+msgstr "Kimlik doğrulama gerekli"
+
+msgid "An error occurred"
+msgstr "Bir hata oluştu"
+
+msgid "Selected"
+msgstr "Seçildi"
+
+#
+msgctxt "network interface"
+msgid "Interface"
+msgstr "Arayüz"
+
+#
+msgctxt "round-trip latency to the VPN endpoint"
+msgid "Current ping"
+msgstr "Güncel gecikme"
+
+#, qt-format
+msgid "%1 ms"
+msgstr "%1 ms"
+
+msgid "Add provider"
+msgstr "Sağlayıcı ekle"
+
+#
+msgctxt "panel status"
+msgid "Enabled"
+msgstr "Etkin"
+
+#
+msgctxt "panel status"
+msgid "Disabled"
+msgstr "Devre dışı"
+
+msgid "Taskbar"
+msgstr "Görev Çubuğu"
+
+msgid "Always visible"
+msgstr "Her zaman görünür"
+
+msgid "Reveal on hover"
+msgstr "Üzerine gelindiğinde göster"
+
+msgid "Reveal on drag"
+msgstr "Sürüklendiğinde göster"
+
+msgid "Launcher"
+msgstr "Başlatıcı"
+
+msgid "Sidebar"
+msgstr "Kenar Çubuğu"
+
+msgid "Utilities"
+msgstr "Araçlar"
+
+msgid "OSD"
+msgstr "OSD"
+
+#
+msgctxt "lyrics backend"
+msgid "Auto"
+msgstr "Otomatik"
+
+msgctxt "lyrics backend"
+msgid "Local"
+msgstr "Yerel"
+
+#
+msgctxt "gpu type"
+msgid "Auto"
+msgstr "Otomatik"
+
+#
+msgctxt "gpu type"
+msgid "Generic"
+msgstr "Genel"
+
+#
+msgctxt "gpu type"
+msgid "None"
+msgstr "Yok"
+
+msgid "Notifications, toasts, timeouts"
+msgstr "Bildirimler, baloncuklar, zaman aşımları"
+
+msgid "Polling"
+msgstr "Yoklama"
+
+msgid "Media refresh"
+msgstr "Medya yenileme"
+
+#. TRANSLATORS: ms is the millisecond unit, leave it untranslated
+msgid "How often the media position updates (ms)"
+msgstr "Medya konumunun ne sıklıkla güncellendiği (ms)"
+
+msgid "System stats refresh"
+msgstr "Sistem istatistikleri yenileme"
+
+#. TRANSLATORS: CPU and GPU are hardware abbreviations, leave them untranslated
+msgid "CPU, memory and GPU update interval (seconds)"
+msgstr "CPU, bellek ve GPU güncelleme aralığı (saniye)"
+
+msgid "Wi-Fi rescan"
+msgstr "Wi-Fi yeniden tarama"
+
+msgid "How often available networks are rescanned (seconds)"
+msgstr "Kullanılabilir ağların ne sıklıkla yeniden tarandığı (saniye)"
+
+msgid "Media & lyrics"
+msgstr "Medya ve şarkı sözleri"
+
+msgid "Lyrics backend"
+msgstr "Şarkı sözü sağlayıcısı"
+
+msgid "Source used to fetch synced lyrics"
+msgstr "Eşzamanlı şarkı sözlerini almak için kullanılan kaynak"
+
+msgid "Default player"
+msgstr "Varsayılan oynatıcı"
+
+msgid "Preferred media player when several are open"
+msgstr "Birden fazla açıkken tercih edilen medya oynatıcı"
+
+#
+msgctxt "default media player"
+msgid "Auto"
+msgstr "Otomatik"
+
+msgid "Input increments"
+msgstr "Giriş artışları"
+
+msgid "Volume step"
+msgstr "Ses adımı"
+
+msgid "Amount the volume changes per scroll (%)"
+msgstr "Kaydırma başına değişen ses miktarı (%)"
+
+msgid "Brightness step"
+msgstr "Parlaklık adımı"
+
+msgid "Amount the brightness changes per scroll (%)"
+msgstr "Kaydırma başına değişen parlaklık miktarı (%)"
+
+msgid "Max volume"
+msgstr "Maksimum ses"
+
+msgid "Upper limit for output volume (%)"
+msgstr "Çıkış sesi için üst sınır (%)"
+
+msgid "Service tuning"
+msgstr "Servis ince ayarları"
+
+#. TRANSLATORS: bars of a spectrum analyser, not the taskbar
+msgid "Visualiser bars"
+msgstr "Görselleştirici çubukları"
+
+msgid "Number of bars in the audio visualisers"
+msgstr "Ses görselleştiricilerindeki çubuk sayısı"
+
+msgid "Smart colour scheme"
+msgstr "Akıllı renk şeması"
+
+msgid "Derive theme mode and variant from the wallpaper"
+msgstr "Tema modunu ve varyantını duvar kağıdından türet"
+
+#, qt-format
+msgid "Monitoring: %1"
+msgstr "İzleniyor: %1"
+
+msgid "Override for GPU type"
+msgstr "GPU türü için geçersiz kılma"
+
+msgid "Wallpaper disabled"
+msgstr "Duvar kağıdı devre dışı"
+
+msgid "Wallpapers"
+msgstr "Duvar Kağıtları"
+
+msgid "Colours"
+msgstr "Renkler"
+
+msgid "Display wallpaper"
+msgstr "Duvar kağıdını göster"
+
+msgid "Transparency"
+msgstr "Saydamlık"
+
+#. TRANSLATORS: %1/%2 = opacity values from 0 to 1 for the base surface and layered surfaces
+#, qt-format
+msgid "Base %1, layers %2"
+msgstr "Taban %1, katmanlar %2"
+
+msgid "Dark theme"
+msgstr "Koyu tema"
+
+msgid "App info"
+msgstr "Uygulama bilgisi"
+
+msgid "Favourite"
+msgstr "Favori"
+
+msgid "Matched by a regex in favouriteApps — edit the config file to change"
+msgstr "favouriteApps kuralıyla eşleşti — değiştirmek için yapılandırma dosyasını düzenleyin"
+
+msgid "Pin to the top of the launcher"
+msgstr "Başlatıcının en üstüne sabitle"
+
+msgid "Hidden"
+msgstr "Gizli"
+
+msgid "Matched by a regex in hiddenApps — edit the config file to change"
+msgstr "hiddenApps kuralıyla eşleşti — değiştirmek için yapılandırma dosyasını düzenleyin"
+
+msgid "Hide from the launcher"
+msgstr "Başlatıcıdan gizle"
+
+msgid "Details"
+msgstr "Ayrıntılar"
+
+msgid "App ID"
+msgstr "Uygulama Kimliği"
+
+msgid "Command"
+msgstr "Komut"
+
+msgid "Adjust the volume of individual apps currently playing audio."
+msgstr "Şu anda ses çalan uygulamaların ses düzeyini ayrı ayrı ayarlayın."
+
+msgid "Available devices"
+msgstr "Kullanılabilir cihazlar"
+
+msgid "Searching for devices…"
+msgstr "Cihazlar aranıyor…"
+
+msgid "Unknown device"
+msgstr "Bilinmeyen cihaz"
+
+msgid "Pairing..."
+msgstr "Eşleniyor..."
+
+#
+msgctxt "bluetooth device state"
+msgid "Paired"
+msgstr "Eşlendi"
+
+#
+msgctxt "bluetooth device state"
+msgid "Not paired"
+msgstr "Eşlenmedi"
+
+#
+msgctxt "unnamed bluetooth device"
+msgid "Device"
+msgstr "Cihaz"
+
+#
+msgctxt "button"
+msgid "Forget"
+msgstr "Unut"
+
+#
+msgctxt "button"
+msgid "Disconnect"
+msgstr "Bağlantıyı kes"
+
+#
+msgctxt "button"
+msgid "Connect"
+msgstr "Bağlan"
+
+#
+msgctxt "bluetooth device state"
+msgid "Trusted"
+msgstr "Güvenilir"
+
+msgid "Allow this device to connect automatically"
+msgstr "Bu cihazın otomatik bağlanmasına izin ver"
+
+#
+msgctxt "bluetooth device state"
+msgid "Blocked"
+msgstr "Engellendi"
+
+msgid "Prevent this device from connecting"
+msgstr "Bu cihazın bağlanmasını engelle"
+
+msgid "Wake allowed"
+msgstr "Uyanmaya izin verildi"
+
+msgid "Allow this device to wake the system"
+msgstr "Bu cihazın sistemi uyandırmasına izin ver"
+
+#
+msgctxt "bluetooth device state"
+msgid "Unavailable"
+msgstr "Kullanılamıyor"
+
+#
+msgctxt "bluetooth MAC address"
+msgid "Address"
+msgstr "Adres"
+
+msgid "Enter the details below to manually connect to a network."
+msgstr "Bir ağa manuel olarak bağlanmak için aşağıdaki bilgileri girin."
+
+#. TRANSLATORS: SSID is a protocol term, leave it untranslated
+msgid "Network name (SSID)"
+msgstr "Ağ adı (SSID)"
+
+#. TRANSLATORS: sample network name, translate the e.g. but the name is a placeholder
+msgid "e.g. MyHiddenNetwork"
+msgstr "örn. GizliAgim"
+
+msgid "Network name is required"
+msgstr "Ağ adı gereklidir"
+
+msgid "Hidden network"
+msgstr "Gizli ağ"
+
+msgid "Actively probe for a network that doesn't broadcast its name"
+msgstr "Adını yayınlamayan bir ağı etkin olarak ara"
+
+msgid "Security"
+msgstr "Güvenlik"
+
+#. TRANSLATORS: WPA/WPA2/WPA3 are protocol names, leave them untranslated
+msgid "WPA/WPA2/WPA3 Personal"
+msgstr "WPA/WPA2/WPA3 Kişisel"
+
+#
+msgctxt "wifi security type"
+msgid "None (open)"
+msgstr "Yok (açık)"
+
+#. TRANSLATORS: WPA is a protocol name, leave it untranslated
+msgid "WPA passwords are at least 8 characters"
+msgstr "WPA şifreleri en az 8 karakterdir"
+
+msgid "Connection failed — check the password"
+msgstr "Bağlantı başarısız — şifreyi kontrol edin"
+
+msgid "Password must be at least 8 characters"
+msgstr "Şifre en az 8 karakter olmalıdır"
+
+msgid "Edit VPN provider"
+msgstr "VPN sağlayıcısını düzenle"
+
+msgid "Add VPN provider"
+msgstr "VPN sağlayıcısı ekle"
+
+#. TRANSLATORS: the four names in brackets are provider identifiers, leave them untranslated
+msgid "Built-in names (wireguard, warp, tailscale, netbird) auto-fill their commands. For others, provide the connect/disconnect commands."
+msgstr "Yerleşik isimler (wireguard, warp, tailscale, netbird) komutlarını otomatik doldurur. Diğerleri için bağlanma/bağlantı kesme komutlarını girin."
+
+msgid "Provider name"
+msgstr "Sağlayıcı adı"
+
+#. TRANSLATORS: id here means the provider identifier, e.g. wireguard
+msgid "Built-in id or a custom name"
+msgstr "Yerleşik kimlik veya özel bir ad"
+
+msgid "Provider name is required"
+msgstr "Sağlayıcı adı gereklidir"
+
+msgid "Display name"
+msgstr "Görünen ad"
+
+#. TRANSLATORS: the name shown in the VPN provider list on the network page
+msgid "Shown in the list"
+msgstr "Listede gösterilen"
+
+msgid "Network interface (for WireGuard / status checks)"
+msgstr "Ağ arayüzü (WireGuard / durum kontrolleri için)"
+
+msgid "Custom commands (optional)"
+msgstr "Özel komutlar (isteğe bağlı)"
+
+msgid "Connect command"
+msgstr "Bağlanma komutu"
+
+msgid "Leave empty to use the built-in default"
+msgstr "Yerleşik varsayılanı kullanmak için boş bırakın"
+
+msgid "Disconnect command"
+msgstr "Bağlantıyı kesme komutu"
+
+msgid "Delete"
+msgstr "Sil"
+
+#
+msgctxt "button"
+msgid "Save"
+msgstr "Kaydet"
+
+#
+msgctxt "button"
+msgid "Add"
+msgstr "Ekle"
+
+msgid "All networks"
+msgstr "Tüm ağlar"
+
+#
+msgctxt "network filter heading"
+msgid "Filters"
+msgstr "Filtreler"
+
+#
+msgctxt "network filter"
+msgid "Saved"
+msgstr "Kayıtlı"
+
+#
+msgctxt "network filter"
+msgid "Secured"
+msgstr "Güvenli"
+
+#
+msgctxt "network filter"
+msgid "5 GHz"
+msgstr "5 GHz"
+
+#
+msgctxt "network filter"
+msgid "2.4 GHz"
+msgstr "2.4 GHz"
+
+msgid "Disconnect"
+msgstr "Bağlantıyı Kes"
+
+msgid "Connection"
+msgstr "Bağlantı"
+
+msgid "Status"
+msgstr "Durum"
+
+msgid "Speed"
+msgstr "Hız"
+
+msgid "IP address"
+msgstr "IP adresi"
+
+msgid "Gateway"
+msgstr "Ağ Geçidi"
+
+msgid "MAC address"
+msgstr "MAC adresi"
+
+msgid "IPv4"
+msgstr "IPv4"
+
+msgid "IP assignment"
+msgstr "IP ataması"
+
+#. TRANSLATORS: DHCP and DNS are protocol names, leave them untranslated
+msgid "Automatic (DHCP)"
+msgstr "Otomatik (DHCP)"
+
+msgid "Automatic, DNS only"
+msgstr "Otomatik, yalnızca DNS"
+
+#
+msgctxt "ip configuration method"
+msgid "Manual"
+msgstr "Elle"
+
+#. TRANSLATORS: CIDR is a networking term, leave it untranslated
+msgid "Address (CIDR)"
+msgstr "Adres (CIDR)"
+
+msgid "IP and prefix, e.g. 192.168.1.50/24"
+msgstr "IP ve önek, örn. 192.168.1.50/24"
+
+msgid "Enter a valid address in CIDR notation"
+msgstr "CIDR biçiminde geçerli bir adres girin"
+
+msgid "Enter a valid gateway address"
+msgstr "Geçerli bir ağ geçidi adresi girin"
+
+msgid "DNS servers"
+msgstr "DNS sunucuları"
+
+#. TRANSLATORS: describes the DNS servers field above: several addresses separated by commas
+msgid "Comma-separated"
+msgstr "Virgülle ayrılmış"
+
+msgid "Enter valid DNS server addresses"
+msgstr "Geçerli DNS sunucu adresleri girin"
+
+msgid "Apply"
+msgstr "Uygula"
+
+msgid "Forget"
+msgstr "Unut"
+
+msgid "Signal"
+msgstr "Sinyal"
+
+#
+msgctxt "wifi security type"
+msgid "Open"
+msgstr "Açık"
+
+msgid "Frequency"
+msgstr "Frekans"
+
+#. TRANSLATORS: %1 = channel frequency; MHz is a unit, leave it untranslated
+#, qt-format
+msgid "%1 MHz"
+msgstr "%1 MHz"
+
+msgid "Behaviour"
+msgstr "Davranış"
+
+msgid "Connect automatically"
+msgstr "Otomatik bağlan"
+
+msgid "Join this network when it's in range"
+msgstr "Kapsama alanındayken bu ağa bağlan"
+
+msgid "No saved networks"
+msgstr "Kayıtlı ağ yok"
+
+#
+msgctxt "unknown wifi security"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+#. TRANSLATORS: %1 = security type
+#, qt-format
+msgctxt "network connected with security"
+msgid "Connected • %1"
+msgstr "Bağlı • %1"
+
+msgid "General"
+msgstr "Genel"
+
+msgid "Show on hover"
+msgstr "Üzerine gelindiğinde göster"
+
+msgid "Reveal when the cursor reaches the screen edge"
+msgstr "İmleç ekran kenarına ulaştığında göster"
+
+msgid "Show clock seconds"
+msgstr "Saatte saniyeleri göster"
+
+msgid "Display seconds for the clock in the main panel"
+msgstr "Ana paneldeki saatte saniyeleri göster"
+
+msgid "Tabs"
+msgstr "Sekmeler"
+
+msgid "Performance widgets"
+msgstr "Performans bileşenleri"
+
+msgid "Drag threshold"
+msgstr "Sürükleme eşiği"
+
+msgid "Pixels dragged before the dashboard opens"
+msgstr "Kontrol panelinin açılması için sürüklenmesi gereken piksel"
+
+msgid "Action prefix"
+msgstr "Eylem öneki"
+
+msgid "Prefix used to run actions in the launcher"
+msgstr "Başlatıcıda eylemleri çalıştırmak için kullanılan önek"
+
+msgid "Prefix must not be alphanumeric"
+msgstr "Önek alfanümerik olmamalıdır"
+
+msgid "Display"
+msgstr "Ekran"
+
+msgid "Max items shown"
+msgstr "Gösterilen maksimum öğe"
+
+msgid "Max wallpapers"
+msgstr "Maksimum duvar kağıdı"
+
+msgid "Pixels dragged before the launcher opens"
+msgstr "Başlatıcının açılması için sürüklenmesi gereken piksel"
+
+msgid "Vim keybinds"
+msgstr "Vim tuş atamaları"
+
+msgid "Navigate results with Ctrl+hjkl"
+msgstr "Sonuçlar arasında Ctrl+hjkl ile gezinin"
+
+msgid "Enable dangerous actions"
+msgstr "Tehlikeli eylemleri etkinleştir"
+
+msgid "Allow actions that shut down or log out"
+msgstr "Kapatma veya oturumu kapatma eylemlerine izin ver"
+
+msgid "Fuzzy search"
+msgstr "Bulanık arama"
+
+msgid "Actions"
+msgstr "Eylemler"
+
+msgid "Schemes"
+msgstr "Şemalar"
+
+msgid "Variants"
+msgstr "Varyantlar"
+
+#
+msgid "Show the on-screen display panel"
+msgstr "Ekran üstü gösterge (OSD) panelini göster"
+
+msgid "Hide delay"
+msgstr "Gizleme gecikmesi"
+
+#
+msgid "Time before the OSD closes (ms)"
+msgstr "OSD'nin kapanma gecikmesi (ms)"
+
+msgid "Sliders"
+msgstr "Kaydırıcılar"
+
+msgid "Brightness"
+msgstr "Parlaklık"
+
+#
+msgid "Show the screen brightness slider"
+msgstr "Ekran parlaklık kaydırıcısını göster"
+
+msgid "Microphone"
+msgstr "Mikrofon"
+
+msgid "Show the microphone input slider"
+msgstr "Mikrofon giriş kaydırıcısını göster"
+
+msgid "Pixels dragged before the sidebar opens"
+msgstr "Kenar çubuğunun açılması için sürüklenmesi gereken piksel"
+
+msgid "Persistent"
+msgstr "Kalıcı"
+
+msgid "Keep the bar visible at all times"
+msgstr "Çubuğu her zaman görünür tut"
+
+msgid "Reveal the bar when the cursor reaches the screen edge"
+msgstr "İmleç ekran kenarına ulaştığında çubuğu göster"
+
+msgid "Pixels dragged before the bar reveals"
+msgstr "Çubuğun görünmesi için sürüklenmesi gereken piksel"
+
+msgid "Components"
+msgstr "Bileşenler"
+
+msgid "Workspaces"
+msgstr "Çalışma Alanları"
+
+msgid "Indicators, window icons"
+msgstr "Göstergeler, pencere simgeleri"
+
+msgid "Active window"
+msgstr "Etkin pencere"
+
+msgid "Title display, popout"
+msgstr "Başlık görünümü, açılır pencere"
+
+msgid "Tray"
+msgstr "Sistem Tepsisi"
+
+msgid "System tray icons"
+msgstr "Sistem tepsisi simgeleri"
+
+msgid "Status icons"
+msgstr "Durum simgeleri"
+
+msgid "Visible indicators"
+msgstr "Görünür göstergeler"
+
+msgid "Clock"
+msgstr "Saat"
+
+msgid "Date, icon, background"
+msgstr "Tarih, simge, arka plan"
+
+msgid "Scroll actions"
+msgstr "Kaydırma eylemleri"
+
+msgid "Scroll over the workspace indicator to switch workspaces"
+msgstr "Çalışma alanları arasında geçiş yapmak için gösterge üzerinde kaydırın"
+
+msgid "Volume"
+msgstr "Ses Seviyesi"
+
+msgid "Scroll on the top half of the bar to adjust volume"
+msgstr "Sesi ayarlamak için çubuğun üst yarısında kaydırın"
+
+msgid "Scroll on the bottom half of the bar to adjust brightness"
+msgstr "Parlaklığı ayarlamak için çubuğun alt yarısında kaydırın"
+
+msgid "Show the utilities panel"
+msgstr "Araçlar panelini göster"
+
+msgid "Cards"
+msgstr "Kartlar"
+
+msgid "Keep awake"
+msgstr "Uyanık tut"
+
+msgid "Show the idle inhibitor card"
+msgstr "Boşta kalma engelleyici kartını göster"
+
+msgid "Screen recorder"
+msgstr "Ekran kaydedici"
+
+msgid "Show the screen recorder card"
+msgstr "Ekran kaydedici kartını göster"
+
+msgid "Quick toggles"
+msgstr "Hızlı anahtarlar"
+
+msgid "Show the quick toggles card"
+msgstr "Hızlı anahtarlar kartını göster"
+
+msgid "Toggle wireless networking"
+msgstr "Kablosuz ağı aç/kapat"
+
+msgid "Toggle the Bluetooth adapter"
+msgstr "Bluetooth bağdaştırıcısını aç/kapat"
+
+msgid "Mute or unmute the default source"
+msgstr "Varsayılan kaynağı sessize al / aç"
+
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgid "Open the settings window"
+msgstr "Ayarlar penceresini aç"
+
+msgid "Game mode"
+msgstr "Oyun modu"
+
+msgid "Toggle game mode"
+msgstr "Oyun modunu aç/kapat"
+
+#
+msgid "Live wallpaper"
+msgstr "Canlı duvar kağıdı"
+
+#
+msgid "Play or pause the live wallpaper"
+msgstr "Canlı duvar kağıdını oynat veya duraklat"
+
+msgid "Do not disturb"
+msgstr "Rahatsız etmeyin"
+
+msgid "Silence notifications"
+msgstr "Bildirimleri sessize al"
+
+msgid "Connect or disconnect the VPN"
+msgstr "VPN bağlantısını kur veya kes"
+
+#
+msgctxt "taskbar active window layout"
+msgid "Compact"
+msgstr "Kompakt"
+
+#
+msgctxt "taskbar active window: swap the title and class order"
+msgid "Inverted"
+msgstr "Ters çevrilmiş"
+
+msgid "Only show the active window title while hovering"
+msgstr "Etkin pencere başlığını yalnızca üzerine gelindiğinde göster"
+
+msgid "Popout on hover"
+msgstr "Üzerine gelindiğinde aç"
+
+msgid "Show a window details popout when hovering"
+msgstr "Üzerine gelindiğinde pencere ayrıntılarını göster"
+
+#
+msgctxt "taskbar clock: draw a background behind the clock"
+msgid "Background"
+msgstr "Arka plan"
+
+msgid "Show date"
+msgstr "Tarihi göster"
+
+msgid "Show icon"
+msgstr "Simgeyi göster"
+
+#
+msgid "Show seconds"
+msgstr "Saniyeleri göster"
+
+msgid "Lock keys"
+msgstr "Kilit tuşları"
+
+msgid "Keyboard layout"
+msgstr "Klavye düzeni"
+
+msgid "Speakers"
+msgstr "Hoparlörler"
+
+msgid "Visible icons"
+msgstr "Görünür simgeler"
+
+msgid "Add entry"
+msgstr "Girdi ekle"
+
+msgid "Add new entry"
+msgstr "Yeni girdi ekle"
+
+msgid "Show a details popout when hovering the status icons"
+msgstr "Durum simgelerinin üzerine gelindiğinde ayrıntı penceresini göster"
+
+#
+msgctxt "taskbar tray: draw a background behind the tray"
+msgid "Background"
+msgstr "Arka plan"
+
+#. TRANSLATORS: tint system tray icons with the theme accent colour
+msgid "Recolour icons"
+msgstr "Simgeleri renklendir"
+
+#
+msgctxt "taskbar tray layout"
+msgid "Compact"
+msgstr "Kompakt"
+
+msgid "Show the tray menu popout when hovering"
+msgstr "Üzerine gelindiğinde sistem tepsisi menüsünü göster"
+
+#. TRANSLATORS: the number of workspaces shown on the bar
+#
+msgctxt "bar workspaces"
+msgid "Shown"
+msgstr "Gösterilen"
+
+msgid "Number of workspaces displayed"
+msgstr "Görüntülenen çalışma alanı sayısı"
+
+#
+msgctxt "bar workspaces"
+msgid "Active indicator"
+msgstr "Etkin gösterge"
+
+#
+msgctxt "bar workspaces"
+msgid "Active trail"
+msgstr "Etkin iz"
+
+#
+msgctxt "bar workspaces"
+msgid "Occupied background"
+msgstr "Dolu arka plan"
+
+msgctxt "bar workspaces"
+msgid "Show unoccupied"
+msgstr "Boş olanları göster"
+
+msgid "Show workspaces that are inactive and empty"
+msgstr "Etkin olmayan ve boş çalışma alanlarını göster"
+
+#
+msgctxt "bar workspaces"
+msgid "Per monitor"
+msgstr "Monitör başına"
+
+msgid "Hide workspaces not on the current monitor"
+msgstr "Geçerli monitörde olmayan çalışma alanlarını gizle"
+
+#
+msgctxt "bar workspaces"
+msgid "Show windows"
+msgstr "Pencereleri göster"
+
+msgid "Show icons of open windows on each workspace"
+msgstr "Her çalışma alanında açık pencerelerin simgelerini göster"
+
+#
+msgctxt "bar workspaces"
+msgid "Windows on special workspaces"
+msgstr "Özel çalışma alanlarındaki pencereler"
+
+#. TRANSLATORS: maximum number of window icons shown per workspace
+#
+msgctxt "bar workspaces"
+msgid "Max window icons"
+msgstr "Maksimum pencere simgesi"
+
+#
+msgctxt "show notifications over fullscreen apps"
+msgid "On"
+msgstr "Açık"
+
+#
+msgctxt "show notifications over fullscreen apps"
+msgid "Off"
+msgstr "Kapalı"
+
+#
+msgctxt "show toasts over fullscreen apps"
+msgid "Off"
+msgstr "Kapalı"
+
+#
+msgctxt "show toasts over fullscreen apps: important ones only"
+msgid "Important"
+msgstr "Önemli"
+
+#
+msgctxt "show toasts over fullscreen apps"
+msgid "On"
+msgstr "Açık"
+
+msgid "Show in fullscreen"
+msgstr "Tam ekranda göster"
+
+msgid "Whether notifications appear over fullscreen apps"
+msgstr "Bildirimlerin tam ekran uygulamaların üzerinde gösterilip gösterilmeyeceği"
+
+msgid "Expire automatically"
+msgstr "Otomatik zaman aşımına uğra"
+
+msgid "Dismiss notifications after their timeout"
+msgstr "Zaman aşımı sonrası bildirimleri otomatik kapat"
+
+msgid "Open expanded"
+msgstr "Genişletilmiş aç"
+
+msgid "Show notifications expanded by default"
+msgstr "Bildirimleri varsayılan olarak genişletilmiş göster"
+
+msgid "Default timeout"
+msgstr "Varsayılan zaman aşımı"
+
+#. TRANSLATORS: ms is the millisecond unit, leave it untranslated
+msgid "Time before a notification dismisses (ms)"
+msgstr "Bildirimin kapanması için gereken süre (ms)"
+
+msgid "Group preview count"
+msgstr "Grup önizleme sayısı"
+
+msgid "Notifications shown per group before collapsing"
+msgstr "Daraltılmadan önce grup başına gösterilen bildirim sayısı"
+
+msgid "Toasts"
+msgstr "Bildirim Baloncukları"
+
+msgid "Whether toasts appear over fullscreen apps"
+msgstr "Baloncukların tam ekran uygulamaların üzerinde gösterilip gösterilmeyeceği"
+
+msgid "Visible toasts"
+msgstr "Görünür baloncuklar"
+
+msgid "Maximum number of toasts shown at once"
+msgstr "Aynı anda gösterilen maksimum baloncuk sayısı"
+
+msgid "Toast events"
+msgstr "Baloncuk olayları"
+
+msgid "Charging changes"
+msgstr "Şarj durumu değişiklikleri"
+
+msgid "Game mode changes"
+msgstr "Oyun modu değişiklikleri"
+
+msgid "Do not disturb changes"
+msgstr "Rahatsız etmeyin değişiklikleri"
+
+msgid "Audio output changes"
+msgstr "Ses çıkışı değişiklikleri"
+
+msgid "Audio input changes"
+msgstr "Ses girişi değişiklikleri"
+
+msgid "Caps lock changes"
+msgstr "Caps lock değişiklikleri"
+
+msgid "Num lock changes"
+msgstr "Num lock değişiklikleri"
+
+msgid "Keyboard layout changes"
+msgstr "Klavye düzeni değişiklikleri"
+
+msgid "VPN changes"
+msgstr "VPN değişiklikleri"
+
+msgid "Now playing"
+msgstr "Şu an çalıyor"
+
+msgid "Noctalia engine is currently disabled. Switch to Noctalia or Hybrid mode in the SolarUI Engine tab to modify settings."
+msgstr "Noctalia motoru şu an kapalı. Ayarları değiştirmek için SolarUI Motoru sekmesinden Noctalia veya Hibrit moduna geçin."
+
+msgid "Animations & Visuals"
+msgstr "Animasyonlar ve Görseller"
+
+msgid "Animation Speed"
+msgstr "Animasyon Hızı"
+
+#, qt-format
+msgid "Current multiplier: %1"
+msgstr "Mevcut çarpan: %1"
+
+msgid "Corner Radius Scale"
+msgstr "Köşe Yuvarlama Ölçeği"
+
+#, qt-format
+msgid "Scale: %1"
+msgstr "Ölçek: %1"
+
+msgid "Panel Transparency Mode"
+msgstr "Panel Saydamlık Modu"
+
+#, qt-format
+msgid "Mode: %1"
+msgstr "Mod: %1"
+
+msgid "Accessibility"
+msgstr "Erişilebilirlik"
+
+msgid "UI Scale"
+msgstr "Arayüz Ölçeği"
+
+#, qt-format
+msgid "Global scaling factor: %1"
+msgstr "Genel ölçekleme katsayısı: %1"
+
+msgid "Widgets & Features"
+msgstr "Bileşenler ve Özellikler"
+
+msgid "Screen Time Tracking"
+msgstr "Ekran Süresi Takibi"
+
+#, qt-format
+msgid "Enabled: %1"
+msgstr "Etkin: %1"
+
+msgid "Desktop Grid Widgets"
+msgstr "Masaüstü Izgara Bileşenleri"
+
+#, qt-format
+msgid "Visible: %1"
+msgstr "Görünür: %1"
+
+msgid "Advanced Config"
+msgstr "Gelişmiş Yapılandırma"
+
+msgid "Open Native Noctalia Settings"
+msgstr "Doğal Noctalia Ayarlarını Aç"
+
+msgid "Launch the full C++ native configuration app for complex layouts."
+msgstr "Karmaşık düzenler için tam C++ doğal yapılandırma uygulamasını başlatın."
+
+msgid "Active Engine"
+msgstr "Etkin Motor"
+
+msgid "Noctalia"
+msgstr "Noctalia"
+
+msgid "Pure CachyOS C++23 Native Shell. Best for raw performance and gaming."
+msgstr "Saf CachyOS C++23 Doğal Kabuğu. Ham performans ve oyunlar için en iyisi."
+
+msgid "Caelestia"
+msgstr "Caelestia"
+
+msgid "Pure Quickshell QML interface. Elegant, modern, and highly customizable."
+msgstr "Saf Quickshell QML arayüzü. Zarif, modern ve son derece özelleştirilebilir."
+
+msgid "end4-pC (Material 3 Expressive)"
+msgstr "end4-pC (Material 3 Expressive)"
+
+msgid "Material 3 Expressive Quickshell desktop shell with rich animations and panels."
+msgstr "Zengin animasyonlu ve panelli Material 3 Expressive Quickshell masaüstü kabuğu."
+
+msgid "ii-p3drovfx (Material 3 + Island)"
+msgstr "ii-p3drovfx (Material 3 + Ada)"
+
+msgid "Expressive Material 3 shell with Dynamic Island, panels, and lock screen."
+msgstr "Dinamik Ada, paneller ve kilit ekranlı dışavurumcu Material 3 kabuğu."
+
+msgid "We10X (Classic Familiar Layout)"
+msgstr "We10X (Tanıdık Klasik Düzen)"
+
+msgid "Familiar classic Windows 10 taskbar, Start menu, desktop icons, and Aero Snap."
+msgstr "Tanıdık klasik görev çubuğu, Başlat menüsü, masaüstü simgeleri ve pencere yaslama."
+
+msgid "SolarUI Taskbar"
+msgstr "SolarUI Görev Çubuğu"
+
+msgid "Enable KDE-style Taskbar"
+msgstr "KDE Tarzı Görev Çubuğunu Etkinleştir"
+
+msgid "Shows active window icons at the bottom of the screen."
+msgstr "Ekranın alt kısmında etkin pencere simgelerini gösterir."
+
+msgid "Browse"
+msgstr "Gözat"
+
+msgid "Select an image"
+msgstr "Bir görsel seçin"
+
+msgid "Random"
+msgstr "Rastgele"
+
+msgid "Featured wallpaper"
+msgstr "Öne çıkan duvar kağıdı"
+
+msgid "Local wallpapers"
+msgstr "Yerel duvar kağıtları"
+
+msgid "No local wallpapers found"
+msgstr "Yerel duvar kağıdı bulunamadı"
+
+msgid "No body here! :/"
+msgstr "İçerik bulunamadı! :/"
+
+#. TRANSLATORS: the count itself is rendered separately, immediately to the left
+#
+msgctxt "notification count label, number shown separately"
+msgid "notification"
+msgid_plural "notifications"
+msgstr[0] "bildirim"
+msgstr[1] "bildirim"
+
+msgid "All up to date!"
+msgstr "Her şey güncel!"
+
+msgid "Delete recording?"
+msgstr "Kayıt silinsin mi?"
+
+#, qt-format
+msgid "Recording '%1' will be permanently deleted."
+msgstr "'%1' kaydı kalıcı olarak silinecektir."
+
+#
+msgctxt "button"
+msgid "Delete"
+msgstr "Sil"
+
+#
+msgctxt "idle inhibitor"
+msgid "Keep awake"
+msgstr "Uyanık tut"
+
+#
+msgctxt "idle inhibitor"
+msgid "Preventing sleep mode"
+msgstr "Uyku modu engelleniyor"
+
+#
+msgctxt "idle inhibitor"
+msgid "Normal power management"
+msgstr "Normal güç yönetimi"
+
+#. TRANSLATORS: %1 = a clock time, e.g. 14:30
+#, qt-format
+msgid "Active since %1"
+msgstr "%1 tarihinden beri aktif"
+
+#
+msgctxt "recorder state"
+msgid "Paused"
+msgstr "Duraklatıldı"
+
+#
+msgctxt "recorder state"
+msgid "Running..."
+msgstr "Çalışıyor..."
+
+#
+msgctxt "recorder state"
+msgid "Ready"
+msgstr "Hazır"
+
+msgid "Record fullscreen"
+msgstr "Tam ekranı kaydet"
+
+#
+msgctxt "recording mode"
+msgid "Fullscreen"
+msgstr "Tam ekran"
+
+msgid "Record region"
+msgstr "Bölgeyi kaydet"
+
+#
+msgctxt "recording mode"
+msgid "Region"
+msgstr "Bölge"
+
+msgid "Record fullscreen with sound"
+msgstr "Sesli tam ekran kaydet"
+
+msgid "Record region with sound"
+msgstr "Sesli bölge kaydet"
+
+msgctxt "recording status"
+msgid "PAUSED"
+msgstr "DURAKLATILDI"
+
+msgctxt "recording status"
+msgid "REC"
+msgstr "KAYIT"
+
+#. TRANSLATORS: %1 = elapsed recording duration, e.g. 01:23
+#, qt-format
+msgid "Recording for %1"
+msgstr "%1 süredir kaydediliyor"
+
+msgid "Recordings"
+msgstr "Kayıtlar"
+
+#. TRANSLATORS: %1 = date, %2 = time
+#, qt-format
+msgid "Recording at %1 %2"
+msgstr "%1 %2 ile kaydediliyor"
+
+msgid "No recordings found"
+msgstr "Kayıt bulunamadı"
+
+msgid "Move to workspace"
+msgstr "Çalışma alanına taşı"
+
+msgid "Tile"
+msgstr "Döşe"
+
+msgid "Float"
+msgstr "Yüzdür"
+
+msgid "Unpin"
+msgstr "Sabitlemeyi Kaldır"
+
+msgid "Pin"
+msgstr "Sabitle"
+
+msgid "Kill"
+msgstr "Sonlandır"
+
+msgid "No active client"
+msgstr "Etkin istemci yok"
+
+#, qt-format
+msgctxt "window address"
+msgid "Address: %1"
+msgstr "Adres: %1"
+
+#
+msgctxt "window address"
+msgid "Address: unknown"
+msgstr "Adres: bilinmiyor"
+
+#. TRANSLATORS: %1/%2 = x and y position in pixels
+#, qt-format
+msgid "Position: %1, %2"
+msgstr "Konum: %1, %2"
+
+#. TRANSLATORS: %1/%2 = width and height in pixels; the x is a multiplication sign
+#, qt-format
+msgid "Size: %1 x %2"
+msgstr "Boyut: %1 x %2"
+
+#. TRANSLATORS: %1 = workspace name
+#, qt-format
+msgid "Workspace: %1"
+msgstr "Çalışma alanı: %1"
+
+#
+msgid "Workspace: unknown"
+msgstr "Çalışma alanı: bilinmiyor"
+
+#. TRANSLATORS: %1 = monitor name, %2 = monitor id, %3/%4 = x/y position in pixels
+#, qt-format
+msgid "Monitor: %1 (%2) at %3, %4"
+msgstr "Monitör: %1 (%2), %3, %4 konumunda"
+
+msgid "Monitor: unknown"
+msgstr "Monitör: bilinmiyor"
+
+#, qt-format
+msgid "Initial title: %1"
+msgstr "İlk başlık: %1"
+
+#
+msgid "Initial title: unknown"
+msgstr "İlk başlık: bilinmiyor"
+
+#, qt-format
+msgid "Initial class: %1"
+msgstr "İlk sınıf: %1"
+
+#
+msgid "Initial class: unknown"
+msgstr "İlk sınıf: bilinmiyor"
+
+#. TRANSLATORS: %1 = process id
+#, qt-format
+msgid "Process id: %1"
+msgstr "İşlem kimliği (PID): %1"
+
+#
+msgid "Floating: yes"
+msgstr "Yüzen: evet"
+
+#
+msgid "Floating: no"
+msgstr "Yüzen: hayır"
+
+#
+msgid "Xwayland: yes"
+msgstr "Xwayland: evet"
+
+#
+msgid "Xwayland: no"
+msgstr "Xwayland: hayır"
+
+#
+msgid "Pinned: yes"
+msgstr "Sabitlenmiş: evet"
+
+#
+msgid "Pinned: no"
+msgstr "Sabitlenmiş: hayır"
+
+#
+msgid "Fullscreen state: off"
+msgstr "Tam ekran durumu: kapalı"
+
+#
+msgid "Fullscreen state: maximised"
+msgstr "Tam ekran durumu: ekranı kaplamış"
+
+#
+msgid "Fullscreen state: on"
+msgstr "Tam ekran durumu: açık"
+
+msgid "Fullscreen state: unknown"
+msgstr "Tam ekran durumu: bilinmiyor"
+
+msgid "Try switching to a window"
+msgstr "Bir pencereye geçmeyi deneyin"
+
+#. TRANSLATORS: %1 = window title, %2 = monitor name, %3/%4 = x/y position in pixels
+#, qt-format
+msgid "%1 on monitor %2 at %3, %4"
+msgstr "%1, monitör %2 üzerinde, %3, %4 konumunda"
+
+#, qt-format
+msgctxt "temperature"
+msgid "%1°"
+msgstr "%1°"
+
+#, qt-format
+msgctxt "temperature"
+msgid "%1°F"
+msgstr "%1°F"
+
+#, qt-format
+msgctxt "temperature"
+msgid "%1 K"
+msgstr "%1 K"
+
+#, qt-format
+msgctxt "temperature"
+msgid "%1°C"
+msgstr "%1°C"
+
+#, qt-format
+msgid "%1 B"
+msgstr "%1 B"
+
+#, qt-format
+msgid "%1 KB"
+msgstr "%1 KB"
+
+#, qt-format
+msgid "%1 MB"
+msgstr "%1 MB"
+
+#, qt-format
+msgid "%1 GB"
+msgstr "%1 GB"
+
+#, qt-format
+msgid "%1 TB"
+msgstr "%1 TB"
+
+#, qt-format
+msgid "%1 KiB"
+msgstr "%1 KiB"
+
+#, qt-format
+msgid "%1 MiB"
+msgstr "%1 MiB"
+
+#, qt-format
+msgid "%1 GiB"
+msgstr "%1 GiB"
+
+#, qt-format
+msgid "%1 TiB"
+msgstr "%1 TiB"
+
+#, qt-format
+msgid "%1 B/s"
+msgstr "%1 B/s"
+
+#, qt-format
+msgid "%1 KB/s"
+msgstr "%1 KB/s"
+
+#, qt-format
+msgid "%1 MB/s"
+msgstr "%1 MB/s"
+
+#, qt-format
+msgid "%1 GB/s"
+msgstr "%1 GB/s"
+
+#, qt-format
+msgid "%1 TB/s"
+msgstr "%1 TB/s"
+
+#, qt-format
+msgid "%1 KiB/s"
+msgstr "%1 KiB/s"
+
+#, qt-format
+msgid "%1 MiB/s"
+msgstr "%1 MiB/s"
+
+#, qt-format
+msgid "%1 GiB/s"
+msgstr "%1 GiB/s"
+
+#, qt-format
+msgid "%1 TiB/s"
+msgstr "%1 TiB/s"
+
+#. TRANSLATORS: %1 = used amount, %2 = total amount with unit
+#, qt-format
+msgctxt "used / total amount"
+msgid "%1 / %2"
+msgstr "%1 / %2"
+
+#
+msgctxt "unknown audio stream"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+#
+msgctxt "unknown application audio stream"
+msgid "Unknown application"
+msgstr "Bilinmeyen uygulama"
+
+#
+msgctxt "unknown audio device"
+msgid "Unknown device"
+msgstr "Bilinmeyen aygıt"
+
+msgid "Audio output changed"
+msgstr "Ses çıkışı değiştirildi"
+
+#, qt-format
+msgid "Now using: %1"
+msgstr "Etkin aygıt: %1"
+
+# BlazeOS SolarUI Complete Turkish Patch (marked C++ strings + Niri + Units)
+msgid "Audio input changed"
+msgstr "Ses girişi değiştirildi"
+
+#
+msgctxt "keyboard layout"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+msgid "Enterprise"
+msgstr "Kurumsal"
+
+msgid "Enhanced Open"
+msgstr "Gelişmiş Açık (OWE)"
+
+#. TRANSLATORS: %1 = a number
+#, qt-format
+msgid "%1 Gbps"
+msgstr "%1 Gbps"
+
+#. TRANSLATORS: %1 = a number
+#, qt-format
+msgid "%1 Mbps"
+msgstr "%1 Mbps"
+
+msgid "now"
+msgstr "şimdi"
+
+#, qt-format
+msgctxt "abbreviated notification age, days"
+msgid "%1d"
+msgstr "%1g"
+
+#, qt-format
+msgctxt "abbreviated notification age, hours"
+msgid "%1h"
+msgstr "%1sa"
+
+#, qt-format
+msgctxt "abbreviated notification age, minutes"
+msgid "%1m"
+msgstr "%1dk"
+
+msgid "Do not disturb enabled"
+msgstr "Rahatsız etme modu etkinleştirildi"
+
+msgid "Popup notifications are now disabled"
+msgstr "Açılır bildirimler artık devre dışı"
+
+msgid "Do not disturb disabled"
+msgstr "Rahatsız etme modu kapatıldı"
+
+msgid "Popup notifications are now enabled"
+msgstr "Açılır bildirimler artık etkin"
+
+#, qt-format
+msgctxt "track artist and title"
+msgid "%1 - %2"
+msgstr "%1 - %2"
+
+msgid "VPN connection failed"
+msgstr "VPN bağlantısı başarısız"
+
+msgid "VPN disconnection failed"
+msgstr "VPN bağlantısı kesilemedi"
+
+#
+msgid "Login required"
+msgstr "Oturum açma gerekli"
+
+#
+msgid "Machine authorisation required"
+msgstr "Cihaz yetkilendirmesi gerekli"
+
+msgid "Tailscale may not be running"
+msgstr "Tailscale çalışmıyor olabilir"
+
+#
+msgid "Failed to parse status"
+msgstr "Durum ayrıştırılamadı"
+
+#
+msgid "WARP registration required"
+msgstr "WARP kaydı gerekli"
+
+#
+msgid "Unknown WARP status"
+msgstr "Bilinmeyen WARP durumu"
+
+msgid "VPN connected"
+msgstr "VPN bağlandı"
+
+#, qt-format
+msgid "Connected to %1"
+msgstr "%1 bağlantısı kuruldu"
+
+msgid "VPN disconnected"
+msgstr "VPN bağlantısı kesildi"
+
+#, qt-format
+msgid "Disconnected from %1"
+msgstr "%1 bağlantısı kesildi"
+
+msgid "VPN authentication required"
+msgstr "VPN kimlik doğrulaması gerekli"
+
+#, qt-format
+msgctxt "vpn name and reason"
+msgid "%1: %2"
+msgstr "%1: %2"
+
+#
+msgid "Unknown error"
+msgstr "Bilinmeyen hata"
+
+msgid "VPN error"
+msgstr "VPN hatası"
+
+#. TRANSLATORS: %1 = a shell command, leave it untranslated
+#, qt-format
+msgid "WireGuard module not loaded. Run: %1"
+msgstr "WireGuard modülü yüklü değil. Çalıştırın: %1"
+
+#. TRANSLATORS: %1 = a shell command, leave it untranslated
+#, qt-format
+msgid "Permission denied. Run in terminal: %1"
+msgstr "İzin reddedildi. Uçbirimde çalıştırın: %1"
+
+#. TRANSLATORS: %1 = a shell command, leave it untranslated
+#, qt-format
+msgid "Service not running (run: %1)"
+msgstr "Hizmet çalışmıyor (çalıştırın: %1)"
+
+#, qt-format
+msgid "Could not start %1. Is it installed?"
+msgstr "%1 başlatılamadı. Kurulu olduğundan emin misiniz?"
+
+#, qt-format
+msgid "Could not connect to %1"
+msgstr "%1 bağlantısı kurulamadı"
+
+msgid "No weather"
+msgstr "Hava durumu yok"
+
+#
+msgctxt "weather location unavailable"
+msgid "Unknown city"
+msgstr "Bilinmeyen şehir"
+
+msgid "Clear"
+msgstr "Açık"
+
+msgid "Partly cloudy"
+msgstr "Parçalı bulutlu"
+
+msgid "Overcast"
+msgstr "Kapalı"
+
+msgid "Fog"
+msgstr "Sisli"
+
+msgid "Drizzle"
+msgstr "Çiseleyen yağmur"
+
+msgid "Freezing drizzle"
+msgstr "Dondurucu çisenti"
+
+msgid "Light rain"
+msgstr "Hafif yağmurlu"
+
+msgid "Rain"
+msgstr "Yağmurlu"
+
+msgid "Heavy rain"
+msgstr "Kuvvetli yağmurlu"
+
+msgid "Light snow"
+msgstr "Hafif kar yağışlı"
+
+msgid "Snow"
+msgstr "Kar yağışlı"
+
+msgid "Heavy snow"
+msgstr "Yoğun kar yağışlı"
+
+msgid "Light snow showers"
+msgstr "Hafif kar sağanağı"
+
+msgid "Heavy snow showers"
+msgstr "Yoğun kar sağanağı"
+
+msgid "Thunderstorm"
+msgstr "Gök gürültülü fırtına"
+
+msgid "Thunderstorm with hail"
+msgstr "Dolu ile gök gürültülü fırtına"
+
+#
+msgctxt "weather condition"
+msgid "Unknown"
+msgstr "Bilinmiyor"
+
+#. TRANSLATORS: %1 = a number
+#, qt-format
+msgid "%1%"
+msgstr "%%1"
+
+#. TRANSLATORS: joins uptime components, e.g. "2 days, 3 hours"
+msgctxt "uptime component separator"
+msgid ", "
+msgstr ", "
+
+#, qt-plural-format
+msgid "%n minute"
+msgid_plural "%n minutes"
+msgstr[0] "%n dakika"
+msgstr[1] "%n dakika"
+
+msgid "Low battery"
+msgstr "Düşük pil"
+
+msgid "You might want to plug in a charger"
+msgstr "Şarj aletini takmak isteyebilirsiniz"
+
+msgid "Did you see the previous message?"
+msgstr "Önceki uyarıyı gördünüz mü?"
+
+msgid "You should probably plug in a charger <b>now</b>"
+msgstr "Şarj aletini <b>hemen</b> takmanız önerilir"
+
+msgid "Critical battery level"
+msgstr "Kritik pil seviyesi"
+
+msgid "PLUG THE CHARGER RIGHT NOW!!"
+msgstr "ŞARJ ALETİNİ HEMEN TAKIN!!"
+
+msgctxt "launcher action"
+msgid "Calculator"
+msgstr "Hesap Makinesi"
+
+msgid "Do simple maths equations (powered by Qalc)"
+msgstr "Basit matematik hesaplamaları yap (Qalc destekli)"
+
+msgctxt "launcher action"
+msgid "Scheme"
+msgstr "Renk Şeması"
+
+msgid "Change the current colour scheme"
+msgstr "Etkin renk şemasını değiştir"
+
+msgctxt "launcher action"
+msgid "Wallpaper"
+msgstr "Duvar Kağıdı"
+
+msgid "Change the current wallpaper"
+msgstr "Etkin duvar kağıdını değiştir"
+
+msgctxt "launcher action"
+msgid "Variant"
+msgstr "Tema Varyantı"
+
+msgid "Change the current scheme variant"
+msgstr "Etkin şema varyantını değiştir"
+
+msgctxt "launcher action"
+msgid "Random"
+msgstr "Rastgele Duvar Kağıdı"
+
+msgid "Switch to a random wallpaper"
+msgstr "Rastgele bir duvar kağıdına geç"
+
+msgctxt "launcher action"
+msgid "Light"
+msgstr "Açık Tema"
+
+msgid "Change the scheme to light mode"
+msgstr "Temayı açık moda geçir"
+
+msgctxt "launcher action"
+msgid "Dark"
+msgstr "Koyu Tema"
+
+msgid "Change the scheme to dark mode"
+msgstr "Temayı koyu moda geçir"
+
+msgctxt "launcher action"
+msgid "Shutdown"
+msgstr "Bilgisayarı Kapat"
+
+msgid "Shutdown the system"
+msgstr "Sistemi kapat"
+
+msgctxt "launcher action"
+msgid "Reboot"
+msgstr "Yeniden Başlat"
+
+msgid "Reboot the system"
+msgstr "Sistemi yeniden başlat"
+
+msgctxt "launcher action"
+msgid "Logout"
+msgstr "Oturumu Kapat"
+
+msgid "Log out of the current session"
+msgstr "Etkin oturumdan çıkış yap"
+
+msgctxt "launcher action"
+msgid "Lock"
+msgstr "Kilitle"
+
+msgid "Lock the current session"
+msgstr "Etkin oturumu kilitle"
+
+msgctxt "launcher action"
+msgid "Sleep"
+msgstr "Uyku"
+
+msgid "Suspend then hibernate"
+msgstr "Askıya al ve hazırda beklet"
+
+msgctxt "launcher action"
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgid "Configure the shell"
+msgstr "Kabuk ayarlarını yapılandır"
+
+#, c-format, qt-plural-format
+msgid "Config loaded with %n issue."
+msgid_plural "Config loaded with %n issues."
+msgstr[0] "Yapılandırma %n sorunla yüklendi."
+msgstr[1] "Yapılandırma %n sorunla yüklendi."
+
+msgid "Config loaded successfully!"
+msgstr "Yapılandırma başarıyla yüklendi!"
+
+msgid "Config loaded"
+msgstr "Yapılandırma yüklendi"
+
+msgid "Failed to parse token config"
+msgstr "Tema belirteç yapılandırması ayrıştırılamadı"
+
+#. TRANSLATORS: %1 = a monitor name
+#, qt-format
+msgid "Failed to parse token config for %1"
+msgstr "%1 için tema belirteç yapılandırması ayrıştırılamadı"
+
+#. TRANSLATORS: %1 = a monitor name
+#, qt-format
+msgid "Failed to parse config"
+msgstr "Yapılandırma ayrıştırılamadı"
+
+#, qt-format
+msgid "Failed to parse config for %1"
+msgstr "%1 için yapılandırma ayrıştırılamadı"
+
+#. TRANSLATORS: %1 = a monitor name
+#, qt-format
+msgid "Failed to save config"
+msgstr "Yapılandırma kaydedilemedi"
+
+#, qt-format
+msgid "Failed to save config for %1"
+msgstr "%1 için yapılandırma kaydedilemedi"
+
+msgid "Caps lock is currently enabled"
+msgstr "Caps Lock şu anda açık"
+
+msgid "Caps lock is currently disabled"
+msgstr "Caps Lock şu anda kapalı"
+
+msgid "Num lock is currently enabled"
+msgstr "Num Lock şu anda açık"
+
+msgid "Num lock is currently disabled"
+msgstr "Num Lock şu anda kapalı"
+
+#. TRANSLATORS: %1 = an XKB keyboard layout name, e.g. English (US)
+#, qt-format
+msgid "Keyboard layout changed"
+msgstr "Klavye düzeni değiştirildi"
+
+#, qt-format
+msgid "Layout changed to: %1"
+msgstr "Klavye düzeni: %1"
+
+msgid "Hibernate failed"
+msgstr "Hazırda bekletme başarısız"
+
+msgid "Enable hibernation to use this feature."
+msgstr "Bu özelliği kullanmak için hazırda bekletmeyi etkinleştirin."
+
+#. TRANSLATORS: %1 = the non-integer number that was found
+#, qt-format
+msgid "Expected an integer, got the real %1"
+msgstr "Tam sayı bekleniyordu, %1 ondalık sayısı geldi"
+
+#. TRANSLATORS: %1 = the value given, %2/%3 = the allowed minimum and maximum
+#, qt-format
+msgid "Integer %1 is out of range, expected between %2 and %3"
+msgstr "%1 tam sayısı aralık dışında (%2 ile %3 arasında olmalı)"
+
+#. TRANSLATORS: %1 = a config key name, %2 = a C++ type name; both are untranslated identifiers
+#, qt-format
+msgid "Could not convert %1 to %2"
+msgstr "%1 değeri %2 türüne dönüştürülemedi"
+
+#. TRANSLATORS: %1 = a config key name, %2 = a comma-separated list of allowed values; both untranslated
+#, qt-format
+msgid "Invalid enum value %1. Expected one of %2"
+msgstr "Geçersiz değer %1. Şunlardan biri olmalı: %2"
+
+msgctxt "expected type"
+msgid "a boolean"
+msgstr "mantıksal değer (boolean)"
+
+msgctxt "expected type"
+msgid "an integer"
+msgstr "tam sayı"
+
+msgctxt "expected type"
+msgid "a number"
+msgstr "sayı"
+
+msgctxt "expected type"
+msgid "a string"
+msgstr "metin"
+
+msgctxt "expected type"
+msgid "an array"
+msgstr "dizi"
+
+msgctxt "expected type"
+msgid "an object"
+msgstr "nesne"
+
+msgctxt "received type"
+msgid "null"
+msgstr "null"
+
+msgctxt "received type"
+msgid "a boolean"
+msgstr "mantıksal değer (boolean)"
+
+msgctxt "received type"
+msgid "a number"
+msgstr "sayı"
+
+msgctxt "received type"
+msgid "a string"
+msgstr "metin"
+
+msgctxt "received type"
+msgid "an array"
+msgstr "dizi"
+
+msgctxt "received type"
+msgid "an object"
+msgstr "nesne"
+
+msgctxt "received type"
+msgid "nothing"
+msgstr "boş"
+
+#. TRANSLATORS: %1/%2 = the allowed types, %3 = the type that was found; all nouns such as "a string"
+#, qt-format
+msgid "Expected %1 or %2, got %3"
+msgstr "%1 veya %2 bekleniyordu, %3 geldi"
+
+#. TRANSLATORS: %1-%3 = the allowed types, %4 = the type that was found; all nouns such as "a string"
+#, qt-format
+msgid "Expected %1, %2 or %3, got %4"
+msgstr "%1, %2 veya %3 bekleniyordu, %4 geldi"
+
+#. TRANSLATORS: %1-%4 = the allowed types, %5 = the type that was found; all nouns such as "a string"
+#, qt-format
+msgid "Expected one of: %1, %2, %3, %4; got %5"
+msgstr "Beklenen: %1, %2, %3, %4; gelen: %5"
+
+#. TRANSLATORS: %1 = the expected type, %2 = the type that was found; both nouns such as "a string"
+#, qt-format
+msgid "Expected %1, got %2"
+msgstr "%1 bekleniyordu, %2 geldi"
+
+#
+msgid "Global options should not be defined in overlay files"
+msgstr "Genel seçenekler katman (overlay) dosyalarında tanımlanmamalıdır"
+
+#. TRANSLATORS: %1 = a config key name
+#, qt-format
+msgid "Unknown option %1"
+msgstr "Bilinmeyen seçenek: %1"
+
+#, qt-format
+msgid "Failed to open: %1"
+msgstr "Açılamadı: %1"
+
+#, qt-format
+msgid "Failed to parse: %1"
+msgstr "Ayrıştırılamadı: %1"
+
+msgid "Failed to create parent directory"
+msgstr "Üst dizin oluşturulamadı"
+
+#, qt-format
+msgid "Failed to write: %1"
+msgstr "Yazılamadı: %1"
+
+#. TRANSLATORS: %1 = a message from Qalculate, we don't translate it
+#, qt-format
+msgid "error: %1"
+msgstr "hata: %1"
+
+#. TRANSLATORS: %1 = a message from Qalculate, we don't translate it
+#, qt-format
+msgid "warning: %1"
+msgstr "uyarı: %1"

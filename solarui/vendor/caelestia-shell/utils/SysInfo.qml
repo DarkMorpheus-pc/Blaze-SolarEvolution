@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Caelestia.Config
+import Caelestia.I18n
 import qs.utils
 
 Singleton {
@@ -17,6 +18,8 @@ Singleton {
     property bool isDefaultLogo: true
 
     property string uptime
+    // Uptime trimmed to its two largest components
+    property string uptimeShort
     readonly property string user: Quickshell.env("USER") || "user"
     readonly property string wm: "SolarUI Desktop Engine"
     readonly property string shell: (Quickshell.env("SHELL") || "/bin/bash").split("/").pop()
@@ -66,11 +69,11 @@ Singleton {
 
             const logoName = fd("LOGO");
             const logo = (logoName && Quickshell.hasThemeIcon(logoName)) ? Quickshell.iconPath(logoName) : "";
-            if (GlobalConfig.general.logo === "caelestia") {
+            const customLogo = GlobalConfig.general.logo;
+            if (customLogo === "caelestia") {
                 root.osLogo = Qt.resolvedUrl(`${Quickshell.shellDir}/assets/logo.svg`);
                 root.isDefaultLogo = true;
-            } else if (GlobalConfig.general.logo) {
-                const customLogo = GlobalConfig.general.logo;
+            } else if (customLogo) {
                 root.osLogo = Quickshell.hasThemeIcon(customLogo) ? Quickshell.iconPath(customLogo) : "file://" + Paths.absolutePath(customLogo);
                 root.isDefaultLogo = false;
             } else if (logo) {
@@ -134,14 +137,19 @@ Singleton {
             const hours = Math.floor((up % 86400) / 3600);
             const minutes = Math.floor((up % 3600) / 60);
 
-            let str = "";
+            // TRANSLATORS: joins uptime components, e.g. "2 days, 3 hours"
+            const sep = Tr.trCtx(", ", "uptime component separator");
+
+            const parts = [];
             if (days > 0)
-                str += `${days} ${days === 1 ? qsTr("day") : qsTr("days")}`;
+                parts.push(Tr.trN("%n day", "%n days", days));
             if (hours > 0)
-                str += `${str ? ", " : ""}${hours} ${hours === 1 ? qsTr("hour") : qsTr("hours")}`;
-            if (minutes > 0 || !str)
-                str += `${str ? ", " : ""}${minutes} ${minutes === 1 ? qsTr("minute") : qsTr("minutes")}`;
-            root.uptime = str;
+                parts.push(Tr.trN("%n hour", "%n hours", hours));
+            if (minutes > 0 || parts.length === 0)
+                parts.push(Tr.trN("%n minute", "%n minutes", minutes));
+
+            root.uptime = parts.join(sep);
+            root.uptimeShort = parts.slice(0, 2).join(sep);
         }
     }
 }

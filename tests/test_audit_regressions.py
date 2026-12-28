@@ -391,11 +391,9 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         qml_paths = [
             ROOT / 'solarui/vendor/caelestia-shell/modules/nexus/pages/solarui/SolarEnginePage.qml',
             OVERLAY / 'etc/skel/.config/quickshell/caelestia/modules/nexus/pages/solarui/SolarEnginePage.qml',
-            OVERLAY / 'etc/xdg/quickshell/caelestia/modules/nexus/pages/solarui/SolarEnginePage.qml',
         ]
         qml_contents = [p.read_text() for p in qml_paths]
         self.assertEqual(qml_contents[0], qml_contents[1])
-        self.assertEqual(qml_contents[0], qml_contents[2])
         self.assertIn('"end4-pc"', qml_contents[0])
         self.assertNotIn('"hybrid"', qml_contents[0])
 
@@ -802,7 +800,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
         self.assertEqual((OVERLAY / 'etc/os-release').read_text(), (id_dir / 'os-release').read_text())
         self.assertEqual((OVERLAY / 'usr/lib/os-release').read_text(), (id_dir / 'os-release').read_text())
-        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.14.1 (SolarEvolution)')
+        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.14.2 (SolarEvolution)')
         self.assertIn('GRUB_DISTRIBUTOR="Blaze SolarEvolution"', (OVERLAY / 'etc/default/grub').read_text())
         self.assertEqual((OVERLAY / 'etc/dnf/vars/releasever').read_text().strip(), '45')
         self.assertIn('excludepkgs=fedora-release*', (OVERLAY / 'etc/dnf/libdnf5.conf.d/10-blaze-identity.conf').read_text())
@@ -854,8 +852,8 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
             res = subprocess.run([str(sync_bin), f'--sysroot={root}'], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.1"', (root / 'usr/lib/os-release').read_text())
-            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.14.1 (SolarEvolution)')
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.2"', (root / 'usr/lib/os-release').read_text())
+            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.14.2 (SolarEvolution)')
             self.assertIn('BLAZE_BASE_ID=fedora', (root / 'usr/lib/os-release').read_text())
             self.assertIn('BLAZE_BASE_VERSION_ID=45', (root / 'usr/lib/os-release').read_text())
             self.assertNotIn('PLATFORM_ID=', (root / 'usr/lib/os-release').read_text())
@@ -863,10 +861,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertEqual((root / 'etc/dnf/vars/releasever').read_text().strip(), '45')
 
             bls1 = (root / 'boot/loader/entries/abc-7.3.4-300.fc45.x86_64.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.14.1', bls1)
+            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.14.2', bls1)
             self.assertIn('grub_class blazeos', bls1)
             bls2 = (root / 'boot/loader/entries/abc-7.2.11-300.fc45.x86_64~debug.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.14.1 with debugging', bls2)
+            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.14.2 with debugging', bls2)
             snap_bls = (root / 'boot/loader/entries/abc-snapshot.conf').read_text()
             self.assertIn('title Blaze snapshot 20261123 (kernel 7.2.11-300.fc45.x86_64)', snap_bls)
 
@@ -1374,7 +1372,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn('ID_LIKE=fedora', osr)
             self.assertIn('BLAZE_BASE_ID=fedora', osr)
             self.assertIn('BLAZE_BASE_VERSION_ID=45', osr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.1"', osr)
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.2"', osr)
             self.assertNotIn('PLATFORM_ID=', osr)
 
         # 3. Verify CI .grype.yaml exists cleanly scoped
@@ -2801,7 +2799,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         ):
             cshell = (cael_root / 'shell.qml').read_text(encoding='utf-8')
             self.assertNotIn('// Lock {', cshell)
-            self.assertIn('Lock {\n        id: lock', cshell)
+            self.assertIn('sourceComponent: Lock {}', cshell)
             clock = (cael_root / 'modules/lock/Lock.qml').read_text(encoding='utf-8')
             self.assertNotIn('CustomShortcut', clock)
             self.assertNotIn('ScreencopyView', clock)
@@ -2868,10 +2866,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertNotIn('unimplemented!(', mod_src)
             self.assertNotIn('todo!(', mod_src)
 
-        # 5. Version 5.14.1 alignment across core specs, os-release, and publish-repo.sh
-        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.1"', (OVERLAY / 'etc/os-release').read_text(encoding='utf-8'))
+        # 5. Version 5.14.2 alignment across core specs, os-release, and publish-repo.sh
+        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.2"', (OVERLAY / 'etc/os-release').read_text(encoding='utf-8'))
         pub_sh = (ROOT / 'packaging/publish-repo.sh').read_text(encoding='utf-8')
-        self.assertIn('"series": "5.14.1"', pub_sh)
+        self.assertIn('"series": "5.14.2"', pub_sh)
         self.assertIn('"solarui-shells"', pub_sh)
         for spec_name in (
             'blaze-release.spec',
@@ -2883,7 +2881,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             'blaze-scap-compat.spec',
         ):
             spec_txt = (ROOT / 'packaging/specs' / spec_name).read_text(encoding='utf-8')
-            self.assertRegex(spec_txt, r'(?m)^Version:\s+5\.14\.1$')
+            self.assertRegex(spec_txt, r'(?m)^Version:\s+5\.14\.2$')
 
     def test_5092_qt6_abi_quickshell_watchdog_and_shells_requires(self):
         # 1. solarui-config must pull solarui-shells in lockstep on every upgrade
@@ -3041,7 +3039,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             'modules/utilities/toasts/ToastItem.qml',
             'modules/launcher/items/ActionItem.qml',
             'modules/launcher/items/CalcItem.qml',
-            'modules/BatteryMonitor.qml',
+            'daemons/BatteryMonitor.qml',
         ):
             txt = (cae_sk / rel).read_text(encoding='utf-8')
             self.assertIn('Tr.trMarked', txt, f'Missing Tr.trMarked in {rel}')
@@ -3054,8 +3052,11 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         self.assertTrue(tr_tr_mo.is_file(), 'Missing Caelestia tr_TR.mo')
         with tr_tr_mo.open('rb') as fh:
             cat = _gettext.GNUTranslations(fh)
-        for key in ('Config loaded', 'No weather', 'Desktop', 'Shut down', 'Lock'):
-            self.assertNotEqual(cat.gettext(key), key, f'Untranslated Caelestia key: {key}')
+        self.assertEqual(cat.gettext('Config loaded'), 'Yapılandırma yüklendi')
+        self.assertEqual(cat.gettext('No weather'), 'Hava durumu yok')
+        self.assertEqual(cat.pgettext('shown when no window is focused', 'Desktop'), 'Masaüstü')
+        self.assertEqual(cat.pgettext('launcher action', 'Shutdown'), 'Bilgisayarı Kapat')
+        self.assertEqual(cat.pgettext('launcher action', 'Lock'), 'Kilitle')
         self.assertIn('/usr/share/caelestia/translations/tr_TR.mo', (ROOT / 'packaging/specs/solarui-shells.spec').read_text(encoding='utf-8'))
 
         # 5. Turkish catalog coverage for ii-p3drovfx and end4-pC

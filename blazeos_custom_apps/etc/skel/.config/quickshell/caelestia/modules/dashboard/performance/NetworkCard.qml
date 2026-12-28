@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Caelestia.Components
 import Caelestia.Config
+import Caelestia.I18n
 import Caelestia.Services
 import qs.components
 import qs.services
@@ -37,7 +38,7 @@ StyledRect {
             }
 
             StyledText {
-                text: qsTr("Network")
+                text: Tr.tr("Network")
                 font: Tokens.font.title.medium
             }
         }
@@ -56,10 +57,10 @@ StyledRect {
                 property real smoothMax: targetMax
 
                 anchors.fill: parent
-                line1: NetworkUsage.uploadBuffer // qmllint disable missing-type
+                line1: NetworkUsage.uploadBuffer
                 line1Color: Colours.palette.m3secondary
                 line1FillAlpha: 0.15
-                line2: NetworkUsage.downloadBuffer // qmllint disable missing-type
+                line2: NetworkUsage.downloadBuffer
                 line2Color: Colours.palette.m3tertiary
                 line2FillAlpha: 0.2
                 maxValue: smoothMax
@@ -93,7 +94,7 @@ StyledRect {
             // "Collecting data" placeholder
             StyledText {
                 anchors.centerIn: parent
-                text: qsTr("Collecting data...")
+                text: Tr.tr("Collecting data...")
                 font: Tokens.font.body.small
                 color: Colours.palette.m3outline
                 visible: NetworkUsage.downloadBuffer.count < 2
@@ -112,7 +113,7 @@ StyledRect {
             }
 
             StyledText {
-                text: qsTr("Download")
+                text: Tr.trCtx("Download", "network throughput")
                 font: Tokens.font.body.small
                 color: Colours.palette.m3onSurfaceVariant
             }
@@ -122,19 +123,7 @@ StyledRect {
             }
 
             StyledText {
-                function _fmtRate(bytes: real): string {
-                    const b = Math.max(0, Number(bytes) || 0);
-                    if (typeof NetworkUsage.formatBytesRate === "function") {
-                        const fmt = NetworkUsage.formatBytesRate(b);
-                        if (fmt) return `${fmt.value.toFixed(1)} ${fmt.unit}`;
-                    }
-                    const units = ["B/s", "KB/s", "MB/s", "GB/s"];
-                    let val = b;
-                    let idx = 0;
-                    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
-                    return `${val.toFixed(1)} ${units[idx]}`;
-                }
-                text: _fmtRate(NetworkUsage.downloadSpeed ?? 0)
+                text: Units.formatBytes(NetworkUsage.downloadSpeed ?? 0, true)
                 font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
                 color: Colours.palette.m3tertiary
             }
@@ -152,7 +141,7 @@ StyledRect {
             }
 
             StyledText {
-                text: qsTr("Upload")
+                text: Tr.trCtx("Upload", "network throughput")
                 font: Tokens.font.body.small
                 color: Colours.palette.m3onSurfaceVariant
             }
@@ -162,19 +151,7 @@ StyledRect {
             }
 
             StyledText {
-                function _fmtRate(bytes: real): string {
-                    const b = Math.max(0, Number(bytes) || 0);
-                    if (typeof NetworkUsage.formatBytesRate === "function") {
-                        const fmt = NetworkUsage.formatBytesRate(b);
-                        if (fmt) return `${fmt.value.toFixed(1)} ${fmt.unit}`;
-                    }
-                    const units = ["B/s", "KB/s", "MB/s", "GB/s"];
-                    let val = b;
-                    let idx = 0;
-                    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
-                    return `${val.toFixed(1)} ${units[idx]}`;
-                }
-                text: _fmtRate(NetworkUsage.uploadSpeed ?? 0)
+                text: Units.formatBytes(NetworkUsage.uploadSpeed ?? 0, true)
                 font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
                 color: Colours.palette.m3secondary
             }
@@ -192,7 +169,7 @@ StyledRect {
             }
 
             StyledText {
-                text: qsTr("Total")
+                text: Tr.trCtx("Total", "total network data transferred")
                 font: Tokens.font.body.small
                 color: Colours.palette.m3onSurfaceVariant
             }
@@ -202,19 +179,12 @@ StyledRect {
             }
 
             StyledText {
-                function _fmtBytes(bytes: real): string {
-                    const b = Math.max(0, Number(bytes) || 0);
-                    if (typeof NetworkUsage.formatBytes === "function") {
-                        const fmt = NetworkUsage.formatBytes(b);
-                        if (fmt) return `${fmt.value.toFixed(1)}${fmt.unit}`;
-                    }
-                    const units = ["B", "KB", "MB", "GB", "TB"];
-                    let val = b;
-                    let idx = 0;
-                    while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
-                    return `${val.toFixed(1)}${units[idx]}`;
+                text: {
+                    const downText = Units.formatBytes(NetworkUsage.downloadTotal ?? 0);
+                    const upText = Units.formatBytes(NetworkUsage.uploadTotal ?? 0);
+                    // TRANSLATORS: %1 = downloaded total, %2 = uploaded total
+                    return Tr.tr("↓%1 ↑%2").arg(downText).arg(upText);
                 }
-                text: `↓${_fmtBytes(NetworkUsage.downloadTotal ?? 0)} ↑${_fmtBytes(NetworkUsage.uploadTotal ?? 0)}`
                 font: Tokens.font.body.small
                 color: Colours.palette.m3onSurfaceVariant
             }

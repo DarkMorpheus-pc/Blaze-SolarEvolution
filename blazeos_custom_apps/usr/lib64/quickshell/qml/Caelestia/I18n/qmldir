@@ -1,8 +1,10 @@
 module Caelestia.I18n
+export 254.254
 linktarget caelestia-i18nplugin
 optional plugin caelestia-i18nplugin
 classname Caelestia_I18nPlugin
 typeinfo caelestia-i18n.qmltypes
+depends Caelestia
 depends Caelestia.Config
 prefer :/qt/qml/Caelestia/I18n/
 singleton Tr 254.0 Tr.qml

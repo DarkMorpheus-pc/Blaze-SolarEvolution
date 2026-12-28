@@ -46,14 +46,14 @@ Item {
             StyledText {
                 id: name
 
-                text: Tr.trMarked(root.modelData?.name ?? "")
+                text: root.modelData?.name ? Tr.trMarked(root.modelData.name) : ""
                 font: Tokens.font.body.medium
             }
 
             StyledText {
                 id: desc
 
-                text: Tr.trMarked(root.modelData?.desc ?? "")
+                text: root.modelData?.desc ? Tr.trMarked(root.modelData.desc) : ""
                 font: Tokens.font.body.small
                 color: Colours.palette.m3outline
 

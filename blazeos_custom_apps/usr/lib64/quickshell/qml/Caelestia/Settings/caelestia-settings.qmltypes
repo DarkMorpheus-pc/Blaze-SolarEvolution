@@ -8,55 +8,56 @@ import QtQuick.tooling 1.2
 Module {
     Component {
         file: "schema.hpp"
-        lineNumber: 64
-        name: "caelestia::settings::Descriptor"
+        lineNumber: 40
+        name: "caelestia::shell::settings::Descriptor"
         accessSemantics: "value"
         exports: ["Caelestia.Settings/descriptor 254.0"]
         isCreatable: false
         exportMetaObjectRevisions: [65024]
-        Property { name: "key"; type: "QString"; index: 0; lineNumber: 68 }
+        Property { name: "key"; type: "QString"; index: 0; lineNumber: 44 }
         Property {
             name: "type"
             type: "QString"
             read: "typeString"
             index: 1
-            lineNumber: 69
+            lineNumber: 45
             isReadonly: true
         }
-        Property { name: "metaIndex"; type: "int"; index: 2; lineNumber: 70 }
-        Property { name: "isNode"; type: "bool"; index: 3; lineNumber: 71 }
+        Property { name: "metaIndex"; type: "int"; index: 2; lineNumber: 46 }
+        Property { name: "isNode"; type: "bool"; index: 3; lineNumber: 47 }
+        Property {
+            name: "defaultValue"
+            type: "QVariant"
+            read: "defaultValue"
+            index: 4
+            lineNumber: 49
+            isReadonly: true
+        }
         Property {
             name: "globalOnly"
             type: "bool"
             read: "globalOnly"
-            index: 4
-            lineNumber: 73
+            index: 5
+            lineNumber: 50
             isReadonly: true
-        }
-        Method {
-            name: "defaultValue"
-            type: "QVariant"
-            isMethodConstant: true
-            lineNumber: 83
-            Parameter { name: "self"; type: "Node"; isPointer: true; isTypeConstant: true }
         }
     }
     Component {
         file: "common.hpp"
-        lineNumber: 61
-        name: "caelestia::settings::Diagnostic"
+        lineNumber: 74
+        name: "caelestia::shell::settings::Diagnostic"
         accessSemantics: "value"
         exports: ["Caelestia.Settings/diagnostic 254.0"]
         isCreatable: false
         exportMetaObjectRevisions: [65024]
-        Property { name: "type"; type: "DiagnosticType::Type"; index: 0; lineNumber: 65 }
-        Property { name: "option"; type: "QString"; index: 1; lineNumber: 66 }
-        Property { name: "message"; type: "QString"; index: 2; lineNumber: 67 }
+        Property { name: "type"; type: "DiagnosticType::Type"; index: 0; lineNumber: 78 }
+        Property { name: "option"; type: "QString"; index: 1; lineNumber: 79 }
+        Property { name: "message"; type: "QString"; index: 2; lineNumber: 80 }
     }
     Component {
         file: "common.hpp"
-        lineNumber: 35
-        name: "caelestia::settings::DiagnosticType"
+        lineNumber: 48
+        name: "caelestia::shell::settings::DiagnosticType"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Settings/DiagnosticType 254.0"]
@@ -66,7 +67,7 @@ Module {
         Enum {
             name: "Type"
             type: "quint8"
-            lineNumber: 41
+            lineNumber: 54
             values: [
                 "UnknownOption",
                 "GlobalOption",
@@ -77,16 +78,16 @@ Module {
         Method {
             name: "toString"
             type: "QString"
-            lineNumber: 49
-            Parameter { name: "t"; type: "Type" }
+            lineNumber: 62
+            Parameter { name: "t"; type: "caelestia::shell::settings::DiagnosticType::Type" }
         }
     }
     Component {
         file: "listnode.hpp"
         lineNumber: 7
-        name: "caelestia::settings::ListNode"
+        name: "caelestia::shell::settings::ListNode"
         accessSemantics: "reference"
-        prototype: "caelestia::settings::Node"
+        prototype: "caelestia::shell::settings::Node"
         Property {
             name: "count"
             type: "qsizetype"
@@ -109,9 +110,9 @@ Module {
         Signal {
             name: "elementsChanged"
             lineNumber: 39
-            Parameter { name: "added"; type: "NodeChanges" }
-            Parameter { name: "removed"; type: "NodeChanges" }
-            Parameter { name: "moved"; type: "MoveChanges" }
+            Parameter { name: "added"; type: "caelestia::shell::settings::ListNode::NodeChanges" }
+            Parameter { name: "removed"; type: "caelestia::shell::settings::ListNode::NodeChanges" }
+            Parameter { name: "moved"; type: "caelestia::shell::settings::ListNode::MoveChanges" }
         }
         Method {
             name: "remove"
@@ -128,15 +129,25 @@ Module {
     }
     Component {
         file: "node.hpp"
-        lineNumber: 13
-        name: "caelestia::settings::Node"
+        lineNumber: 14
+        name: "caelestia::shell::settings::Node"
         accessSemantics: "reference"
         prototype: "QObject"
         Signal {
             name: "optionChanged"
-            lineNumber: 46
+            lineNumber: 47
             Parameter { name: "key"; type: "QString" }
         }
-        Method { name: "isGlobalOnly"; type: "bool"; isMethodConstant: true; lineNumber: 29 }
+        Method { name: "isGlobalOnly"; type: "bool"; isMethodConstant: true; lineNumber: 30 }
+    }
+    Component {
+        isTypeOpaque: true
+        name: "caelestia::shell::settings::ListNode::MoveChanges"
+        accessSemantics: "value"
+    }
+    Component {
+        isTypeOpaque: true
+        name: "caelestia::shell::settings::ListNode::NodeChanges"
+        accessSemantics: "value"
     }
 }

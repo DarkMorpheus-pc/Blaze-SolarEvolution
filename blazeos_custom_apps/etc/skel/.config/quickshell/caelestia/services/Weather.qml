@@ -21,18 +21,20 @@ Singleton {
     property string pendingCoords
 
     readonly property string icon: cc ? Icons.getWeatherIcon(cc.weatherCode) : "cloud_alert"
-    readonly property string description: cc?.weatherDesc ?? Tr.tr("No weather")
+    readonly property string description: cc ? getWeatherCondition(cc.weatherCode) : Tr.tr("No weather")
     readonly property string temp: formatTemp(cc?.tempC)
     readonly property string feelsLike: formatTemp(cc?.feelsLikeC)
     readonly property int humidity: cc?.humidity ?? 0
     readonly property real windSpeed: cc?.windSpeed ?? 0
-    readonly property string sunrise: cc ? Qt.formatDateTime(new Date(cc.sunrise), GlobalConfig.services.useTwelveHourClock ? "h:mm A" : "h:mm") : "--:--"
-    readonly property string sunset: cc ? Qt.formatDateTime(new Date(cc.sunset), GlobalConfig.services.useTwelveHourClock ? "h:mm A" : "h:mm") : "--:--"
+    readonly property string sunrise: cc ? Tr.formatDateTime(new Date(cc.sunrise), Units.twelveHourClock ? "h:mm A" : "h:mm") : "--:--"
+    readonly property string sunset: cc ? Tr.formatDateTime(new Date(cc.sunset), Units.twelveHourClock ? "h:mm A" : "h:mm") : "--:--"
 
     readonly property var cachedCities: new Map()
 
-    function formatTemp(temp: var): string {
-        return GlobalConfig.services.useFahrenheit ? `${temp !== undefined ? Math.round(toFahrenheit(temp)) : "--"}°F` : `${temp !== undefined ? Math.round(temp) : "--"}°C`;
+    function formatTemp(temp: var, compact = false): string {
+        const unit = GlobalConfig.services.weatherUnits;
+        const value = temp !== undefined ? Math.round(Units.toTemperature(temp, unit)) : "--";
+        return Units.formatTemp(value, unit, compact);
     }
 
     function reload(): void {
@@ -45,10 +47,6 @@ Singleton {
             } else {
                 fetchCoordsFromCity(configLocation);
             }
-        } else {
-            // Privacy invariant: do NOT perform silent plaintext http://ip-api.com geolocation.
-            // Weather queries only run when the user explicitly configures services.weatherLocation.
-            return;
         }
     }
 
@@ -119,7 +117,7 @@ Singleton {
         }
 
         const [lat, lon] = coords.split(",").map(s => s.trim());
-        const lang = Qt.locale().name.split("_")[0] || "en";
+        const lang = Tr.locale.name.split("_")[0] || "en";
 
         const nominatimUrl = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=geocodejson&accept-language=${lang}`;
         const nominatimHeaders = {
@@ -132,7 +130,7 @@ Singleton {
                 geo = JSON.parse(text).features?.[0]?.properties.geocoding;
             } catch (error) {
                 console.warn(lc, `Unable to parse response from nominatim: ${error}`);
-                city = qsTr("Unknown City");
+                city = Tr.trCtx("Unknown city", "weather location unavailable");
                 return;
             }
 
@@ -146,15 +144,15 @@ Singleton {
             }
 
             console.warn(lc, "No locality in nominatim response");
-            city = qsTr("Unknown City");
+            city = Tr.trCtx("Unknown city", "weather location unavailable");
         }, error => {
             console.warn(lc, `Nominatim request failed: ${error}`);
-            city = qsTr("Unknown City");
+            city = Tr.trCtx("Unknown city", "weather location unavailable");
         }, nominatimHeaders);
     }
 
     function fetchCoordsFromCity(cityName: string): void {
-        const lang = Qt.locale().name.split("_")[0] || "en";
+        const lang = Tr.locale.name.split("_")[0] || "en";
         const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityName)}&count=1&language=${lang}&format=json`;
 
         Requests.get(url, text => {
@@ -163,16 +161,21 @@ Singleton {
                 json = JSON.parse(text);
             } catch (error) {
                 console.warn(lc, `Unable to parse geocoding response: ${error}`);
+                loc = "";
+                city = Tr.trCtx("Unknown city", "weather location unavailable");
                 return;
             }
-            if (json && json.results && json.results.length > 0) {
+            if (json?.results && json.results.length > 0) {
                 const result = json.results[0];
                 loc = result.latitude + "," + result.longitude;
                 city = fixCityName(result.name);
             } else {
+                console.warn(lc, `No geocoding results for city: ${cityName}`);
                 loc = "";
-                console.warn(lc, `No geocoding result for city: ${cityName}`);
+                city = Tr.trCtx("Unknown city", "weather location unavailable");
             }
+        }, error => {
+            console.warn(lc, `Geocoding request failed: ${error}`);
         });
     }
 
@@ -189,75 +192,50 @@ Singleton {
                 console.warn(lc, `Unable to parse weather response: ${error}`);
                 return;
             }
-            if (!json || !json.current || !json.daily)
+            if (!json?.current || !json?.daily)
                 return;
-
-            const sunriseStr = Array.isArray(json.daily.sunrise) && typeof json.daily.sunrise[0] === "string"
-                ? json.daily.sunrise[0].replace("T", " ")
-                : "";
-            const sunsetStr = Array.isArray(json.daily.sunset) && typeof json.daily.sunset[0] === "string"
-                ? json.daily.sunset[0].replace("T", " ")
-                : "";
 
             cc = {
                 weatherCode: json.current.weather_code,
-                weatherDesc: getWeatherCondition(json.current.weather_code),
                 tempC: json.current.temperature_2m,
                 feelsLikeC: json.current.apparent_temperature,
                 humidity: json.current.relative_humidity_2m,
                 windSpeed: json.current.wind_speed_10m,
                 isDay: json.current.is_day,
-                sunrise: sunriseStr,
-                sunset: sunsetStr
+                sunrise: json.daily.sunrise[0].replace("T", " "),
+                sunset: json.daily.sunset[0].replace("T", " ")
             };
 
             const forecastList = [];
-            const dailyTimes = Array.isArray(json.daily.time) ? json.daily.time : [];
-            const dailyMax = Array.isArray(json.daily.temperature_2m_max) ? json.daily.temperature_2m_max : [];
-            const dailyMin = Array.isArray(json.daily.temperature_2m_min) ? json.daily.temperature_2m_min : [];
-            const dailyCode = Array.isArray(json.daily.weather_code) ? json.daily.weather_code : [];
-            for (let i = 0; i < dailyTimes.length; i++) {
-                if (typeof dailyTimes[i] !== "string")
-                    continue;
+            for (let i = 0; i < json.daily.time.length; i++)
                 forecastList.push({
-                    date: dailyTimes[i].replace(/-/g, "/"),
-                    maxTempC: dailyMax[i],
-                    minTempC: dailyMin[i],
-                    weatherCode: dailyCode[i],
-                    icon: Icons.getWeatherIcon(dailyCode[i])
+                    date: json.daily.time[i].replace(/-/g, "/"),
+                    maxTempC: json.daily.temperature_2m_max[i],
+                    minTempC: json.daily.temperature_2m_min[i],
+                    weatherCode: json.daily.weather_code[i],
+                    icon: Icons.getWeatherIcon(json.daily.weather_code[i])
                 });
-            }
             forecast = forecastList;
 
             const hourlyList = [];
             const now = new Date();
-            const hourlyTimes = json.hourly && Array.isArray(json.hourly.time) ? json.hourly.time : [];
-            const hourlyTemp = json.hourly && Array.isArray(json.hourly.temperature_2m) ? json.hourly.temperature_2m : [];
-            const hourlyPrecip = json.hourly && Array.isArray(json.hourly.precipitation_probability) ? json.hourly.precipitation_probability : [];
-            const hourlyCode = json.hourly && Array.isArray(json.hourly.weather_code) ? json.hourly.weather_code : [];
-            for (let i = 0; i < hourlyTimes.length; i++) {
-                if (typeof hourlyTimes[i] !== "string")
-                    continue;
-                const time = new Date(hourlyTimes[i].replace("T", " "));
+            for (let i = 0; i < json.hourly.time.length; i++) {
+                const time = new Date(json.hourly.time[i].replace("T", " "));
 
                 if (time < now)
                     continue;
 
                 hourlyList.push({
-                    timestamp: hourlyTimes[i],
+                    timestamp: json.hourly.time[i],
                     hour: time.getHours(),
-                    tempC: Math.round(hourlyTemp[i]),
-                    precipChance: hourlyPrecip[i],
-                    weatherCode: hourlyCode[i],
-                    icon: Icons.getWeatherIcon(hourlyCode[i])
+                    tempC: Math.round(json.hourly.temperature_2m[i]),
+                    precipChance: json.hourly.precipitation_probability[i],
+                    weatherCode: json.hourly.weather_code[i],
+                    icon: Icons.getWeatherIcon(json.hourly.weather_code[i])
                 });
             }
             hourlyForecast = hourlyList;
         });
-    }
-
-    function toFahrenheit(celsius: real): real {
-        return celsius * 9 / 5 + 32;
     }
 
     function getWeatherUrl(): string {
@@ -273,36 +251,36 @@ Singleton {
 
     function getWeatherCondition(code: string): string {
         const conditions = {
-            "0": qsTr("Clear"),
-            "1": qsTr("Clear"),
-            "2": qsTr("Partly cloudy"),
-            "3": qsTr("Overcast"),
-            "45": qsTr("Fog"),
-            "48": qsTr("Fog"),
-            "51": qsTr("Drizzle"),
-            "53": qsTr("Drizzle"),
-            "55": qsTr("Drizzle"),
-            "56": qsTr("Freezing drizzle"),
-            "57": qsTr("Freezing drizzle"),
-            "61": qsTr("Light rain"),
-            "63": qsTr("Rain"),
-            "65": qsTr("Heavy rain"),
-            "66": qsTr("Light rain"),
-            "67": qsTr("Heavy rain"),
-            "71": qsTr("Light snow"),
-            "73": qsTr("Snow"),
-            "75": qsTr("Heavy snow"),
-            "77": qsTr("Snow"),
-            "80": qsTr("Light rain"),
-            "81": qsTr("Rain"),
-            "82": qsTr("Heavy rain"),
-            "85": qsTr("Light snow showers"),
-            "86": qsTr("Heavy snow showers"),
-            "95": qsTr("Thunderstorm"),
-            "96": qsTr("Thunderstorm with hail"),
-            "99": qsTr("Thunderstorm with hail")
+            "0": Tr.tr("Clear"),
+            "1": Tr.tr("Clear"),
+            "2": Tr.tr("Partly cloudy"),
+            "3": Tr.tr("Overcast"),
+            "45": Tr.tr("Fog"),
+            "48": Tr.tr("Fog"),
+            "51": Tr.tr("Drizzle"),
+            "53": Tr.tr("Drizzle"),
+            "55": Tr.tr("Drizzle"),
+            "56": Tr.tr("Freezing drizzle"),
+            "57": Tr.tr("Freezing drizzle"),
+            "61": Tr.tr("Light rain"),
+            "63": Tr.tr("Rain"),
+            "65": Tr.tr("Heavy rain"),
+            "66": Tr.tr("Light rain"),
+            "67": Tr.tr("Heavy rain"),
+            "71": Tr.tr("Light snow"),
+            "73": Tr.tr("Snow"),
+            "75": Tr.tr("Heavy snow"),
+            "77": Tr.tr("Snow"),
+            "80": Tr.tr("Light rain"),
+            "81": Tr.tr("Rain"),
+            "82": Tr.tr("Heavy rain"),
+            "85": Tr.tr("Light snow showers"),
+            "86": Tr.tr("Heavy snow showers"),
+            "95": Tr.tr("Thunderstorm"),
+            "96": Tr.tr("Thunderstorm with hail"),
+            "99": Tr.tr("Thunderstorm with hail")
         };
-        return conditions[code] || qsTr("Unknown");
+        return conditions[code] || Tr.trCtx("Unknown", "weather condition");
     }
 
     onLocChanged: fetchWeatherData()

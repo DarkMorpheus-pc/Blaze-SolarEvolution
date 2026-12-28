@@ -3,7 +3,7 @@
 #include "settings/objectnode.hpp"
 #include "common.hpp"
 
-namespace caelestia::config {
+namespace caelestia::shell::config {
 
 class OsdConfig : public settings::ObjectNode {
     CONFIG_NODE(OsdConfig, settings::ObjectNode)
@@ -12,6 +12,7 @@ class OsdConfig : public settings::ObjectNode {
     CONFIG_PROPERTY(int, hideDelay, 2000)
     CONFIG_PROPERTY(bool, enableBrightness, true)
     CONFIG_PROPERTY(bool, enableMicrophone, false)
+    CONFIG_PROPERTY(bool, showOnHover, true)
 };
 
-} // namespace caelestia::config
+} // namespace caelestia::shell::config

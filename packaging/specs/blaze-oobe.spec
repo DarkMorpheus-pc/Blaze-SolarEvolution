@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-oobe
-Version:        5.14.1
+Version:        5.14.2
 Release:        1%{?dist}
 Summary:        BlazeOS Out-Of-Box Experience first-boot wizard
 License:        GPL-3.0-or-later
@@ -35,6 +35,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %config(missingok) %attr(0440,root,root) /etc/sudoers.d/99-blaze-setup
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
+- Align with Blaze SolarEvolution 5.14.2 patch release
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1
 - Align with Blaze SolarEvolution 5.14.1 patch release
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1

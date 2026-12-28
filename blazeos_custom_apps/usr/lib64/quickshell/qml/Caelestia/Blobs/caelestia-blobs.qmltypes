@@ -9,7 +9,7 @@ Module {
     Component {
         file: "blobgroup.hpp"
         lineNumber: 13
-        name: "caelestia::blobs::BlobGroup"
+        name: "caelestia::shell::blobs::BlobGroup"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Blobs/BlobGroup 254.0"]
@@ -48,9 +48,9 @@ Module {
     Component {
         file: "blobinvertedrect.hpp"
         lineNumber: 9
-        name: "caelestia::blobs::BlobInvertedRect"
+        name: "caelestia::shell::blobs::BlobInvertedRect"
         accessSemantics: "reference"
-        prototype: "caelestia::blobs::BlobShape"
+        prototype: "caelestia::shell::blobs::BlobShape"
         exports: ["Caelestia.Blobs/BlobInvertedRect 254.0"]
         exportMetaObjectRevisions: [65024]
         Property {
@@ -97,9 +97,9 @@ Module {
     Component {
         file: "blobrect.hpp"
         lineNumber: 12
-        name: "caelestia::blobs::BlobRect"
+        name: "caelestia::shell::blobs::BlobRect"
         accessSemantics: "reference"
-        prototype: "caelestia::blobs::BlobShape"
+        prototype: "caelestia::shell::blobs::BlobShape"
         exports: ["Caelestia.Blobs/BlobRect 254.0"]
         exportMetaObjectRevisions: [65024]
         Property {
@@ -131,7 +131,7 @@ Module {
         }
         Property {
             name: "exclude"
-            type: "caelestia::blobs::BlobRect"
+            type: "caelestia::shell::blobs::BlobRect"
             isList: true
             read: "exclude"
             notify: "excludeChanged"
@@ -141,7 +141,7 @@ Module {
         }
         Property {
             name: "excludeCorners"
-            type: "caelestia::blobs::BlobRect"
+            type: "caelestia::shell::blobs::BlobRect"
             isList: true
             read: "excludeCorners"
             notify: "excludeCornersChanged"
@@ -198,14 +198,14 @@ Module {
     Component {
         file: "blobshape.hpp"
         lineNumber: 13
-        name: "caelestia::blobs::BlobShape"
+        name: "caelestia::shell::blobs::BlobShape"
         accessSemantics: "reference"
         defaultProperty: "data"
         parentProperty: "parent"
         prototype: "QQuickItem"
         Property {
             name: "group"
-            type: "caelestia::blobs::BlobGroup"
+            type: "caelestia::shell::blobs::BlobGroup"
             isPointer: true
             read: "group"
             write: "setGroup"

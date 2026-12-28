@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell.Io
 import Caelestia
 import Caelestia.Config
+import Caelestia.I18n
 import qs.services
 
 // TODO: handle this better later
@@ -50,26 +51,19 @@ Item {
             layoutsModel.append({
                 layoutIndex: i,
                 token: code.toLowerCase(),
-                label: name ? `${code} - ${name}` : code
+                label: Tr.trCtx("%1 - %2", "keyboard layout code and name").arg(code).arg(name || code)
             });
         }
-        const idx = (typeof currentIdx === "number" && currentIdx >= 0 && currentIdx < layoutsModel.count) ? currentIdx : (layoutsModel.count > 0 ? 0 : -1);
-        model.activeIndex = idx;
-        model.activeLabel = (idx >= 0 && idx < layoutsModel.count) ? layoutsModel.get(idx).label : "";
-        model._rebuildVisible();
-    }
-
-    function _syncFromNiri() {
-        if (NiriService.keyboardLayouts && NiriService.keyboardLayouts.length > 0) {
-            _applyNiriLayouts(NiriService.keyboardLayouts, NiriService.keyboardLayoutIndex);
-        } else if (!fetchNiriLayouts.running) {
-            fetchNiriLayouts.running = true;
-        }
+        model.activeIndex = (currentIdx >= 0 && currentIdx < layoutsModel.count) ? currentIdx : -1;
+        model.activeLabel = (model.activeIndex >= 0) ? layoutsModel.get(model.activeIndex).label : "";
+        _rebuildVisible();
     }
 
     function start() {
         if (NiriService.isNiri) {
-            _syncFromNiri();
+            niriKbQuery.running = true;
+            if (NiriService.keyboardLayouts && NiriService.keyboardLayouts.length > 0)
+                _applyNiriLayouts(NiriService.keyboardLayouts, NiriService.keyboardLayoutIndex);
             return;
         }
         xkbXmlBase.running = true;
@@ -79,7 +73,7 @@ Item {
     function refresh() {
         _notifiedLimit = false;
         if (NiriService.isNiri) {
-            _syncFromNiri();
+            niriKbQuery.running = true;
             return;
         }
         getKbLayoutOpt.running = true;
@@ -92,6 +86,36 @@ Item {
         }
         switchProc.command = ["hyprctl", "switchxkblayout", "all", String(idx)];
         switchProc.running = true;
+    }
+
+    Connections {
+        target: NiriService
+        enabled: NiriService.isNiri
+        function onKeyboardLayoutsChanged() {
+            model._applyNiriLayouts(NiriService.keyboardLayouts, NiriService.keyboardLayoutIndex);
+        }
+        function onKeyboardLayoutIndexChanged() {
+            model._applyNiriLayouts(NiriService.keyboardLayouts, NiriService.keyboardLayoutIndex);
+        }
+    }
+
+    Process {
+        id: niriKbQuery
+        command: ["niri", "msg", "-j", "keyboard-layouts"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const kl = JSON.parse(text);
+                    const names = kl?.names ?? [];
+                    const idx = kl?.current_idx ?? 0;
+                    if (names.length > 0) {
+                        NiriService.keyboardLayouts = names;
+                        NiriService.keyboardLayoutIndex = idx;
+                        model._applyNiriLayouts(names, idx);
+                    }
+                } catch (e) {}
+            }
+        }
     }
 
     function _buildXmlMap(xml) {
@@ -136,7 +160,8 @@ Item {
         const lang = m[1].trim();
         const region = m[2].trim();
         const code = (region.split(/[,\s-]/)[0] || region).slice(0, 2).toUpperCase();
-        return `${lang} (${code})`;
+        // TRANSLATORS: %1 = language, %2 = layout code
+        return Tr.trCtx("%1 (%2)", "keyboard layout language and code").arg(lang).arg(code);
     }
 
     function _setLayouts(raw) {
@@ -173,15 +198,17 @@ Item {
             return;
 
         if (layoutsModel.count > 4) {
-            Toaster.toast(qsTr("Keyboard layout limit"), qsTr("XKB supports only 4 layouts at a time"), "warning");
+            Toaster.toast(Tr.tr("Keyboard layout limit"), Tr.tr("XKB supports only 4 layouts at a time"), "warning");
         }
     }
 
     function _pretty(token) {
         const code = token.replace(/\(.*\)$/, "").trim();
         if (_xkbMap[code])
-            return code.toUpperCase() + " - " + _xkbMap[code];
-        return code.toUpperCase() + " - " + code;
+            // TRANSLATORS: %1 = layout code, %2 = layout name
+            return Tr.trCtx("%1 - %2", "keyboard layout code and name").arg(code.toUpperCase()).arg(_xkbMap[code]);
+        // TRANSLATORS: %1 = layout code, %2 = layout name
+        return Tr.trCtx("%1 - %2", "keyboard layout code and name").arg(code.toUpperCase()).arg(code);
     }
 
     visible: false
@@ -201,8 +228,10 @@ Item {
         stdout: StdioCollector {
             onStreamFinished: model._buildXmlMap(text)
         }
-        onRunningChanged: if (!running && (typeof xkbXmlBase.exitCode !== "undefined") && xkbXmlBase.exitCode !== 0) // qmllint disable missing-property
-            xkbXmlEvdev.running = true
+        onExited: exitCode => {
+            if (exitCode !== 0)
+                xkbXmlEvdev.running = true;
+        }
     }
 
     Process {
@@ -275,40 +304,9 @@ Item {
         }
     }
 
-    Connections {
-        target: NiriService
-        enabled: NiriService.isNiri
-        function onKeyboardLayoutsChanged() {
-            model._syncFromNiri();
-        }
-        function onKeyboardLayoutIndexChanged() {
-            model._syncFromNiri();
-        }
-    }
-
-    Process {
-        id: fetchNiriLayouts
-
-        command: ["niri", "msg", "-j", "keyboard-layouts"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    const j = JSON.parse(text);
-                    const names = j?.names ?? [];
-                    const idx = j?.current_idx ?? 0;
-                    if (names.length > 0) {
-                        NiriService.keyboardLayouts = names;
-                        NiriService.keyboardLayoutIndex = idx;
-                    }
-                } catch (e) {}
-            }
-        }
-    }
-
     Process {
         id: switchProc
 
-        onRunningChanged: if (!running && !NiriService.isNiri)
-            fetchActiveLayouts.running = true
+        onExited: fetchActiveLayouts.running = true
     }
 }

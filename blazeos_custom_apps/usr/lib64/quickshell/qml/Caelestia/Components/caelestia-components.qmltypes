@@ -7,9 +7,109 @@ import QtQuick.tooling 1.2
 
 Module {
     Component {
+        file: "animatedrepeater.hpp"
+        lineNumber: 38
+        name: "caelestia::shell::components::AnimatedRepeater"
+        accessSemantics: "reference"
+        defaultProperty: "delegate"
+        parentProperty: "parent"
+        prototype: "QQuickItem"
+        exports: ["Caelestia.Components/AnimatedRepeater 254.0"]
+        exportMetaObjectRevisions: [65024]
+        attachedType: "caelestia::shell::components::AnimatedRepeaterAttached"
+        Property {
+            name: "model"
+            type: "QVariant"
+            read: "model"
+            write: "setModel"
+            notify: "modelChanged"
+            index: 0
+            lineNumber: 44
+        }
+        Property {
+            name: "delegate"
+            type: "QQmlComponent"
+            isPointer: true
+            read: "delegate"
+            write: "setDelegate"
+            notify: "delegateChanged"
+            index: 1
+            lineNumber: 45
+        }
+        Property {
+            name: "count"
+            type: "int"
+            read: "count"
+            notify: "countChanged"
+            index: 2
+            lineNumber: 46
+            isReadonly: true
+        }
+        Property {
+            name: "removeDuration"
+            type: "int"
+            read: "removeDuration"
+            write: "setRemoveDuration"
+            notify: "removeDurationChanged"
+            index: 3
+            lineNumber: 47
+        }
+        Signal { name: "modelChanged"; lineNumber: 69 }
+        Signal { name: "delegateChanged"; lineNumber: 70 }
+        Signal { name: "countChanged"; lineNumber: 71 }
+        Signal { name: "removeDurationChanged"; lineNumber: 72 }
+        Signal {
+            name: "itemAdded"
+            lineNumber: 73
+            Parameter { name: "index"; type: "int" }
+            Parameter { name: "item"; type: "QQuickItem"; isPointer: true }
+        }
+        Signal {
+            name: "itemRemoved"
+            lineNumber: 74
+            Parameter { name: "index"; type: "int" }
+            Parameter { name: "item"; type: "QQuickItem"; isPointer: true }
+        }
+        Method {
+            name: "itemAt"
+            type: "QQuickItem"
+            isPointer: true
+            isMethodConstant: true
+            lineNumber: 66
+            Parameter { name: "index"; type: "int" }
+        }
+    }
+    Component {
+        file: "animatedrepeater.hpp"
+        lineNumber: 14
+        name: "caelestia::shell::components::AnimatedRepeaterAttached"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        Property {
+            name: "adding"
+            type: "bool"
+            read: "adding"
+            notify: "addingChanged"
+            index: 0
+            lineNumber: 17
+            isReadonly: true
+        }
+        Property {
+            name: "removing"
+            type: "bool"
+            read: "removing"
+            notify: "removingChanged"
+            index: 1
+            lineNumber: 18
+            isReadonly: true
+        }
+        Signal { name: "addingChanged"; lineNumber: 30 }
+        Signal { name: "removingChanged"; lineNumber: 31 }
+    }
+    Component {
         file: "buttonrow.hpp"
         lineNumber: 7
-        name: "caelestia::components::ButtonRow"
+        name: "caelestia::shell::components::ButtonRow"
         accessSemantics: "reference"
         defaultProperty: "data"
         parentProperty: "parent"
@@ -31,7 +131,7 @@ Module {
     Component {
         file: "circularindicatormanager.hpp"
         lineNumber: 9
-        name: "caelestia::components::CircularIndicatorManager"
+        name: "caelestia::shell::components::CircularIndicatorManager"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Components/CircularIndicatorManager 254.0"]
@@ -124,15 +224,15 @@ Module {
     }
     Component {
         file: "lazylistview.hpp"
-        lineNumber: 67
-        name: "caelestia::components::LazyListView"
+        lineNumber: 73
+        name: "caelestia::shell::components::LazyListView"
         accessSemantics: "reference"
         defaultProperty: "data"
         parentProperty: "parent"
         prototype: "QQuickItem"
         exports: ["Caelestia.Components/LazyListView 254.0"]
         exportMetaObjectRevisions: [65024]
-        attachedType: "caelestia::components::LazyListViewAttached"
+        attachedType: "caelestia::shell::components::LazyListViewAttached"
         Property {
             name: "model"
             type: "QAbstractItemModel"
@@ -141,7 +241,7 @@ Module {
             write: "setModel"
             notify: "modelChanged"
             index: 0
-            lineNumber: 73
+            lineNumber: 79
         }
         Property {
             name: "delegate"
@@ -151,7 +251,7 @@ Module {
             write: "setDelegate"
             notify: "delegateChanged"
             index: 1
-            lineNumber: 74
+            lineNumber: 80
         }
         Property {
             name: "spacing"
@@ -160,7 +260,7 @@ Module {
             write: "setSpacing"
             notify: "spacingChanged"
             index: 2
-            lineNumber: 77
+            lineNumber: 83
         }
         Property {
             name: "contentHeight"
@@ -168,7 +268,7 @@ Module {
             read: "contentHeight"
             notify: "contentHeightChanged"
             index: 3
-            lineNumber: 78
+            lineNumber: 84
             isReadonly: true
         }
         Property {
@@ -177,7 +277,7 @@ Module {
             read: "layoutHeight"
             notify: "layoutHeightChanged"
             index: 4
-            lineNumber: 79
+            lineNumber: 85
             isReadonly: true
         }
         Property {
@@ -187,7 +287,7 @@ Module {
             write: "setContentY"
             notify: "contentYChanged"
             index: 5
-            lineNumber: 80
+            lineNumber: 86
         }
         Property {
             name: "viewport"
@@ -196,7 +296,7 @@ Module {
             write: "setViewport"
             notify: "viewportChanged"
             index: 6
-            lineNumber: 83
+            lineNumber: 89
         }
         Property {
             name: "useCustomViewport"
@@ -205,7 +305,7 @@ Module {
             write: "setUseCustomViewport"
             notify: "useCustomViewportChanged"
             index: 7
-            lineNumber: 84
+            lineNumber: 90
         }
         Property {
             name: "cacheBuffer"
@@ -214,7 +314,16 @@ Module {
             write: "setCacheBuffer"
             notify: "cacheBufferChanged"
             index: 8
-            lineNumber: 85
+            lineNumber: 91
+        }
+        Property {
+            name: "cullDelegates"
+            type: "bool"
+            read: "cullDelegates"
+            write: "setCullDelegates"
+            notify: "cullDelegatesChanged"
+            index: 9
+            lineNumber: 92
         }
         Property {
             name: "estimatedHeight"
@@ -222,8 +331,8 @@ Module {
             read: "estimatedHeight"
             write: "setEstimatedHeight"
             notify: "estimatedHeightChanged"
-            index: 9
-            lineNumber: 88
+            index: 10
+            lineNumber: 95
         }
         Property {
             name: "asynchronous"
@@ -231,8 +340,8 @@ Module {
             read: "asynchronous"
             write: "setAsynchronous"
             notify: "asynchronousChanged"
-            index: 10
-            lineNumber: 91
+            index: 11
+            lineNumber: 98
         }
         Property {
             name: "removeDuration"
@@ -240,8 +349,8 @@ Module {
             read: "removeDuration"
             write: "setRemoveDuration"
             notify: "removeDurationChanged"
-            index: 11
-            lineNumber: 94
+            index: 12
+            lineNumber: 101
         }
         Property {
             name: "readyDelay"
@@ -249,42 +358,70 @@ Module {
             read: "readyDelay"
             write: "setReadyDelay"
             notify: "readyDelayChanged"
-            index: 12
-            lineNumber: 95
+            index: 13
+            lineNumber: 102
         }
         Property {
             name: "count"
             type: "int"
             read: "count"
             notify: "countChanged"
-            index: 13
-            lineNumber: 98
+            index: 14
+            lineNumber: 105
             isReadonly: true
         }
-        Signal { name: "modelChanged"; lineNumber: 151 }
-        Signal { name: "delegateChanged"; lineNumber: 152 }
-        Signal { name: "spacingChanged"; lineNumber: 153 }
-        Signal { name: "contentHeightChanged"; lineNumber: 154 }
-        Signal { name: "layoutHeightChanged"; lineNumber: 155 }
-        Signal { name: "contentYChanged"; lineNumber: 156 }
-        Signal { name: "viewportChanged"; lineNumber: 157 }
-        Signal { name: "useCustomViewportChanged"; lineNumber: 158 }
-        Signal { name: "cacheBufferChanged"; lineNumber: 159 }
-        Signal { name: "estimatedHeightChanged"; lineNumber: 160 }
-        Signal { name: "asynchronousChanged"; lineNumber: 161 }
-        Signal { name: "removeDurationChanged"; lineNumber: 162 }
-        Signal { name: "readyDelayChanged"; lineNumber: 163 }
-        Signal { name: "countChanged"; lineNumber: 164 }
+        Property {
+            name: "itemsDirty"
+            type: "bool"
+            read: "itemsDirty"
+            notify: "itemsDirtyChanged"
+            index: 15
+            lineNumber: 107
+            isReadonly: true
+        }
+        Signal { name: "modelChanged"; lineNumber: 168 }
+        Signal { name: "delegateChanged"; lineNumber: 169 }
+        Signal { name: "spacingChanged"; lineNumber: 170 }
+        Signal { name: "contentHeightChanged"; lineNumber: 171 }
+        Signal { name: "layoutHeightChanged"; lineNumber: 172 }
+        Signal { name: "contentYChanged"; lineNumber: 173 }
+        Signal { name: "viewportChanged"; lineNumber: 174 }
+        Signal { name: "useCustomViewportChanged"; lineNumber: 175 }
+        Signal { name: "cacheBufferChanged"; lineNumber: 176 }
+        Signal { name: "cullDelegatesChanged"; lineNumber: 177 }
+        Signal { name: "estimatedHeightChanged"; lineNumber: 178 }
+        Signal { name: "asynchronousChanged"; lineNumber: 179 }
+        Signal { name: "removeDurationChanged"; lineNumber: 180 }
+        Signal { name: "readyDelayChanged"; lineNumber: 181 }
+        Signal { name: "countChanged"; lineNumber: 182 }
+        Signal { name: "itemsDirtyChanged"; lineNumber: 183 }
         Signal {
             name: "viewportAdjustNeeded"
-            lineNumber: 165
+            lineNumber: 184
             Parameter { name: "delta"; type: "double" }
+        }
+        Method {
+            name: "itemAtIndex"
+            type: "QQuickItem"
+            isPointer: true
+            isMethodConstant: true
+            lineNumber: 164
+            Parameter { name: "index"; type: "int" }
+        }
+        Method {
+            name: "itemAt"
+            type: "QQuickItem"
+            isPointer: true
+            isMethodConstant: true
+            lineNumber: 165
+            Parameter { name: "x"; type: "double" }
+            Parameter { name: "y"; type: "double" }
         }
     }
     Component {
         file: "lazylistview.hpp"
         lineNumber: 19
-        name: "caelestia::components::LazyListViewAttached"
+        name: "caelestia::shell::components::LazyListViewAttached"
         accessSemantics: "reference"
         prototype: "QObject"
         Property {
@@ -306,12 +443,21 @@ Module {
             lineNumber: 23
         }
         Property {
+            name: "layoutY"
+            type: "double"
+            read: "layoutY"
+            notify: "layoutYChanged"
+            index: 2
+            lineNumber: 24
+            isReadonly: true
+        }
+        Property {
             name: "ready"
             type: "bool"
             read: "ready"
             notify: "readyChanged"
-            index: 2
-            lineNumber: 24
+            index: 3
+            lineNumber: 25
             isReadonly: true
         }
         Property {
@@ -319,8 +465,8 @@ Module {
             type: "bool"
             read: "adding"
             notify: "addingChanged"
-            index: 3
-            lineNumber: 25
+            index: 4
+            lineNumber: 26
             isReadonly: true
         }
         Property {
@@ -328,8 +474,8 @@ Module {
             type: "bool"
             read: "removing"
             notify: "removingChanged"
-            index: 4
-            lineNumber: 26
+            index: 5
+            lineNumber: 27
             isReadonly: true
         }
         Property {
@@ -338,30 +484,32 @@ Module {
             read: "trackViewport"
             write: "setTrackViewport"
             notify: "trackViewportChanged"
-            index: 5
-            lineNumber: 27
+            index: 6
+            lineNumber: 28
         }
-        Signal { name: "preferredHeightChanged"; lineNumber: 51 }
-        Signal { name: "visibleHeightChanged"; lineNumber: 52 }
-        Signal { name: "readyChanged"; lineNumber: 53 }
-        Signal { name: "addingChanged"; lineNumber: 54 }
-        Signal { name: "removingChanged"; lineNumber: 55 }
-        Signal { name: "trackViewportChanged"; lineNumber: 56 }
+        Signal { name: "preferredHeightChanged"; lineNumber: 55 }
+        Signal { name: "visibleHeightChanged"; lineNumber: 56 }
+        Signal { name: "layoutYChanged"; lineNumber: 57 }
+        Signal { name: "readyChanged"; lineNumber: 58 }
+        Signal { name: "addingChanged"; lineNumber: 59 }
+        Signal { name: "removingChanged"; lineNumber: 60 }
+        Signal { name: "trackViewportChanged"; lineNumber: 61 }
     }
     Component {
         file: "linearindicatormanager.hpp"
-        lineNumber: 41
-        name: "caelestia::components::LinearIndicatorManager"
+        lineNumber: 42
+        name: "caelestia::shell::components::LinearIndicatorManager"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Components/LinearIndicatorManager 254.0"]
         exportMetaObjectRevisions: [65024]
         Property {
             name: "activeIndicators"
-            type: "QList<caelestia::components::LinearIndicatorSegment*>"
+            type: "caelestia::shell::components::LinearIndicatorSegment"
+            isList: true
             read: "activeIndicators"
             index: 0
-            lineNumber: 45
+            lineNumber: 46
             isReadonly: true
             isFinal: true
             isPropertyConstant: true
@@ -373,7 +521,7 @@ Module {
             write: "update"
             notify: "updated"
             index: 1
-            lineNumber: 48
+            lineNumber: 49
             isFinal: true
         }
         Property {
@@ -383,7 +531,7 @@ Module {
             write: "updateCompleteEndProgress"
             notify: "updated"
             index: 2
-            lineNumber: 49
+            lineNumber: 50
             isFinal: true
         }
         Property {
@@ -393,7 +541,7 @@ Module {
             write: "setGap"
             notify: "updated"
             index: 3
-            lineNumber: 50
+            lineNumber: 51
             isFinal: true
         }
         Property {
@@ -401,7 +549,7 @@ Module {
             type: "double"
             read: "duration"
             index: 4
-            lineNumber: 52
+            lineNumber: 53
             isReadonly: true
             isFinal: true
             isPropertyConstant: true
@@ -411,17 +559,17 @@ Module {
             type: "double"
             read: "completeEndDuration"
             index: 5
-            lineNumber: 53
+            lineNumber: 54
             isReadonly: true
             isFinal: true
             isPropertyConstant: true
         }
-        Signal { name: "updated"; lineNumber: 73 }
+        Signal { name: "updated"; lineNumber: 74 }
     }
     Component {
         file: "linearindicatormanager.hpp"
-        lineNumber: 13
-        name: "caelestia::components::LinearIndicatorSegment"
+        lineNumber: 14
+        name: "caelestia::shell::components::LinearIndicatorSegment"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Components/LinearIndicatorSegment 254.0"]
@@ -433,7 +581,7 @@ Module {
             read: "startFraction"
             notify: "updated"
             index: 0
-            lineNumber: 19
+            lineNumber: 20
             isReadonly: true
             isFinal: true
         }
@@ -443,7 +591,7 @@ Module {
             read: "endFraction"
             notify: "updated"
             index: 1
-            lineNumber: 20
+            lineNumber: 21
             isReadonly: true
             isFinal: true
         }
@@ -453,23 +601,96 @@ Module {
             read: "gapSize"
             notify: "updated"
             index: 2
-            lineNumber: 21
+            lineNumber: 22
             isReadonly: true
             isFinal: true
         }
-        Signal { name: "updated"; lineNumber: 31 }
+        Signal { name: "updated"; lineNumber: 32 }
+    }
+    Component {
+        file: "roundedmask.hpp"
+        lineNumber: 18
+        name: "caelestia::shell::components::RoundedMask"
+        accessSemantics: "reference"
+        defaultProperty: "data"
+        parentProperty: "parent"
+        prototype: "QQuickItem"
+        exports: ["Caelestia.Components/RoundedMask 254.0"]
+        exportMetaObjectRevisions: [65024]
+        Property {
+            name: "source"
+            type: "QQuickItem"
+            isPointer: true
+            read: "source"
+            write: "setSource"
+            notify: "sourceChanged"
+            index: 0
+            lineNumber: 22
+        }
+        Property {
+            name: "topLeftRadius"
+            type: "double"
+            read: "topLeftRadius"
+            write: "setTopLeftRadius"
+            notify: "topLeftRadiusChanged"
+            index: 1
+            lineNumber: 23
+        }
+        Property {
+            name: "topRightRadius"
+            type: "double"
+            read: "topRightRadius"
+            write: "setTopRightRadius"
+            notify: "topRightRadiusChanged"
+            index: 2
+            lineNumber: 24
+        }
+        Property {
+            name: "bottomRightRadius"
+            type: "double"
+            read: "bottomRightRadius"
+            write: "setBottomRightRadius"
+            notify: "bottomRightRadiusChanged"
+            index: 3
+            lineNumber: 25
+        }
+        Property {
+            name: "bottomLeftRadius"
+            type: "double"
+            read: "bottomLeftRadius"
+            write: "setBottomLeftRadius"
+            notify: "bottomLeftRadiusChanged"
+            index: 4
+            lineNumber: 27
+        }
+        Property {
+            name: "color"
+            type: "QColor"
+            read: "color"
+            write: "setColor"
+            notify: "colorChanged"
+            index: 5
+            lineNumber: 28
+        }
+        Signal { name: "sourceChanged"; lineNumber: 52 }
+        Signal { name: "topLeftRadiusChanged"; lineNumber: 53 }
+        Signal { name: "topRightRadiusChanged"; lineNumber: 54 }
+        Signal { name: "bottomRightRadiusChanged"; lineNumber: 55 }
+        Signal { name: "bottomLeftRadiusChanged"; lineNumber: 56 }
+        Signal { name: "colorChanged"; lineNumber: 57 }
+        Method { name: "invalidateSceneGraph"; lineNumber: 65 }
     }
     Component {
         file: "sparklineitem.hpp"
         lineNumber: 12
-        name: "caelestia::components::SparklineItem"
+        name: "caelestia::shell::components::SparklineItem"
         accessSemantics: "reference"
         prototype: "QQuickPaintedItem"
         exports: ["Caelestia.Components/SparklineItem 254.0"]
         exportMetaObjectRevisions: [65024]
         Property {
             name: "line1"
-            type: "caelestia::CircularBuffer"
+            type: "caelestia::shell::CircularBuffer"
             isPointer: true
             read: "line1"
             write: "setLine1"
@@ -479,7 +700,7 @@ Module {
         }
         Property {
             name: "line2"
-            type: "caelestia::CircularBuffer"
+            type: "caelestia::shell::CircularBuffer"
             isPointer: true
             read: "line2"
             write: "setLine2"
@@ -573,7 +794,7 @@ Module {
     Component {
         file: "visualiserbars.hpp"
         lineNumber: 11
-        name: "caelestia::components::VisualiserBars"
+        name: "caelestia::shell::components::VisualiserBars"
         accessSemantics: "reference"
         prototype: "QQuickPaintedItem"
         exports: ["Caelestia.Components/VisualiserBars 254.0"]
@@ -625,40 +846,50 @@ Module {
             lineNumber: 19
         }
         Property {
+            name: "centerGap"
+            type: "double"
+            read: "centerGap"
+            write: "setCenterGap"
+            notify: "centerGapChanged"
+            index: 5
+            lineNumber: 20
+        }
+        Property {
             name: "animationDuration"
             type: "int"
             read: "animationDuration"
             write: "setAnimationDuration"
             notify: "animationDurationChanged"
-            index: 5
-            lineNumber: 20
+            index: 6
+            lineNumber: 21
         }
         Property {
             name: "settled"
             type: "bool"
             read: "settled"
             notify: "settledChanged"
-            index: 6
-            lineNumber: 21
+            index: 7
+            lineNumber: 22
             isReadonly: true
         }
-        Signal { name: "valuesChanged"; lineNumber: 51 }
-        Signal { name: "primaryColorChanged"; lineNumber: 52 }
-        Signal { name: "secondaryColorChanged"; lineNumber: 53 }
-        Signal { name: "roundingChanged"; lineNumber: 54 }
-        Signal { name: "spacingChanged"; lineNumber: 55 }
-        Signal { name: "animationDurationChanged"; lineNumber: 56 }
-        Signal { name: "settledChanged"; lineNumber: 57 }
+        Signal { name: "valuesChanged"; lineNumber: 55 }
+        Signal { name: "primaryColorChanged"; lineNumber: 56 }
+        Signal { name: "secondaryColorChanged"; lineNumber: 57 }
+        Signal { name: "roundingChanged"; lineNumber: 58 }
+        Signal { name: "spacingChanged"; lineNumber: 59 }
+        Signal { name: "centerGapChanged"; lineNumber: 60 }
+        Signal { name: "animationDurationChanged"; lineNumber: 61 }
+        Signal { name: "settledChanged"; lineNumber: 62 }
         Method {
             name: "advance"
-            lineNumber: 28
+            lineNumber: 29
             Parameter { name: "dt"; type: "double" }
         }
     }
     Component {
         file: "wavyline.hpp"
         lineNumber: 8
-        name: "caelestia::components::WavyLine"
+        name: "caelestia::shell::components::WavyLine"
         accessSemantics: "reference"
         prototype: "QQuickPaintedItem"
         exports: ["Caelestia.Components/WavyLine 254.0"]
@@ -803,4 +1034,560 @@ Module {
         Signal { name: "radiusChanged"; lineNumber: 84 }
         Signal { name: "valueChanged"; lineNumber: 85 }
     }
+    Component {
+        isTypeOpaque: true
+        file: "qabstractitemmodel.h"
+        lineNumber: 261
+        name: "QAbstractItemModel"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        Enum {
+            name: "LayoutChangeHint"
+            lineNumber: 337
+            values: [
+                "NoLayoutChangeHint",
+                "VerticalSortHint",
+                "HorizontalSortHint"
+            ]
+        }
+        Enum {
+            name: "CheckIndexOption"
+            isScoped: true
+            lineNumber: 345
+            values: [
+                "NoOption",
+                "IndexIsValid",
+                "DoNotUseParent",
+                "ParentIsInvalid"
+            ]
+        }
+        Signal {
+            name: "dataChanged"
+            lineNumber: 359
+            Parameter { name: "topLeft"; type: "QModelIndex" }
+            Parameter { name: "bottomRight"; type: "QModelIndex" }
+            Parameter { name: "roles"; type: "int"; isList: true }
+        }
+        Signal {
+            name: "dataChanged"
+            isCloned: true
+            lineNumber: 359
+            Parameter { name: "topLeft"; type: "QModelIndex" }
+            Parameter { name: "bottomRight"; type: "QModelIndex" }
+        }
+        Signal {
+            name: "headerDataChanged"
+            lineNumber: 361
+            Parameter { name: "orientation"; type: "Qt::Orientation" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "layoutChanged"
+            lineNumber: 362
+            Parameter { name: "parents"; type: "QPersistentModelIndex"; isList: true }
+            Parameter { name: "hint"; type: "QAbstractItemModel::LayoutChangeHint" }
+        }
+        Signal {
+            name: "layoutChanged"
+            isCloned: true
+            lineNumber: 362
+            Parameter { name: "parents"; type: "QPersistentModelIndex"; isList: true }
+        }
+        Signal { name: "layoutChanged"; isCloned: true; lineNumber: 362 }
+        Signal {
+            name: "layoutAboutToBeChanged"
+            lineNumber: 363
+            Parameter { name: "parents"; type: "QPersistentModelIndex"; isList: true }
+            Parameter { name: "hint"; type: "QAbstractItemModel::LayoutChangeHint" }
+        }
+        Signal {
+            name: "layoutAboutToBeChanged"
+            isCloned: true
+            lineNumber: 363
+            Parameter { name: "parents"; type: "QPersistentModelIndex"; isList: true }
+        }
+        Signal { name: "layoutAboutToBeChanged"; isCloned: true; lineNumber: 363 }
+        Signal {
+            name: "rowsAboutToBeInserted"
+            lineNumber: 365
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "rowsInserted"
+            lineNumber: 366
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "rowsAboutToBeRemoved"
+            lineNumber: 368
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "rowsRemoved"
+            lineNumber: 369
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "columnsAboutToBeInserted"
+            lineNumber: 371
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "columnsInserted"
+            lineNumber: 372
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "columnsAboutToBeRemoved"
+            lineNumber: 374
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal {
+            name: "columnsRemoved"
+            lineNumber: 375
+            Parameter { name: "parent"; type: "QModelIndex" }
+            Parameter { name: "first"; type: "int" }
+            Parameter { name: "last"; type: "int" }
+        }
+        Signal { name: "modelAboutToBeReset"; lineNumber: 377 }
+        Signal { name: "modelReset"; lineNumber: 378 }
+        Signal {
+            name: "rowsAboutToBeMoved"
+            lineNumber: 380
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceStart"; type: "int" }
+            Parameter { name: "sourceEnd"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationRow"; type: "int" }
+        }
+        Signal {
+            name: "rowsMoved"
+            lineNumber: 381
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceStart"; type: "int" }
+            Parameter { name: "sourceEnd"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationRow"; type: "int" }
+        }
+        Signal {
+            name: "columnsAboutToBeMoved"
+            lineNumber: 383
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceStart"; type: "int" }
+            Parameter { name: "sourceEnd"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationColumn"; type: "int" }
+        }
+        Signal {
+            name: "columnsMoved"
+            lineNumber: 384
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceStart"; type: "int" }
+            Parameter { name: "sourceEnd"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationColumn"; type: "int" }
+        }
+        Method { name: "submit"; type: "bool"; lineNumber: 387 }
+        Method { name: "revert"; lineNumber: 388 }
+        Method { name: "resetInternalData"; lineNumber: 391 }
+        Method {
+            name: "hasIndex"
+            type: "bool"
+            isMethodConstant: true
+            lineNumber: 273
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "hasIndex"
+            type: "bool"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 273
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "column"; type: "int" }
+        }
+        Method {
+            name: "index"
+            type: "QModelIndex"
+            isMethodConstant: true
+            lineNumber: 274
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "index"
+            type: "QModelIndex"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 274
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "column"; type: "int" }
+        }
+        Method {
+            name: "parent"
+            type: "QModelIndex"
+            isMethodConstant: true
+            lineNumber: 276
+            Parameter { name: "child"; type: "QModelIndex" }
+        }
+        Method {
+            name: "sibling"
+            type: "QModelIndex"
+            isMethodConstant: true
+            lineNumber: 278
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "idx"; type: "QModelIndex" }
+        }
+        Method {
+            name: "rowCount"
+            type: "int"
+            isMethodConstant: true
+            lineNumber: 279
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method { name: "rowCount"; type: "int"; isCloned: true; isMethodConstant: true; lineNumber: 279 }
+        Method {
+            name: "columnCount"
+            type: "int"
+            isMethodConstant: true
+            lineNumber: 280
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "columnCount"
+            type: "int"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 280
+        }
+        Method {
+            name: "hasChildren"
+            type: "bool"
+            isMethodConstant: true
+            lineNumber: 281
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "hasChildren"
+            type: "bool"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 281
+        }
+        Method {
+            name: "data"
+            type: "QVariant"
+            isMethodConstant: true
+            lineNumber: 283
+            Parameter { name: "index"; type: "QModelIndex" }
+            Parameter { name: "role"; type: "int" }
+        }
+        Method {
+            name: "data"
+            type: "QVariant"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 283
+            Parameter { name: "index"; type: "QModelIndex" }
+        }
+        Method {
+            name: "setData"
+            type: "bool"
+            lineNumber: 284
+            Parameter { name: "index"; type: "QModelIndex" }
+            Parameter { name: "value"; type: "QVariant" }
+            Parameter { name: "role"; type: "int" }
+        }
+        Method {
+            name: "setData"
+            type: "bool"
+            isCloned: true
+            lineNumber: 284
+            Parameter { name: "index"; type: "QModelIndex" }
+            Parameter { name: "value"; type: "QVariant" }
+        }
+        Method {
+            name: "headerData"
+            type: "QVariant"
+            isMethodConstant: true
+            lineNumber: 286
+            Parameter { name: "section"; type: "int" }
+            Parameter { name: "orientation"; type: "Qt::Orientation" }
+            Parameter { name: "role"; type: "int" }
+        }
+        Method {
+            name: "headerData"
+            type: "QVariant"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 286
+            Parameter { name: "section"; type: "int" }
+            Parameter { name: "orientation"; type: "Qt::Orientation" }
+        }
+        Method {
+            name: "insertRows"
+            revision: 1540
+            type: "bool"
+            lineNumber: 304
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "insertRows"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 304
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+        }
+        Method {
+            name: "insertColumns"
+            revision: 1540
+            type: "bool"
+            lineNumber: 305
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "insertColumns"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 305
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+        }
+        Method {
+            name: "removeRows"
+            revision: 1540
+            type: "bool"
+            lineNumber: 306
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "removeRows"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 306
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+        }
+        Method {
+            name: "removeColumns"
+            revision: 1540
+            type: "bool"
+            lineNumber: 307
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "removeColumns"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 307
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+        }
+        Method {
+            name: "moveRows"
+            revision: 1540
+            type: "bool"
+            lineNumber: 308
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceRow"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationChild"; type: "int" }
+        }
+        Method {
+            name: "moveColumns"
+            revision: 1540
+            type: "bool"
+            lineNumber: 310
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceColumn"; type: "int" }
+            Parameter { name: "count"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationChild"; type: "int" }
+        }
+        Method {
+            name: "insertRow"
+            revision: 1540
+            type: "bool"
+            lineNumber: 313
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "insertRow"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 313
+            Parameter { name: "row"; type: "int" }
+        }
+        Method {
+            name: "insertColumn"
+            revision: 1540
+            type: "bool"
+            lineNumber: 314
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "insertColumn"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 314
+            Parameter { name: "column"; type: "int" }
+        }
+        Method {
+            name: "removeRow"
+            revision: 1540
+            type: "bool"
+            lineNumber: 315
+            Parameter { name: "row"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "removeRow"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 315
+            Parameter { name: "row"; type: "int" }
+        }
+        Method {
+            name: "removeColumn"
+            revision: 1540
+            type: "bool"
+            lineNumber: 316
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "removeColumn"
+            revision: 1540
+            type: "bool"
+            isCloned: true
+            lineNumber: 316
+            Parameter { name: "column"; type: "int" }
+        }
+        Method {
+            name: "moveRow"
+            revision: 1540
+            type: "bool"
+            lineNumber: 317
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceRow"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationChild"; type: "int" }
+        }
+        Method {
+            name: "moveColumn"
+            revision: 1540
+            type: "bool"
+            lineNumber: 319
+            Parameter { name: "sourceParent"; type: "QModelIndex" }
+            Parameter { name: "sourceColumn"; type: "int" }
+            Parameter { name: "destinationParent"; type: "QModelIndex" }
+            Parameter { name: "destinationChild"; type: "int" }
+        }
+        Method {
+            name: "fetchMore"
+            lineNumber: 322
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "canFetchMore"
+            type: "bool"
+            isMethodConstant: true
+            lineNumber: 323
+            Parameter { name: "parent"; type: "QModelIndex" }
+        }
+        Method {
+            name: "flags"
+            type: "Qt::ItemFlags"
+            isMethodConstant: true
+            lineNumber: 324
+            Parameter { name: "index"; type: "QModelIndex" }
+        }
+        Method {
+            name: "sort"
+            revision: 1540
+            lineNumber: 325
+            Parameter { name: "column"; type: "int" }
+            Parameter { name: "order"; type: "Qt::SortOrder" }
+        }
+        Method {
+            name: "sort"
+            revision: 1540
+            isCloned: true
+            lineNumber: 325
+            Parameter { name: "column"; type: "int" }
+        }
+        Method {
+            name: "match"
+            type: "QModelIndexList"
+            isMethodConstant: true
+            lineNumber: 327
+            Parameter { name: "start"; type: "QModelIndex" }
+            Parameter { name: "role"; type: "int" }
+            Parameter { name: "value"; type: "QVariant" }
+            Parameter { name: "hits"; type: "int" }
+            Parameter { name: "flags"; type: "Qt::MatchFlags" }
+        }
+        Method {
+            name: "match"
+            type: "QModelIndexList"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 327
+            Parameter { name: "start"; type: "QModelIndex" }
+            Parameter { name: "role"; type: "int" }
+            Parameter { name: "value"; type: "QVariant" }
+            Parameter { name: "hits"; type: "int" }
+        }
+        Method {
+            name: "match"
+            type: "QModelIndexList"
+            isCloned: true
+            isMethodConstant: true
+            lineNumber: 327
+            Parameter { name: "start"; type: "QModelIndex" }
+            Parameter { name: "role"; type: "int" }
+            Parameter { name: "value"; type: "QVariant" }
+        }
+    }
+    Component { isTypeOpaque: true; name: "QModelIndex"; accessSemantics: "value" }
+    Component { isTypeOpaque: true; name: "QModelIndexList"; accessSemantics: "value" }
+    Component { isTypeOpaque: true; name: "QPersistentModelIndex"; accessSemantics: "value" }
 }

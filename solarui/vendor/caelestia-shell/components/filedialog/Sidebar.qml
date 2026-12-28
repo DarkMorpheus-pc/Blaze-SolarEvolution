@@ -3,9 +3,11 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Caelestia.Config
+import Caelestia.I18n
 import qs.components
 import qs.components.filedialog
 import qs.services
+import qs.utils
 
 StyledRect {
     id: root
@@ -30,7 +32,7 @@ StyledRect {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Tokens.padding.extraSmall / 2
             Layout.bottomMargin: Tokens.spacing.medium
-            text: qsTr("Files")
+            text: Tr.trCtx("Files", "file dialog sidebar heading")
             color: Colours.palette.m3onSurface
             font: Tokens.font.body.builders.large.weight(Font.Bold).build()
         }
@@ -42,13 +44,7 @@ StyledRect {
                 id: place
 
                 required property string modelData
-                readonly property bool selected: {
-                    const last = root.dialog.cwd[root.dialog.cwd.length - 1];
-                    if (place.modelData === "Home")
-                        return root.dialog.cwd.length === 1 && last === "Home";
-                    const resolvedName = Paths.getUserDirName(place.modelData);
-                    return last === place.modelData || last === resolvedName;
-                }
+                readonly property bool selected: modelData === root.dialog.cwd[root.dialog.cwd.length - 1]
 
                 Layout.fillWidth: true
                 implicitHeight: placeInner.implicitHeight + Tokens.padding.medium * 2
@@ -59,12 +55,10 @@ StyledRect {
                 StateLayer {
                     color: place.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
                     onClicked: {
-                        if (place.modelData === "Home") {
+                        if (place.modelData === "Home")
                             root.dialog.cwd = ["Home"];
-                        } else {
-                            const resolvedName = Paths.getUserDirName(place.modelData);
-                            root.dialog.cwd = ["Home", resolvedName];
-                        }
+                        else
+                            root.dialog.cwd = ["Home", place.modelData];
                     }
                 }
 
@@ -110,7 +104,7 @@ StyledRect {
 
                     StyledText {
                         Layout.fillWidth: true
-                        text: place.modelData
+                        text: place.modelData === "Home" ? Tr.tr("Home") : Paths.getUserDirName(place.modelData)
                         color: place.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
                         font: Tokens.font.body.small
                         elide: Text.ElideRight

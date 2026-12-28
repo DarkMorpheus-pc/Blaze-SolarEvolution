@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.14.1
+Version:        5.14.2
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -13,6 +13,7 @@ Source0:        %{name}-%{version}.tar
 BuildArch:      noarch
 Requires:       solarui = %{version}-%{release}
 Requires:       solarui-shells = %{version}-%{release}
+Requires:       solarui-caelestia = %{version}-%{release}
 Requires:       blaze-tools
 Requires:       blaze-icon-theme
 Requires:       xdg-desktop-portal
@@ -297,6 +298,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
+- Bundle upgraded Caelestia Shell v2.6.0 Niri/SolarUI QML tree in /etc/skel/.config/quickshell/caelestia and require solarui-caelestia 5.14.2
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1
 - Align with Blaze SolarEvolution 5.14.1 Unified SuperWallpaper patch release
 * Sun Dec 27 2026 Blaze Release <release@blazeos.com.tr> - 5.14.0-1

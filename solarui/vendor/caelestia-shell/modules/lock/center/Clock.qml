@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Caelestia.Config
+import Caelestia.I18n
 import qs.components
 import qs.services
 
@@ -74,7 +75,7 @@ Item {
             item.clockStyle = Qt.binding(() => root.pixelStyle);
             item.hoursText = Qt.binding(() => Time.hourStr);
             item.minutesText = Qt.binding(() => Time.minuteStr);
-            item.amPmText = Qt.binding(() => GlobalConfig.services.useTwelveHourClock ? Time.amPmStr : "");
+            item.amPmText = Qt.binding(() => Units.twelveHourClock ? Time.amPmStr : "");
             item.accentColor = Qt.binding(() => Colours.palette.m3primary);
             item.customFontPath = Qt.binding(() => root.pixelCustomFont);
             item.backdropSourceItem = Qt.binding(() => root.backdropSourceItem);
@@ -109,7 +110,7 @@ Item {
 
         text: Time.minuteStr
         color: Colours.palette.m3secondary
-        font: Tokens.font.headline.builders.large.scale((GlobalConfig.services.useTwelveHourClock ? 3.8 : 7) * root.centerScale).width(30).build()
+        font: Tokens.font.headline.builders.large.scale((Units.twelveHourClock ? 3.8 : 7) * root.centerScale).width(30).build()
         renderType: Text.CurveRendering
 
         TextMetrics {
@@ -126,7 +127,7 @@ Item {
         anchors.leftMargin: minuteMetrics.tightBoundingRect.x
         y: hourMetrics.tightBoundingRect.height - implicitHeight
 
-        active: GlobalConfig.services.useTwelveHourClock && !root.usePixelFace
+        active: Units.twelveHourClock && !root.usePixelFace
         asynchronous: true
 
         sourceComponent: StyledRect {

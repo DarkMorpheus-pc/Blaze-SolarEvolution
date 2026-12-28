@@ -1,4 +1,5 @@
 module Caelestia
+export 254.254
 linktarget caelestia-coreplugin
 optional plugin caelestia-coreplugin
 classname CaelestiaPlugin

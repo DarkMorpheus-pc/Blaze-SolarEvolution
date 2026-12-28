@@ -9,16 +9,16 @@ Module {
     Component {
         file: "audioprovider.hpp"
         lineNumber: 30
-        name: "caelestia::services::AudioProvider"
+        name: "caelestia::shell::services::AudioProvider"
         accessSemantics: "reference"
-        prototype: "caelestia::services::Service"
+        prototype: "caelestia::shell::services::Service"
     }
     Component {
         file: "beattracker.hpp"
         lineNumber: 30
-        name: "caelestia::services::BeatTracker"
+        name: "caelestia::shell::services::BeatTracker"
         accessSemantics: "reference"
-        prototype: "caelestia::services::AudioProvider"
+        prototype: "caelestia::shell::services::AudioProvider"
         exports: ["Caelestia.Services/BeatTracker 254.0"]
         exportMetaObjectRevisions: [65024]
         Property {
@@ -40,9 +40,9 @@ Module {
     Component {
         file: "cavaprovider.hpp"
         lineNumber: 39
-        name: "caelestia::services::CavaProvider"
+        name: "caelestia::shell::services::CavaProvider"
         accessSemantics: "reference"
-        prototype: "caelestia::services::AudioProvider"
+        prototype: "caelestia::shell::services::AudioProvider"
         exports: ["Caelestia.Services/CavaProvider 254.0"]
         exportMetaObjectRevisions: [65024]
         Property {
@@ -70,9 +70,9 @@ Module {
     Component {
         file: "cpu.hpp"
         lineNumber: 9
-        name: "caelestia::services::Cpu"
+        name: "caelestia::shell::services::Cpu"
         accessSemantics: "reference"
-        prototype: "caelestia::services::TickingService"
+        prototype: "caelestia::shell::services::TickingService"
         exports: ["Caelestia.Services/Cpu 254.0"]
         isCreatable: false
         isSingleton: true
@@ -111,7 +111,7 @@ Module {
     Component {
         file: "diskinfo.hpp"
         lineNumber: 8
-        name: "caelestia::services::DiskInfo"
+        name: "caelestia::shell::services::DiskInfo"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Services/DiskInfo 254.0"]
@@ -180,16 +180,16 @@ Module {
     Component {
         file: "gpu.hpp"
         lineNumber: 14
-        name: "caelestia::services::Gpu"
+        name: "caelestia::shell::services::Gpu"
         accessSemantics: "reference"
-        prototype: "caelestia::services::TickingService"
+        prototype: "caelestia::shell::services::TickingService"
         exports: ["Caelestia.Services/Gpu 254.0"]
         isCreatable: false
         isSingleton: true
         exportMetaObjectRevisions: [65024]
         Property {
             name: "type"
-            type: "caelestia::config::GpuType::Enum"
+            type: "caelestia::shell::config::GpuType::Enum"
             read: "type"
             notify: "typeChanged"
             index: 0
@@ -241,14 +241,14 @@ Module {
     Component {
         file: "lyriccandidate.hpp"
         lineNumber: 12
-        name: "caelestia::services::LyricCandidate"
+        name: "caelestia::shell::services::LyricCandidate"
         accessSemantics: "value"
         exports: ["Caelestia.Services/lyricCandidate 254.0"]
         isCreatable: false
         exportMetaObjectRevisions: [65024]
         Property {
             name: "backend"
-            type: "caelestia::config::LyricsBackend::Enum"
+            type: "caelestia::shell::config::LyricsBackend::Enum"
             read: "backend"
             index: 0
             lineNumber: 16
@@ -277,7 +277,7 @@ Module {
     Component {
         file: "lyrics.hpp"
         lineNumber: 18
-        name: "caelestia::services::Lyrics"
+        name: "caelestia::shell::services::Lyrics"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Services/Lyrics 254.0"]
@@ -295,7 +295,7 @@ Module {
         }
         Property {
             name: "backend"
-            type: "caelestia::config::LyricsBackend::Enum"
+            type: "caelestia::shell::config::LyricsBackend::Enum"
             read: "backend"
             notify: "backendChanged"
             index: 1
@@ -304,7 +304,7 @@ Module {
         }
         Property {
             name: "preferredBackend"
-            type: "caelestia::config::LyricsBackend::Enum"
+            type: "caelestia::shell::config::LyricsBackend::Enum"
             read: "preferredBackend"
             write: "setPreferredBackend"
             notify: "preferredBackendChanged"
@@ -313,7 +313,7 @@ Module {
         }
         Property {
             name: "lyricCandidates"
-            type: "caelestia::services::LyricCandidate"
+            type: "caelestia::shell::services::LyricCandidate"
             isList: true
             read: "lyricCandidates"
             notify: "lyricCandidatesChanged"
@@ -323,7 +323,7 @@ Module {
         }
         Property {
             name: "selectedCandidate"
-            type: "caelestia::services::LyricCandidate"
+            type: "caelestia::shell::services::LyricCandidate"
             read: "selectedCandidate"
             write: "setSelectedCandidate"
             notify: "selectedCandidateChanged"
@@ -343,7 +343,7 @@ Module {
             name: "hasLyrics"
             type: "bool"
             read: "hasLyrics"
-            notify: "lyricsChanged"
+            notify: "hasLyricsChanged"
             index: 6
             lineNumber: 32
             isReadonly: true
@@ -427,9 +427,9 @@ Module {
     Component {
         file: "memory.hpp"
         lineNumber: 10
-        name: "caelestia::services::Memory"
+        name: "caelestia::shell::services::Memory"
         accessSemantics: "reference"
-        prototype: "caelestia::services::TickingService"
+        prototype: "caelestia::shell::services::TickingService"
         exports: ["Caelestia.Services/Memory 254.0"]
         isCreatable: false
         isSingleton: true
@@ -466,9 +466,9 @@ Module {
     Component {
         file: "networkusage.hpp"
         lineNumber: 11
-        name: "caelestia::services::NetworkUsage"
+        name: "caelestia::shell::services::NetworkUsage"
         accessSemantics: "reference"
-        prototype: "caelestia::services::TickingService"
+        prototype: "caelestia::shell::services::TickingService"
         exports: ["Caelestia.Services/NetworkUsage 254.0"]
         isCreatable: false
         isSingleton: true
@@ -520,7 +520,7 @@ Module {
         }
         Property {
             name: "downloadBuffer"
-            type: "caelestia::CircularBuffer"
+            type: "caelestia::shell::CircularBuffer"
             isPointer: true
             read: "downloadBuffer"
             index: 5
@@ -530,7 +530,7 @@ Module {
         }
         Property {
             name: "uploadBuffer"
-            type: "caelestia::CircularBuffer"
+            type: "caelestia::shell::CircularBuffer"
             isPointer: true
             read: "uploadBuffer"
             index: 6
@@ -543,21 +543,21 @@ Module {
     Component {
         file: "service.hpp"
         lineNumber: 8
-        name: "caelestia::services::Service"
+        name: "caelestia::shell::services::Service"
         accessSemantics: "reference"
         prototype: "QObject"
     }
     Component {
         file: "serviceref.hpp"
         lineNumber: 10
-        name: "caelestia::services::ServiceRef"
+        name: "caelestia::shell::services::ServiceRef"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Services/ServiceRef 254.0"]
         exportMetaObjectRevisions: [65024]
         Property {
             name: "service"
-            type: "caelestia::services::Service"
+            type: "caelestia::shell::services::Service"
             isPointer: true
             read: "service"
             write: "setService"
@@ -570,43 +570,53 @@ Module {
     Component {
         file: "sessionmanager.hpp"
         lineNumber: 14
-        name: "caelestia::services::SessionManager"
+        name: "caelestia::shell::services::SessionManager"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Services/SessionManager 254.0"]
         isCreatable: false
         isSingleton: true
         exportMetaObjectRevisions: [65024]
-        Signal { name: "aboutToSleep"; lineNumber: 32 }
-        Signal { name: "resumed"; lineNumber: 33 }
-        Signal { name: "lockRequested"; lineNumber: 34 }
-        Signal { name: "unlockRequested"; lineNumber: 35 }
+        Property {
+            name: "locked"
+            type: "bool"
+            read: "locked"
+            write: "setLocked"
+            notify: "lockedChanged"
+            index: 0
+            lineNumber: 19
+        }
+        Signal { name: "lockedChanged"; lineNumber: 37 }
+        Signal { name: "aboutToSleep"; lineNumber: 38 }
+        Signal { name: "resumed"; lineNumber: 39 }
+        Signal { name: "lockRequested"; lineNumber: 40 }
+        Signal { name: "unlockRequested"; lineNumber: 41 }
         Method {
             name: "handlePrepareForSleep"
-            lineNumber: 38
+            lineNumber: 44
             Parameter { name: "sleep"; type: "bool" }
         }
-        Method { name: "handleLockRequested"; lineNumber: 39 }
-        Method { name: "handleUnlockRequested"; lineNumber: 40 }
-        Method { name: "logout"; lineNumber: 22 }
-        Method { name: "suspend"; lineNumber: 23 }
-        Method { name: "suspendThenHibernate"; lineNumber: 24 }
-        Method { name: "hibernate"; lineNumber: 25 }
-        Method { name: "poweroff"; lineNumber: 26 }
-        Method { name: "reboot"; lineNumber: 27 }
+        Method { name: "handleLockRequested"; lineNumber: 45 }
+        Method { name: "handleUnlockRequested"; lineNumber: 46 }
+        Method { name: "logout"; lineNumber: 27 }
+        Method { name: "suspend"; lineNumber: 28 }
+        Method { name: "suspendThenHibernate"; lineNumber: 29 }
+        Method { name: "hibernate"; lineNumber: 30 }
+        Method { name: "poweroff"; lineNumber: 31 }
+        Method { name: "reboot"; lineNumber: 32 }
         Method {
             name: "exec"
             type: "bool"
-            lineNumber: 29
+            lineNumber: 34
             Parameter { name: "command"; type: "QStringList" }
         }
     }
     Component {
         file: "storage.hpp"
         lineNumber: 17
-        name: "caelestia::services::Storage"
+        name: "caelestia::shell::services::Storage"
         accessSemantics: "reference"
-        prototype: "caelestia::services::TickingService"
+        prototype: "caelestia::shell::services::TickingService"
         exports: ["Caelestia.Services/Storage 254.0"]
         isCreatable: false
         isSingleton: true
@@ -622,7 +632,7 @@ Module {
         }
         Property {
             name: "disks"
-            type: "caelestia::services::DiskInfo"
+            type: "caelestia::shell::services::DiskInfo"
             isList: true
             read: "disksProp"
             notify: "disksChanged"
@@ -632,7 +642,7 @@ Module {
         }
         Property {
             name: "manualPrimaryDisk"
-            type: "caelestia::services::DiskInfo"
+            type: "caelestia::shell::services::DiskInfo"
             isPointer: true
             read: "manualPrimaryDisk"
             write: "setManualPrimaryDisk"
@@ -642,7 +652,7 @@ Module {
         }
         Property {
             name: "primaryDisk"
-            type: "caelestia::services::DiskInfo"
+            type: "caelestia::shell::services::DiskInfo"
             isPointer: true
             read: "primaryDisk"
             notify: "primaryDiskChanged"
@@ -658,9 +668,9 @@ Module {
     Component {
         file: "tickingservice.hpp"
         lineNumber: 9
-        name: "caelestia::services::TickingService"
+        name: "caelestia::shell::services::TickingService"
         accessSemantics: "reference"
-        prototype: "caelestia::services::Service"
+        prototype: "caelestia::shell::services::Service"
         Property {
             name: "updateInterval"
             type: "int"
@@ -675,7 +685,7 @@ Module {
     Component {
         file: "hyprdevices.hpp"
         lineNumber: 52
-        name: "caelestia::services::hypr::HyprDevices"
+        name: "caelestia::shell::services::hypr::HyprDevices"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Services/HyprDevices 254.0"]
@@ -683,7 +693,7 @@ Module {
         exportMetaObjectRevisions: [65024]
         Property {
             name: "keyboards"
-            type: "caelestia::services::hypr::HyprKeyboard"
+            type: "caelestia::shell::services::hypr::HyprKeyboard"
             isList: true
             read: "keyboards"
             notify: "keyboardsChanged"
@@ -695,8 +705,8 @@ Module {
     }
     Component {
         file: "hyprextras.hpp"
-        lineNumber: 13
-        name: "caelestia::services::hypr::HyprExtras"
+        lineNumber: 14
+        name: "caelestia::shell::services::hypr::HyprExtras"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Services/HyprExtras 254.0"]
@@ -707,22 +717,20 @@ Module {
             read: "options"
             notify: "optionsChanged"
             index: 0
-            lineNumber: 18
+            lineNumber: 19
             isReadonly: true
         }
         Property {
             name: "devices"
-            type: "caelestia::services::hypr::HyprDevices"
+            type: "caelestia::shell::services::hypr::HyprDevices"
             isPointer: true
             read: "devices"
             index: 1
-            lineNumber: 19
+            lineNumber: 20
             isReadonly: true
             isPropertyConstant: true
         }
-        Property { name: "usingLua"; type: "bool"; notify: "usingLuaChanged"; index: 2; lineNumber: 20 }
-        Signal { name: "optionsChanged"; lineNumber: 36 }
-        Signal { name: "usingLuaChanged"; lineNumber: 37 }
+        Signal { name: "optionsChanged"; lineNumber: 37 }
         Method {
             name: "message"
             lineNumber: 28
@@ -734,17 +742,23 @@ Module {
             Parameter { name: "messages"; type: "QStringList" }
         }
         Method {
-            name: "applyOptions"
+            name: "batchRequest"
             lineNumber: 30
+            Parameter { name: "requests"; type: "QStringList" }
+            Parameter { name: "callback"; type: "QJSValue" }
+        }
+        Method {
+            name: "applyOptions"
+            lineNumber: 31
             Parameter { name: "options"; type: "QVariantHash" }
         }
-        Method { name: "refreshOptions"; lineNumber: 32 }
-        Method { name: "refreshDevices"; lineNumber: 33 }
+        Method { name: "refreshOptions"; lineNumber: 33 }
+        Method { name: "refreshDevices"; lineNumber: 34 }
     }
     Component {
         file: "hyprdevices.hpp"
         lineNumber: 10
-        name: "caelestia::services::hypr::HyprKeyboard"
+        name: "caelestia::shell::services::hypr::HyprKeyboard"
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Caelestia.Services/HyprKeyboard 254.0"]
@@ -831,4 +845,5 @@ Module {
         Signal { name: "numLockChanged"; lineNumber: 45 }
         Signal { name: "mainChanged"; lineNumber: 46 }
     }
+    Component { isTypeOpaque: true; name: "smpl_t"; accessSemantics: "value" }
 }

@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.14.1
+# Blaze SolarEvolution 5.14.2
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.1`** (`16` kaynak `.spec` / `18` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.2`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -42,6 +42,15 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
   4. **Ucuncu Taraf Ikili Izleme:** Cekirdek `18` BlazeOS RPM paketi kaynaktan derlenip imzalanirken, [SOURCES.md](SOURCES.md) icinde `"Dogrulanacak"` olarak isaretlenen bazi ucuncu taraf yardimci ikililerin temiz Fedora chroot yeniden derleme sureci devam etmektedir.
 
 ---
+
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.2
+
+Bu kabuk guncellemesi ve yerellestirme surumu (`5.14.2`, `+0.00.1`, Fedora 45 tabanli), **Caelestia Shell `v2.6.0`** yukseltmesini, yeni bagimsiz `solarui-caelestia` RPM paketlemesini ve **%100 tamamlanmis 873 girdili Turkce (`tr`) katalogunu** sunar:
+
+- **Caelestia Shell `v2.6.0` (Fedora 45 / Qt 6.12 ABI — `solarui-caelestia-5.14.2-1.blaze`):** `caelestia-dots/shell v2.6.0` (`e357dfb`) tabanina yukseltildi; `Caelestia.Multimedia`, `Caelestia.Shaders`, `Caelestia.State` ve `Caelestia.I18n` dahil 12 C++ QML eklentisi Fedora 45 Podman container'inda yeniden derlendi.
+- **Tum BlazeOS / Niri / SolarUI Yamalari Tasindi:** `services/NiriService.qml`, `daemons/GameMode.qml`, `services/Weather.qml` (otomatik `ip-api.com` gizlilik yamasi), `modules/background/Background.qml` (SuperWallpaper dongu algilama ve bos `Region` maskesi), `modules/lock/*` (`BlazeClockFace` + `SetLockedHint` + opak kilit ekrani), `modules/drawers/Regions.qml` (pozitif-birlestirme Wayland girdi maskesi), `modules/nexus/pages/solarui/*`, `utils/{Icons,Paths,SysInfo}.qml` (`Quickshell.hasThemeIcon` korumasi) ve `CalcItem.qml` (`bash` geri donusu) eksiksiz korundu.
+- **Tam Turkce Yerellestirme (`873/873`, 0 fuzzy, 0 eksik — `solarui-caelestia` & `solarui-shells`):** Eski `%%%1` -> `%%1` yuzde hatasi ve yanlis `msgmerge` fuzzy tahminleri temizlendi; `translator.cpp` once gomulu `:/qt/qml/Caelestia/I18n/<lang>.mo` kaynagini okuyup ardindan `/usr/share/caelestia/translations/*.mo` yedegine dusecek ve acik `en` secimini koruyacak sekilde guncellendi. `msgfmt --check --check-format` ve `scripts/trs-check.py` sifir hata verdi; `quickshell 0.2.1` uzerinde canli dogrulandi.
+- **Mevcut Kullanicilar Icin Otomatik Yukseltme (`solarui-5.14.2-1.blaze`, `solarui-config-5.14.2-1.blaze`):** `solarui-config` artik `solarui-caelestia = 5.14.2-1.blaze` gereksinimini tasir; `CaelestiaProvider::sync_updated_user_files` (`.blaze-sync-5142-r1`) mevcut kullanicilarin `~/.config/quickshell/caelestia` agacini atomik olarak `v2.6.0` surumune yukseltir.
 
 ## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.1
 
@@ -329,7 +338,7 @@ Blaze-SolarEvolution 5.14.0
 |-- SOURCES.md                  # First-party & third-party binary provenance ledger
 |-- build_f45_final.sh          # Online ISO build script (Squashfs + xorriso + SELinux)
 |-- build_f45_offline.sh        # Offline ISO build script
-|-- packaging/                  # 16 RPM .spec files, ownership manifest & verify-repo.sh
+|-- packaging/                  # 17 RPM .spec files, ownership manifest & verify-repo.sh
 |-- blazeos_custom_apps/        # Custom-developed system tools and desktop configurations
 |   |-- etc/                    # Systemd, SDDM, PAM, and Anaconda configs
 |   |-- usr/bin/

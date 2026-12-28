@@ -97,7 +97,7 @@ StyledRect {
                 id: title
 
                 Layout.fillWidth: true
-                text: Tr.trMarked(root.modelData.title ?? "")
+                text: root.modelData.title ? Tr.trMarked(root.modelData.title) : ""
                 color: {
                     if (root.modelData.type === Toast.Success)
                         return Colours.palette.m3onSuccessContainer;
@@ -114,7 +114,7 @@ StyledRect {
             StyledText {
                 Layout.fillWidth: true
                 textFormat: Text.StyledText
-                text: Tr.trMarked(root.modelData.message ?? "")
+                text: root.modelData.message ? Tr.trMarked(root.modelData.message) : ""
                 color: {
                     if (root.modelData.type === Toast.Success)
                         return Colours.palette.m3onSuccessContainer;

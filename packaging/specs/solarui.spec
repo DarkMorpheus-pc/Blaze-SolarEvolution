@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.14.1
+Version:        5.14.2
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -105,6 +105,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
+- Bump solar-shell CaelestiaProvider sync stamp to .blaze-sync-5142-r1 for full Caelestia v2.6.0 tree sync on upgrades
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1
 - Add Unified SuperWallpaper zero-idle mode for both 3D video packs and Qt6 GPU shaders with pre-lock rewind, crisp unblurred Frame 0 blaze-lock handoff, and inotify unlock cubic ease-out glide
 - Integrate clean Option 2A SuperWallpaper rewind/mirror-seek forward choreography directly into shell-transition ("Boyut degistiriliyor...")

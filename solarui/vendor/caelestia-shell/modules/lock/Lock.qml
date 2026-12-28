@@ -4,9 +4,17 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Caelestia.Services
+import qs.services
 
 Scope {
-    property alias lock: lock
+    Component.onCompleted: {
+        if (!NiriService.isNiri)
+            Hypr.extras.batchRequest(["j/getoption misc:allow_session_lock_restore", "j/locked"], (allowRestore, locked) => {
+                if (allowRestore.bool && locked.locked)
+                    SessionManager.lockRequested();
+            });
+    }
 
     Process {
         id: lockedHintProc
@@ -18,6 +26,7 @@ Scope {
         signal unlock
 
         onSecureChanged: {
+            SessionManager.locked = secure;
             lockedHintProc.exec([
                 "busctl",
                 "--system",
@@ -43,17 +52,31 @@ Scope {
         lock: lock
     }
 
+    Connections {
+        function onLockRequested(): void {
+            lock.locked = true;
+            Qt.callLater(() => SessionManager.locked = lock.locked);
+        }
+
+        function onUnlockRequested(): void {
+            if (lock.locked)
+                lock.unlock();
+        }
+
+        target: SessionManager
+    }
+
     IpcHandler {
         function lock(): void {
-            lock.locked = true;
+            SessionManager.lockRequested();
         }
 
         function unlock(): void {
-            lock.unlock();
+            SessionManager.unlockRequested();
         }
 
         function isLocked(): bool {
-            return lock.locked || lock.secure;
+            return SessionManager.locked;
         }
 
         target: "lock"
