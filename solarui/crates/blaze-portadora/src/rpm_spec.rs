@@ -257,7 +257,7 @@ pub fn generate_fedora_rpm_spec(
     if ir.arch.len() == 1 && ir.arch[0] == "any" {
         out.push_str("BuildArch:      noarch\n");
     } else {
-        out.push_str("ExclusiveArch:  x86_64\n");
+        out.push_str(&format!("ExclusiveArch:  {}\n", crate::ir::HOST_ARCH));
     }
 
     for (idx, src) in ir.sources.iter().enumerate() {
@@ -467,7 +467,7 @@ pub fn generate_buildable_native_rpm_spec_deterministic(
     out.push_str(&format!("Summary:        {summary}\n"));
     out.push_str(&format!("License:        {license}\n"));
     out.push_str(&format!("URL:            {url}\n"));
-    out.push_str("ExclusiveArch:  x86_64\n");
+    out.push_str(&format!("ExclusiveArch:  {}\n", crate::ir::HOST_ARCH));
     out.push_str(&format!("Source0:        {clean_tarball}\n"));
     out.push_str(&format!("Provides:       portadora-pkg({name}) = {ver}-{rel}\n"));
 

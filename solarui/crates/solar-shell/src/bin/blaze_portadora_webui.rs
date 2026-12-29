@@ -1494,7 +1494,7 @@ fn collect_doctor_json() -> Value {
             "liveIso": false,
             "availableRamMiB": 0,
             "podmanStorageBackend": "unavailable",
-            "fedoraTarget": "Fedora 45 Rootless CIL (x86_64)",
+            "fedoraTarget": format!("Fedora 45 Rootless CIL ({})", std::env::consts::ARCH),
             "checkedAt": chrono::Utc::now().to_rfc3339(),
             "checks": []
         });
@@ -1525,7 +1525,7 @@ fn collect_doctor_json() -> Value {
         "liveIso": rep.is_live_iso,
         "availableRamMiB": rep.mem_available_mib,
         "podmanStorageBackend": rep.podman_storage_backend,
-        "fedoraTarget": "Fedora 45 Rootless CIL (x86_64)",
+        "fedoraTarget": format!("Fedora 45 Rootless CIL ({})", std::env::consts::ARCH),
         "checkedAt": chrono::Utc::now().to_rfc3339(),
         "checks": checks,
     })

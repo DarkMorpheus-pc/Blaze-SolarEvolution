@@ -9,7 +9,7 @@ Summary:        Universe Motion Studio (Blaze Studio) local multi-language IDE
 License:        MIT
 URL:            https://github.com/DarkMorpheus-pc/Universe-Studio
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 Requires:       webkit2gtk4.1
 Requires:       gtk3
 Requires:       git

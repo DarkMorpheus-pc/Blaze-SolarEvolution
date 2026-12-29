@@ -583,10 +583,12 @@ if [[ "$REFRESH_KERNEL_ONLY" -eq 0 && "${AVAIL_MB:-0}" -lt 1750 ]]; then
 fi
 
 # 3. Copy kernel, dmsquash-live initramfs, and standalone BERP binary FIRST so boot assets never hit ENOSPC
+LIVE_ARCH="$(uname -m)"
+[[ "$LIVE_ARCH" == "arm64" ]] && LIVE_ARCH="aarch64"
 LIVE_KERNEL=""
 LIVE_INITRD=""
 for kc in \
-    /run/initramfs/live/boot/x86_64/loader/linux \
+    "/run/initramfs/live/boot/${LIVE_ARCH}/loader/linux" \
     /run/initramfs/live/images/pxeboot/vmlinuz \
     "${SYSROOT}/boot"/vmlinuz-* \
     /boot/vmlinuz-*; do
@@ -597,7 +599,7 @@ for kc in \
 done
 
 for ic in \
-    /run/initramfs/live/boot/x86_64/loader/initrd \
+    "/run/initramfs/live/boot/${LIVE_ARCH}/loader/initrd" \
     /run/initramfs/live/images/pxeboot/initrd.img; do
     if [[ -f "$ic" ]]; then
         LIVE_INITRD="$ic"

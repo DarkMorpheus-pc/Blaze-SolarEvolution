@@ -11,6 +11,7 @@ Summary:        FireHub unified application store and update companion for Blaze
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
+# Kept x86_64-only until upstream Blaze-Fire-Hub publishes a native Electron arm64 dist.
 ExclusiveArch:  x86_64
 Requires:       gtk3
 Requires:       nss

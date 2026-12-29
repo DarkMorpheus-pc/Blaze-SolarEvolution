@@ -21,6 +21,17 @@ pub const ROOT_EXECUTION_BLOCKED_MSG: &str =
 /// Version identifier of the deterministic Portadora Security Engine included in every `AuditFingerprint`.
 pub const SECURITY_ENGINE_VERSION: &str = "portadora-sec-5.12.9";
 
+/// Native host CPU architecture string (`"x86_64"` or `"aarch64"`).
+pub const HOST_ARCH: &str = std::env::consts::ARCH;
+
+/// Returns the `/sbin/ldconfig -p` architecture tag matching `arch`.
+pub fn host_ldconfig_arch_tag(arch: &str) -> &'static str {
+    match arch {
+        "aarch64" | "arm64" => "AArch64",
+        _ => "x86-64",
+    }
+}
+
 /// Pure testable helper verifying an effective UID is non-root.
 pub fn check_euid_not_root(euid: u32) -> Result<(), String> {
     if euid == 0 {

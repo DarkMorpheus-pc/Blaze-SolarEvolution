@@ -27,7 +27,7 @@ pub const MAX_DESKTOP_ACTIONS_PER_TURN: usize = 8;
 pub const MAX_DESKTOP_PASTE_BYTES: usize = 32_768;
 
 // ============================================================================
-// Exact Linux x86_64 Kernel uinput / evdev ABI Constants & Structs
+// Exact Linux LP64 (x86_64/aarch64) Kernel uinput / evdev ABI Constants & Structs
 // ============================================================================
 
 const EV_SYN: u16 = 0x00;
@@ -875,7 +875,7 @@ unsafe fn ioctl_checked(
     req: libc::c_ulong,
     val: libc::c_int,
 ) -> Result<(), String> {
-    if libc::ioctl(fd, req, val) < 0 {
+    if libc::ioctl(fd, req, val as libc::c_ulong) < 0 {
         return Err(format!(
             "uinput ioctl 0x{:x} failed: {}",
             req,

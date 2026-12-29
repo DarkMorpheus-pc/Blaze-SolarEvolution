@@ -23,7 +23,7 @@ if [ -f /etc/blazeos-bootloader-choice ]; then
     if [ "$(tr -d ' \n\r' < /etc/blazeos-bootloader-choice 2>/dev/null || true)" = "limine" ]; then
         LIMINE_ACTIVE=1
     fi
-elif [ -f /boot/efi/EFI/limine/limine.conf ] && [ -f /boot/efi/EFI/BOOT/BOOTX64.EFI.grub-backup ]; then
+elif [ -f /boot/efi/EFI/limine/limine.conf ] && { [ -f /boot/efi/EFI/BOOT/BOOTX64.EFI.grub-backup ] || [ -f /boot/efi/EFI/BOOT/BOOTAA64.EFI.grub-backup ]; }; then
     LIMINE_ACTIVE=1
 fi
 

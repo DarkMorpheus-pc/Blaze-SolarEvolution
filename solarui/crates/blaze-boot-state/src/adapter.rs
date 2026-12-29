@@ -654,11 +654,13 @@ pub fn detect_active_bootloader(
         .ok()
         .map(|s| s.trim().to_ascii_lowercase());
     let has_limine_bin = esp_root.join("EFI/limine/BOOTX64.EFI").is_file()
+        || esp_root.join("EFI/limine/BOOTAA64.EFI").is_file()
         || esp_root.join("EFI/limine/limine.conf").is_file()
         || boot_root.join("limine-bios.sys").is_file()
         || boot_root.join("limine/limine-bios.sys").is_file();
     let has_limine_fallback_marker = esp_root.join("EFI/limine/limine.conf").is_file()
-        && esp_root.join("EFI/BOOT/BOOTX64.EFI.grub-backup").is_file();
+        && (esp_root.join("EFI/BOOT/BOOTX64.EFI.grub-backup").is_file()
+            || esp_root.join("EFI/BOOT/BOOTAA64.EFI.grub-backup").is_file());
 
     let grub_present =
         explicit_grubenv || grub_path.is_file() || grub_path.parent().is_some_and(Path::is_dir);

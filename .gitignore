@@ -21,6 +21,7 @@ f45_base/
 # Only the custom overlay in blazeos_custom_apps/ is tracked
 work_f45/rootfs/
 work_f45_stable/
+work_f45_stable_aarch64/
 
 # Large prebuilt Electron binaries (>100MB limit on GitHub)
 blazeos_custom_apps/opt/FireHub/
@@ -101,6 +102,9 @@ solarevolution-evaluation/security/*.html
 *.src.rpm
 rpmbuild/
 packaging/out/
+packaging/out-aarch64/
+dist/
+staging/
 repo/
 *.asc.secret
 

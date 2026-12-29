@@ -326,6 +326,37 @@ fn probe_qemu_runtime_libs(paths: &BsmPaths, qemu_bin: &Path) -> Result<String, 
     }
 }
 
+/// Evaluates whether `arch` supports KVM-accelerated x86_64 macOS guests (BSM / reims-vgpu).
+pub fn evaluate_arch_check(arch: &str) -> (DoctorCheck, Option<String>, bool) {
+    if arch == "x86_64" {
+        (
+            DoctorCheck {
+                id: "arch".into(),
+                label: "Mimari / Architecture".into(),
+                status: CheckStatus::Pass,
+                detail: "x86_64 (KVM hizlandirmali macOS misafiri destekleniyor)".into(),
+            },
+            None,
+            false,
+        )
+    } else {
+        (
+            DoctorCheck {
+                id: "arch".into(),
+                label: "Mimari / Architecture".into(),
+                status: CheckStatus::Fail,
+                detail: format!(
+                    "{arch} — Portadora macOS (BSM) x86_64 KVM donanim sanallastirmasi gerektirir; ARM64 /dev/kvm x86_64 macOS misafirini hizlandiramaz"
+                ),
+            },
+            Some(
+                "Portadora macOS (BSM) yalnizca x86_64 KVM donaniminda desteklenir; ARM64 makinelerde yerel KVM Linux/Windows sanal makineleri icin Cyber QEMU aracini kullanin.".into(),
+            ),
+            true,
+        )
+    }
+}
+
 /// Runs a full live diagnostic probe against this Linux / BlazeOS host.
 pub fn run_host_doctor(paths: &BsmPaths) -> HostDoctorReport {
     let kernel_version = read_kernel_version();
@@ -406,21 +437,13 @@ pub fn run_host_doctor(paths: &BsmPaths) -> HostDoctorReport {
     let mut degraded = false;
 
     // Arch check
-    if arch == "x86_64" {
-        checks.push(DoctorCheck {
-            id: "arch".into(),
-            label: "Mimari / Architecture".into(),
-            status: CheckStatus::Pass,
-            detail: "x86_64 (KVM hizlandirmali macOS misafiri destekleniyor)".into(),
-        });
-    } else {
-        checks.push(DoctorCheck {
-            id: "arch".into(),
-            label: "Mimari / Architecture".into(),
-            status: CheckStatus::Warn,
-            detail: format!("{arch} — x86_64 disinda TCG emulasyonu gerekir"),
-        });
-        degraded = true;
+    let (arch_check, arch_rec, arch_blocked) = evaluate_arch_check(&arch);
+    checks.push(arch_check);
+    if let Some(rec) = arch_rec {
+        recommendations.push(rec);
+    }
+    if arch_blocked {
+        blocked = true;
     }
 
     // Kernel check
@@ -768,5 +791,19 @@ GPU2:
             parse_ldd_missing_libs(sample),
             vec!["libspice-server.so.1", "libbz2.so.1.0"]
         );
+    }
+
+    #[test]
+    fn arch_check_passes_x86_64_and_blocks_aarch64() {
+        let (x86_chk, x86_rec, x86_blocked) = evaluate_arch_check("x86_64");
+        assert_eq!(x86_chk.status, CheckStatus::Pass);
+        assert!(x86_rec.is_none());
+        assert!(!x86_blocked);
+
+        let (arm_chk, arm_rec, arm_blocked) = evaluate_arch_check("aarch64");
+        assert_eq!(arm_chk.status, CheckStatus::Fail);
+        assert!(arm_blocked);
+        assert!(arm_chk.detail.contains("aarch64"));
+        assert!(arm_rec.as_deref().is_some_and(|r| r.contains("Cyber QEMU")));
     }
 }

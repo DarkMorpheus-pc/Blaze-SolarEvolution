@@ -1,0 +1,541 @@
+name: Blaze ARM64 (aarch64) Native Build & Check
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "solarui/**"
+      - "niri-src/**"
+      - "packaging/**"
+      - "build_f45_final.sh"
+      - "scripts/arm64-cloud-bootstrap.sh"
+      - "scripts/prepare-arm64-base.sh"
+      - "scripts/test-arm64-qemu.sh"
+      - "scripts/patch_f45_initrd.sh"
+      - "scripts/prepare-arm64-base.sh"
+      - "scripts/stage-arm64-overlay.sh"
+      - "tests/test_arm64_*.py"
+      - ".github/workflows/arm64-build.yml"
+  pull_request:
+    branches: [ main ]
+    paths:
+      - "solarui/**"
+      - "niri-src/**"
+      - "packaging/**"
+      - "build_f45_final.sh"
+      - "scripts/patch_f45_initrd.sh"
+      - "scripts/prepare-arm64-base.sh"
+      - "scripts/stage-arm64-overlay.sh"
+      - "tests/test_arm64_*.py"
+      - ".github/workflows/arm64-build.yml"
+  workflow_dispatch:
+    inputs:
+      target_releasever:
+        description: "Target Fedora ARM64 container releasever"
+        type: choice
+        required: false
+        default: "45"
+        options:
+          - "45"
+          - "46"
+      run_unit_tests:
+        description: "Run cargo test --workspace --lib on native aarch64"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-solarui-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    container:
+      image: registry.fedoraproject.org/fedora:${{ github.event.inputs.target_releasever || '45' }}
+    steps:
+      - name: Verify Native ARM64 Runner
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          echo "Detected container architecture: $ARCH"
+          test "$ARCH" = "aarch64"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Native Fedora ARM64 Build Dependencies
+        run: |
+          set -euo pipefail
+          dnf -y -q install \
+            rust cargo gcc pkgconf-pkg-config \
+            gtk4-devel gdk-pixbuf2-devel cairo-devel cairo-gobject-devel \
+            pango-devel libxcrypt-devel \
+            rpm-build file tar git python3 binutils
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo Registry and Build Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry/index
+            /root/.cargo/registry/cache
+            /root/.cargo/git/db
+            solarui/target
+          key: arm64-f${{ github.event.inputs.target_releasever || '45' }}-cargo-${{ hashFiles('solarui/Cargo.lock', 'solarui/Cargo.toml', 'solarui/crates/*/Cargo.toml') }}
+          restore-keys: |
+            arm64-f${{ github.event.inputs.target_releasever || '45' }}-cargo-
+
+      - name: Build SolarUI Workspace (Release, aarch64)
+        working-directory: solarui
+        run: |
+          set -euo pipefail
+          RUSTFLAGS="--remap-path-prefix=${HOME}=/build" cargo build --release --workspace --locked
+
+      - name: Compile Workspace Tests (aarch64)
+        working-directory: solarui
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked --no-run
+
+      - name: Run Library Unit Tests (aarch64)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_unit_tests }}
+        working-directory: solarui
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked --lib --no-fail-fast
+
+      - name: Verify ELF Architecture and Stage Artifact
+        run: |
+          set -euo pipefail
+          OUT_DIR="dist/aarch64-bin"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          COUNT=0
+          for bin in solarui/target/release/*; do
+            [ -f "$bin" ] && [ -x "$bin" ] || continue
+            case "$(basename "$bin")" in
+              *.so|*.d|*.rlib|*.rmeta) continue ;;
+            esac
+            INFO="$(file -b "$bin")"
+            if echo "$INFO" | grep -q "ELF 64-bit"; then
+              echo "$INFO" | grep -q "ARM aarch64" || {
+                echo "ERROR: Non-aarch64 ELF binary produced: $bin ($INFO)" >&2
+                exit 1
+              }
+              cp -a "$bin" "$OUT_DIR/"
+              COUNT=$((COUNT + 1))
+            fi
+          done
+          test "$COUNT" -gt 0
+          echo "Verified and staged $COUNT native aarch64 ELF binaries."
+          (cd "$OUT_DIR" && sha256sum ./* > ../aarch64-bin.sha256)
+          cat dist/aarch64-bin.sha256
+
+      - name: Check RPM Specs Parseability on aarch64 (noarch + multi-arch)
+        run: |
+          set -euo pipefail
+          CHECKED=0
+          for spec in packaging/specs/*.spec; do
+            if grep -qE '^ExclusiveArch:[[:space:]]+x86_64[[:space:]]*$' "$spec"; then
+              echo "Skipping x86_64-only spec: $spec"
+              continue
+            fi
+            echo "Checking aarch64 spec: $spec"
+            rpmspec -P --target aarch64-linux "$spec" > /dev/null
+            CHECKED=$((CHECKED + 1))
+          done
+          test "$CHECKED" -ge 16
+          echo "Verified $CHECKED RPM specs parse cleanly on aarch64-linux."
+
+      - name: Upload Native ARM64 SolarUI Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blaze-solarui-aarch64-f${{ github.event.inputs.target_releasever || '45' }}
+          path: dist/aarch64-bin/
+          retention-days: 14
+          if-no-files-found: error
+
+  build-niri-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    container:
+      image: registry.fedoraproject.org/fedora:${{ github.event.inputs.target_releasever || '45' }}
+    steps:
+      - name: Verify Native ARM64 Runner
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "aarch64"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Niri Fedora ARM64 Build Dependencies
+        run: |
+          set -euo pipefail
+          dnf -y -q install \
+            rust cargo gcc clang pkgconf-pkg-config binutils file \
+            systemd-devel mesa-libgbm-devel libxkbcommon-devel wayland-devel \
+            libinput-devel dbus-devel libseat-devel libdisplay-info-devel \
+            pipewire-devel pango-devel cairo-gobject-devel
+
+      - name: Cache Niri Cargo Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry/index
+            /root/.cargo/registry/cache
+            /root/.cargo/git/db
+            niri-src/target
+          key: arm64-f${{ github.event.inputs.target_releasever || '45' }}-niri-${{ hashFiles('niri-src/Cargo.lock', 'niri-src/Cargo.toml') }}
+          restore-keys: |
+            arm64-f${{ github.event.inputs.target_releasever || '45' }}-niri-
+
+      - name: Build Patched BlazeOS Niri Compositor (aarch64)
+        working-directory: niri-src
+        run: |
+          set -euo pipefail
+          RUSTFLAGS="--remap-path-prefix=${HOME}=/build" cargo build --release --locked
+
+      - name: Verify and Stage Native ARM64 Niri Binary
+        run: |
+          set -euo pipefail
+          OUT_DIR="dist/aarch64-niri"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          cp -a niri-src/target/release/niri "$OUT_DIR/niri"
+          strip --strip-unneeded "$OUT_DIR/niri"
+          INFO="$(file -b "$OUT_DIR/niri")"
+          echo "$INFO" | grep -q "ARM aarch64" || {
+            echo "ERROR: niri is not ARM aarch64: $INFO" >&2
+            exit 1
+          }
+          (cd "$OUT_DIR" && sha256sum niri > ../aarch64-niri.sha256)
+          cat dist/aarch64-niri.sha256
+
+      - name: Upload Native ARM64 Niri Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blaze-niri-aarch64-f${{ github.event.inputs.target_releasever || '45' }}
+          path: dist/aarch64-niri/
+          retention-days: 14
+          if-no-files-found: error
+
+  build-vendor-shells-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    container:
+      image: registry.fedoraproject.org/fedora:${{ github.event.inputs.target_releasever || '45' }}
+    steps:
+      - name: Verify Native ARM64 Runner
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "aarch64"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Native Shell Build Dependencies (Noctalia, Caelestia, M3Shapes)
+        run: |
+          set -euo pipefail
+          dnf -y -q install \
+            gcc gcc-c++ meson ninja-build cmake pkgconf-pkg-config git gettext file binutils tar zstd \
+            wayland-devel wayland-protocols-devel libEGL-devel mesa-libGLES-devel \
+            freetype-devel fontconfig-devel cairo-devel pango-devel harfbuzz-devel \
+            libxkbcommon-devel glib2-devel libsecret-devel libsodium-devel \
+            sdbus-cpp-devel pipewire-devel wireplumber-devel pam-devel polkit-devel \
+            libcurl-devel libwebp-devel libjxl-devel libsndfile-devel librsvg2-devel \
+            libqalculate-devel libxml2-devel md4c-devel tomlplusplus-devel libical-devel \
+            json-devel stb_image_resize2-devel stb_image_write-devel jemalloc-devel \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel qt6-qtshadertools-devel \
+            aubio-devel fftw-devel iniparser-devel alsa-lib-devel lm_sensors-devel
+
+      - name: Build Noctalia Shell (Meson, aarch64)
+        run: |
+          set -euo pipefail
+          meson setup /tmp/build-noctalia solarui/vendor/noctalia \
+            --buildtype=release \
+            --prefix=/usr \
+            -Dtests=disabled \
+            -Dnative_optimizations=false
+          ninja -C /tmp/build-noctalia
+          DESTDIR="$(pwd)/dist/aarch64-shells" ninja -C /tmp/build-noctalia install
+
+      - name: Build Pinned libcava (v1.0.0) and Caelestia Qt6 QML Plugins (aarch64)
+        run: |
+          set -euo pipefail
+          CAVA_SRC="/tmp/src-libcava"
+          rm -rf "$CAVA_SRC" /tmp/build-libcava /tmp/build-caelestia
+          mkdir -p "$CAVA_SRC"
+          git -C "$CAVA_SRC" init -q
+          git -C "$CAVA_SRC" remote add origin https://github.com/LukashonakV/cava.git
+          git -C "$CAVA_SRC" fetch --depth 1 origin f03278ef9e5e7948fb206453d2f02758f8db216c
+          git -C "$CAVA_SRC" checkout -q FETCH_HEAD
+          meson setup /tmp/build-libcava "$CAVA_SRC" \
+            --buildtype=release \
+            --prefix=/usr \
+            --libdir=lib64 \
+            -Dcava_font=false
+          ninja -C /tmp/build-libcava
+          ninja -C /tmp/build-libcava install
+          mkdir -p dist/aarch64-shells/usr/lib64/quickshell
+          cp -a /usr/lib64/libcava.so.1* dist/aarch64-shells/usr/lib64/quickshell/
+
+          cmake -S solarui/vendor/caelestia-shell -B /tmp/build-caelestia -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DENABLE_MODULES=plugin \
+            -DVERSION=2.6.0 \
+            -DGIT_REVISION=blazeos \
+            -DINSTALL_QMLDIR=lib64/quickshell/qml
+          cmake --build /tmp/build-caelestia
+          DESTDIR="$(pwd)/dist/aarch64-shells" cmake --install /tmp/build-caelestia
+
+      - name: Build Pinned M3Shapes QML Plugin (aarch64)
+        run: |
+          set -euo pipefail
+          M3_SRC="/tmp/src-m3shapes"
+          rm -rf "$M3_SRC" /tmp/build-m3shapes
+          mkdir -p "$M3_SRC"
+          git -C "$M3_SRC" init -q
+          git -C "$M3_SRC" remote add origin https://github.com/soramanew/m3shapes.git
+          git -C "$M3_SRC" fetch --depth 1 origin 32ad9ce328bb77ed349b40a3be10ee9ea610b8ab
+          git -C "$M3_SRC" checkout -q FETCH_HEAD
+          cmake -S "$M3_SRC" -B /tmp/build-m3shapes -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DQT_QML_INSTALL_DIR=lib64/qt6/qml
+          cmake --build /tmp/build-m3shapes
+          DESTDIR="$(pwd)/dist/aarch64-shells" cmake --install /tmp/build-m3shapes
+
+      - name: Verify All Native Shell ELF Outputs, Required RPM Paths, and Archive Symlinks
+        run: |
+          set -euo pipefail
+          test -x dist/aarch64-shells/usr/bin/noctalia
+          test -f dist/aarch64-shells/usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-core.so
+          test -f dist/aarch64-shells/usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-i18n.so
+          test -f dist/aarch64-shells/usr/lib64/quickshell/libcava.so.1.0.0
+          ls dist/aarch64-shells/usr/lib64/qt6/qml/M3Shapes/*.so >/dev/null
+
+          COUNT=0
+          while IFS= read -r -d '' f; do
+            INFO="$(file -b "$f")"
+            if echo "$INFO" | grep -q "ELF 64-bit"; then
+              echo "$INFO" | grep -q "ARM aarch64" || {
+                echo "ERROR: Non-aarch64 ELF produced in shells artifact: $f ($INFO)" >&2
+                exit 1
+              }
+              COUNT=$((COUNT + 1))
+            fi
+          done < <(find dist/aarch64-shells -type f -print0)
+          test "$COUNT" -gt 0
+          echo "Verified $COUNT native aarch64 shell ELF binaries/plugins."
+          mkdir -p dist/aarch64-shells-pkg
+          tar --zstd -cf dist/aarch64-shells-pkg/aarch64-shells.tar.zst -C dist/aarch64-shells .
+          (cd dist/aarch64-shells-pkg && sha256sum aarch64-shells.tar.zst > SHA256SUMS)
+          cat dist/aarch64-shells-pkg/SHA256SUMS
+
+      - name: Upload Native ARM64 Shells Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blaze-shells-native-aarch64-f${{ github.event.inputs.target_releasever || '45' }}
+          path: dist/aarch64-shells-pkg/
+          retention-days: 14
+          if-no-files-found: error
+
+  build-sister-apps-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    container:
+      image: registry.fedoraproject.org/fedora:${{ github.event.inputs.target_releasever || '45' }}
+    steps:
+      - name: Verify Native ARM64 Runner
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "aarch64"
+
+      - name: Install Native Sister-App Build Dependencies (Tauri v2, PipeWire, FFmpeg, Rust, Node)
+        run: |
+          set -euo pipefail
+          dnf -y -q install \
+            rust cargo gcc gcc-c++ clang clang-devel cmake pkgconf-pkg-config git binutils file tar zstd \
+            nodejs nodejs-npm \
+            webkit2gtk4.1-devel gtk3-devel libsoup3-devel librsvg2-devel \
+            libayatana-appindicator-gtk3-devel openssl-devel zlib-ng-compat-devel \
+            pipewire-devel libva-devel ffmpeg-free-devel
+
+      - name: Cache Cargo Registry for Sister Apps
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry/index
+            /root/.cargo/registry/cache
+            /root/.cargo/git/db
+          key: arm64-f${{ github.event.inputs.target_releasever || '45' }}-sister-cargo-v1
+          restore-keys: |
+            arm64-f${{ github.event.inputs.target_releasever || '45' }}-sister-cargo-
+
+      - name: Build BlazeHouse (aarch64, pinned commit)
+        run: |
+          set -euo pipefail
+          SRC="/tmp/src-blazehouse"
+          rm -rf "$SRC" && mkdir -p "$SRC" dist/aarch64-sister-apps/usr/bin
+          git -C "$SRC" init -q
+          git -C "$SRC" remote add origin https://github.com/DarkMorpheus-pc/BlazeHouse-.git
+          git -C "$SRC" fetch --depth 1 origin 06a1a73e4910ec7e4494793611c5018ca0940c8d
+          git -C "$SRC" checkout -q FETCH_HEAD
+          (cd "$SRC/modern-ui" && npm ci --no-audit --no-fund && npm run build)
+          (cd "$SRC/modern-ui/src-tauri" && \
+            CFLAGS="-ffile-prefix-map=${HOME}=/build -fmacro-prefix-map=${HOME}=/build" \
+            RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=/tmp=/build" \
+            cargo build --release --locked)
+          install -m 0755 "$SRC/modern-ui/src-tauri/target/release/blaze-house" dist/aarch64-sister-apps/usr/bin/blaze-house
+          strip --strip-unneeded dist/aarch64-sister-apps/usr/bin/blaze-house
+          rm -rf "$SRC"
+
+      - name: Build BlazeMotion (aarch64, pinned commit)
+        run: |
+          set -euo pipefail
+          SRC="/tmp/src-blazemotion"
+          rm -rf "$SRC" && mkdir -p "$SRC" dist/aarch64-sister-apps/usr/bin
+          git -C "$SRC" init -q
+          git -C "$SRC" remote add origin https://github.com/DarkMorpheus-pc/BlazeMotion.git
+          git -C "$SRC" fetch --depth 1 origin fb6534ceb40799a3fed502534d0ab40729c6cb9f
+          git -C "$SRC" checkout -q FETCH_HEAD
+          (cd "$SRC/ui" && npm ci --no-audit --no-fund && npm run build)
+          (cd "$SRC" && \
+            CFLAGS="-ffile-prefix-map=${HOME}=/build -fmacro-prefix-map=${HOME}=/build" \
+            RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=/tmp=/build" \
+            cargo build --release --locked)
+          for bin in blaze-motion blaze-motiond blaze-capture blazectl; do
+            install -m 0755 "$SRC/target/release/$bin" "dist/aarch64-sister-apps/usr/bin/$bin"
+            strip --strip-unneeded "dist/aarch64-sister-apps/usr/bin/$bin"
+          done
+          rm -rf "$SRC"
+
+      - name: Build Universe Motion Studio (aarch64, pinned commit)
+        run: |
+          set -euo pipefail
+          SRC="/tmp/src-universe-studio"
+          rm -rf "$SRC" && mkdir -p "$SRC" dist/aarch64-sister-apps/usr/bin
+          git -C "$SRC" init -q
+          git -C "$SRC" remote add origin https://github.com/DarkMorpheus-pc/Universe-Studio.git
+          git -C "$SRC" fetch --depth 1 origin 4cb7fba0c3d643de7fcbe5668b74c6dc3964ad0b
+          git -C "$SRC" checkout -q FETCH_HEAD
+          (cd "$SRC/universe-motion-studio-dec-15-2026-11-04-09-pm" && npm ci --no-audit --no-fund && npm run build)
+          (cd "$SRC" && \
+            CFLAGS="-ffile-prefix-map=${HOME}=/build -fmacro-prefix-map=${HOME}=/build" \
+            RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=/tmp=/build" \
+            cargo build --release --locked -p universe-studio-tauri --features custom-protocol)
+          install -m 0755 "$SRC/target/release/universe-studio-tauri" dist/aarch64-sister-apps/usr/bin/universe-motion-studio
+          strip --strip-unneeded dist/aarch64-sister-apps/usr/bin/universe-motion-studio
+          rm -rf "$SRC"
+
+      - name: Build Blaze Continuum (aarch64, pinned commit)
+        run: |
+          set -euo pipefail
+          SRC="/tmp/src-blaze-universe"
+          rm -rf "$SRC" && mkdir -p "$SRC" dist/aarch64-sister-apps/usr/bin
+          git -C "$SRC" init -q
+          git -C "$SRC" remote add origin https://github.com/DarkMorpheus-pc/Blaze-Universe-.git
+          git -C "$SRC" fetch --depth 1 origin dcb1c5c6ecea9c70c3d329d23832d0dd634dacec
+          git -C "$SRC" checkout -q FETCH_HEAD
+          (cd "$SRC" && \
+            RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=/tmp=/build" \
+            cargo build --release --locked -p blaze-continuum)
+          install -m 0755 "$SRC/target/release/blaze-continuum" dist/aarch64-sister-apps/usr/bin/blaze-continuum
+          strip --strip-unneeded dist/aarch64-sister-apps/usr/bin/blaze-continuum
+          rm -rf "$SRC"
+
+      - name: Verify Native ARM64 Sister-App ELFs and Pack Archive
+        run: |
+          set -euo pipefail
+          REQUIRED=(
+            blaze-house
+            blaze-motion
+            blaze-motiond
+            blaze-capture
+            blazectl
+            universe-motion-studio
+            blaze-continuum
+          )
+          for bin in "${REQUIRED[@]}"; do
+            p="dist/aarch64-sister-apps/usr/bin/$bin"
+            test -x "$p"
+            INFO="$(file -b "$p")"
+            echo "$INFO" | grep -q "ELF 64-bit" || { echo "ERROR: not ELF64: $p ($INFO)" >&2; exit 1; }
+            echo "$INFO" | grep -q "ARM aarch64" || { echo "ERROR: not ARM aarch64: $p ($INFO)" >&2; exit 1; }
+          done
+          mkdir -p dist/aarch64-sister-apps-pkg
+          tar --zstd -cf dist/aarch64-sister-apps-pkg/aarch64-sister-apps.tar.zst -C dist/aarch64-sister-apps .
+          (cd dist/aarch64-sister-apps-pkg && sha256sum aarch64-sister-apps.tar.zst > SHA256SUMS)
+          cat dist/aarch64-sister-apps-pkg/SHA256SUMS
+
+      - name: Upload Native ARM64 Sister Apps Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blaze-sister-apps-aarch64-f${{ github.event.inputs.target_releasever || '45' }}
+          path: dist/aarch64-sister-apps-pkg/
+          retention-days: 14
+          if-no-files-found: error
+
+  verify-arm64-suite:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    needs:
+      - build-solarui-arm64
+      - build-niri-arm64
+      - build-vendor-shells-arm64
+      - build-sister-apps-arm64
+    container:
+      image: registry.fedoraproject.org/fedora:${{ github.event.inputs.target_releasever || '45' }}
+    steps:
+      - name: Verify Native ARM64 Runner
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "aarch64"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Verification Tools
+        run: |
+          set -euo pipefail
+          dnf -y -q install python3 python3-pyyaml rpm-build cpio zstd tar fakeroot gnupg2 createrepo_c git file
+
+      - name: Download Native ARM64 Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/arm64-artifacts
+
+      - name: Stage Clean aarch64 Overlay and Run Full 16-Spec RPM Dry-Run Gate
+        env:
+          TARGET_REL: ${{ github.event.inputs.target_releasever || '45' }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_REL" =~ ^[0-9]+$ ]] || { echo "ERROR: invalid TARGET_REL=$TARGET_REL" >&2; exit 2; }
+          (cd "/tmp/arm64-artifacts/blaze-shells-native-aarch64-f${TARGET_REL}" && sha256sum --check --status SHA256SUMS)
+          (cd "/tmp/arm64-artifacts/blaze-sister-apps-aarch64-f${TARGET_REL}" && sha256sum --check --status SHA256SUMS)
+          bash scripts/stage-arm64-overlay.sh \
+            --solarui-bins "/tmp/arm64-artifacts/blaze-solarui-aarch64-f${TARGET_REL}" \
+            --niri-bin "/tmp/arm64-artifacts/blaze-niri-aarch64-f${TARGET_REL}/niri" \
+            --shells-dir "/tmp/arm64-artifacts/blaze-shells-native-aarch64-f${TARGET_REL}/aarch64-shells.tar.zst" \
+            --extra-root "/tmp/arm64-artifacts/blaze-sister-apps-aarch64-f${TARGET_REL}/aarch64-sister-apps.tar.zst" \
+            --out /tmp/blaze-arm64-overlay
+          packaging/build-rpms.sh \
+            --arch aarch64 \
+            --overlay /tmp/blaze-arm64-overlay \
+            --dry-run
+
+      - name: Run ARM64 Twin-Lane, Phase 1B, and Phase 2 Test Suites Natively
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v \
+            tests.test_arm64_twin_lane_updates \
+            tests.test_arm64_phase1b \
+            tests.test_arm64_phase2

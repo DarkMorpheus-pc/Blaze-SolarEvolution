@@ -689,6 +689,10 @@ pub fn is_game_installed(steam_app_id: Option<&str>, exec: &str, id: &str) -> bo
             home.join(".local/share/Steam/steamapps"),
             home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps"),
             home.join(".var/app/com.valvesoftware.Steam/.steam/steam/steamapps"),
+            PathBuf::from(format!(
+                "/var/lib/flatpak/app/com.valvesoftware.Steam/{}/stable/active/files/share/steamapps",
+                std::env::consts::ARCH
+            )),
             PathBuf::from("/var/lib/flatpak/app/com.valvesoftware.Steam/x86_64/stable/active/files/share/steamapps"),
         ];
         for s_dir in &steam_dirs {

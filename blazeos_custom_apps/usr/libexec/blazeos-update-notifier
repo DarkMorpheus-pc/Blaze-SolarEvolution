@@ -13,12 +13,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from typing import Any
+from urllib.parse import urlparse
 
 VENDOR_CHANNEL_CONF_PATH = Path("/usr/share/blazeos/defaults/update-channel.conf")
 CHANNEL_CONF_PATH = Path("/etc/blazeos/update-channel.conf")
@@ -53,9 +55,17 @@ def validate_manifest_url(url: str, allow_local_test_url: bool = False) -> str:
     cleaned = url.strip()
     if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
         raise ValueError("Invalid whitespace or control characters in manifest URL")
-    if cleaned.startswith("https://"):
+    parsed = urlparse(cleaned)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"Refusing URL with embedded credentials/userinfo: {cleaned}")
+    if parsed.scheme == "https" and parsed.hostname:
         return cleaned
-    if allow_local_test_url and cleaned.startswith("http://127.0.0.1:"):
+    if (
+        allow_local_test_url
+        and parsed.scheme == "http"
+        and parsed.hostname == "127.0.0.1"
+        and parsed.port is not None
+    ):
         return cleaned
     raise ValueError(f"Refusing non-HTTPS manifest URL: {cleaned}")
 
@@ -157,6 +167,35 @@ def _read_os_version() -> str:
     return "5"
 
 
+def normalize_arch(raw_arch: str | None = None) -> str:
+    val = (raw_arch if raw_arch is not None else platform.machine()).strip().lower()
+    if val in ("x86_64", "amd64", "x64"):
+        return "x86_64"
+    if val in ("aarch64", "arm64"):
+        return "aarch64"
+    return val or "x86_64"
+
+
+def resolve_arch_manifest_urls(base_url: str, target_arch: str | None = None) -> list[str]:
+    """Return ordered HTTPS manifest candidate URLs for the host architecture.
+
+    Tries the architecture-isolated lane manifest (`.../repo/<arch>/channel.json`)
+    first so x86_64 and aarch64 never trigger cross-architecture ghost notifications,
+    falling back to `base_url` (`.../repo/channel.json`) for backward compatibility.
+    """
+    arch = normalize_arch(target_arch)
+    expanded = base_url.strip().replace("$basearch", arch).replace("${basearch}", arch)
+    if not expanded:
+        return []
+    candidates: list[str] = []
+    if expanded.endswith("/repo/channel.json"):
+        lane_url = expanded[: -len("/repo/channel.json")] + f"/repo/{arch}/channel.json"
+        candidates.append(lane_url)
+    if expanded not in candidates:
+        candidates.append(expanded)
+    return candidates
+
+
 def fetch_manifest(url: str, allow_local_test_url: bool = False) -> dict[str, Any]:
     safe_url = validate_manifest_url(url, allow_local_test_url=allow_local_test_url)
     curl_cmd = [
@@ -205,14 +244,66 @@ def query_installed_rpms(pkg_names: list[str]) -> dict[str, str]:
     return installed
 
 
+def fetch_arch_manifest(
+    base_url: str,
+    target_arch: str | None = None,
+    allow_local_test_url: bool = False,
+) -> dict[str, Any]:
+    last_exc: Exception | None = None
+    for candidate in resolve_arch_manifest_urls(base_url, target_arch=target_arch):
+        try:
+            return fetch_manifest(candidate, allow_local_test_url=allow_local_test_url)
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    raise ValueError("No valid manifest URL candidates resolved")
+
+
 def evaluate_updates(
     manifest: dict[str, Any],
     installed: dict[str, str],
     current_releasever: str,
+    target_arch: str | None = None,
 ) -> dict[str, Any]:
-    remote_pkgs = manifest.get("packages") or {}
-    if not isinstance(remote_pkgs, dict):
-        remote_pkgs = {}
+    arch = normalize_arch(target_arch) if target_arch is not None else None
+    manifest_arch_raw = manifest.get("arch")
+    manifest_arch = normalize_arch(str(manifest_arch_raw)) if isinstance(manifest_arch_raw, str) and manifest_arch_raw.strip() else None
+
+    remote_pkgs: dict[str, Any] = {}
+    core_pkgs: list[Any] = []
+
+    if arch is not None and manifest_arch is not None:
+        # Dedicated lane manifest: ignore completely if arch does not match host
+        if manifest_arch == arch:
+            raw_p = manifest.get("packages")
+            if isinstance(raw_p, dict):
+                remote_pkgs = raw_p
+            raw_c = manifest.get("core_packages")
+            if isinstance(raw_c, list):
+                core_pkgs = raw_c
+    elif arch is not None and isinstance(manifest.get("packages_by_arch"), dict):
+        # Multi-lane unified root manifest: read strictly from our architecture's lane
+        pba = manifest["packages_by_arch"]
+        raw_p = pba.get(arch)
+        if isinstance(raw_p, dict):
+            remote_pkgs = raw_p
+        cba = manifest.get("core_packages_by_arch")
+        if isinstance(cba, dict) and isinstance(cba.get(arch), list):
+            core_pkgs = cba[arch]
+        elif remote_pkgs and isinstance(manifest.get("core_packages"), list):
+            core_pkgs = [p for p in manifest["core_packages"] if p in remote_pkgs]
+    else:
+        # Legacy single-arch manifest (no "arch" / no "packages_by_arch"):
+        # safe for x86_64 or unspecified callers; do not leak x86_64 packages to aarch64.
+        if arch in (None, "x86_64"):
+            raw_p = manifest.get("packages")
+            if isinstance(raw_p, dict):
+                remote_pkgs = raw_p
+            raw_c = manifest.get("core_packages")
+            if isinstance(raw_c, list):
+                core_pkgs = raw_c
 
     upgrades: list[dict[str, str]] = []
     for pkg, remote_vr in sorted(remote_pkgs.items()):
@@ -223,14 +314,23 @@ def evaluate_updates(
             upgrades.append({"name": pkg, "current": local_vr, "available": remote_vr})
 
     missing_core: list[dict[str, str]] = []
-    core_pkgs = manifest.get("core_packages") or []
     if "blaze-release" in installed and isinstance(core_pkgs, list):
         for pkg in core_pkgs:
             if isinstance(pkg, str) and pkg in remote_pkgs and pkg not in installed:
                 missing_core.append({"name": pkg, "available": str(remote_pkgs[pkg])})
 
     major_upgrade: dict[str, str] | None = None
-    ut = manifest.get("upgrade_target")
+    ut: Any = None
+    if arch is not None and manifest_arch is not None:
+        if manifest_arch == arch:
+            ut = manifest.get("upgrade_target")
+    elif arch is not None and isinstance(manifest.get("upgrade_target_by_arch"), dict):
+        ut = manifest["upgrade_target_by_arch"].get(arch)
+    elif arch is not None and isinstance(manifest.get("packages_by_arch"), dict):
+        # Multi-lane manifest without upgrade_target_by_arch: never leak top-level x86_64 target onto aarch64
+        ut = manifest.get("upgrade_target") if arch == "x86_64" else None
+    elif arch in (None, "x86_64"):
+        ut = manifest.get("upgrade_target")
     if isinstance(ut, dict) and bool(ut.get("ready")):
         target_ver = str(ut.get("target_releasever") or "").strip()
         if target_ver.isdigit() and current_releasever.isdigit() and int(target_ver) > int(current_releasever):
@@ -378,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="BlazeHouse desktop update notifier")
     parser.add_argument("--channel-conf", type=Path, default=CHANNEL_CONF_PATH)
     parser.add_argument("--manifest-url", type=str, default=None)
+    parser.add_argument("--arch", type=str, default=None)
     parser.add_argument("--allow-local-test-url", action="store_true")
     parser.add_argument("--force-live", action="store_true")
     parser.add_argument("--force-notify", action="store_true")
@@ -409,19 +510,38 @@ def main(argv: list[str] | None = None) -> int:
 
     manifest_url = args.manifest_url or conf.get("repo_manifest_url") or DEFAULT_CHANNEL_URL
     current_releasever = conf.get("current_releasever") or "45"
+    host_arch = normalize_arch(args.arch)
 
     try:
-        manifest = fetch_manifest(manifest_url, allow_local_test_url=args.allow_local_test_url)
+        if args.manifest_url:
+            expanded_url = manifest_url.strip().replace("$basearch", host_arch).replace("${basearch}", host_arch)
+            manifest = fetch_manifest(expanded_url, allow_local_test_url=args.allow_local_test_url)
+        else:
+            manifest = fetch_arch_manifest(
+                manifest_url,
+                target_arch=host_arch,
+                allow_local_test_url=args.allow_local_test_url,
+            )
     except Exception as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 0
 
-    remote_pkgs = list((manifest.get("packages") or {}).keys())
+    raw_arch = manifest.get("arch")
+    manifest_arch = normalize_arch(str(raw_arch)) if isinstance(raw_arch, str) and raw_arch.strip() else None
+    if manifest_arch is not None:
+        raw_pkgs = manifest.get("packages") if manifest_arch == host_arch else {}
+        remote_pkgs = list(raw_pkgs.keys()) if isinstance(raw_pkgs, dict) else []
+    elif isinstance(manifest.get("packages_by_arch"), dict):
+        lane_map = manifest["packages_by_arch"].get(host_arch)
+        remote_pkgs = list(lane_map.keys()) if isinstance(lane_map, dict) else []
+    else:
+        raw_pkgs = manifest.get("packages") if host_arch == "x86_64" else {}
+        remote_pkgs = list(raw_pkgs.keys()) if isinstance(raw_pkgs, dict) else []
     if "blaze-release" not in remote_pkgs:
         remote_pkgs.append("blaze-release")
     installed = query_installed_rpms(remote_pkgs)
-    result = evaluate_updates(manifest, installed, current_releasever)
+    result = evaluate_updates(manifest, installed, current_releasever, target_arch=host_arch)
 
     state_path = cache_state_path()
     last_fp = load_last_fingerprint(state_path)
@@ -440,6 +560,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "ok": True,
+                    "arch": host_arch,
                     "has_updates": result["has_updates"],
                     "notified": notified,
                     "deduplicated": bool(result["has_updates"] and not should_notify),

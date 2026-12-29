@@ -119,15 +119,22 @@ case "$ACTION" in
 
         # Adım 1: waydroid zaten kurulu mu?
         if ! command -v waydroid >/dev/null 2>&1; then
-            echo "# [1/4] Waydroid paketi bulunamadı — COPR repo ekleniyor..."
-            dnf -y config-manager \
-                --add-repo "https://download.copr.fedorainfracloud.org/results/aleasto/waydroid/fedora-$(rpm -E '%{fedora}')-x86_64/aleasto-waydroid.repo" \
-                2>&1 || true
-            # COPR başarısız olursa Fedora resmi repo'sunu dene (F40+ artık paketli)
-            echo "# [2/4] Waydroid paketi kuruluyor (~30-60 MB)..."
+            echo "# [1/4] Waydroid paketi resmi Fedora deposundan kuruluyor (~30-60 MB)..."
             if ! dnf -y install waydroid waydroid-selinux 2>&1; then
-                echo "# HATA: Waydroid paketi kurulamadı. İnternet bağlantısını kontrol et."
-                exit 1
+                echo "# [2/4] Resmi depoda bulunamadı — aleasto/waydroid COPR deposu etkinleştiriliyor..."
+                FEDORA_VER="$(rpm -E '%{fedora}' 2>/dev/null || echo 45)"
+                COPR_ENABLED=0
+                if dnf -y copr enable aleasto/waydroid 2>&1; then
+                    COPR_ENABLED=1
+                elif dnf -y config-manager addrepo --overwrite \
+                    --from-repofile="https://copr.fedorainfracloud.org/coprs/aleasto/waydroid/repo/fedora-${FEDORA_VER}/aleasto-waydroid-fedora-${FEDORA_VER}.repo" \
+                    2>&1; then
+                    COPR_ENABLED=1
+                fi
+                if [ "$COPR_ENABLED" -ne 1 ] || ! dnf -y install waydroid waydroid-selinux 2>&1; then
+                    echo "# HATA: Waydroid paketi kurulamadı. İnternet bağlantısını kontrol et."
+                    exit 1
+                fi
             fi
         else
             echo "# [1/4] Waydroid paketi zaten kurulu, atlanıyor..."

@@ -8,27 +8,77 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FEDORA_IMAGE="${FEDORA_IMAGE:-registry.fedoraproject.org/fedora:45}"
-REMOTE_REPO_URL="${REMOTE_REPO_URL:-https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo/}"
+REMOTE_REPO_URL_OVERRIDE="${REMOTE_REPO_URL:-}"
 EXPECTED_FPR="B4F00B95EEFF80C83731370851A9C9F830E024EE"
 
 MODE="auto"
-for arg in "$@"; do
-  case "$arg" in
-    --local) MODE="local" ;;
-    --remote) MODE="remote" ;;
+TARGET_ARCH="${BLAZE_ARCH:-auto}"
+REPO_DIR_OVERRIDE=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --local) MODE="local"; shift ;;
+    --remote) MODE="remote"; shift ;;
+    --arch)
+      [[ $# -ge 2 ]] || { echo "ERROR: --arch requires a value" >&2; exit 2; }
+      TARGET_ARCH="$2"; shift 2 ;;
+    --arch=*)
+      TARGET_ARCH="${1#*=}"; shift ;;
+    --repo-dir)
+      [[ $# -ge 2 ]] || { echo "ERROR: --repo-dir requires a directory" >&2; exit 2; }
+      REPO_DIR_OVERRIDE="$2"; shift 2 ;;
+    --repo-dir=*)
+      REPO_DIR_OVERRIDE="${1#*=}"; shift ;;
     -h|--help)
-      echo "Usage: $0 [--local | --remote]"
+      echo "Usage: $0 [--local | --remote] [--arch x86_64|aarch64|auto] [--repo-dir DIR]"
       exit 0
       ;;
     *)
-      echo "Unknown argument: $arg" >&2
+      echo "Unknown argument: $1" >&2
       exit 2
       ;;
   esac
 done
 
+normalize_arch() {
+  case "$1" in
+    x86_64|amd64) echo "x86_64" ;;
+    aarch64|arm64) echo "aarch64" ;;
+    auto)
+      local m
+      m="$(uname -m)"
+      case "$m" in
+        x86_64|amd64) echo "x86_64" ;;
+        aarch64|arm64) echo "aarch64" ;;
+        *) echo "ERROR: Unsupported host architecture: $m" >&2; exit 2 ;;
+      esac
+      ;;
+    *)
+      echo "ERROR: Unsupported target architecture '$1'" >&2
+      exit 2 ;;
+  esac
+}
+
+HOST_ARCH="$(normalize_arch auto)"
+TARGET_ARCH="$(normalize_arch "$TARGET_ARCH")"
+REMOTE_REPO_URL="${REMOTE_REPO_URL_OVERRIDE:-https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo/${TARGET_ARCH}/}"
+
+if [[ -n "$REPO_DIR_OVERRIDE" ]]; then
+  LOCAL_REPO_DIR="$REPO_DIR_OVERRIDE"
+elif [[ "$TARGET_ARCH" == "x86_64" ]]; then
+  LOCAL_REPO_DIR="$HERE/out/repo"
+else
+  LOCAL_REPO_DIR="$HERE/out-${TARGET_ARCH}/repo"
+fi
+
+PODMAN_ARCH_ARGS=()
+if [[ "$TARGET_ARCH" != "$HOST_ARCH" ]]; then
+  PODMAN_ARCH="amd64"
+  [[ "$TARGET_ARCH" == "aarch64" ]] && PODMAN_ARCH="arm64"
+  PODMAN_ARCH_ARGS=(--arch "$PODMAN_ARCH")
+fi
+
 if [ "$MODE" = "auto" ]; then
-  if [ -f "$HERE/out/repo/repodata/repomd.xml" ]; then
+  if [ -f "$LOCAL_REPO_DIR/repodata/repomd.xml" ]; then
     MODE="local"
   else
     MODE="remote"
@@ -51,9 +101,10 @@ if [ "$MODE" = "remote" ]; then
   if [ -f "$LOCAL_KEY" ]; then
     KEY_MOUNT=(-v "$LOCAL_KEY:/host-RPM-GPG-KEY-blaze:ro,Z")
   fi
-  podman run --rm "${CA_ARGS[@]}" "${KEY_MOUNT[@]}" \
+  podman run --rm "${PODMAN_ARCH_ARGS[@]}" "${CA_ARGS[@]}" "${KEY_MOUNT[@]}" \
     -e "REMOTE_REPO_URL=$REMOTE_REPO_URL" \
     -e "EXPECTED_FPR=$EXPECTED_FPR" \
+    -e "TARGET_ARCH=$TARGET_ARCH" \
     "$FEDORA_IMAGE" bash -euo pipefail -c '
       if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
       if [ -f /host-RPM-GPG-KEY-blaze ]; then
@@ -80,15 +131,18 @@ REPO
       PKGS=(
         blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum
         blaze-house blaze-motion universe-motion-studio solarui solarui-config
-        solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat
+        solarui-shells solarui-caelestia blaze-oobe blaze-scap-compat
         blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-icon-theme
       )
+      if [ "${TARGET_ARCH:-x86_64}" = "x86_64" ]; then
+        PKGS+=(blaze-firehub)
+      fi
       echo "--- verifying repomd.xml.asc (repo_gpgcheck=1) & downloading ${#PKGS[@]} signed RPMs:"
       dnf5 -y --refresh --setopt=ip_resolve=4 download --repo=blaze --destdir=/tmp/blaze-rpms "${PKGS[@]}"
       count=$(ls -1 /tmp/blaze-rpms/*.rpm | wc -l)
       echo "--- verifying rpm -K & %{OPENPGP:pgpsig} on $count RPMs:"
       for rpmfile in /tmp/blaze-rpms/*.rpm; do
-        rpm -K "$rpmfile"
+        LC_ALL=C rpm -K "$rpmfile" | grep -q "digests signatures OK" || { echo "FATAL: rpm -K failed: $rpmfile" >&2; exit 1; }
         sig=$(rpm -qp --qf "%{OPENPGP:pgpsig}" "$rpmfile")
         if [ -z "$sig" ] || [ "$sig" = "(none)" ]; then
           echo "FATAL: unsigned RPM detected: $rpmfile" >&2
@@ -114,15 +168,15 @@ REPO
   exit 0
 fi
 
-if [ ! -d "$HERE/out/repo" ]; then
-  echo "ERROR: $HERE/out/repo not found for --local mode (run without --local to verify live GitHub Pages repo)." >&2
+if [ ! -d "$LOCAL_REPO_DIR" ]; then
+  echo "ERROR: $LOCAL_REPO_DIR not found for --local mode (run without --local to verify live GitHub Pages repo)." >&2
   exit 1
 fi
 REPO_TMP="$(mktemp -d)"
-cp -a "$HERE/out/repo/." "$REPO_TMP/"
+cp -a "$LOCAL_REPO_DIR/." "$REPO_TMP/"
 chmod -R a+rX "$REPO_TMP"
 trap 'rm -rf "$REPO_TMP" "${CA_TMP:-}"' EXIT
-podman run --rm "${CA_ARGS[@]}" -v "$REPO_TMP:/repo:ro,Z" "$FEDORA_IMAGE" bash -euo pipefail -c '
+podman run --rm "${PODMAN_ARCH_ARGS[@]}" "${CA_ARGS[@]}" -e "TARGET_ARCH=$TARGET_ARCH" -v "$REPO_TMP:/repo:ro,Z" "$FEDORA_IMAGE" bash -euo pipefail -c '
   if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
   cat > /etc/yum.repos.d/blaze-test.repo <<REPO
 [blaze-test]
@@ -133,9 +187,13 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///repo/RPM-GPG-KEY-blaze
 REPO
-  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep 2>&1 | tail -8
+  LOCAL_PKGS=(blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells solarui-caelestia blaze-oobe blaze-scap-compat blaze-akrep)
+  if [ "${TARGET_ARCH:-x86_64}" = "x86_64" ]; then
+    LOCAL_PKGS+=(blaze-firehub)
+  fi
+  dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 --disablerepo=fedora-cisco-openh264 install "${LOCAL_PKGS[@]}" 2>&1 | tail -8
   echo "--- installed:"
-  rpm -q blaze-release blaze-sentinel blaze-tools blaze-recovery blaze-continuum blaze-house blaze-motion universe-motion-studio solarui solarui-config solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui
+  rpm -q "${LOCAL_PKGS[@]}" blaze-akrep-daemon blaze-akrep-ui
   echo "--- sentinel & akrep smoke test:"
   blaze-sentinel status | head -6
   blaze-gen --help >/dev/null 2>&1
@@ -324,7 +382,7 @@ REPO
   grep -qF "excludepkgs=fedora-release*" /etc/dnf/libdnf5.conf.d/10-blaze-identity.conf
   dnf5 check --dependencies
   echo "--- rpm -V first-party suite:"
-  rpm -V blaze-sentinel blaze-continuum blaze-house blaze-motion universe-motion-studio blaze-recovery blaze-tools solarui solarui-config solarui-shells solarui-caelestia blaze-oobe blaze-firehub blaze-scap-compat blaze-akrep blaze-akrep-daemon blaze-akrep-ui blaze-release
+  rpm -V "${LOCAL_PKGS[@]}" blaze-akrep-daemon blaze-akrep-ui
   echo "--- blaze-akrep upgrade/remove/reinstall roundtrip:"
   rpm -V blaze-akrep-daemon blaze-akrep-ui
   dnf -y -q remove blaze-akrep blaze-akrep-ui blaze-akrep-daemon >/dev/null

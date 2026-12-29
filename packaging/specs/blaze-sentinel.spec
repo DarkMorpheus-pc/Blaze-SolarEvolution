@@ -9,7 +9,7 @@ Summary:        Blaze Sentinel security posture inspector
 License:        MIT or GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 
 %description
 Reports SELinux/AppArmor state, Secure Boot, kernel lockdown, firewall and kernel hardening sysctls; supports --json and verify exit codes.

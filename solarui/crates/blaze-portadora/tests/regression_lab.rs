@@ -106,11 +106,14 @@ pkgbase = gojq-bin
 	pkgrel = 1
 	url = https://github.com/itchyny/gojq
 	arch = x86_64
+	arch = aarch64
 	license = MIT
 	depends = glibc
 	depends = libgcc
 	source_x86_64 = https://github.com/itchyny/gojq/releases/download/v0.12.20/gojq_v0.12.20_linux_amd64.tar.gz
 	sha256sums_x86_64 = 1111111111111111111111111111111111111111111111111111111111111111
+	source_aarch64 = https://github.com/itchyny/gojq/releases/download/v0.12.20/gojq_v0.12.20_linux_arm64.tar.gz
+	sha256sums_aarch64 = 2222222222222222222222222222222222222222222222222222222222222222
 
 pkgname = gojq-bin
 "#;
@@ -119,12 +122,14 @@ pkgname=gojq-bin
 pkgver=0.12.20
 pkgrel=1
 pkgdesc="Pure Go implementation of jq"
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url="https://github.com/itchyny/gojq"
 license=('MIT')
 depends=('glibc' 'libgcc')
 source_x86_64=("https://github.com/itchyny/gojq/releases/download/v${pkgver}/gojq_v${pkgver}_linux_amd64.tar.gz")
 sha256sums_x86_64=('1111111111111111111111111111111111111111111111111111111111111111')
+source_aarch64=("https://github.com/itchyny/gojq/releases/download/v${pkgver}/gojq_v${pkgver}_linux_arm64.tar.gz")
+sha256sums_aarch64=('2222222222222222222222222222222222222222222222222222222222222222')
 "#;
     let ir = parse_aur_recipe(Some(si), Some(pb)).unwrap();
     let deps = resolve_package_dependencies(&ir, false);
@@ -146,6 +151,7 @@ pkgbase = obsidian-bin
 	pkgrel = 1
 	url = https://obsidian.md
 	arch = x86_64
+	arch = aarch64
 	license = custom
 	depends = gtk3
 	depends = util-linux-libs
@@ -166,7 +172,7 @@ pkgname=("${pkgbase%-bin}-"{bin,appimage})
 pkgver=1.15.0
 pkgrel=1
 pkgdesc="Powerful knowledge base"
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url="https://obsidian.md"
 license=('custom')
 depends=('gtk3' 'util-linux-libs' 'nss')
@@ -245,10 +251,10 @@ fn suite_a_localsend_deb_native_install_supports_xz_and_zst_and_maps_all_deps() 
     let digest = sha256_bytes(&deb);
 
     let si = format!(
-        "pkgbase = localsend-bin\n\tpkgdesc = Open source cross-platform alternative to AirDrop\n\tpkgver = 1.19.1\n\tpkgrel = 1\n\turl = https://localsend.org\n\tarch = x86_64\n\tlicense = Apache-2.0\n\tdepends = xdg-user-dirs\n\tdepends = libayatana-appindicator\n\tdepends = libayatana-indicator\n\tdepends = gtk3\n\tsource_x86_64 = LocalSend.deb\n\tsha256sums_x86_64 = {digest}\n\npkgname = localsend-bin\n"
+        "pkgbase = localsend-bin\n\tpkgdesc = Open source cross-platform alternative to AirDrop\n\tpkgver = 1.19.1\n\tpkgrel = 1\n\turl = https://localsend.org\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = Apache-2.0\n\tdepends = xdg-user-dirs\n\tdepends = libayatana-appindicator\n\tdepends = libayatana-indicator\n\tdepends = gtk3\n\tsource_x86_64 = LocalSend.deb\n\tsha256sums_x86_64 = {digest}\n\tsource_aarch64 = LocalSend.deb\n\tsha256sums_aarch64 = {digest}\n\npkgname = localsend-bin\n"
     );
     let pb = format!(
-        "pkgname=localsend-bin\npkgver=1.19.1\npkgrel=1\npkgdesc='Open source cross-platform alternative to AirDrop'\narch=('x86_64')\nlicense=('Apache-2.0')\ndepends=('xdg-user-dirs' 'libayatana-appindicator' 'libayatana-indicator' 'gtk3')\nsource_x86_64=('LocalSend.deb')\nsha256sums_x86_64=('{digest}')\nbuild() {{\n  tar -xf data.tar.zst\n}}\n"
+        "pkgname=localsend-bin\npkgver=1.19.1\npkgrel=1\npkgdesc='Open source cross-platform alternative to AirDrop'\narch=('x86_64' 'aarch64')\nlicense=('Apache-2.0')\ndepends=('xdg-user-dirs' 'libayatana-appindicator' 'libayatana-indicator' 'gtk3')\nsource_x86_64=('LocalSend.deb')\nsha256sums_x86_64=('{digest}')\nsource_aarch64=('LocalSend.deb')\nsha256sums_aarch64=('{digest}')\nbuild() {{\n  tar -xf data.tar.zst\n}}\n"
     );
     let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
     assert_eq!(ir.build_system, BuildSystem::PrebuiltBinary);
@@ -271,8 +277,8 @@ fn suite_a_localsend_deb_native_install_supports_xz_and_zst_and_maps_all_deps() 
 
 #[test]
 fn suite_a_vcs_git_and_arch_specific_pacman_dep_select_expected_verdicts() {
-    let vcs_si = "pkgbase = fastfetch-git\n\tpkgver = 2.40.r1\n\tpkgrel = 1\n\tarch = x86_64\n\tlicense = MIT\n\tmakedepends = cmake\n\tsource = git+https://github.com/fastfetch-cli/fastfetch.git\n\tsha256sums = SKIP\npkgname = fastfetch-git\n";
-    let vcs_pb = "pkgname=fastfetch-git\npkgver=2.40.r1\npkgrel=1\narch=('x86_64')\nmakedepends=('cmake')\nsource=('git+https://github.com/fastfetch-cli/fastfetch.git')\nsha256sums=('SKIP')\nbuild() {\n  cmake -B build\n}\n";
+    let vcs_si = "pkgbase = fastfetch-git\n\tpkgver = 2.40.r1\n\tpkgrel = 1\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tmakedepends = cmake\n\tsource = git+https://github.com/fastfetch-cli/fastfetch.git\n\tsha256sums = SKIP\npkgname = fastfetch-git\n";
+    let vcs_pb = "pkgname=fastfetch-git\npkgver=2.40.r1\npkgrel=1\narch=('x86_64' 'aarch64')\nmakedepends=('cmake')\nsource=('git+https://github.com/fastfetch-cli/fastfetch.git')\nsha256sums=('SKIP')\nbuild() {\n  cmake -B build\n}\n";
     let vcs_ir = parse_aur_recipe(Some(vcs_si), Some(vcs_pb)).unwrap();
     let vcs_deps = resolve_package_dependencies(&vcs_ir, false);
     let vcs_audit = run_security_audit(&vcs_ir, Some(vcs_pb), None);
@@ -281,8 +287,8 @@ fn suite_a_vcs_git_and_arch_specific_pacman_dep_select_expected_verdicts() {
     assert_eq!(vcs_rep.recommended_strategy, InstallStrategy::ArchOciSandbox);
     assert_eq!(vcs_rep.compatibility_mode, CompatibilityMode::ArchFidelity);
 
-    let yay_si = "pkgbase = yay-bin\n\tpkgver = 12.4.2\n\tpkgrel = 1\n\tarch = x86_64\n\tlicense = GPL3\n\tdepends = pacman\n\tsource = https://example.org/yay.tar.gz\n\tsha256sums = 1111111111111111111111111111111111111111111111111111111111111111\npkgname = yay-bin\n";
-    let yay_pb = "pkgname=yay-bin\npkgver=12.4.2\npkgrel=1\narch=('x86_64')\ndepends=('pacman')\nsource=('https://example.org/yay.tar.gz')\nsha256sums=('1111111111111111111111111111111111111111111111111111111111111111')\n";
+    let yay_si = "pkgbase = yay-bin\n\tpkgver = 12.4.2\n\tpkgrel = 1\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = GPL3\n\tdepends = pacman\n\tsource = https://example.org/yay.tar.gz\n\tsha256sums = 1111111111111111111111111111111111111111111111111111111111111111\npkgname = yay-bin\n";
+    let yay_pb = "pkgname=yay-bin\npkgver=12.4.2\npkgrel=1\narch=('x86_64' 'aarch64')\ndepends=('pacman')\nsource=('https://example.org/yay.tar.gz')\nsha256sums=('1111111111111111111111111111111111111111111111111111111111111111')\n";
     let yay_ir = parse_aur_recipe(Some(yay_si), Some(yay_pb)).unwrap();
     let yay_deps = resolve_package_dependencies(&yay_ir, false);
     assert!(yay_deps.iter().any(|d| d.arch_name == "pacman" && d.source == "unmapped"));
@@ -317,10 +323,10 @@ fn suite_a_support_files_desktop_json_install_never_shadow_real_executable() {
     let d_pol = sha256_bytes(policy_bytes);
 
     let si = format!(
-        "pkgbase = zen-browser-bin\n\tpkgdesc = Zen Browser\n\tpkgver = 1.26b\n\tpkgrel = 1\n\turl = https://zen-browser.app\n\tarch = x86_64\n\tlicense = MPL-2.0\n\tdepends = gtk3\n\tdepends = dconf\n\tdepends = dbus-glib\n\tsource = zen.desktop\n\tsource = policies.json\n\tsource = zen.tar.xz\n\tsha256sums = {d_desk}\n\tsha256sums = {d_pol}\n\tsha256sums = {d_xz}\n\npkgname = zen-browser-bin\n"
+        "pkgbase = zen-browser-bin\n\tpkgdesc = Zen Browser\n\tpkgver = 1.26b\n\tpkgrel = 1\n\turl = https://zen-browser.app\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MPL-2.0\n\tdepends = gtk3\n\tdepends = dconf\n\tdepends = dbus-glib\n\tsource = zen.desktop\n\tsource = policies.json\n\tsource = zen.tar.xz\n\tsha256sums = {d_desk}\n\tsha256sums = {d_pol}\n\tsha256sums = {d_xz}\n\npkgname = zen-browser-bin\n"
     );
     let pb = format!(
-        "pkgname=zen-browser-bin\npkgver=1.26b\npkgrel=1\narch=('x86_64')\nlicense=('MPL-2.0')\ndepends=('gtk3' 'dconf' 'dbus-glib')\nsource=('zen.desktop' 'policies.json' 'zen.tar.xz')\nsha256sums=('{d_desk}' '{d_pol}' '{d_xz}')\n"
+        "pkgname=zen-browser-bin\npkgver=1.26b\npkgrel=1\narch=('x86_64' 'aarch64')\nlicense=('MPL-2.0')\ndepends=('gtk3' 'dconf' 'dbus-glib')\nsource=('zen.desktop' 'policies.json' 'zen.tar.xz')\nsha256sums=('{d_desk}' '{d_pol}' '{d_xz}')\n"
     );
     let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
     let deps = resolve_package_dependencies(&ir, false);
@@ -516,10 +522,10 @@ fn suite_c_full_install_upgrade_failed_upgrade_rollback_remove_lifecycle() {
         fs::write(dir.join("hello"), body).unwrap();
         let h = sha256_bytes(body);
         let si = format!(
-            "pkgbase = hello-bin\n\tpkgdesc = Hello\n\tpkgver = {ver}\n\tpkgrel = 1\n\turl = https://example.org\n\tarch = x86_64\n\tlicense = MIT\n\tsource = hello\n\tsha256sums = {h}\npkgname = hello-bin\n"
+            "pkgbase = hello-bin\n\tpkgdesc = Hello\n\tpkgver = {ver}\n\tpkgrel = 1\n\turl = https://example.org\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tsource = hello\n\tsha256sums = {h}\npkgname = hello-bin\n"
         );
         let pb = format!(
-            "pkgname=hello-bin\npkgver={ver}\npkgrel=1\narch=('x86_64')\nlicense=('MIT')\nsource=('hello')\nsha256sums=('{h}')\n"
+            "pkgname=hello-bin\npkgver={ver}\npkgrel=1\narch=('x86_64' 'aarch64')\nlicense=('MIT')\nsource=('hello')\nsha256sums=('{h}')\n"
         );
         let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
         let audit = run_security_audit(&ir, Some(&pb), None);
@@ -719,10 +725,10 @@ fn suite_b_rollback_rejects_path_traversal_previous_version_and_extended_forbidd
     fs::write(snap.join("demo"), body).unwrap();
     let h = sha256_bytes(body);
     let si = format!(
-        "pkgbase = demo-bin\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\tarch = x86_64\n\tsource = demo\n\tsha256sums = {h}\npkgname = demo-bin\n"
+        "pkgbase = demo-bin\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\tarch = x86_64\n\tarch = aarch64\n\tsource = demo\n\tsha256sums = {h}\npkgname = demo-bin\n"
     );
     let pb = format!(
-        "pkgname=demo-bin\npkgver=1.0.0\npkgrel=1\narch=('x86_64')\nsource=('demo')\nsha256sums=('{h}')\n"
+        "pkgname=demo-bin\npkgver=1.0.0\npkgrel=1\narch=('x86_64' 'aarch64')\nsource=('demo')\nsha256sums=('{h}')\n"
     );
     let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
     let rep = evaluate_portability(&ir, run_security_audit(&ir, Some(&pb), None), vec![], vec![]);
@@ -881,10 +887,10 @@ fn suite_b_p0_audit_lock_rejected_spec_zero_label_disable_and_external_depmap() 
     let h = sha256_bytes(bin);
     fs::write(snap_a.join("tool"), bin).unwrap();
     let si_a = format!(
-        "pkgbase = lock-demo\n\tpkgver = 1.0\n\tpkgrel = 1\n\tarch = x86_64\n\tdepends = libgcc\n\tsource = tool\n\tsha256sums = {h}\npkgname = lock-demo\n"
+        "pkgbase = lock-demo\n\tpkgver = 1.0\n\tpkgrel = 1\n\tarch = x86_64\n\tarch = aarch64\n\tdepends = libgcc\n\tsource = tool\n\tsha256sums = {h}\npkgname = lock-demo\n"
     );
     let pb_a = format!(
-        "pkgname=lock-demo\npkgver=1.0\npkgrel=1\narch=(x86_64)\ndepends=(libgcc)\nsource=(tool)\nsha256sums=({h})\npackage() {{ install -Dm755 tool \"$pkgdir/usr/bin/tool\"; }}\n"
+        "pkgname=lock-demo\npkgver=1.0\npkgrel=1\narch=(x86_64 aarch64)\ndepends=(libgcc)\nsource=(tool)\nsha256sums=({h})\npackage() {{ install -Dm755 tool \"$pkgdir/usr/bin/tool\"; }}\n"
     );
     let ir_a = parse_aur_recipe(Some(&si_a), Some(&pb_a)).unwrap();
     let rep_a = evaluate_portability(

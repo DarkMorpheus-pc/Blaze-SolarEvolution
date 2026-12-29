@@ -17,7 +17,7 @@ depends() {
 
 installkernel() {
     hostonly="" instmods squashfs overlay loop ext4 vfat btrfs
-    hostonly="" instmods nvme ahci virtio_blk virtio_scsi sd_mod usb_storage uas xhci_pci usbhid hid_generic
+    hostonly="" instmods nvme ahci virtio_blk virtio_scsi virtio_pci virtio_mmio sd_mod usb_storage uas xhci_pci xhci_plat_hcd dwc3 ufshcd_core ufshcd_pltfrm mmc_block sdhci_pltfrm usbhid hid_generic
 }
 
 install() {

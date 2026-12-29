@@ -519,7 +519,15 @@ pub fn turkish_piper_voice_urls() -> [(&'static str, &'static str, &'static str,
     ]
 }
 
-/// Downloads Piper TTS Linux x86_64 binary and all 3 verified `v1.0.0` official Turkish
+/// Resolves the official rhasspy/piper Linux release archive name for the target architecture.
+pub fn piper_archive_name_for_arch(arch: &str) -> &'static str {
+    match arch {
+        "aarch64" | "arm64" => "piper_linux_aarch64.tar.gz",
+        _ => "piper_linux_x86_64.tar.gz",
+    }
+}
+
+/// Downloads Piper TTS native Linux binary and all 3 verified `v1.0.0` official Turkish
 /// ONNX voices (`dfki`, `fahrettin`, `fettah`) powering the 6-profile Voice Gallery.
 pub fn install_turkish_tts_pack<F>(cancel: &AtomicBool, on_status: F) -> Result<(), String>
 where
@@ -534,13 +542,13 @@ where
             "Piper TTS motoru indiriliyor (~25 MB)...",
             "Downloading Piper TTS engine (~25 MB)...",
         ));
-        let tar_path = root.join("piper_linux_x86_64.tar.gz");
-        download_file_cancelable(
-            "https://github.com/rhasspy/piper/releases/latest/download/piper_linux_x86_64.tar.gz",
-            &tar_path,
-            1_000_000,
-            cancel,
-        )?;
+        let archive_name = piper_archive_name_for_arch(std::env::consts::ARCH);
+        let tar_path = root.join(archive_name);
+        let download_url = format!(
+            "https://github.com/rhasspy/piper/releases/latest/download/{}",
+            archive_name
+        );
+        download_file_cancelable(&download_url, &tar_path, 1_000_000, cancel)?;
         on_status(t("Piper TTS açılıyor...", "Extracting Piper TTS..."));
         let st = Command::new("/usr/bin/tar")
             .args(["-xzf"])
@@ -1730,5 +1738,12 @@ mod tests {
         // Quiet spoken syllable at 0.020 RMS triggers speech cleanly
         assert_eq!(vad.push_frame(0.020, 20), VadDecision::Continue);
         assert!(vad.speech_detected());
+    }
+
+    #[test]
+    fn piper_archive_name_matches_target_arch() {
+        assert_eq!(piper_archive_name_for_arch("x86_64"), "piper_linux_x86_64.tar.gz");
+        assert_eq!(piper_archive_name_for_arch("aarch64"), "piper_linux_aarch64.tar.gz");
+        assert_eq!(piper_archive_name_for_arch("arm64"), "piper_linux_aarch64.tar.gz");
     }
 }

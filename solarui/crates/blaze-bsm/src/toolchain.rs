@@ -212,11 +212,31 @@ pub fn verify_tar_entries_safe(listing: &str) -> Result<()> {
     Ok(())
 }
 
+/// Ensures the host architecture supports x86_64 KVM macOS virtualization (`reims-vgpu`).
+pub fn ensure_x86_64_host_arch(arch: &str) -> Result<()> {
+    if arch == "x86_64" {
+        Ok(())
+    } else {
+        bail!(
+            "UNSUPPORTED_HOST_ARCH_FOR_KVM_MACOS: Portadora macOS (BSM / reims-vgpu) requires an x86_64 KVM host (current arch: {arch})"
+        )
+    }
+}
+
 /// Downloads, SHA-256 verifies, safely extracts, and promotes the pinned `reims-vgpu` Linux archive.
 pub fn install_prebuilt_toolchain<F>(paths: &BsmPaths, mut on_progress: F) -> Result<ToolchainStatus>
 where
     F: FnMut(&str),
 {
+    ensure_x86_64_host_arch(std::env::consts::ARCH)?;
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (paths, &mut on_progress);
+        unreachable!("ensure_x86_64_host_arch blocks non-x86_64 hosts")
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
     crate::require_non_root().map_err(|e| anyhow::anyhow!(e))?;
     paths.ensure_dirs()?;
 
@@ -327,6 +347,7 @@ where
 
     on_progress("Toolchain installation complete.");
     Ok(inspect_toolchain(paths))
+    }
 }
 
 /// Creates a user-scoped `compat-lib` directory under `paths.toolchain_dir` bridging Debian/Ubuntu
@@ -362,6 +383,7 @@ pub fn compat_ld_library_path(paths: &BsmPaths) -> Option<std::ffi::OsString> {
 /// Exports the 4 bundled Linux-applicable WSM patches into `paths.toolchain_dir/patches`
 /// and prints/returns the deterministic build script path for building patched `reims-vgpu` from source.
 pub fn stage_patched_source_build(paths: &BsmPaths) -> Result<PathBuf> {
+    ensure_x86_64_host_arch(std::env::consts::ARCH)?;
     paths.ensure_dirs()?;
     let patch_dir = paths.toolchain_dir.join("patches");
     fs::create_dir_all(&patch_dir)?;
@@ -452,15 +474,34 @@ hrw-r--r-- root/root     0 2026-12-14 10:00 pkg/share/a link to pkg/share/b\n";
             tmp.path().join("config"),
             tmp.path().join("run"),
         );
-        let script = stage_patched_source_build(&paths).unwrap();
-        assert!(script.is_file());
-        assert!(paths
-            .toolchain_dir
-            .join("patches/qemu-vnc-and-display-latency.patch")
-            .is_file());
-        assert!(paths
-            .toolchain_dir
-            .join("patches/reims-vgpu-headless-mode.patch")
-            .is_file());
+        #[cfg(target_arch = "x86_64")]
+        {
+            let script = stage_patched_source_build(&paths).unwrap();
+            assert!(script.is_file());
+            assert!(paths
+                .toolchain_dir
+                .join("patches/qemu-vnc-and-display-latency.patch")
+                .is_file());
+            assert!(paths
+                .toolchain_dir
+                .join("patches/reims-vgpu-headless-mode.patch")
+                .is_file());
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let err = stage_patched_source_build(&paths).unwrap_err();
+            assert!(err.to_string().contains("UNSUPPORTED_HOST_ARCH_FOR_KVM_MACOS"));
+        }
+    }
+
+    #[test]
+    fn ensure_x86_64_host_arch_allows_x86_64_and_blocks_aarch64() {
+        assert!(ensure_x86_64_host_arch("x86_64").is_ok());
+        let err = ensure_x86_64_host_arch("aarch64").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("UNSUPPORTED_HOST_ARCH_FOR_KVM_MACOS"),
+            "unexpected err: {err}"
+        );
     }
 }

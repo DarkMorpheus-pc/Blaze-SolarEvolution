@@ -2506,26 +2506,23 @@ fn wait_for_escape_or_enter() -> Result<()> {
 // -----------------------------------------------------------------------------
 
 fn force_tty1_text_mode() {
-    unsafe extern "C" {
-        fn ioctl(fd: std::os::raw::c_int, request: std::os::raw::c_ulong, ...) -> std::os::raw::c_int;
-    }
-    const KDSETMODE: std::os::raw::c_ulong = 0x4B3A;
-    const KD_TEXT: std::os::raw::c_int = 0x00;
-    const VT_ACTIVATE: std::os::raw::c_ulong = 0x5606;
-    const VT_WAITACTIVE: std::os::raw::c_ulong = 0x5607;
+    const KDSETMODE: libc::c_ulong = 0x4B3A;
+    const KD_TEXT: libc::c_ulong = 0x00;
+    const VT_ACTIVATE: libc::c_ulong = 0x5606;
+    const VT_WAITACTIVE: libc::c_ulong = 0x5607;
 
     use std::os::unix::io::AsRawFd;
     for path in ["/dev/tty1", "/dev/tty0", "/dev/console"] {
         if let Ok(f) = fs::OpenOptions::new().read(true).write(true).open(path) {
             unsafe {
-                let _ = ioctl(f.as_raw_fd(), KDSETMODE, KD_TEXT);
-                let _ = ioctl(f.as_raw_fd(), VT_ACTIVATE, 1 as std::os::raw::c_int);
-                let _ = ioctl(f.as_raw_fd(), VT_WAITACTIVE, 1 as std::os::raw::c_int);
+                let _ = libc::ioctl(f.as_raw_fd(), KDSETMODE, KD_TEXT);
+                let _ = libc::ioctl(f.as_raw_fd(), VT_ACTIVATE, 1 as libc::c_ulong);
+                let _ = libc::ioctl(f.as_raw_fd(), VT_WAITACTIVE, 1 as libc::c_ulong);
             }
         }
     }
     unsafe {
-        let _ = ioctl(0, KDSETMODE, KD_TEXT);
+        let _ = libc::ioctl(0, KDSETMODE, KD_TEXT);
     }
 }
 

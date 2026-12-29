@@ -96,7 +96,7 @@ const STATIC_RULES: &[StaticRule] = &[
         code: "DYNAMIC_CMD_SUBST_IN_HEADER",
         severity: Severity::High,
         category: "dynamic_expansion",
-        pattern: r"^\s*(?:pkgname|pkgbase|source(?:_x86_64)?|depends(?:_x86_64)?)\s*\+?=\s*[^\n]*(?:\$\(|`)",
+        pattern: r"^\s*(?:pkgname|pkgbase|source(?:_(?:x86_64|aarch64))?|depends(?:_(?:x86_64|aarch64))?)\s*\+?=\s*[^\n]*(?:\$\(|`)",
         message: "Command substitution ($(...) or backticks) inside top-level package header variable",
     },
     StaticRule {
@@ -695,12 +695,12 @@ pub fn evaluate_portability(
         meta_pts -= 6;
         meta_status = StageStatus::Partial;
     }
-    let supports_x86_64 = ir.arch.is_empty()
+    let supports_target_arch = ir.arch.is_empty()
         || ir
             .arch
             .iter()
-            .any(|a| a == "x86_64" || a == "any");
-    if !supports_x86_64 {
+            .any(|a| a == crate::ir::HOST_ARCH || a == "any");
+    if !supports_target_arch {
         meta_pts = 0;
         meta_status = StageStatus::Failed;
     }
@@ -765,7 +765,7 @@ pub fn evaluate_portability(
 
     let raw_score = (meta_pts + dep_pts + build_pts + sec_pts + elf_pts).clamp(0, 100) as u8;
 
-    let (verdict, recommended_strategy) = if security.has_critical_veto || !supports_x86_64 {
+    let (verdict, recommended_strategy) = if security.has_critical_veto || !supports_target_arch {
         (AuditVerdict::Rejected, InstallStrategy::Unsupported)
     } else if security.high_count > 0 {
         let strat = if ir.build_system.is_declarative_native_candidate() && !elf_incompatible {
@@ -840,6 +840,7 @@ pkgbase = hello-bin
 	pkgrel = 1
 	url = https://example.org/hello
 	arch = x86_64
+	arch = aarch64
 	license = MIT
 	depends = glibc
 	source = https://example.org/hello-1.0.0.tar.gz
@@ -853,7 +854,7 @@ pkgname=hello-bin
 pkgver=1.0.0
 pkgrel=1
 pkgdesc="Clean static binary tool"
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url="https://example.org/hello"
 license=('MIT')
 depends=('glibc')

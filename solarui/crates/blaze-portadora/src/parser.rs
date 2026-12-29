@@ -41,14 +41,15 @@ struct RawSrcInfo {
     install_script: Option<String>,
     install_scripts: Vec<String>,
     sources_common: Vec<String>,
-    sources_x86_64: Vec<String>,
+    sources_arch: Vec<String>,
     sums_common: BTreeMap<String, Vec<String>>,
-    sums_x86_64: BTreeMap<String, Vec<String>>,
+    sums_arch: BTreeMap<String, Vec<String>>,
 }
 
-fn parse_srcinfo_raw(text: &str) -> RawSrcInfo {
+fn parse_srcinfo_raw_for_arch(text: &str, target_arch: &str) -> RawSrcInfo {
     let mut info = RawSrcInfo::default();
     let mut in_pkgbase = true;
+    let suffix = format!("_{target_arch}");
 
     for raw_line in text.lines() {
         let trimmed = raw_line.trim();
@@ -101,13 +102,13 @@ fn parse_srcinfo_raw(text: &str) -> RawSrcInfo {
             }
             "license" => push_unique(&mut info.license, val),
             "arch" => push_unique(&mut info.arch, val),
-            "depends" | "depends_x86_64" => push_unique(&mut info.depends, val),
-            "makedepends" | "makedepends_x86_64" => push_unique(&mut info.makedepends, val),
-            "checkdepends" | "checkdepends_x86_64" => push_unique(&mut info.checkdepends, val),
-            "optdepends" | "optdepends_x86_64" => push_unique(&mut info.optdepends, val),
-            "provides" | "provides_x86_64" => push_unique(&mut info.provides, val),
-            "conflicts" | "conflicts_x86_64" => push_unique(&mut info.conflicts, val),
-            "replaces" | "replaces_x86_64" => push_unique(&mut info.replaces, val),
+            "depends" => push_unique(&mut info.depends, val),
+            "makedepends" => push_unique(&mut info.makedepends, val),
+            "checkdepends" => push_unique(&mut info.checkdepends, val),
+            "optdepends" => push_unique(&mut info.optdepends, val),
+            "provides" => push_unique(&mut info.provides, val),
+            "conflicts" => push_unique(&mut info.conflicts, val),
+            "replaces" => push_unique(&mut info.replaces, val),
             "backup" => push_unique(&mut info.backup, val),
             "validpgpkeys" => push_unique(&mut info.validpgpkeys, val),
             "install" => {
@@ -119,22 +120,33 @@ fn parse_srcinfo_raw(text: &str) -> RawSrcInfo {
                 }
             }
             "source" => info.sources_common.push(val.to_string()),
-            "source_x86_64" => info.sources_x86_64.push(val.to_string()),
             "sha256sums" | "sha512sums" | "b2sums" | "sha1sums" | "md5sums" => {
                 info.sums_common
                     .entry(key.to_string())
                     .or_default()
                     .push(val.to_string());
             }
-            "sha256sums_x86_64" | "sha512sums_x86_64" | "b2sums_x86_64" | "sha1sums_x86_64"
-            | "md5sums_x86_64" => {
-                let base_key = key.trim_end_matches("_x86_64").to_string();
-                info.sums_x86_64
-                    .entry(base_key)
-                    .or_default()
-                    .push(val.to_string());
+            other => {
+                if let Some(base_key) = other.strip_suffix(&suffix) {
+                    match base_key {
+                        "depends" => push_unique(&mut info.depends, val),
+                        "makedepends" => push_unique(&mut info.makedepends, val),
+                        "checkdepends" => push_unique(&mut info.checkdepends, val),
+                        "optdepends" => push_unique(&mut info.optdepends, val),
+                        "provides" => push_unique(&mut info.provides, val),
+                        "conflicts" => push_unique(&mut info.conflicts, val),
+                        "replaces" => push_unique(&mut info.replaces, val),
+                        "source" => info.sources_arch.push(val.to_string()),
+                        "sha256sums" | "sha512sums" | "b2sums" | "sha1sums" | "md5sums" => {
+                            info.sums_arch
+                                .entry(base_key.to_string())
+                                .or_default()
+                                .push(val.to_string());
+                        }
+                        _ => {}
+                    }
+                }
             }
-            _ => {}
         }
     }
 
@@ -629,19 +641,50 @@ pub fn parse_pkgbuild_static(text: &str) -> StaticPkgbuildView {
                                 for stmt in split_unquoted_semicolons(tail) {
                                     let st = stmt.trim();
                                     if let Some((tlhs, trhs)) = st.split_once('=') {
-                                        let tk = tlhs.trim_end_matches('+').trim();
+                                        let tlhs_trimmed = tlhs.trim_end();
+                                        let is_tail_append = tlhs_trimmed.ends_with('+');
+                                        let tk = tlhs_trimmed.trim_end_matches('+').trim();
                                         if matches!(
                                             tk,
                                             "source"
                                                 | "source_x86_64"
+                                                | "source_aarch64"
                                                 | "sha256sums"
                                                 | "sha256sums_x86_64"
+                                                | "sha256sums_aarch64"
                                                 | "sha512sums"
                                                 | "sha512sums_x86_64"
+                                                | "sha512sums_aarch64"
                                                 | "b2sums"
                                                 | "b2sums_x86_64"
+                                                | "b2sums_aarch64"
+                                                | "sha1sums"
+                                                | "sha1sums_x86_64"
+                                                | "sha1sums_aarch64"
+                                                | "md5sums"
+                                                | "md5sums_x86_64"
+                                                | "md5sums_aarch64"
                                                 | "depends"
+                                                | "depends_x86_64"
+                                                | "depends_aarch64"
                                                 | "makedepends"
+                                                | "makedepends_x86_64"
+                                                | "makedepends_aarch64"
+                                                | "checkdepends"
+                                                | "checkdepends_x86_64"
+                                                | "checkdepends_aarch64"
+                                                | "optdepends"
+                                                | "optdepends_x86_64"
+                                                | "optdepends_aarch64"
+                                                | "provides"
+                                                | "provides_x86_64"
+                                                | "provides_aarch64"
+                                                | "conflicts"
+                                                | "conflicts_x86_64"
+                                                | "conflicts_aarch64"
+                                                | "replaces"
+                                                | "replaces_x86_64"
+                                                | "replaces_aarch64"
                                                 | "pkgname"
                                                 | "pkgbase"
                                                 | "pkgver"
@@ -659,9 +702,26 @@ pub fn parse_pkgbuild_static(text: &str) -> StaticPkgbuildView {
                                                 } else {
                                                     vec!["$UNPARSED_TRAILING_ARRAY".to_string()]
                                                 };
-                                                view.arrays.insert(tk.to_string(), sub_items);
+                                                let prev_scalar = view.scalars.remove(tk);
+                                                let entry = view.arrays.entry(tk.to_string()).or_default();
+                                                if !is_tail_append {
+                                                    entry.clear();
+                                                } else if entry.is_empty() {
+                                                    if let Some(prev) = prev_scalar {
+                                                        entry.push(prev);
+                                                    }
+                                                }
+                                                entry.extend(sub_items);
                                             } else {
-                                                view.scalars.insert(tk.to_string(), unquote_bash_token(tr));
+                                                let val = unquote_bash_token(tr);
+                                                if is_tail_append {
+                                                    view.scalars
+                                                        .entry(tk.to_string())
+                                                        .or_default()
+                                                        .push_str(&val);
+                                                } else {
+                                                    view.scalars.insert(tk.to_string(), val);
+                                                }
                                             }
                                         }
                                     }
@@ -1209,18 +1269,30 @@ fn detect_build_system(
     BuildSystem::Unknown
 }
 
-/// Parses `.SRCINFO` + `PKGBUILD` into a verified `PackageIr` with `.SRCINFO` <-> `PKGBUILD` drift notes
-/// and separated unsupported dynamic Bash expression notes.
+/// Parses `.SRCINFO` + `PKGBUILD` into a verified `PackageIr` for the running host architecture
+/// with `.SRCINFO` <-> `PKGBUILD` drift notes and separated unsupported dynamic Bash expression notes.
 pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result<PackageIr> {
+    parse_aur_recipe_for_arch(srcinfo, pkgbuild, crate::ir::HOST_ARCH)
+}
+
+/// Architecture-parameterized `.SRCINFO` + `PKGBUILD` parser (supports both `x86_64` and `aarch64`).
+pub fn parse_aur_recipe_for_arch(
+    srcinfo: Option<&str>,
+    pkgbuild: Option<&str>,
+    target_arch: &str,
+) -> Result<PackageIr> {
     if srcinfo.is_none() && pkgbuild.is_none() {
         bail!("Neither .SRCINFO nor PKGBUILD provided");
     }
 
     let pb_view = pkgbuild.map(parse_pkgbuild_static).unwrap_or_default();
-    let si = srcinfo.map(parse_srcinfo_raw).unwrap_or_default();
+    let si = srcinfo
+        .map(|s| parse_srcinfo_raw_for_arch(s, target_arch))
+        .unwrap_or_default();
 
     // Build safe literal scalar table from PKGBUILD + .SRCINFO for bounded variable expansion
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
+    vars.insert("CARCH".to_string(), target_arch.to_string());
     for (k, v) in &pb_view.scalars {
         if !v.contains("$(") && !v.contains('`') && !v.contains('\n') {
             vars.insert(k.clone(), v.clone());
@@ -1374,40 +1446,55 @@ pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result
     } else {
         pb_view.arrays.get("arch").cloned().unwrap_or_default()
     };
+    let merge_pb_arch_array = |base_key: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(common) = pb_view.arrays.get(base_key) {
+            for item in common {
+                push_unique(&mut out, item);
+            }
+        }
+        let arch_key = format!("{base_key}_{target_arch}");
+        if let Some(arch_items) = pb_view.arrays.get(&arch_key) {
+            for item in arch_items {
+                push_unique(&mut out, item);
+            }
+        }
+        out
+    };
     let depends = if !si.depends.is_empty() {
         si.depends.clone()
     } else {
-        pb_view.arrays.get("depends").cloned().unwrap_or_default()
+        merge_pb_arch_array("depends")
     };
     let makedepends = if !si.makedepends.is_empty() {
         si.makedepends.clone()
     } else {
-        pb_view.arrays.get("makedepends").cloned().unwrap_or_default()
+        merge_pb_arch_array("makedepends")
     };
     let checkdepends = if !si.checkdepends.is_empty() {
         si.checkdepends.clone()
     } else {
-        pb_view.arrays.get("checkdepends").cloned().unwrap_or_default()
+        merge_pb_arch_array("checkdepends")
     };
     let optdepends = if !si.optdepends.is_empty() {
         si.optdepends.clone()
     } else {
-        pb_view.arrays.get("optdepends").cloned().unwrap_or_default()
+        merge_pb_arch_array("optdepends")
     };
     let provides = if !si.provides.is_empty() {
         si.provides.clone()
     } else {
-        pb_view.arrays.get("provides").cloned().unwrap_or_default()
+        merge_pb_arch_array("provides")
     };
     let conflicts = if !si.conflicts.is_empty() {
         si.conflicts.clone()
     } else {
-        pb_view.arrays.get("conflicts").cloned().unwrap_or_default()
+        merge_pb_arch_array("conflicts")
     };
     let replaces = if !si.replaces.is_empty() {
         si.replaces.clone()
     } else {
-        pb_view.arrays.get("replaces").cloned().unwrap_or_default()
+        merge_pb_arch_array("replaces")
     };
     let backup = if !si.backup.is_empty() {
         si.backup.clone()
@@ -1468,7 +1555,8 @@ pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result
                 .cloned()
         });
 
-    // Assemble sources (common + x86_64) with matched checksums
+    // Assemble sources (common + target_arch) with matched checksums
+    let source_arch_key = format!("source_{target_arch}");
     let mut sources = Vec::new();
     if srcinfo.is_some() {
         for (idx, raw) in si.sources_common.iter().enumerate() {
@@ -1482,26 +1570,26 @@ pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result
                 checksum,
             });
         }
-        for (idx, raw) in si.sources_x86_64.iter().enumerate() {
+        for (idx, raw) in si.sources_arch.iter().enumerate() {
             let (filename, uri) = split_source_uri(raw);
-            let (checksum_kind, checksum) = resolve_checksum_for_idx(&si.sums_x86_64, idx);
+            let (checksum_kind, checksum) = resolve_checksum_for_idx(&si.sums_arch, idx);
             sources.push(SourceEntry {
                 filename,
                 uri,
-                arch: Some("x86_64".to_string()),
+                arch: Some(target_arch.to_string()),
                 checksum_kind,
                 checksum,
             });
         }
     } else {
         let mut pb_sums_common = BTreeMap::new();
-        let mut pb_sums_x86_64 = BTreeMap::new();
+        let mut pb_sums_arch = BTreeMap::new();
         for k in ["sha512sums", "b2sums", "sha256sums", "sha1sums", "md5sums"] {
             if let Some(v) = pb_view.arrays.get(k) {
                 pb_sums_common.insert(k.to_string(), v.clone());
             }
-            if let Some(v) = pb_view.arrays.get(&format!("{k}_x86_64")) {
-                pb_sums_x86_64.insert(k.to_string(), v.clone());
+            if let Some(v) = pb_view.arrays.get(&format!("{k}_{target_arch}")) {
+                pb_sums_arch.insert(k.to_string(), v.clone());
             }
         }
         if let Some(arr) = pb_view.arrays.get("source") {
@@ -1519,16 +1607,16 @@ pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result
                 });
             }
         }
-        if let Some(arr) = pb_view.arrays.get("source_x86_64") {
+        if let Some(arr) = pb_view.arrays.get(&source_arch_key) {
             let (expanded, _, dyn_r) = expand_pkgbuild_array_safe(arr, &vars, false);
             dynamic_notes.extend(dyn_r);
             for (idx, (raw, _)) in expanded.iter().enumerate() {
                 let (filename, uri) = split_source_uri(raw);
-                let (checksum_kind, checksum) = resolve_checksum_for_idx(&pb_sums_x86_64, idx);
+                let (checksum_kind, checksum) = resolve_checksum_for_idx(&pb_sums_arch, idx);
                 sources.push(SourceEntry {
                     filename,
                     uri,
-                    arch: Some("x86_64".to_string()),
+                    arch: Some(target_arch.to_string()),
                     checksum_kind,
                     checksum,
                 });
@@ -1626,7 +1714,7 @@ pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result
         }
         for (arr_key, si_list) in [
             ("source", &si.sources_common),
-            ("source_x86_64", &si.sources_x86_64),
+            (source_arch_key.as_str(), &si.sources_arch),
         ] {
             if let Some(pb_src) = pb_view.arrays.get(arr_key) {
                 let (exp_src, had_dyn, dyn_r) = expand_pkgbuild_array_safe(pb_src, &vars, false);
@@ -1684,24 +1772,28 @@ pub fn parse_aur_recipe(srcinfo: Option<&str>, pkgbuild: Option<&str>) -> Result
                     ));
                 }
             }
-            let sum_key64 = format!("{sum_key}_x86_64");
-            if let Some(pb_sums) = pb_view.arrays.get(&sum_key64) {
-                let si_sums = si.sums_x86_64.get(sum_key).cloned().unwrap_or_default();
+            let sum_key_arch = format!("{sum_key}_{target_arch}");
+            if let Some(pb_sums) = pb_view.arrays.get(&sum_key_arch) {
+                let si_sums = si.sums_arch.get(sum_key).cloned().unwrap_or_default();
                 let pb_norm: Vec<String> =
                     pb_sums.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
                 let si_norm: Vec<String> =
                     si_sums.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
                 if pb_norm != si_norm {
                     drift_notes.push(format!(
-                        "{sum_key64}() mismatch: .SRCINFO={si_norm:?} vs PKGBUILD={pb_norm:?}"
+                        "{sum_key_arch}() mismatch: .SRCINFO={si_norm:?} vs PKGBUILD={pb_norm:?}"
                     ));
                 }
             }
         }
-        // Runtime/build dependency arrays drift check
+        // Runtime/build dependency arrays drift check (common & _{target_arch})
+        let dep_arch_key = format!("depends_{target_arch}");
+        let makedep_arch_key = format!("makedepends_{target_arch}");
         for (pb_key, si_list) in [
             ("depends", &si.depends),
+            (dep_arch_key.as_str(), &si.depends),
             ("makedepends", &si.makedepends),
+            (makedep_arch_key.as_str(), &si.makedepends),
         ] {
             if let Some(pb_deps) = pb_view.arrays.get(pb_key) {
                 let (exp_deps, had_dyn, dyn_r) = expand_pkgbuild_array_safe(pb_deps, &vars, false);
@@ -1978,7 +2070,7 @@ package() {
 
     #[test]
     fn parses_clean_bin_recipe_with_zero_drift_and_full_arch_metadata() {
-        let ir = parse_aur_recipe(Some(SAMPLE_SRCINFO), Some(SAMPLE_PKGBUILD)).unwrap();
+        let ir = parse_aur_recipe_for_arch(Some(SAMPLE_SRCINFO), Some(SAMPLE_PKGBUILD), "x86_64").unwrap();
         assert_eq!(ir.pkgname, "ripgrep-bin");
         assert_eq!(ir.full_version(), "14.1.1-1");
         assert_eq!(ir.build_system, BuildSystem::PrebuiltBinary);
@@ -2059,7 +2151,7 @@ sha256sums=('1111111111111111111111111111111111111111111111111111111111111111'
     fn classifies_deb_bin_package_with_unpack_build_fn_as_prebuilt_binary() {
         let si = "pkgbase = localsend-bin\n\tpkgver = 1.19.1\n\tpkgrel = 1\n\tarch = x86_64\n\tsource_x86_64 = https://example.org/LocalSend.deb\n\tsha256sums_x86_64 = 1111111111111111111111111111111111111111111111111111111111111111\npkgname = localsend-bin\n";
         let pb = "pkgname=localsend-bin\npkgver=1.19.1\npkgrel=1\narch=('x86_64')\nsource_x86_64=('https://example.org/LocalSend.deb')\nsha256sums_x86_64=('1111111111111111111111111111111111111111111111111111111111111111')\nbuild() {\n  tar -xf data.tar.zst\n}\npackage() {\n  cp -r usr \"$pkgdir/\"\n}\n";
-        let ir = parse_aur_recipe(Some(si), Some(pb)).unwrap();
+        let ir = parse_aur_recipe_for_arch(Some(si), Some(pb), "x86_64").unwrap();
         assert_eq!(ir.build_system, BuildSystem::PrebuiltBinary);
     }
 
@@ -2068,7 +2160,7 @@ sha256sums=('1111111111111111111111111111111111111111111111111111111111111111'
         let tampered_pb = SAMPLE_PKGBUILD
             .replace("pkgver=14.1.1", "pkgver=14.1.2")
             .replace("github.com/BurntSushi", "evil.example/BurntSushi");
-        let ir = parse_aur_recipe(Some(SAMPLE_SRCINFO), Some(&tampered_pb)).unwrap();
+        let ir = parse_aur_recipe_for_arch(Some(SAMPLE_SRCINFO), Some(&tampered_pb), "x86_64").unwrap();
         assert!(
             ir.drift_notes.iter().any(|n| n.contains("pkgver mismatch")),
             "expected pkgver mismatch in {:?}",
@@ -2093,7 +2185,7 @@ sha256sums=('1111111111111111111111111111111111111111111111111111111111111111'
                 "4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e",
                 "0000000000000000000000000000000000000000000000000000000000000000",
             );
-        let ir = parse_aur_recipe(Some(SAMPLE_SRCINFO), Some(&tampered_pb)).unwrap();
+        let ir = parse_aur_recipe_for_arch(Some(SAMPLE_SRCINFO), Some(&tampered_pb), "x86_64").unwrap();
         assert!(
             ir.drift_notes.iter().any(|n| n.contains("sha256sums_x86_64")),
             "expected checksum drift despite unbalanced brace in pkgdesc: {:?}",
@@ -2111,13 +2203,13 @@ sha256sums=('1111111111111111111111111111111111111111111111111111111111111111'
         // Real-world `gojq-bin` + `lazydocker-bin` patterns (zero eval, pure bounded static lookup)
         let si_gojq = "pkgbase = gojq-bin\n\tpkgver = 0.12.20\n\tpkgrel = 1\n\tarch = x86_64\n\tsource_x86_64 = gojq-x86_64-0.12.20.tgz::https://github.com/itchyny/gojq/releases/download/v0.12.20/gojq_v0.12.20_linux_amd64.tar.gz\n\tsha256sums_x86_64 = 92ce2328ce3099532d2b23abfa25a348ecdc48caa584d821feab563f7df4a856\npkgname = gojq-bin\n";
         let pb_gojq = "_pkgauthor=itchyny\n_pkgname=gojq\npkgname=${_pkgname}-bin\npkgver=0.12.20\npkgrel=1\n_pkgvername=v${pkgver}\narch=('x86_64' 'aarch64')\n_barch=('linux_amd64' 'linux_arm64')\nurl=\"https://github.com/${_pkgauthor}/${_pkgname}\"\nsource_x86_64=(\"${_pkgname}-${arch[0]}-${pkgver}.tgz::${url}/releases/download/${_pkgvername}/${_pkgname}_${_pkgvername}_${_barch[0]}.tar.gz\")\nsha256sums_x86_64=('92ce2328ce3099532d2b23abfa25a348ecdc48caa584d821feab563f7df4a856')\n";
-        let ir_gojq = parse_aur_recipe(Some(si_gojq), Some(pb_gojq)).unwrap();
+        let ir_gojq = parse_aur_recipe_for_arch(Some(si_gojq), Some(pb_gojq), "x86_64").unwrap();
         assert!(ir_gojq.drift_notes.is_empty(), "gojq drift: {:?}", ir_gojq.drift_notes);
         assert!(ir_gojq.dynamic_notes.is_empty(), "gojq dynamic: {:?}", ir_gojq.dynamic_notes);
 
         let si_lzd = "pkgbase = lazydocker-bin\n\tpkgver = 0.25.2\n\tpkgrel = 1\n\tarch = x86_64\n\tsource_x86_64 = https://github.com/jesseduffield/lazydocker/releases/download/v0.25.2/lazydocker_0.25.2_Linux_x86_64.tar.gz\n\tsha256sums_x86_64 = 0d9dbfc26068b218e7ed84b104748cadc6e3cf733c0afd35465306fb39b9523c\npkgname = lazydocker-bin\n";
         let pb_lzd = "pkgname=lazydocker-bin\n_pkgname=\"${pkgname%-bin}\"\npkgver=0.25.2\npkgrel=1\nurl=\"https://github.com/jesseduffield/${_pkgname}\"\narch=('x86_64')\nsource_x86_64=(\"${url}/releases/download/v${pkgver}/${_pkgname}_${pkgver}_Linux_x86_64.tar.gz\")\nsha256sums_x86_64=('0d9dbfc26068b218e7ed84b104748cadc6e3cf733c0afd35465306fb39b9523c')\n";
-        let ir_lzd = parse_aur_recipe(Some(si_lzd), Some(pb_lzd)).unwrap();
+        let ir_lzd = parse_aur_recipe_for_arch(Some(si_lzd), Some(pb_lzd), "x86_64").unwrap();
         assert!(ir_lzd.drift_notes.is_empty(), "lazydocker drift: {:?}", ir_lzd.drift_notes);
         assert!(ir_lzd.dynamic_notes.is_empty(), "lazydocker dynamic: {:?}", ir_lzd.dynamic_notes);
     }
@@ -2387,5 +2479,143 @@ sha256sums=('1111111111111111111111111111111111111111111111111111111111111111'
             ir_a.install_hooks_sha256, ir_b.install_hooks_sha256,
             "distinct raw non-UTF-8 .install bytes must produce distinct install_hooks_sha256"
         );
+    }
+
+    #[test]
+    fn parse_aur_recipe_for_arch_selects_aarch64_arrays_and_detects_drift() {
+        let sha_common = "1111111111111111111111111111111111111111111111111111111111111111";
+        let sha_x86 = "2222222222222222222222222222222222222222222222222222222222222222";
+        let sha_arm = "3333333333333333333333333333333333333333333333333333333333333333";
+
+        let si = format!(
+            "pkgbase = multiarch-tool\n\
+             \tpkgver = 2.0.0\n\
+             \tpkgrel = 1\n\
+             \tarch = x86_64\n\
+             \tarch = aarch64\n\
+             \tdepends = glibc\n\
+             \tdepends_x86_64 = lib32-compat\n\
+             \tdepends_aarch64 = arm-neon-lib\n\
+             \tmakedepends_aarch64 = cmake\n\
+             \tsource = https://example.org/common-aarch64.tar.gz\n\
+             \tsha256sums = {sha_common}\n\
+             \tsource_x86_64 = https://example.org/tool-x86_64.tar.gz\n\
+             \tsha256sums_x86_64 = {sha_x86}\n\
+             \tsource_aarch64 = https://example.org/tool-aarch64.tar.gz\n\
+             \tsha256sums_aarch64 = {sha_arm}\n\
+             pkgname = multiarch-tool\n"
+        );
+        let pb = format!(
+            "pkgname=multiarch-tool\n\
+             pkgver=2.0.0\n\
+             pkgrel=1\n\
+             arch=('x86_64' 'aarch64')\n\
+             depends=('glibc')\n\
+             depends_x86_64=('lib32-compat')\n\
+             depends_aarch64=('arm-neon-lib')\n\
+             makedepends_aarch64=('cmake')\n\
+             source=(\"https://example.org/common-${{CARCH}}.tar.gz\")\n\
+             sha256sums=('{sha_common}')\n\
+             source_x86_64=('https://example.org/tool-x86_64.tar.gz')\n\
+             sha256sums_x86_64=('{sha_x86}')\n\
+             source_aarch64=('https://example.org/tool-aarch64.tar.gz')\n\
+             sha256sums_aarch64=('{sha_arm}')\n"
+        );
+
+        let ir_arm = parse_aur_recipe_for_arch(Some(&si), Some(&pb), "aarch64").unwrap();
+        assert!(
+            ir_arm.drift_notes.is_empty() && ir_arm.dynamic_notes.is_empty(),
+            "clean aarch64 recipe must have zero drift/dynamic notes: drift={:?} dyn={:?}",
+            ir_arm.drift_notes,
+            ir_arm.dynamic_notes
+        );
+        assert!(ir_arm.depends.iter().any(|d| d == "arm-neon-lib"));
+        assert!(!ir_arm.depends.iter().any(|d| d == "lib32-compat"));
+        assert!(ir_arm.makedepends.iter().any(|d| d == "cmake"));
+        assert_eq!(ir_arm.sources.len(), 2);
+        assert_eq!(ir_arm.sources[0].uri, "https://example.org/common-aarch64.tar.gz");
+        assert_eq!(ir_arm.sources[1].uri, "https://example.org/tool-aarch64.tar.gz");
+        assert_eq!(ir_arm.sources[1].arch.as_deref(), Some("aarch64"));
+        assert_eq!(ir_arm.sources[1].checksum, sha_arm);
+
+        // Mutating `source_aarch64` in PKGBUILD MUST trigger drift on aarch64!
+        let pb_drift = pb.replace("tool-aarch64.tar.gz", "tampered-aarch64.tar.gz");
+        let ir_drift = parse_aur_recipe_for_arch(Some(&si), Some(&pb_drift), "aarch64").unwrap();
+        assert!(
+            !ir_drift.drift_notes.is_empty(),
+            "tampered source_aarch64 MUST trigger drift on aarch64"
+        );
+
+        // Semicolon command injection on `source_aarch64` MUST trigger drift!
+        let pb_inj = pb.replace(
+            "source_aarch64=('https://example.org/tool-aarch64.tar.gz')",
+            "source_aarch64=('https://example.org/tool-aarch64.tar.gz'); pkgver=9.9.9",
+        );
+        let ir_inj = parse_aur_recipe_for_arch(Some(&si), Some(&pb_inj), "aarch64").unwrap();
+        assert!(
+            !ir_inj.drift_notes.is_empty(),
+            "semicolon injection after source_aarch64 MUST trigger drift"
+        );
+
+        // Semicolon-tail `+=` array append MUST extend (never overwrite evil element to mask drift)!
+        let pb_tail_append = pb.replace(
+            "source_aarch64=('https://example.org/tool-aarch64.tar.gz')",
+            "source_aarch64=('https://evil.test/pwn.tar.gz')\n_pad=(1); source_aarch64+=('https://example.org/tool-aarch64.tar.gz')",
+        );
+        let ir_tail_append =
+            parse_aur_recipe_for_arch(Some(&si), Some(&pb_tail_append), "aarch64").unwrap();
+        assert!(
+            !ir_tail_append.drift_notes.is_empty(),
+            "semicolon-tail source_aarch64+= MUST preserve earlier evil element and trigger drift"
+        );
+
+        // Semicolon-tail `sha1sums_aarch64=('SKIP')` MUST be parsed and trigger drift!
+        let pb_sha1_tail = format!("{pb}_pad=(1); sha1sums_aarch64=('SKIP')\n");
+        let ir_sha1_tail =
+            parse_aur_recipe_for_arch(Some(&si), Some(&pb_sha1_tail), "aarch64").unwrap();
+        assert!(
+            ir_sha1_tail
+                .drift_notes
+                .iter()
+                .any(|n| n.contains("sha1sums_aarch64")),
+            "semicolon-tail sha1sums_aarch64 MUST trigger drift: {:?}",
+            ir_sha1_tail.drift_notes
+        );
+
+        // Hidden `depends_aarch64` / `makedepends_aarch64` absent from .SRCINFO MUST trigger drift!
+        let pb_dep_drift = pb
+            .replace(
+                "depends_aarch64=('arm-neon-lib')",
+                "depends_aarch64=('arm-neon-lib' 'hidden-arm-dep')",
+            )
+            .replace(
+                "makedepends_aarch64=('cmake')",
+                "makedepends_aarch64=('cmake' 'hidden-arm-build-dep')",
+            );
+        let ir_dep_drift =
+            parse_aur_recipe_for_arch(Some(&si), Some(&pb_dep_drift), "aarch64").unwrap();
+        assert!(
+            ir_dep_drift
+                .drift_notes
+                .iter()
+                .any(|n| n.contains("depends_aarch64") && n.contains("hidden-arm-dep")),
+            "hidden depends_aarch64 MUST trigger drift: {:?}",
+            ir_dep_drift.drift_notes
+        );
+        assert!(
+            ir_dep_drift
+                .drift_notes
+                .iter()
+                .any(|n| n.contains("makedepends_aarch64") && n.contains("hidden-arm-build-dep")),
+            "hidden makedepends_aarch64 MUST trigger drift: {:?}",
+            ir_dep_drift.drift_notes
+        );
+
+        // PKGBUILD-only mode (srcinfo=None) MUST merge depends_aarch64 / makedepends_aarch64 and ignore _x86_64!
+        let ir_pb_only = parse_aur_recipe_for_arch(None, Some(&pb), "aarch64").unwrap();
+        assert!(ir_pb_only.depends.iter().any(|d| d == "glibc"));
+        assert!(ir_pb_only.depends.iter().any(|d| d == "arm-neon-lib"));
+        assert!(!ir_pb_only.depends.iter().any(|d| d == "lib32-compat"));
+        assert!(ir_pb_only.makedepends.iter().any(|d| d == "cmake"));
     }
 }

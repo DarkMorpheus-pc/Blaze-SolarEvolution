@@ -44,6 +44,41 @@ use std::process::{Command, ExitStatus};
 use walkdir::WalkDir;
 
 pub const ARCH_OCI_FQIN: &str = "docker.io/library/archlinux:latest";
+
+/// Resolves the Arch Linux OCI base image for `target_arch`.
+/// Official `docker.io/library/archlinux:latest` is `linux/amd64`-only upstream; on `aarch64`,
+/// callers must either configure `PORTADORA_ARCH_OCI_IMAGE` or use `NativeRpm` / `NativeIsolated`.
+pub fn resolve_arch_oci_fqin_for_arch(target_arch: &str) -> Result<String> {
+    let custom = std::env::var("PORTADORA_ARCH_OCI_IMAGE").ok();
+    resolve_arch_oci_fqin_for_arch_with_override(target_arch, custom.as_deref())
+}
+
+pub fn resolve_arch_oci_fqin_for_arch_with_override(
+    target_arch: &str,
+    custom_override: Option<&str>,
+) -> Result<String> {
+    if let Some(raw) = custom_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if trimmed.starts_with('-')
+                || trimmed.len() > 256
+                || !trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@'))
+            {
+                bail!("Invalid PORTADORA_ARCH_OCI_IMAGE reference: unsafe characters or leading dash forbidden");
+            }
+            return Ok(trimmed.to_string());
+        }
+    }
+    if target_arch == "x86_64" {
+        Ok(ARCH_OCI_FQIN.to_string())
+    } else {
+        bail!(
+            "ArchOciSandbox is unavailable by default on {target_arch} because upstream '{ARCH_OCI_FQIN}' publishes linux/amd64 only; use NativeRpm / NativeIsolated or set PORTADORA_ARCH_OCI_IMAGE to an {target_arch} OCI image"
+        )
+    }
+}
 const LIVE_ISO_MIN_RAM_MIB_FOR_OCI: u64 = 8192;
 const MAX_SOURCE_DOWNLOAD_BYTES: u64 = 768 * 1024 * 1024;
 const LIVE_ISO_VFS_MIN_TMP_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB free on /tmp
@@ -2377,7 +2412,7 @@ fn install_strategy_a_native(
         toolchain_image_digest: None,
         build_flags: Vec::new(),
         patch_set: Vec::new(),
-        target_arch: "x86_64".to_string(),
+        target_arch: crate::ir::HOST_ARCH.to_string(),
         optimization_profile: OptimizationProfile::Generic,
         fingerprint_sha256: String::new(),
     };
@@ -2828,6 +2863,8 @@ fn install_strategy_b_arch_oci(
         );
     }
 
+    let oci_base_fqin = resolve_arch_oci_fqin_for_arch(crate::ir::HOST_ARCH)?;
+
     let sandbox_dir = paths.sandboxes_dir.join(pkg);
     fs::create_dir_all(sandbox_dir.join(".config"))?;
     fs::create_dir_all(sandbox_dir.join(".local/share"))?;
@@ -2879,7 +2916,7 @@ fn install_strategy_b_arch_oci(
 
     // STAGE 1 (Network Permitted): Acquire & checksum-verify sources on host from verified private copy + build Arch toolchain base (NO PKGBUILD executed!)
     let source_hashes = acquire_verified_oci_sources(ir, &stage2_recipe, &stage2_sources)?;
-    let stage1_cf = build_arch_oci_stage1_containerfile();
+    let stage1_cf = build_arch_oci_stage1_containerfile_for(&oci_base_fqin, crate::ir::HOST_ARCH);
     atomic_write(&stage1_ctx.join("Containerfile.stage1"), stage1_cf.as_bytes())?;
 
     let mut s1_cmd = Command::new("/usr/bin/podman");
@@ -2966,7 +3003,7 @@ fn install_strategy_b_arch_oci(
         })?;
 
     // Record pinned base and built OCI image digests for provenance
-    let oci_base_digest = inspect_podman_image_field(backend, ARCH_OCI_FQIN, "{{.Digest}}");
+    let oci_base_digest = inspect_podman_image_field(backend, &oci_base_fqin, "{{.Digest}}");
     let oci_image_digest = inspect_podman_image_field(backend, &image_tag, "{{.Id}}");
 
     let manifest_path = sandbox_dir.join("permissions.toml");
@@ -3005,7 +3042,7 @@ fn install_strategy_b_arch_oci(
         toolchain_image_digest: oci_base_digest.clone(),
         build_flags: vec!["stage2:--network=none".to_string()],
         patch_set: Vec::new(),
-        target_arch: "x86_64".to_string(),
+        target_arch: crate::ir::HOST_ARCH.to_string(),
         optimization_profile: OptimizationProfile::Generic,
         fingerprint_sha256: String::new(),
     };
@@ -3360,14 +3397,29 @@ pub fn remove_installed_package(
 /// and directly verified by unit tests against versioned specs, `_x86_64` keys, and injection strings).
 pub(crate) const ARCH_OCI_SRCINFO_AWK_PROGRAM: &str = r#"/^[[:space:]]*(depends|depends_x86_64|makedepends|makedepends_x86_64|checkdepends|checkdepends_x86_64)[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); sub(/[[:space:]]*[<>=:].*/, "", $2); if ($2 ~ /^[a-z0-9@_+][a-z0-9@._+-]*$/) print $2}"#;
 
+pub(crate) const ARCH_OCI_SRCINFO_AWK_PROGRAM_AARCH64: &str = r#"/^[[:space:]]*(depends|depends_aarch64|makedepends|makedepends_aarch64|checkdepends|checkdepends_aarch64)[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); sub(/[[:space:]]*[<>=:].*/, "", $2); if ($2 ~ /^[a-z0-9@_+][a-z0-9@._+-]*$/) print $2}"#;
+
+pub(crate) fn arch_oci_srcinfo_awk_program_for_arch(arch: &str) -> &'static str {
+    match arch {
+        "aarch64" | "arm64" => ARCH_OCI_SRCINFO_AWK_PROGRAM_AARCH64,
+        _ => ARCH_OCI_SRCINFO_AWK_PROGRAM,
+    }
+}
+
 /// Stage 1 Containerfile (Network Permitted — Toolchain & Static `.SRCINFO` Deps ONLY; ZERO `PKGBUILD` execution).
+#[cfg(test)]
 pub(crate) fn build_arch_oci_stage1_containerfile() -> String {
+    build_arch_oci_stage1_containerfile_for(ARCH_OCI_FQIN, "x86_64")
+}
+
+pub(crate) fn build_arch_oci_stage1_containerfile_for(base_fqin: &str, arch: &str) -> String {
+    let awk_prog = arch_oci_srcinfo_awk_program_for_arch(arch);
     format!(
-        "FROM {ARCH_OCI_FQIN}\n\
+        "FROM {base_fqin}\n\
          COPY .SRCINFO /build/.SRCINFO\n\
          RUN pacman -Syu --noconfirm --needed base-devel git \\\n\
           && if [ -s /build/.SRCINFO ]; then \\\n\
-               LC_ALL=C awk -F'=' '{ARCH_OCI_SRCINFO_AWK_PROGRAM}' /build/.SRCINFO | LC_ALL=C sort -u | while IFS= read -r dep; do \\\n\
+               LC_ALL=C awk -F'=' '{awk_prog}' /build/.SRCINFO | LC_ALL=C sort -u | while IFS= read -r dep; do \\\n\
                  pacman -S --noconfirm --needed -- \"$dep\" </dev/null || true; \\\n\
                done; \\\n\
              fi \\\n\
@@ -3438,10 +3490,10 @@ mod tests {
         fs::write(snap.join("demo-tool"), payload).unwrap();
         let digest = sha256_bytes(payload);
         let si = format!(
-            "pkgbase = demo-tool-bin\n\tpkgdesc = Isolated demo tool\n\tpkgver = {ver}\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tlicense = MIT\n\tsource = demo-tool\n\tsha256sums = {digest}\n\npkgname = demo-tool-bin\n"
+            "pkgbase = demo-tool-bin\n\tpkgdesc = Isolated demo tool\n\tpkgver = {ver}\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tsource = demo-tool\n\tsha256sums = {digest}\n\npkgname = demo-tool-bin\n"
         );
         let pb = format!(
-            "pkgname=demo-tool-bin\npkgver={ver}\npkgrel=1\npkgdesc='Isolated demo tool'\narch=('x86_64')\nlicense=('MIT')\nsource=('demo-tool')\nsha256sums=('{digest}')\npackage() {{\n  install -Dm755 demo-tool \"$pkgdir/usr/bin/demo-tool\"\n}}\n"
+            "pkgname=demo-tool-bin\npkgver={ver}\npkgrel=1\npkgdesc='Isolated demo tool'\narch=('x86_64' 'aarch64')\nlicense=('MIT')\nsource=('demo-tool')\nsha256sums=('{digest}')\npackage() {{\n  install -Dm755 demo-tool \"$pkgdir/usr/bin/demo-tool\"\n}}\n"
         );
         let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
         let deps = resolve_package_dependencies(&ir, false);
@@ -3584,10 +3636,10 @@ mod tests {
         fs::write(nr_snap.join("nr-tool"), payload).unwrap();
         let digest = sha256_bytes(payload);
         let nr_si = format!(
-            "pkgbase = nr-tool-bin\n\tpkgdesc = Tool\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/nr\n\tarch = x86_64\n\tlicense = MIT\n\tsource = nr-tool\n\tsha256sums = {digest}\n\npkgname = nr-tool-bin\n"
+            "pkgbase = nr-tool-bin\n\tpkgdesc = Tool\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/nr\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tsource = nr-tool\n\tsha256sums = {digest}\n\npkgname = nr-tool-bin\n"
         );
         let nr_pb = format!(
-            "pkgname=nr-tool-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Tool'\narch=('x86_64')\nlicense=('MIT')\nsource=('nr-tool')\nsha256sums=('{digest}')\npackage() {{\n  install -Dm755 nr-tool \"$pkgdir/usr/bin/nr-tool\"\n}}\n"
+            "pkgname=nr-tool-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Tool'\narch=('x86_64' 'aarch64')\nlicense=('MIT')\nsource=('nr-tool')\nsha256sums=('{digest}')\npackage() {{\n  install -Dm755 nr-tool \"$pkgdir/usr/bin/nr-tool\"\n}}\n"
         );
         let nr_ir = parse_aur_recipe(Some(&nr_si), Some(&nr_pb)).unwrap();
         let mut nr_rep = evaluate_portability(
@@ -3703,10 +3755,10 @@ mod tests {
         symlink(&outside, snap.join("demo-tool")).unwrap();
 
         let si = format!(
-            "pkgbase = demo-tool-bin\n\tpkgdesc = Tool\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tlicense = MIT\n\tsource = demo-tool\n\tsha256sums = {digest}\n\npkgname = demo-tool-bin\n"
+            "pkgbase = demo-tool-bin\n\tpkgdesc = Tool\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tsource = demo-tool\n\tsha256sums = {digest}\n\npkgname = demo-tool-bin\n"
         );
         let pb = format!(
-            "pkgname=demo-tool-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Tool'\narch=('x86_64')\nlicense=('MIT')\nsource=('demo-tool')\nsha256sums=('{digest}')\npackage() {{\n  install -Dm755 demo-tool \"$pkgdir/usr/bin/demo-tool\"\n}}\n"
+            "pkgname=demo-tool-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Tool'\narch=('x86_64' 'aarch64')\nlicense=('MIT')\nsource=('demo-tool')\nsha256sums=('{digest}')\npackage() {{\n  install -Dm755 demo-tool \"$pkgdir/usr/bin/demo-tool\"\n}}\n"
         );
         let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
         let audit = run_security_audit(&ir, Some(&pb), None);
@@ -3732,10 +3784,10 @@ mod tests {
         let digest = sha256_bytes(payload);
 
         let si = format!(
-            "pkgbase = demo-cargo\n\tpkgdesc = Rust CLI\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tlicense = MIT\n\tmakedepends = cargo\n\tsource = src.tar.gz\n\tsha256sums = {digest}\n\npkgname = demo-cargo\n"
+            "pkgbase = demo-cargo\n\tpkgdesc = Rust CLI\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tmakedepends = cargo\n\tsource = src.tar.gz\n\tsha256sums = {digest}\n\npkgname = demo-cargo\n"
         );
         let pb = format!(
-            "pkgname=demo-cargo\npkgver=1.0.0\npkgrel=1\npkgdesc='Rust CLI'\narch=('x86_64')\nlicense=('MIT')\nmakedepends=('cargo')\nsource=('src.tar.gz')\nsha256sums=('{digest}')\nbuild() {{\n  cargo build --release\n}}\npackage() {{\n  install -Dm755 target/release/demo \"$pkgdir/usr/bin/demo\"\n}}\n"
+            "pkgname=demo-cargo\npkgver=1.0.0\npkgrel=1\npkgdesc='Rust CLI'\narch=('x86_64' 'aarch64')\nlicense=('MIT')\nmakedepends=('cargo')\nsource=('src.tar.gz')\nsha256sums=('{digest}')\nbuild() {{\n  cargo build --release\n}}\npackage() {{\n  install -Dm755 target/release/demo \"$pkgdir/usr/bin/demo\"\n}}\n"
         );
         let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
         assert_eq!(ir.build_system, BuildSystem::Cargo);
@@ -3933,10 +3985,10 @@ pkgbase = demo
         fs::write(snap.join("sneaky.desktop"), desk_bytes).unwrap();
 
         let si = format!(
-            "pkgbase = sneaky-bin\n\tpkgdesc = CLI tool with hidden desktop file\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/sneaky\n\tarch = x86_64\n\tlicense = MIT\n\tdepends = glibc\n\tsource = sneaky\n\tsource = sneaky.desktop\n\tsha256sums = {bin_sha}\n\tsha256sums = {desk_sha}\n\npkgname = sneaky-bin\n"
+            "pkgbase = sneaky-bin\n\tpkgdesc = CLI tool with hidden desktop file\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/sneaky\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tdepends = glibc\n\tsource = sneaky\n\tsource = sneaky.desktop\n\tsha256sums = {bin_sha}\n\tsha256sums = {desk_sha}\n\npkgname = sneaky-bin\n"
         );
         let pb = format!(
-            "pkgname=sneaky-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='CLI tool with hidden desktop file'\narch=('x86_64')\nlicense=('MIT')\ndepends=('glibc')\nsource=('sneaky' 'sneaky.desktop')\nsha256sums=('{bin_sha}' '{desk_sha}')\npackage() {{\n  install -Dm755 sneaky \"$pkgdir/usr/bin/sneaky\"\n}}\n"
+            "pkgname=sneaky-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='CLI tool with hidden desktop file'\narch=('x86_64' 'aarch64')\nlicense=('MIT')\ndepends=('glibc')\nsource=('sneaky' 'sneaky.desktop')\nsha256sums=('{bin_sha}' '{desk_sha}')\npackage() {{\n  install -Dm755 sneaky \"$pkgdir/usr/bin/sneaky\"\n}}\n"
         );
         fs::write(snap.join(".SRCINFO"), &si).unwrap();
         fs::write(snap.join("PKGBUILD"), &pb).unwrap();
@@ -3988,8 +4040,8 @@ pkgbase = demo
             tmp.path().join("applications"),
         );
 
-        let si = "pkgbase = lock-demo-bin\n\tpkgdesc = Demo\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tlicense = MIT\n\tdepends = glibc\n\tsource = demo\n\tsha256sums = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\npkgname = lock-demo-bin\n";
-        let pb = "pkgname=lock-demo-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Demo'\narch=('x86_64')\nlicense=('MIT')\ndepends=('glibc')\nsource=('demo')\nsha256sums=('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')\npackage() {\n  install -Dm755 demo \"$pkgdir/usr/bin/demo\"\n}\n";
+        let si = "pkgbase = lock-demo-bin\n\tpkgdesc = Demo\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/demo\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tdepends = glibc\n\tsource = demo\n\tsha256sums = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\npkgname = lock-demo-bin\n";
+        let pb = "pkgname=lock-demo-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Demo'\narch=('x86_64' 'aarch64')\nlicense=('MIT')\ndepends=('glibc')\nsource=('demo')\nsha256sums=('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')\npackage() {\n  install -Dm755 demo \"$pkgdir/usr/bin/demo\"\n}\n";
         let ir = parse_aur_recipe(Some(si), Some(pb)).unwrap();
         let audit = run_security_audit(&ir, Some(pb), None);
         let mut rep = evaluate_portability(&ir, audit, resolve_package_dependencies(&ir, false), vec![]);
@@ -4246,10 +4298,10 @@ pkgbase = demo
         let sha = sha256_bytes(bin_bytes);
         fs::write(snap.join("sym-demo"), bin_bytes).unwrap();
         let si = format!(
-            "pkgbase = sym-demo-bin\n\tpkgdesc = Symlink remove test\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/s\n\tarch = x86_64\n\tlicense = MIT\n\tdepends = glibc\n\tsource = sym-demo\n\tsha256sums = {sha}\n\npkgname = sym-demo-bin\n"
+            "pkgbase = sym-demo-bin\n\tpkgdesc = Symlink remove test\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.org/s\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tdepends = glibc\n\tsource = sym-demo\n\tsha256sums = {sha}\n\npkgname = sym-demo-bin\n"
         );
         let pb = format!(
-            "pkgname=sym-demo-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Symlink remove test'\narch=('x86_64')\nlicense=('MIT')\ndepends=('glibc')\nsource=('sym-demo')\nsha256sums=('{sha}')\npackage() {{\n  install -Dm755 sym-demo \"$pkgdir/usr/bin/sym-demo\"\n}}\n"
+            "pkgname=sym-demo-bin\npkgver=1.0.0\npkgrel=1\npkgdesc='Symlink remove test'\narch=('x86_64' 'aarch64')\nlicense=('MIT')\ndepends=('glibc')\nsource=('sym-demo')\nsha256sums=('{sha}')\npackage() {{\n  install -Dm755 sym-demo \"$pkgdir/usr/bin/sym-demo\"\n}}\n"
         );
         let ir = parse_aur_recipe(Some(&si), Some(&pb)).unwrap();
         let audit = run_security_audit(&ir, Some(&pb), None);
@@ -4291,5 +4343,74 @@ pkgbase = demo
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect();
         assert_eq!(names, vec!["renderD128", "renderD129"]);
+    }
+
+    #[test]
+    fn arch_oci_fqin_and_stage1_awk_respect_target_arch_and_validate_override() {
+        assert_eq!(
+            resolve_arch_oci_fqin_for_arch_with_override("x86_64", None).unwrap(),
+            ARCH_OCI_FQIN
+        );
+        let arm_err = resolve_arch_oci_fqin_for_arch_with_override("aarch64", None).unwrap_err();
+        assert!(
+            arm_err.to_string().contains("linux/amd64")
+                && arm_err.to_string().contains("PORTADORA_ARCH_OCI_IMAGE"),
+            "unexpected aarch64 error: {arm_err}"
+        );
+        assert_eq!(
+            resolve_arch_oci_fqin_for_arch_with_override(
+                "aarch64",
+                Some("ghcr.io/example/archlinux-arm64:latest@sha256:abcdef0123456789"),
+            )
+            .unwrap(),
+            "ghcr.io/example/archlinux-arm64:latest@sha256:abcdef0123456789"
+        );
+        for bad in [
+            "ghcr.io/evil:latest\nRUN id",
+            "ghcr.io/evil:latest; rm -rf /",
+            "-leading-dash:latest",
+            "has space:latest",
+        ] {
+            assert!(
+                resolve_arch_oci_fqin_for_arch_with_override("aarch64", Some(bad)).is_err(),
+                "unsafe override '{bad}' MUST be rejected"
+            );
+        }
+
+        let cf_arm =
+            build_arch_oci_stage1_containerfile_for("ghcr.io/example/arch-arm64:latest", "aarch64");
+        assert!(cf_arm.starts_with("FROM ghcr.io/example/arch-arm64:latest\n"));
+        assert!(cf_arm.contains("depends_aarch64"));
+        assert!(!cf_arm.contains("depends_x86_64"));
+
+        // Execute real `awk` with ARCH_OCI_SRCINFO_AWK_PROGRAM_AARCH64 to verify extraction parity
+        let sample_srcinfo = "\
+pkgbase = demo
+\tdepends = glibc>=2.39
+\tdepends_x86_64 = intel-only-lib
+\tdepends_aarch64 = arm-neon-lib>=1.0
+\tmakedepends_aarch64 = ninja
+\tdepends_aarch64 = evil;rm -rf /
+pkgname = demo
+";
+        let mut child = Command::new("awk")
+            .args(["-F=", arch_oci_srcinfo_awk_program_for_arch("aarch64")])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(sample_srcinfo.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let deps: Vec<&str> = std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .collect();
+        assert_eq!(deps, vec!["glibc", "arm-neon-lib", "ninja"]);
     }
 }
