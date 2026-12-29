@@ -4,6 +4,7 @@
 # preserving the base ISO's exact `/boot/0x...` search marker, installs native
 # aarch64 plymouth-plugin-script if absent, and optionally patches the initrd.
 set -euo pipefail
+export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_ISO="${BASE_ISO:-$REPO_ROOT/f45_base/Fedora-Workstation-Live-45-1.4.aarch64.iso}"
@@ -174,12 +175,26 @@ if [[ "$SKIP_ROOTFS" -eq 0 ]]; then
   STOCK_SQUASH="$WORK/LiveOS/squashfs.stock.img"
   extract_iso_file "$BASE_ISO" "LiveOS/squashfs.img" "$STOCK_SQUASH"
   rm -rf "$WORK/rootfs"
-  UNSQ_ARGS=(-f -d "$WORK/rootfs")
-  if [[ "$(id -u)" -ne 0 ]]; then
-    UNSQ_ARGS+=(-no-xattrs)
+  mkdir -p "$WORK/rootfs"
+  IMG_DESC="$(file -b "$STOCK_SQUASH" 2>/dev/null || true)"
+  if echo "$IMG_DESC" | grep -qi "EROFS"; then
+    command -v fsck.erofs >/dev/null 2>&1 || { echo "ERROR: Fedora 45 LiveOS image is EROFS but fsck.erofs was not found in PATH" >&2; exit 1; }
+    echo "  -> Detected EROFS LiveOS image; extracting with fsck.erofs..."
+    fsck.erofs --extract="$WORK/rootfs" --no-preserve-owner --preserve-perms --overwrite "$STOCK_SQUASH" >/dev/null
+  else
+    echo "  -> Detected SquashFS LiveOS image; extracting with unsquashfs..."
+    UNSQ_ARGS=(-f -d "$WORK/rootfs")
+    if [[ "$(id -u)" -ne 0 ]]; then
+      UNSQ_ARGS+=(-no-xattrs)
+    fi
+    unsquashfs "${UNSQ_ARGS[@]}" "$STOCK_SQUASH" >/dev/null
   fi
-  unsquashfs "${UNSQ_ARGS[@]}" "$STOCK_SQUASH" >/dev/null
   rm -f "$STOCK_SQUASH"
+  # Fedora 45 LiveOS EROFS images can wrap an inner LiveOS/rootfs.img ext4 or direct rootfs
+  if [[ -f "$WORK/rootfs/LiveOS/rootfs.img" && ! -f "$WORK/rootfs/usr/lib/os-release" ]]; then
+    echo "ERROR: Nested LiveOS/rootfs.img detected inside $WORK/rootfs; unpack it into $WORK/rootfs first" >&2
+    exit 1
+  fi
   test -f "$WORK/rootfs/usr/lib/os-release"
   echo "  -> Base aarch64 rootfs extracted cleanly."
 else
@@ -187,12 +202,22 @@ else
 fi
 
 if [[ "$SKIP_PLYMOUTH_INSTALL" -eq 0 && ! -f "$WORK/rootfs/usr/lib64/plymouth/script.so" ]]; then
-  echo "==> Installing native Fedora 45 aarch64 plymouth-plugin-script into base rootfs..."
-  dnf5 --installroot="$WORK/rootfs" --releasever=45 --forcearch=aarch64 -y \
-    --setopt=install_weak_deps=False \
+  echo "==> Downloading and extracting native Fedora 45 aarch64 plymouth-plugin-script..."
+  TMP_PLY="$(mktemp -d)"
+  dnf5 --releasever=45 --forcearch=aarch64 \
     --setopt=updates-testing.enabled=0 \
     --disablerepo=fedora-cisco-openh264 \
-    install plymouth-plugin-script
+    download --destdir="$TMP_PLY" plymouth-plugin-script
+  PLY_RPM="$(find "$TMP_PLY" -maxdepth 1 -name 'plymouth-plugin-script-*.aarch64.rpm' | head -n1)"
+  test -f "$PLY_RPM"
+  (cd "$TMP_PLY" && rpm2cpio "$PLY_RPM" | cpio -idmu --quiet ./usr/lib64/plymouth/script.so)
+  file -b "$TMP_PLY/usr/lib64/plymouth/script.so" | grep -q "ARM aarch64" || {
+    rm -rf "$TMP_PLY"
+    echo "ERROR: Downloaded plymouth script.so is not ARM aarch64" >&2
+    exit 1
+  }
+  install -D -m 0755 "$TMP_PLY/usr/lib64/plymouth/script.so" "$WORK/rootfs/usr/lib64/plymouth/script.so"
+  rm -rf "$TMP_PLY"
 fi
 
 if [[ "$SKIP_INITRD" -eq 0 ]]; then

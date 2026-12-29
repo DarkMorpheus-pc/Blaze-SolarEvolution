@@ -712,7 +712,7 @@ class Arm64Phase2Tests(unittest.TestCase):
         self.assertIn("f03278ef9e5e7948fb206453d2f02758f8db216c", wf_text)
         self.assertIn("32ad9ce328bb77ed349b40a3be10ee9ea610b8ab", wf_text)
         self.assertIn("06a1a73e4910ec7e4494793611c5018ca0940c8d", wf_text)
-        self.assertIn("fb6534ceb40799a3fed502534d0ab40729c6cb9f", wf_text)
+        self.assertIn("62ff6129c027ad2ed68703cb60c83d0ed85ec6c7", wf_text)
         self.assertIn("4cb7fba0c3d643de7fcbe5668b74c6dc3964ad0b", wf_text)
         self.assertIn("dcb1c5c6ecea9c70c3d329d23832d0dd634dacec", wf_text)
         self.assertIn("cargo build --release --workspace --locked", wf_text)

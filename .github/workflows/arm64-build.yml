@@ -83,9 +83,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            /root/.cargo/registry/index
-            /root/.cargo/registry/cache
-            /root/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             solarui/target
           key: arm64-f${{ github.event.inputs.target_releasever || '45' }}-cargo-${{ hashFiles('solarui/Cargo.lock', 'solarui/Cargo.toml', 'solarui/crates/*/Cargo.toml') }}
           restore-keys: |
@@ -107,10 +107,11 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_unit_tests }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/blazeci-home
+          ORIG_CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}"
+          mkdir -p /tmp/blazeci-home "$ORIG_CARGO_HOME"
           id -u blazeci >/dev/null 2>&1 || useradd -M -d /tmp/blazeci-home -s /bin/bash blazeci
-          mv /root/.cargo /tmp/blazeci-cargo
-          trap 'mv /tmp/blazeci-cargo /root/.cargo 2>/dev/null || true; chown -R 0:0 /root/.cargo solarui/target 2>/dev/null || true' EXIT
+          mv "$ORIG_CARGO_HOME" /tmp/blazeci-cargo
+          trap 'mv /tmp/blazeci-cargo "'"$ORIG_CARGO_HOME"'" 2>/dev/null || true; chown -R 0:0 "'"$ORIG_CARGO_HOME"'" solarui/target 2>/dev/null || true' EXIT
           chown -R blazeci:blazeci /tmp/blazeci-home /tmp/blazeci-cargo solarui/target
           chmod a+rx . solarui
           runuser -u blazeci -- env HOME=/tmp/blazeci-home CARGO_HOME=/tmp/blazeci-cargo \
@@ -194,9 +195,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            /root/.cargo/registry/index
-            /root/.cargo/registry/cache
-            /root/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             niri-src/target
           key: arm64-f${{ github.event.inputs.target_releasever || '45' }}-niri-${{ hashFiles('niri-src/Cargo.lock', 'niri-src/Cargo.toml') }}
           restore-keys: |
@@ -383,9 +384,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            /root/.cargo/registry/index
-            /root/.cargo/registry/cache
-            /root/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
           key: arm64-f${{ github.event.inputs.target_releasever || '45' }}-sister-cargo-v1
           restore-keys: |
             arm64-f${{ github.event.inputs.target_releasever || '45' }}-sister-cargo-
@@ -415,7 +416,7 @@ jobs:
           rm -rf "$SRC" && mkdir -p "$SRC" dist/aarch64-sister-apps/usr/bin
           git -C "$SRC" init -q
           git -C "$SRC" remote add origin https://github.com/DarkMorpheus-pc/BlazeMotion.git
-          git -C "$SRC" fetch --depth 1 origin fb6534ceb40799a3fed502534d0ab40729c6cb9f
+          git -C "$SRC" fetch --depth 1 origin 62ff6129c027ad2ed68703cb60c83d0ed85ec6c7
           git -C "$SRC" checkout -q FETCH_HEAD
           (cd "$SRC/ui" && npm ci --legacy-peer-deps --no-audit --no-fund && npm run build)
           (cd "$SRC" && \
