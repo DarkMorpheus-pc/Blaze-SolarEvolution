@@ -301,6 +301,11 @@ REPO
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_earth_transition.webm
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_earth.meta.json
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/super_earth.poster.jpg
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.webm
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime_transition.webm
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.meta.json
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.poster.jpg
+  test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.thumb.jpg
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
