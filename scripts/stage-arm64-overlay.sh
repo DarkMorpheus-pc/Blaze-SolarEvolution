@@ -342,6 +342,31 @@ libcava_real = out_root / "usr/lib64/quickshell/libcava.so.1.0.0"
 if libcava_real.is_file() and not libcava_real.is_symlink():
     ensure_symlink(out_root / "usr/lib64/quickshell/libcava.so.1", "libcava.so.1.0.0")
 
+# 5b. Prune dangling relative symlinks left behind under usr/lib64 and usr/lib
+# after purging foreign x86_64 shared objects (e.g. libqalculate.so.23 -> *.x86_64,
+# bundled Qt 6.11 libQt6*.so* symlinks) so they never clobber native Fedora aarch64 libs.
+pruned_dangling_libs = 0
+for lib_sub in ("usr/lib64", "usr/lib"):
+    lib_root = out_root / lib_sub
+    if not lib_root.is_dir():
+        continue
+    while True:
+        removed_pass = 0
+        for dirpath, _, filenames in os.walk(lib_root, followlinks=False):
+            for fn in filenames:
+                p = Path(dirpath) / fn
+                if not p.is_symlink():
+                    continue
+                tgt = os.readlink(p)
+                if tgt.startswith("/"):
+                    continue
+                if not (p.parent / tgt).exists():
+                    p.unlink()
+                    removed_pass += 1
+                    pruned_dangling_libs += 1
+        if removed_pass == 0:
+            break
+
 # 6. Final fail-closed audit: ZERO non-aarch64 ELFs may remain anywhere in out_root
 remaining_foreign = []
 aarch64_elfs = []
@@ -363,6 +388,7 @@ if remaining_foreign:
 manifest = {
     "arch": "aarch64",
     "purged_foreign_elf_count": len(purged_foreign),
+    "pruned_dangling_lib_symlinks": pruned_dangling_libs,
     "installed_native_elf_count": len(set(installed_native)),
     "total_aarch64_elf_count": len(aarch64_elfs),
     "aarch64_elfs": sorted(aarch64_elfs),
@@ -371,6 +397,7 @@ manifest_path = out_root / ".blaze-arm64-stage-manifest.json"
 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 print(
     f"ARM64_OVERLAY_STAGED purged_foreign={len(purged_foreign)} "
+    f"pruned_dangling_libs={pruned_dangling_libs} "
     f"installed_native={len(set(installed_native))} total_aarch64={len(aarch64_elfs)}"
 )
 PY

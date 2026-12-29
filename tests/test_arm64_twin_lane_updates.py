@@ -54,6 +54,64 @@ def _find_signed_rpm_fixture() -> tuple[Path, Path, Path] | None:
     return None
 
 
+def _build_dummy_rpm(base: Path, name: str, arch: str = "noarch") -> Path:
+    topdir = base / f"rpmbuild_{name}_{arch}"
+    for sub in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+        (topdir / sub).mkdir(parents=True, exist_ok=True)
+    spec = topdir / "SPECS" / f"{name}.spec"
+    arch_line = "BuildArch: noarch\n" if arch == "noarch" else ""
+    spec.write_text(
+        f"Name: {name}\nVersion: 1.0\nRelease: 1\nSummary: test\nLicense: MIT\n"
+        f"{arch_line}%description\ntest\n%files\n",
+        encoding="utf-8",
+    )
+    cmd = ["rpmbuild", "--define", f"_topdir {topdir}", "-bb"]
+    if arch != "noarch":
+        cmd.extend(["--target", f"{arch}-linux"])
+    cmd.append(str(spec))
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return next((topdir / "RPMS").rglob("*.rpm"))
+
+
+def _make_ephemeral_gpg_and_sign(base: Path, label: str, rpms: list[Path]) -> Path:
+    """Create an isolated temporary Ed25519 GPG key under `base`, sign `rpms`, return public key path."""
+    gnupg = base / f"ephemeral_gpg_{label}"
+    gnupg.mkdir(mode=0o700, parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["GNUPGHOME"] = str(gnupg)
+    uid = f"Blaze CI Test {label} <ci-{label}@example.invalid>"
+    subprocess.run(
+        ["gpg", "--batch", "--passphrase", "", "--quick-generate-key", uid, "ed25519", "sign", "never"],
+        env=env,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pub_key = base / f"RPM-GPG-KEY-ephemeral-{label}"
+    pub_out = subprocess.run(
+        ["gpg", "--armor", "--export", uid],
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    pub_key.write_bytes(pub_out.stdout)
+    for rpm_path in rpms:
+        subprocess.run(
+            [
+                "rpmsign",
+                "--define", f"_gpg_name {uid}",
+                "--define", f"_gpg_path {gnupg}",
+                "--addsign",
+                str(rpm_path),
+            ],
+            env=env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    return pub_key
+
+
 def _seed_repodata(repo_dir: Path) -> None:
     (repo_dir / "repodata").mkdir(parents=True, exist_ok=True)
     (repo_dir / "repodata" / "repomd.xml").write_text("<repomd/>", encoding="utf-8")
@@ -182,30 +240,23 @@ class TestArm64TwinLaneUpdates(unittest.TestCase):
             self.assertNotEqual(res_root.returncode, 0)
             self.assertIn("refusing dangerous --stage-only", res_root.stderr)
 
-            # 2. Cryptographic rpm -K rejects unsigned / untrusted-key RPM against Blaze EdDSA key
+            # 2. Cryptographic rpm -K rejects untrusted-key RPM against Blaze EdDSA key
             untrusted_dir = tmp / "untrusted"
             _seed_repodata(untrusted_dir)
+            sample_rpm: Path | None = None
+            sample_rpm_is_signed = False
             if TRACKED_NOARCH_RPM.is_file():
-                shutil.copy2(TRACKED_NOARCH_RPM, untrusted_dir / TRACKED_NOARCH_RPM.name)
+                sample_rpm = TRACKED_NOARCH_RPM
+                sample_rpm_is_signed = True
             elif shutil.which("rpmbuild"):
-                tb = tmp / "dummy_rpmbuild"
-                (tb / "SPECS").mkdir(parents=True)
-                spec_p = tb / "SPECS/dummy-untrusted.spec"
-                spec_p.write_text(
-                    "Name: dummy-untrusted\nVersion: 1.0\nRelease: 1\nSummary: test\nLicense: MIT\nBuildArch: noarch\n"
-                    "%description\ntest\n%files\n",
-                    encoding="utf-8",
-                )
-                subprocess.run(
-                    ["rpmbuild", "--define", f"_topdir {tb}", "-bb", str(spec_p)],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-                built_rpm = next((tb / "RPMS").rglob("*.rpm"))
-                shutil.copy2(built_rpm, untrusted_dir / built_rpm.name)
+                sample_rpm = _build_dummy_rpm(tmp, "dummy-untrusted", arch="noarch")
+                if shutil.which("gpg") and shutil.which("rpmsign"):
+                    _make_ephemeral_gpg_and_sign(tmp, "untrusted", [sample_rpm])
+                    sample_rpm_is_signed = True
             else:
                 self.skipTest("Neither tracked noarch RPM nor rpmbuild available")
+            assert sample_rpm is not None
+            shutil.copy2(sample_rpm, untrusted_dir / sample_rpm.name)
             res_untrusted = subprocess.run(
                 [
                     "bash",
@@ -223,7 +274,10 @@ class TestArm64TwinLaneUpdates(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(res_untrusted.returncode, 0)
-            self.assertIn("rpm -K signature verify failed", res_untrusted.stderr)
+            if sample_rpm_is_signed:
+                self.assertIn("rpm -K signature verify failed", res_untrusted.stderr)
+            else:
+                self.assertIn("unsigned RPM", res_untrusted.stderr)
 
             # 3. --arch auto fails closed on noarch-only repo
             res_auto = subprocess.run(
@@ -248,7 +302,7 @@ class TestArm64TwinLaneUpdates(unittest.TestCase):
             # 4. >= 100 MiB file rejected (including non-RPM nested file)
             big_dir = tmp / "big"
             _seed_repodata(big_dir)
-            shutil.copy2(TRACKED_NOARCH_RPM, big_dir / TRACKED_NOARCH_RPM.name)
+            shutil.copy2(sample_rpm, big_dir / sample_rpm.name)
             nested = big_dir / "nested"
             nested.mkdir()
             with open(nested / "oversize.bin", "wb") as fh:
@@ -311,13 +365,18 @@ class TestArm64TwinLaneUpdates(unittest.TestCase):
     def test_publish_repo_twin_lane_lifecycle_upgrade_isolation_and_migration(self):
         if not shutil.which("rpm"):
             self.skipTest("rpm binary not available")
-        fixture = _find_signed_rpm_fixture()
-        if fixture is None:
-            self.skipTest("No locally signed RPM fixture + matching public GPG key available")
-        noarch_rpm, x86_rpm, gpg_key = fixture
 
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
+            fixture = _find_signed_rpm_fixture()
+            if fixture is not None:
+                noarch_rpm, x86_rpm, gpg_key = fixture
+            elif shutil.which("rpmbuild") and shutil.which("gpg") and shutil.which("rpmsign"):
+                noarch_rpm = _build_dummy_rpm(tmp, "blaze-ci-noarch", arch="noarch")
+                x86_rpm = _build_dummy_rpm(tmp, "blaze-ci-x86", arch="x86_64")
+                gpg_key = _make_ephemeral_gpg_and_sign(tmp, "twinlane", [noarch_rpm, x86_rpm])
+            else:
+                self.skipTest("No locally signed RPM fixture and rpmbuild/gpg/rpmsign unavailable")
             x86_in = tmp / "in_x86_64"
             arm_in = tmp / "in_aarch64"
             stage1 = tmp / "stage1_x86"

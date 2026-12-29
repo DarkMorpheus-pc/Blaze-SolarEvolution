@@ -115,6 +115,8 @@ if [[ -z "$OUT_REAL" \
   echo "ERROR: Refusing unsafe --out path: $OUT_REAL" >&2
   exit 1
 fi
+OUT="$OUT_REAL"
+OVERLAY="$OVERLAY_REAL"
 
 if [[ "$DRY_RUN" -eq 0 && "$UNSIGNED" -eq 0 ]]; then
   [[ -d "$GNUPGHOME_HOST" ]] || { echo "missing signing keyring: $GNUPGHOME_HOST" >&2; exit 1; }

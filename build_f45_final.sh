@@ -321,6 +321,7 @@ ROOTFS_SRC="$BLAZE_ROOTFS_SRC"
 OVERLAY="$BLAZE_OVERLAY"
 WORK="$BLAZE_WORK"
 NEW_SQUASHFS="$BLAZE_NEW_SQUASHFS"
+HOST_ARCH="$BLAZE_HOST_ARCH"
 TARGET_ARCH="$BLAZE_TARGET_ARCH"
 EXPECTED_ELF_MACHINE="$BLAZE_EXPECTED_ELF_MACHINE"
 BLAZE_RPM_OUT="$BLAZE_RPM_OUT"
@@ -369,6 +370,7 @@ else
         --disablerepo=fedora-cisco-openh264 \
         install \
         quickshell qt6-qt5compat qt6-qtmultimedia qt6-qtquick3d qt6-qtquicktimeline \
+        libqalculate tomlplusplus aubio-lib jemalloc libseat \
         kitty sddm plymouth-plugin-script fastfetch cliphist wl-clipboard seatd \
         brightnessctl cava grim matugen playerctl slurp swappy \
         squashfs-tools htop mate-polkit adw-gtk3-theme \
@@ -954,7 +956,13 @@ echo "  -> Updating dynamic linker cache (ldconfig)..."
 chroot "$ROOTFS" ldconfig 2>/dev/null || ldconfig -r "$ROOTFS" -f /etc/ld.so.conf -C /etc/ld.so.cache 2>/dev/null || true
 
 echo "  -> Setting SELinux contexts with setfiles -F..."
-LD_LIBRARY_PATH="$ROOTFS/usr/lib64" "$ROOTFS/usr/sbin/setfiles" -F -r "$ROOTFS" "$ROOTFS/etc/selinux/targeted/contexts/files/file_contexts" "$ROOTFS" 2>&1 | tail -10
+if [ "$TARGET_ARCH" = "$HOST_ARCH" ]; then
+    LD_LIBRARY_PATH="$ROOTFS/usr/lib64" "$ROOTFS/usr/sbin/setfiles" -F -r "$ROOTFS" "$ROOTFS/etc/selinux/targeted/contexts/files/file_contexts" "$ROOTFS" 2>&1 | tail -10
+elif [ -x /usr/sbin/setfiles ]; then
+    /usr/sbin/setfiles -F -r "$ROOTFS" "$ROOTFS/etc/selinux/targeted/contexts/files/file_contexts" "$ROOTFS" 2>&1 | tail -10
+else
+    chroot "$ROOTFS" /usr/sbin/setfiles -F /etc/selinux/targeted/contexts/files/file_contexts / 2>&1 | tail -10
+fi
 chroot "$ROOTFS" semanage permissive -a virt_qemu_ga_t 2>/dev/null || true
 
 echo "  -> Explicitly ensuring systemd and custom apps have correct labels..."
@@ -1290,6 +1298,7 @@ env \
     BLAZE_OVERLAY="$OVERLAY" \
     BLAZE_WORK="$WORK" \
     BLAZE_NEW_SQUASHFS="$NEW_SQUASHFS" \
+    BLAZE_HOST_ARCH="$HOST_ARCH" \
     BLAZE_TARGET_ARCH="$TARGET_ARCH" \
     BLAZE_EXPECTED_ELF_MACHINE="$EXPECTED_ELF_MACHINE" \
     BLAZE_RPM_OUT="$BLAZE_RPM_OUT" \

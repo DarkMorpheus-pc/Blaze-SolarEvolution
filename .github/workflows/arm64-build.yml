@@ -517,7 +517,7 @@ jobs:
       - name: Install Verification Tools
         run: |
           set -euo pipefail
-          dnf -y -q install python3 python3-pyyaml rpm-build cpio zstd tar fakeroot gnupg2 createrepo_c git file
+          dnf -y -q install python3 python3-pyyaml rpm-build rpm-sign cpio zstd tar fakeroot gnupg2 createrepo_c git file
 
       - name: Download Native ARM64 Build Artifacts
         uses: actions/download-artifact@v4

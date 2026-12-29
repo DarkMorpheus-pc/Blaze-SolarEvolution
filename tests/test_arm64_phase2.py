@@ -147,6 +147,9 @@ class Arm64Phase2Tests(unittest.TestCase):
             (src / "usr/bin/quickshell.bin").write_bytes(elf_x86 + b"X86-QS")
             (src / "usr/bin/qs").symlink_to("quickshell")
             (src / "usr/lib64/plymouth/script.so").write_bytes(elf_x86 + b"X86-PLY")
+            (src / "usr/lib64/libfake-x86.so.1.0.0").write_bytes(elf_x86 + b"X86-LIB")
+            (src / "usr/lib64/libfake-x86.so.1").symlink_to("libfake-x86.so.1.0.0")
+            (src / "usr/lib64/libfake-x86.so").symlink_to("libfake-x86.so.1")
             (src / "opt/FireHub/firehub").write_bytes(elf_x86 + b"X86-ELECTRON")
             (src / "usr/bin/blaze-shared-script").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             (src / "etc/solarui/niri.kdl").write_text("// shared config\n", encoding="utf-8")
@@ -212,6 +215,9 @@ class Arm64Phase2Tests(unittest.TestCase):
             self.assertTrue((out / "usr/bin/blaze-shared-script").is_file())
             self.assertFalse((out / "opt/FireHub").exists())
             self.assertFalse((out / "usr/lib64/plymouth/script.so").exists())
+            self.assertFalse((out / "usr/lib64/libfake-x86.so.1.0.0").exists())
+            self.assertFalse((out / "usr/lib64/libfake-x86.so.1").is_symlink() or (out / "usr/lib64/libfake-x86.so.1").exists())
+            self.assertFalse((out / "usr/lib64/libfake-x86.so").is_symlink() or (out / "usr/lib64/libfake-x86.so").exists())
             self.assertFalse((out / "usr/bin/stale-x86-tool").exists())
             self.assertFalse((out / "usr/bin/quickshell").exists())
             self.assertFalse((out / "usr/bin/quickshell.bin").exists())
@@ -259,7 +265,8 @@ class Arm64Phase2Tests(unittest.TestCase):
 
             manifest = json.loads((out / ".blaze-arm64-stage-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["arch"], "aarch64")
-            self.assertEqual(manifest["purged_foreign_elf_count"], 3)
+            self.assertEqual(manifest["purged_foreign_elf_count"], 4)
+            self.assertEqual(manifest["pruned_dangling_lib_symlinks"], 2)
             self.assertEqual(manifest["total_aarch64_elf_count"], 8 + len(CAELESTIA_LIB_NAMES))
 
             # Fail-closed foreign/invalid ELF checks across ALL 4 input paths!
