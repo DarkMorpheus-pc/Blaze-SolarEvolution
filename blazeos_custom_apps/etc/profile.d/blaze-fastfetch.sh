@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # BlazeOS interactive fastfetch selector
 # - Kitty, Ghostty, WezTerm, Konsole: slow infinite foreground-wave animated ASCII APNG via kitty-icat
 # - Other terminals (Ptyxis / GNOME Console / Alacritty / Tilix): clean static Kitty-proportioned

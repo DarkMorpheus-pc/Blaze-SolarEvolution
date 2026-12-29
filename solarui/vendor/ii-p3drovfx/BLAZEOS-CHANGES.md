@@ -8,3 +8,4 @@
 6. Wired `Session.qml`, `Lock.qml`, `LockSurface.qml`, and `LockScreen.qml` to Niri + unified `solar-lock` with `isLocked()` IPC.
 7. Replaced `QtPositioning` `PositionSource` in `services/Weather.qml` with a clean stub for Fedora 45 `quickshell-fedora` compatibility.
 8. Added `SOLARUI_THEME_LOCK` guard in `scripts/colors/apply_icon_theme.sh` so external shell theme scripts do not clobber SolarUI Settings.
+9. Fixed duplicate `id: root` QML syntax error in `modules/waffle/startMenu/startPage/AppCategoryGrid.qml`, fixed `scripts/colors/generate_colors_material.py` shebang (`#!/usr/bin/env python3`), bundled `scripts/colors/templates/colors.json` fallback for `SOLARUI_THEME_LOCK=1` when `~/.config/matugen/` is absent, and added system `python3` fallback in `*-venv.sh` scripts.

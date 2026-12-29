@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-sentinel
 Version:        0.3.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Blaze Sentinel security posture inspector
 License:        MIT or GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -29,6 +29,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /etc/systemd/system/blaze-sentinel.service
 
 %changelog
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 0.3.1-7
+- Harden blaze-sentinel.service systemd sandboxing (PrivateNetwork, ProtectProc, RestrictNamespaces, SystemCallFilter)
 * Tue Dec 15 2026 Blaze Release <release@blazeos.com.tr> - 0.3.1-6
 - Harden blaze-sentinel.service with ProtectSystem=strict, StateDirectory=blaze, UnsetEnvironment=HOME, NoNewPrivileges, and MemoryDenyWriteExecute
 

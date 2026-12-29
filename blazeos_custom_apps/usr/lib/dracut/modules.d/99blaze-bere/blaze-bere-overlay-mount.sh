@@ -38,7 +38,8 @@ if [ "$actual_sha" != "$expected_sha" ]; then
 fi
 
 OV_MP="/run/bere-overlay"
-mkdir -p -m 0700 "$OV_MP"
+mkdir -p "$OV_MP"
+chmod 0700 "$OV_MP"
 if ! mount -t squashfs -o ro,nosuid,nodev "$OV_IMG" "$OV_MP" 2>/dev/null; then
     echo "[BLAZE-BERE] Warning: failed to mount verified bere-overlay.sqsh; falling back to factory BERE" > /dev/kmsg 2>/dev/null || true
     return 0 2>/dev/null || exit 0

@@ -85,12 +85,17 @@ do_force_reboot() {
 launch_recovery_env() {
     printf '\033[2J\033[H\033[38;5;208;1m[BERE] BlazeOS Kurtarma Ortami baslatiliyor...\033[0m\n'
 
-    # 1. Real rootfs with full BERE GUI stack available
+    # 1. Real rootfs with full BERE GUI stack available (only when local-fs.target is healthy;
+    #    if /etc/fstab or local-fs failed, bypass isolate loop and kexec into BLAZE_REC)
     if [ ! -f /etc/initrd-release ] && [ -x /usr/bin/blaze-recovery-gui-launcher ]; then
         if command -v systemctl >/dev/null 2>&1; then
-            systemctl isolate blaze-recovery-gui.target && exit 0
+            if systemctl is-active --quiet local-fs.target 2>/dev/null && \
+               ! systemctl is-failed --quiet local-fs.target 2>/dev/null; then
+                systemctl isolate blaze-recovery-gui.target && exit 0
+            fi
+        else
+            /usr/bin/blaze-recovery-gui-launcher && exit 0
         fi
-        /usr/bin/blaze-recovery-gui-launcher && exit 0
     fi
 
     # 2. Dedicated Immutable Physical Recovery Vault (BLAZE_REC):

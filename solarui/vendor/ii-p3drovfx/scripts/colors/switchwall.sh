@@ -155,6 +155,10 @@ post_process() {
     local screen_height="$2"
     local wallpaper_path="$3"
 
+    if is_theme_locked; then
+        return 0
+    fi
+
     handle_kde_material_you_colors &
     "$SCRIPT_DIR/code/material-code-set-color.sh" &
     
@@ -967,19 +971,23 @@ done"
         matugen_config_args=()
         locked_tmp_matugen_cfg=""
         if [[ -n "$colors_only_flag" ]] || is_theme_locked; then
-            if [[ -f "$SHELL_MATUGEN_CONFIG" ]]; then
+            local shell_colors_template="$XDG_CONFIG_HOME/matugen/templates/colors.json"
+            if [[ ! -f "$shell_colors_template" ]]; then
+                shell_colors_template="$SCRIPT_DIR/templates/colors.json"
+            fi
+            if [[ -f "$SHELL_MATUGEN_CONFIG" && -f "$XDG_CONFIG_HOME/matugen/templates/colors.json" ]]; then
                 # The normal config fans out to GTK, Hyprland, terminals, yazi,
                 # browsers and other integrations. When locked or preset-only,
                 # restrict matugen to the Quickshell colors.json template.
                 matugen_config_args+=(--config "$SHELL_MATUGEN_CONFIG")
-            elif is_theme_locked && [[ -f "$XDG_CONFIG_HOME/matugen/templates/colors.json" ]]; then
+            elif [[ -f "$shell_colors_template" ]]; then
                 locked_tmp_matugen_cfg="$(mktemp --suffix=.toml)"
                 cat > "$locked_tmp_matugen_cfg" <<EOF
 [config]
 version_check = false
 
 [templates.m3colors]
-input_path = '$XDG_CONFIG_HOME/matugen/templates/colors.json'
+input_path = '$shell_colors_template'
 output_path = '$STATE_DIR/user/generated/colors.json'
 EOF
                 matugen_config_args+=(--config "$locked_tmp_matugen_cfg")
@@ -1094,9 +1102,16 @@ main() {
     detect_scheme_type_from_image() {
         local img="$1"
         local _venv="${ILLOGICAL_IMPULSE_VIRTUAL_ENV:-$XDG_STATE_HOME/quickshell/.venv}"
-        source "$(eval echo $_venv)/bin/activate"
+        _venv="${_venv/#\~/$HOME}"
+        local _activated=0
+        if [ -f "$_venv/bin/activate" ]; then
+            # shellcheck disable=SC1091
+            source "$_venv/bin/activate" && _activated=1
+        fi
         "$SCRIPT_DIR"/scheme_for_image.py "$img" 2>/dev/null | tr -d '\n'
-        deactivate
+        if [ "$_activated" -eq 1 ] && command -v deactivate >/dev/null 2>&1; then
+            deactivate
+        fi
     }
 
     lockscreen_flag=""

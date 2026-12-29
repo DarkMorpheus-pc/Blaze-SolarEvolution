@@ -16,7 +16,10 @@ use blaze_boot_state::health::{
 use blaze_boot_state::limine::{
     inspect_limine_support, LIMINE_DEGRADED_NOTICE_EN, LIMINE_DEGRADED_NOTICE_TR,
 };
-use blaze_config_migrate::{plan as plan_migrations, verify_events as verify_migration_events, PlannedStepState};
+use blaze_config_migrate::{
+    plan as plan_migrations, verify_events as verify_migration_events, MigrateError,
+    PlannedStepState,
+};
 use blaze_generations::events::verify_events_chain;
 use blaze_generations::manifest::{validate_gen_id, GenerationStatus, Manifest, RegistryIndex};
 use blaze_kernel_pin::archive::{archive_root, sha256_file, ArtifactsRecord};
@@ -2169,6 +2172,12 @@ pub(crate) fn check_pkg_001(ctx: &DiagContext) -> CheckFinding {
         };
     }
 
+    let is_live_iso = ctx.target_root.join("run/initramfs/live").exists()
+        || Path::new("/run/initramfs/live").exists()
+        || fs::read_to_string(ctx.target_root.join("proc/cmdline"))
+            .map(|c| c.contains("rd.live.image"))
+            .unwrap_or(false);
+
     let mut binary_drift = Vec::new();
     let mut config_drift = Vec::new();
     let mut evidence = vec![format!("checked_packages={}", installed.join(","))];
@@ -2186,10 +2195,24 @@ pub(crate) fn check_pkg_001(ctx: &DiagContext) -> CheckFinding {
             continue;
         }
         for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            // Standard `rpm -V` line format: `<flags_9>  [c|d|g|l|r] <path>` or `<flags_9>  <path>`.
+            // Standard `rpm -V` line format: `<flags_9>  [c|d|g|l|r] <path>` or `missing     <path>`.
             let cols: Vec<&str> = line.split_whitespace().collect();
             let flags = cols.first().copied().unwrap_or("");
             let is_config_marker = cols.get(1).copied() == Some("c");
+            let file_path = cols.last().copied().unwrap_or("");
+            let is_postinstall_removed_liveinst = !is_live_iso
+                && *pkg == "solarui-config"
+                && flags == "missing"
+                && matches!(
+                    file_path,
+                    "/etc/skel/Desktop/liveinst.desktop"
+                        | "/usr/share/applications/liveinst.desktop"
+                        | "/etc/systemd/system/multi-user.target.wants/blazeos-postinstall.service"
+                );
+            if is_postinstall_removed_liveinst {
+                evidence.push(format!("postinstall_cleaned={file_path}"));
+                continue;
+            }
             if is_config_marker {
                 config_drift.push(format!("{pkg}: {line}"));
             } else if flags.contains('?') && flags.contains("missing") {
@@ -2390,8 +2413,15 @@ pub(crate) fn check_pkg_003(ctx: &DiagContext) -> CheckFinding {
     let events_res = verify_migration_events(&mig_opts);
     let plan_res = plan_migrations(&mig_opts);
 
+    let is_root = unsafe { libc::geteuid() == 0 };
     if let Err(err) = &events_res {
-        layer_errors.push(format!("migration events.jsonl error: {err}"));
+        let is_perm_denied = matches!(err, MigrateError::PermissionDenied(_))
+            || matches!(err, MigrateError::Io(ioe) if ioe.kind() == std::io::ErrorKind::PermissionDenied);
+        if is_perm_denied && !is_root {
+            evidence.push("migration_events=unprivileged_skipped (requires root)".into());
+        } else {
+            layer_errors.push(format!("migration events.jsonl error: {err}"));
+        }
     } else if let Ok(ref ev) = events_res {
         evidence.push(format!(
             "migration_events={}, valid={}",

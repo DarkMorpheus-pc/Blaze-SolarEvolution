@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.14.2-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.14.3-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -69,13 +69,13 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.14.2"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.14.2' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.14.3"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.14.3' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.14.2"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.14.3"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.14.2 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.14.3 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
@@ -225,6 +225,13 @@ if [ -f "$ROOTFS/transparent_boot_logo.png" ]; then
     rm -f "$ROOTFS/transparent_boot_logo.png"
 fi
 
+echo "  -> Upgrading ROOTFS Qt6 & Quickshell runtime to unified Fedora 45 Qt 6.12.1 ABI..."
+QT612_DIR="'"${BLAZEOS_ROOT:-$(pwd)}"'/packages/qt612"
+(cd "$QT612_DIR" && sha256sum --check --status SHA256SUMS)
+rm -f "$ROOTFS/usr/lib64/libqalculate.so.23" "$ROOTFS/usr/lib64/libqalculate.so.23.3.13" \
+      "$ROOTFS/usr/lib64/quickshell/libaubio.so.5" "$ROOTFS/usr/lib64/quickshell/libaubio.so.5.4.8"
+rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "$QT612_DIR"/*.rpm
+
 echo "  -> Verifying GPG signatures & installing signed first-party Blaze RPMs via DNF5..."
 BLAZE_REPO_DIR="'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/out/repo"
 mapfile -t BLAZE_PKG_NAMES < <(python3 -c '\''import json,sys; print("\n".join(p["name"] for p in json.load(open(sys.argv[1]))))'\'' "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/packages.json")
@@ -295,31 +302,40 @@ cp "$ROOTFS/usr/share/quickshell/we10x/BLAZEOS-CHANGES.md" "$ROOTFS/usr/share/do
 cp "$ROOTFS/usr/share/quickshell/we10x/LICENSE" "$ROOTFS/usr/share/licenses/solarui/we10x/LICENSE"
 gtk-update-icon-cache -f -t "$ROOTFS/usr/share/icons/We10X" 2>/dev/null || true
 
-echo "  -> Installing Fedora 45-matched Quickshell runtime for end4-pC..."
-# Quickshell and Qt QML plugins use private Qt ABI. Never copy these libraries
-# from the build host: the host can be on a newer Qt minor release.
-QT_SHELL_RPMS=()
-for spec in \
-  "qt6-qtbase-6.11.2-3.fc45.x86_64.rpm:b8910b17cc2598f8677f3f6d450b45292480047c8bd90c69e93806181c14c192" \
-  "qt6-qtbase-common-6.11.2-3.fc45.noarch.rpm:66a7bca247c43705c2fa42a79263a57f0685c7464dc23f50cea90d939ad3620b" \
-  "qt6-qtbase-gui-6.11.2-3.fc45.x86_64.rpm:2357e6e50dcc10dfd335d17eb21ebece873b422c429a40eae2f1f915ca5c629e" \
-  "qt6-qtdeclarative-6.11.2-2.fc45.x86_64.rpm:c3af9a7cb60063bd2c229e3f201b4fafb768562c87fa0f71d4b721869654a75d" \
-  "qt6-qtshadertools-6.11.2-1.fc45.x86_64.rpm:6a51c2af07c7fc2c785d30349c20f395e2e5a1577250cb0fc97b2956ff07315c" \
-  "qt6-qtsvg-6.11.2-1.fc45.x86_64.rpm:c4e20cd6e9bd91735c6af2340874e5221f0c080c2840e2e799a19947903dda9e" \
-  "qt6-qtwayland-6.11.2-1.fc45.x86_64.rpm:ea7f133edfaa61c94c01882571b986ed6211acfa5c466cbc474a77491bbc3a17" \
-  "qt6-qtwayland-adwaita-decoration-6.11.2-1.fc45.x86_64.rpm:f4d2d15f5d1684490a23a7bd61853470aa063369682bcf678d8d7921e54f48c9" \
-  "qt6-qt5compat-6.11.2-1.fc45.x86_64.rpm:36677b8a807c93e12b0fb1ee9036f925bede904938ad7d7e8d9bb241b945e068" \
-  "qt6-qtquicktimeline-6.11.2-1.fc45.x86_64.rpm:9bef5165ac604725b482ca4985dfb623dac4e4a26af0ab83630ad7c9af806859" \
-  "qt6-qtquick3d-6.11.2-1.fc45.x86_64.rpm:f332616ba1c1654db5992a60eb81f7b6237065884f6adee37edb42d0b098e13e" \
-  "qt6-qtmultimedia-6.11.2-2.fc45.x86_64.rpm:efb5f325ef9f59be83ce779c8196895f3adee9cf1328724b6c86e7253dd45c5f" \
-  "jemalloc-5.3.0-14.fc44.x86_64.rpm:3159390bdbcf46c3269fd499855e95421f92b3b6a155b68d5b641fb6cc7f7a88" \
-  "quickshell-0.2.1_git20260209.dacfa9d-5.fc45.x86_64.rpm:3f926860e9495029953a47b193428b98ccb2b339428ee18c37a4450edb0e3536"; do
-    file="${spec%%:*}"; hash="${spec#*:}"
-    rpm_path="'"${BLAZEOS_ROOT:-$(pwd)}"'/packages/${file}"
-    echo "${hash}  ${rpm_path}" | sha256sum --check --status
-    QT_SHELL_RPMS+=("$rpm_path")
-done
-rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "${QT_SHELL_RPMS[@]}"
+echo "  -> Validating / installing Fedora 45-matched Quickshell & Qt6 ABI runtime..."
+# Quickshell, Caelestia plugins, and Qt QML plugins use private Qt ABI.
+# Prefer Qt 6.12 when present in ROOTFS (matching Fedora 45 updates and
+# libcaelestia-*.so), falling back to pinned packages/ RPMs only if ROOTFS
+# is still on Qt 6.11 or missing quickshell.
+ROOTFS_QT_MINOR="$(rpm --root "$ROOTFS" -q --qf "%{VERSION}" qt6-qtbase 2>/dev/null | cut -d. -f1,2 || true)"
+if [ "$ROOTFS_QT_MINOR" = "6.12" ] && rpm --root "$ROOTFS" -q quickshell >/dev/null 2>&1; then
+    echo "  -> Detected Fedora 45 Qt 6.12 + quickshell in ROOTFS; keeping Qt 6.12 ABI and removing stale Qt 6.11 bundled libs..."
+    rm -f "$ROOTFS/usr/lib64/quickshell"/libQt6*.so* "$ROOTFS/usr/bin/quickshell.bin"
+else
+    QT_SHELL_RPMS=()
+    for spec in \
+      "qt6-qtbase-6.11.2-3.fc45.x86_64.rpm:b8910b17cc2598f8677f3f6d450b45292480047c8bd90c69e93806181c14c192" \
+      "qt6-qtbase-common-6.11.2-3.fc45.noarch.rpm:66a7bca247c43705c2fa42a79263a57f0685c7464dc23f50cea90d939ad3620b" \
+      "qt6-qtbase-gui-6.11.2-3.fc45.x86_64.rpm:2357e6e50dcc10dfd335d17eb21ebece873b422c429a40eae2f1f915ca5c629e" \
+      "qt6-qtdeclarative-6.11.2-2.fc45.x86_64.rpm:c3af9a7cb60063bd2c229e3f201b4fafb768562c87fa0f71d4b721869654a75d" \
+      "qt6-qtshadertools-6.11.2-1.fc45.x86_64.rpm:6a51c2af07c7fc2c785d30349c20f395e2e5a1577250cb0fc97b2956ff07315c" \
+      "qt6-qtsvg-6.11.2-1.fc45.x86_64.rpm:c4e20cd6e9bd91735c6af2340874e5221f0c080c2840e2e799a19947903dda9e" \
+      "qt6-qtwayland-6.11.2-1.fc45.x86_64.rpm:ea7f133edfaa61c94c01882571b986ed6211acfa5c466cbc474a77491bbc3a17" \
+      "qt6-qtwayland-adwaita-decoration-6.11.2-1.fc45.x86_64.rpm:f4d2d15f5d1684490a23a7bd61853470aa063369682bcf678d8d7921e54f48c9" \
+      "qt6-qt5compat-6.11.2-1.fc45.x86_64.rpm:36677b8a807c93e12b0fb1ee9036f925bede904938ad7d7e8d9bb241b945e068" \
+      "qt6-qtquicktimeline-6.11.2-1.fc45.x86_64.rpm:9bef5165ac604725b482ca4985dfb623dac4e4a26af0ab83630ad7c9af806859" \
+      "qt6-qtquick3d-6.11.2-1.fc45.x86_64.rpm:f332616ba1c1654db5992a60eb81f7b6237065884f6adee37edb42d0b098e13e" \
+      "qt6-qtmultimedia-6.11.2-2.fc45.x86_64.rpm:efb5f325ef9f59be83ce779c8196895f3adee9cf1328724b6c86e7253dd45c5f" \
+      "jemalloc-5.3.0-14.fc44.x86_64.rpm:3159390bdbcf46c3269fd499855e95421f92b3b6a155b68d5b641fb6cc7f7a88" \
+      "quickshell-0.2.1_git20260209.dacfa9d-5.fc45.x86_64.rpm:3f926860e9495029953a47b193428b98ccb2b339428ee18c37a4450edb0e3536"; do
+        file="${spec%%:*}"; hash="${spec#*:}"
+        rpm_path="'"${BLAZEOS_ROOT:-$(pwd)}"'/packages/${file}"
+        echo "${hash}  ${rpm_path}" | sha256sum --check --status
+        QT_SHELL_RPMS+=("$rpm_path")
+    done
+    rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "${QT_SHELL_RPMS[@]}"
+    ROOTFS_QT_MINOR="6.11"
+fi
 # Keep Fedora RPM native /usr/bin/quickshell intact so future dnf5 Qt6 upgrades
 # update it atomically without leaving an untracked stale /usr/bin/quickshell-fedora binary.
 rm -f "$ROOTFS/usr/bin/quickshell-fedora" "$ROOTFS/usr/lib64/libQt6ShaderTools.so.6.12.0"
@@ -327,12 +343,20 @@ chmod 755 "$ROOTFS/usr/bin/quickshell"
 # Fail the build if the Fedora plugin or executable can see a mismatched ABI,
 # or if /usr/bin/qs does not resolve cleanly to the Fedora ELF executable.
 test -L "$ROOTFS/usr/bin/qs" || { echo "FATAL: /usr/bin/qs must be RPM symlink to /usr/bin/quickshell" >&2; exit 1; }
+EXPECTED_QT_ABI="Qt_${ROOTFS_QT_MINOR}_PRIVATE_API"
 readelf -V "$ROOTFS/usr/bin/quickshell" >"$ROOTFS/tmp/quickshell.versions"
 readelf -V "$ROOTFS/usr/lib64/qt6/qml/Qt5Compat/GraphicalEffects/libqtgraphicaleffectsplugin.so" >"$ROOTFS/tmp/qt5compat.versions"
 readelf -V "$ROOTFS/usr/lib64/qt6/qml/QtMultimedia/libquickmultimediaplugin.so" >"$ROOTFS/tmp/qtmultimedia.versions"
-grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/quickshell.versions"
-grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/qt5compat.versions"
-grep -q "Qt_6.11_PRIVATE_API" "$ROOTFS/tmp/qtmultimedia.versions"
+grep -q "$EXPECTED_QT_ABI" "$ROOTFS/tmp/quickshell.versions"
+grep -q "$EXPECTED_QT_ABI" "$ROOTFS/tmp/qt5compat.versions"
+grep -q "$EXPECTED_QT_ABI" "$ROOTFS/tmp/qtmultimedia.versions"
+if [ -f "$ROOTFS/usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-core.so" ]; then
+    readelf -V "$ROOTFS/usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-core.so" >"$ROOTFS/tmp/caelestia.versions"
+    if ! grep -q "Qt_${ROOTFS_QT_MINOR}" "$ROOTFS/tmp/caelestia.versions"; then
+        echo "WARNING: libcaelestia-core.so Qt ABI differs from ROOTFS (${ROOTFS_QT_MINOR}); refresh packages/ to Qt 6.12 RPMs before ISO release." >&2
+    fi
+    rm -f "$ROOTFS/tmp/caelestia.versions"
+fi
 rm -f "$ROOTFS/tmp/quickshell.versions" "$ROOTFS/tmp/qt5compat.versions" "$ROOTFS/tmp/qtmultimedia.versions"
 
 echo "  -> Installing pinned end4-pC runtime tools..."
@@ -911,10 +935,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.14.2"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.14.3"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.14.2 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.14.3 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"

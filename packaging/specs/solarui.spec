@@ -3,8 +3,8 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.14.2
-Release:        2%{?dist}
+Version:        5.14.3
+Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -105,6 +105,10 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1
+- Release Blaze SolarEvolution 5.14.3 with dynamic OS identity, AI Motion soul/temperature/drift fixes, and native F45 Noctalia rebuild
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-3
+- Rebuild solar-shell with M2 AI Motion soul/temperature/drift-anchor fixes and dynamic /etc/os-release version detection
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-2
 - Bump CaelestiaProvider sync stamp to .blaze-sync-5142-r2 and prune obsolete pre-v2.6.0 QML files safely during upgrade
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1

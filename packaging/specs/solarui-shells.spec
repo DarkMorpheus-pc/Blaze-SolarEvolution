@@ -6,8 +6,8 @@
 %global __provides_exclude_from ^/usr/share/(quickshell|ii-icon-pack|icons)/.*$
 
 Name:           solarui-shells
-Version:        5.14.2
-Release:        2%{?dist}
+Version:        5.14.3
+Release:        1%{?dist}
 Summary:        SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -70,6 +70,10 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
+* Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1
+- Consolidate end4-pC Color Schemes theme-lock/matugen/FileDialog fixes and ii-p3drovfx duplicate-id fix for 5.14.3
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-3
+- Fix end4-pC Color Schemes under SOLARUI_THEME_LOCK, add native FileDialog and matugen fallback, fix ii-p3drovfx AppCategoryGrid duplicate root id, and prune dangling symlinks
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-2
 - Align release with solarui-config 5.14.2-2 Caelestia Niri hotfix
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1

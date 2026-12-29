@@ -47,6 +47,9 @@ install() {
         "${initdir}/etc/systemd/system/rescue.service.d"; do
         mkdir -p "$unit_dir"
         cat > "${unit_dir}/99-blaze-death-screen.conf" <<'EOF'
+[Unit]
+Conflicts=plymouth-start.service plymouth-quit-wait.service
+
 [Service]
 ExecStartPre=-/usr/bin/plymouth --wait quit
 ExecStartPre=-/usr/bin/chvt 1
@@ -56,9 +59,12 @@ StandardInput=tty-force
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
 EOF
     done
 
     inst_hook emergency 00 "${moddir}/blaze-emergency-hook.sh"
+    inst_hook pre-pivot 40 "${moddir}/blaze-fstab-device-timeout.sh"
     inst_hook pre-pivot 50 "${moddir}/blaze-bere-overlay-mount.sh"
 }

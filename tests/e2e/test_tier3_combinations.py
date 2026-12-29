@@ -100,7 +100,6 @@ class Tier3CrossFeatureTests(unittest.TestCase):
             "usr/bin/noctalia",
             "usr/share/solarui/noctalia-assets/noctalia.svg",
             "usr/bin/caelestia",
-            "usr/bin/quickshell.bin",
             "usr/bin/quickshell",
             "etc/skel/.config/noctalia/settings.toml",
             "etc/skel/.config/caelestia/shell.json",

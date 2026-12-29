@@ -23,3 +23,10 @@ This is the vendored source of end4-pC used for the Niri-based SolarUI integrati
 - Removed the hard QtPositioning startup dependency; weather falls back to the configured city until portal/GeoClue location support is implemented.
 - Removed the KDE syntax-highlighting runtime dependency from AI code blocks; language labels, editing, copying and saving remain available.
 - Replaced the Kirigami-only application icon widget with a native Qt Quick image widget.
+
+## 2026-12-28
+
+- Decoupled shell-internal Color Schemes (`services/ColorSchemes.qml`, `scripts/colors/switchwall.sh`, `scripts/colors/named_scheme.py`) from `SOLARUI_THEME_LOCK` so Quickshell `colors.json`, `material_colors.scss`, and `color.txt` update cleanly while still preventing external GTK/KDE/VSCode theme mutations when theme lock is active.
+- Bundled shell-scoped `scripts/colors/matugen-shell.toml` and `scripts/colors/templates/colors.json` fallbacks so named schemes and Matugen Material color extraction work out-of-the-box without requiring `~/.config/matugen/config.toml`.
+- Replaced `kdialog` dependency in `services/ColorSchemes.qml` `addScheme()` with native `QtQuick.Dialogs` `FileDialog`.
+- Added system `python3` fallback to `scripts/{images,thumbnails}/*-venv.sh` and `services/gCloud/token-from-key-venv.sh` when `ILLOGICAL_IMPULSE_VIRTUAL_ENV` / `.venv` is absent.

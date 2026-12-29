@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.14.2
+Version:        5.14.3
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,14 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1
+- Bump BERP_VERSION to 5.14.3; consolidate BERE U1/U3 auto-recovery, fstab timeout, and EFI grub stub fixes
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-4
+- Sync updated blazeos-provision-bere-vault sync_efi_grub_fallback_stub() fix (remove early return 0 so fallback rewrite always runs when gen_grub_cfgstub delegates to stale stub)
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-3
+- Update blaze-doctor PKG-001 postinstall allowlist for blazeos-postinstall.service, bypass systemctl isolate in blaze-death-screen when local-fs.target failed, and upgrade legacy EFI GRUB stubs via sync_efi_grub_fallback_stub()
+* Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-2
+- Harden blaze-recovery-gui.service, add dracut 99blaze-bere fstab 20s device timeout hook, and update blaze-doctor PKG-001/PKG-003 diagnostics
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-1
 - Bump BERP_VERSION to 5.14.2 and align with Blaze SolarEvolution 5.14.2
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.1-1

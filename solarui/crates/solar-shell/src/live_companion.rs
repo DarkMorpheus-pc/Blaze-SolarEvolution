@@ -2153,7 +2153,12 @@ async fn run_live_daemon() -> Result<()> {
     let (sock_req_tx, mut sock_req_rx) =
         mpsc::unbounded_channel::<(serde_json::Value, std::sync::mpsc::Sender<serde_json::Value>)>();
 
-    // Dedicated Live session inside LocalMemoryStore
+    // Dedicated Live session inside LocalMemoryStore + eager active character soul seeding
+    let char_brain = crate::character_brain::CharacterBrainStore::open_default();
+    let _ = char_brain.ensure_character_seeded(
+        &crate::character_brain::CharacterBrainStore::character_slug(&cfg.omnibar),
+        &cfg.omnibar.effective_companion_name(),
+    );
     let mut memory_store = LocalMemoryStore::load(cfg.omnibar.ai_persist_chat);
     let _ = memory_store.start_new_chat(
         &format!("Live · {}", cfg.omnibar.effective_companion_name()),

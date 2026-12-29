@@ -84,7 +84,7 @@ def discover_overlay_usr_bin_tools() -> tuple[str, ...]:
         return ()
     tools = []
     for entry in sorted(usr_bin.iterdir(), key=lambda p: p.name):
-        if entry.name == "__pycache__":
+        if entry.name in ("__pycache__", "quickshell.bin"):
             continue
         if entry.is_symlink() or (entry.is_file() and os.access(entry, os.X_OK)):
             tools.append(entry.name)
@@ -109,20 +109,20 @@ EXPECTED_CORE_RPMS = (
     "blaze-akrep-daemon-1.0.0-7.blaze.x86_64.rpm",
     "blaze-akrep-ui-1.0.0-7.blaze.x86_64.rpm",
     "blaze-continuum-0.1.0-2.blaze.x86_64.rpm",
-    "blaze-firehub-5.05.1-5.blaze.x86_64.rpm",
+    "blaze-firehub-5.05.1-6.blaze.x86_64.rpm",
     "blaze-house-2.1.1-1.blaze.x86_64.rpm",
     "blaze-icon-theme-1.0.0-1.blaze.noarch.rpm",
-    "blaze-motion-0.1.0-5.blaze.x86_64.rpm",
-    "blaze-oobe-5.14.2-1.blaze.noarch.rpm",
-    "blaze-recovery-5.14.2-1.blaze.x86_64.rpm",
-    "blaze-release-5.14.2-1.blaze.noarch.rpm",
-    "blaze-scap-compat-5.14.2-1.blaze.noarch.rpm",
-    "blaze-sentinel-0.3.1-6.blaze.x86_64.rpm",
-    "blaze-tools-5.14.2-1.blaze.noarch.rpm",
-    "solarui-5.14.2-2.blaze.x86_64.rpm",
-    "solarui-caelestia-5.14.2-2.blaze.x86_64.rpm",
-    "solarui-config-5.14.2-2.blaze.noarch.rpm",
-    "solarui-shells-5.14.2-2.blaze.noarch.rpm",
+    "blaze-motion-0.1.0-6.blaze.x86_64.rpm",
+    "blaze-oobe-5.14.3-1.blaze.noarch.rpm",
+    "blaze-recovery-5.14.3-1.blaze.x86_64.rpm",
+    "blaze-release-5.14.3-1.blaze.noarch.rpm",
+    "blaze-scap-compat-5.14.3-1.blaze.noarch.rpm",
+    "blaze-sentinel-0.3.1-7.blaze.x86_64.rpm",
+    "blaze-tools-5.14.3-1.blaze.noarch.rpm",
+    "solarui-5.14.3-1.blaze.x86_64.rpm",
+    "solarui-caelestia-5.14.3-1.blaze.x86_64.rpm",
+    "solarui-config-5.14.3-1.blaze.noarch.rpm",
+    "solarui-shells-5.14.3-1.blaze.noarch.rpm",
     "universe-motion-studio-0.1.0-7.blaze.x86_64.rpm",
 )
 EXPECTED_8_RPMS = EXPECTED_CORE_RPMS
@@ -208,7 +208,6 @@ CRITICAL_SQUASHFS_ELFS = (
     "usr/bin/blazectl",
     "usr/bin/universe-motion-studio",
     "opt/FireHub/firehub",
-    "usr/bin/quickshell.bin",
     "usr/bin/quickshell",
     "usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-core.so",
     "usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-services.so",

@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,7 +21,7 @@ use blaze_firebond::relay::{
 };
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
-use solar_common::config::OmnibarConfig;
+use solar_common::config::{BlazeAiProvider, OmnibarConfig};
 use solar_common::i18n::t;
 use solar_common::SolarConfig;
 
@@ -525,12 +525,70 @@ fn collect_calendar_items(
     )
 }
 
-fn ollama_is_reachable() -> bool {
-    TcpStream::connect_timeout(
-        &"127.0.0.1:11434".parse().expect("valid addr"),
-        Duration::from_millis(250),
-    )
-    .is_ok()
+fn parse_endpoint_host_port(raw_url: &str, default_port: u16) -> Option<(String, u16)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (scheme_port, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (443u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else {
+        (default_port, trimmed)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (host, tail) = after_bracket.split_once(']')?;
+        let port = if let Some(p_str) = tail.strip_prefix(':') {
+            p_str.parse::<u16>().ok()?
+        } else {
+            scheme_port
+        };
+        return Some((host.to_string(), port));
+    }
+    if let Some((host, p_str)) = authority.rsplit_once(':') {
+        if let Ok(port) = p_str.parse::<u16>() {
+            return Some((host.to_string(), port));
+        }
+    }
+    Some((authority.to_string(), scheme_port))
+}
+
+fn ai_endpoint_is_reachable(cfg: &OmnibarConfig) -> bool {
+    let base_url = cfg.effective_ai_base_url();
+    let is_local_provider = matches!(
+        cfg.ai_provider,
+        BlazeAiProvider::Ollama | BlazeAiProvider::OpenAiCompatible
+    );
+    if !is_local_provider {
+        return true;
+    }
+    let default_port = if cfg.ai_provider == BlazeAiProvider::Ollama {
+        11434
+    } else {
+        443
+    };
+    let Some((host, port)) = parse_endpoint_host_port(&base_url, default_port) else {
+        return false;
+    };
+    if cfg.ai_provider == BlazeAiProvider::OpenAiCompatible
+        && !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1")
+    {
+        return true;
+    }
+    let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
+        return false;
+    };
+    for addr in addrs {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 fn format_deterministic_digest(items: &[AiDigestItem], character_name: &str, notes: &[String]) -> String {
@@ -582,7 +640,7 @@ fn synthesize_digest_summary(
 ) -> String {
     let character_name = cfg.effective_companion_name();
     let baseline = format_deterministic_digest(items, &character_name, notes);
-    if items.is_empty() || !cfg.allows_local_ai() || !ollama_is_reachable() {
+    if items.is_empty() || !cfg.allows_local_ai() || !ai_endpoint_is_reachable(cfg) {
         return redact_sensitive_diagnostics(&baseline);
     }
 
@@ -1290,5 +1348,17 @@ mod tests {
         assert!(err.contains("symlink") || err.contains("non-regular"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_endpoint_probe_uses_effective_base_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut cfg = OmnibarConfig::default();
+        cfg.ai_provider = BlazeAiProvider::Ollama;
+        cfg.ai_custom_base_url = format!("http://127.0.0.1:{port}");
+        assert!(ai_endpoint_is_reachable(&cfg));
+        drop(listener);
+        assert!(!ai_endpoint_is_reachable(&cfg));
     }
 }

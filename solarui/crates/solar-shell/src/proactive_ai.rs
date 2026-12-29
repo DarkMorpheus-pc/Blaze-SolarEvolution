@@ -176,48 +176,81 @@ pub fn compose_proactive_greeting(
     cfg: &OmnibarConfig,
     signals: &MemoryContextSignals,
 ) -> String {
-    let char_id = cfg.active_character().unwrap_or(CompanionCharacter::Persephone);
     let name = cfg.effective_companion_name();
     let humor = cfg.proactive_ai.humor_enabled;
 
     let body = if signals.has_dev_context && humor {
-        match char_id {
-            CompanionCharacter::Stolas => t(
+        match cfg.active_character() {
+            Some(CompanionCharacter::Stolas) => t(
                 "Selamlar! Bugün için bir planın var mı? Kodlarda hata çıkarsa sinirlenip `sudo rm -rf` çekmeye çalışma, önce bana sor.",
                 "Greetings! Got a plan for today? If the build yells at you, don't reach for `sudo rm -rf` — ask me first.",
             )
             .to_string(),
-            CompanionCharacter::Koz => t(
+            Some(CompanionCharacter::Koz) => t(
                 "Köz hazır. Derleyicide kırmızı satır görürsen klavyeyi ısırmadan önce logu buraya at, birlikte sökelim.",
                 "Köz ready. If the compiler throws red lines, drop the log here before smashing the keyboard.",
             )
             .to_string(),
-            CompanionCharacter::Persephone
-            | CompanionCharacter::Solar
-            | CompanionCharacter::Kivilcim
-            | CompanionCharacter::Sis => t(
-                "Hoş geldin! Bugün ne üzerinde çalışıyoruz? Terminalde kritik bir komut çalıştırmadan önce bana danışmayı unutma.",
+            Some(CompanionCharacter::Persephone) => t(
+                "Hoş geldin! Bugün hangi projeyi ayağa kaldırıyoruz? Terminalde kritik bir komut çalıştırmadan önce bana danışmayı unutma.",
                 "Welcome back! What are we building today? Sanity-check risky terminal commands with me first.",
+            )
+            .to_string(),
+            Some(CompanionCharacter::Solar) => t(
+                "Derin bir nefes al, kodlar aceleye gelmez. Bugünkü hedefine sakin adımlarla ilerleyelim; takıldığın yerde yanındayım.",
+                "Take a calm breath—good code never rushes. Let's move through today's goal step by step; I'm right here.",
+            )
+            .to_string(),
+            Some(CompanionCharacter::Kivilcim) => t(
+                "Kıvılcım hazır. Hata çıktısını veya dosyayı doğrudan at, bekletmeden çözelim.",
+                "Kıvılcım ready. Drop the error log or file path directly and let's fix it fast.",
+            )
+            .to_string(),
+            Some(CompanionCharacter::Sis) => t(
+                "Sis yayında! Bugün derleyiciyle şakalaşacak mıyız yoksa doğrudan üretime mi çıkıyoruz? Anlat bakalım!",
+                "Sis online! Are we trading jokes with the compiler today or shipping straight to prod? Hit me!",
+            )
+            .to_string(),
+            None => t(
+                "Hoş geldin! Bugün ne üzerinde çalışıyoruz? Yardım gerekirse buradayım.",
+                "Welcome back! What are we working on today? I'm here whenever you need a hand.",
             )
             .to_string(),
         }
     } else {
-        match char_id {
-            CompanionCharacter::Stolas => t(
+        match cfg.active_character() {
+            Some(CompanionCharacter::Stolas) => t(
                 "Selamlar! Bugün bir planın var mı? Bir şeye ihtiyacın olursa tek tıkla buradayım.",
                 "Greetings! Have plans for today? Whenever you need a hand, I'm one click away.",
             )
             .to_string(),
-            CompanionCharacter::Koz => t(
+            Some(CompanionCharacter::Koz) => t(
                 "Selam! Sistem sakin görünüyor. Bugünkü hedefin ne? Başlamaya hazırım.",
                 "Hey! System looks steady. What's on today's agenda? Ready whenever you are.",
             )
             .to_string(),
-            CompanionCharacter::Persephone
-            | CompanionCharacter::Solar
-            | CompanionCharacter::Kivilcim
-            | CompanionCharacter::Sis => t(
-                "Günaydın / Merhaba! Bugün sana nasıl yardımcı olabilirim?",
+            Some(CompanionCharacter::Persephone) => t(
+                "Merhaba! Keyfin nasıl? Sohbet etmek ya da birlikte bir işe koyulmak istersen buradayım.",
+                "Hey there! How are you doing? Here whenever you want to chat or tackle something together.",
+            )
+            .to_string(),
+            Some(CompanionCharacter::Solar) => t(
+                "Merhaba, günün huzurlu geçsin. Sakin bir odak ya da moral desteği aradığında buradayım.",
+                "Hello—wishing you a peaceful day. Whenever you need steady focus or encouragement, I'm here.",
+            )
+            .to_string(),
+            Some(CompanionCharacter::Kivilcim) => t(
+                "Hazırım. Ne yapıyoruz? Kısa söyle, hızlıca halledelim.",
+                "Ready. What's the task? Keep it brief and let's get it done.",
+            )
+            .to_string(),
+            Some(CompanionCharacter::Sis) => t(
+                "Selam! Ortam biraz fazla ciddi duruyor, iki espriyle güne enerji katalım mı?",
+                "Hey! Things look a bit too serious around here—ready to add some humor to the day?",
+            )
+            .to_string(),
+            None => t(
+                "Merhaba! Bugün sana nasıl yardımcı olabilirim?",
                 "Hello! What would you like to tackle today?",
             )
             .to_string(),
@@ -278,6 +311,11 @@ pub fn run_proactive_once(manual_test: bool) -> Result<ProactiveOutcome, String>
         }
     }
 
+    let char_brain = CharacterBrainStore::open_default();
+    let _ = char_brain.ensure_character_seeded(
+        &CharacterBrainStore::character_slug(&cfg.omnibar),
+        &cfg.omnibar.effective_companion_name(),
+    );
     let snippets = collect_redacted_memory_snippets(&cfg.omnibar);
     let signals = extract_memory_signals(&snippets);
     let message = compose_proactive_greeting(&cfg.omnibar, &signals);
@@ -431,6 +469,16 @@ mod tests {
         let msg_k = compose_proactive_greeting(&cfg_k, &MemoryContextSignals::default());
         assert!(msg_k.contains("Köz"));
         assert!(!msg_k.contains("sudo rm -rf"));
+
+        let mut seen = std::collections::HashSet::new();
+        for ch in CompanionCharacter::ALL {
+            let mut c = OmnibarConfig::default();
+            c.apply_character_preset(ch);
+            c.proactive_ai.humor_enabled = false;
+            let greeting = compose_proactive_greeting(&c, &MemoryContextSignals::default());
+            let body = greeting.split_once(": ").map(|(_, b)| b).unwrap_or(&greeting);
+            assert!(seen.insert(body.to_string()), "duplicate greeting for {ch:?}: {greeting}");
+        }
     }
 
     #[test]

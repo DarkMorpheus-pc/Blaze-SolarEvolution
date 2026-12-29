@@ -97,6 +97,40 @@ relock_vault_device() {
     blockdev --setro "$dev" >/dev/null 2>&1 || true
 }
 
+sync_efi_grub_fallback_stub() {
+    local sysroot_prefix="${1:-}"
+    local efi_dir="${sysroot_prefix}/boot/efi/EFI/fedora"
+    local efi_grub="${efi_dir}/grub.cfg"
+    local grub_dir="${sysroot_prefix}/boot/grub2"
+    [ -f "$efi_grub" ] || return 0
+
+    if grep -Eq '^[[:space:]]*elif[[:space:]]+search[[:space:]].*BLAZE_RECOVERY_VAULT\.json' "$efi_grub" 2>/dev/null \
+       || ! grep -q 'BLAZE_RECOVERY_VAULT\.json' "$efi_grub" 2>/dev/null; then
+        if [ -z "$sysroot_prefix" ] && [ -x /usr/bin/gen_grub_cfgstub ] && [ -d "$grub_dir" ]; then
+            if /usr/bin/gen_grub_cfgstub "$grub_dir" "$efi_dir" >/dev/null 2>&1; then
+                log "EFI GRUB önyükleme yedeği gen_grub_cfgstub ile yenilendi ($efi_grub)."
+            fi
+        fi
+        if grep -Eq '^[[:space:]]*elif[[:space:]]+search[[:space:]].*BLAZE_RECOVERY_VAULT\.json' "$efi_grub" 2>/dev/null; then
+            local tmp_cfg
+            tmp_cfg="$(mktemp "${efi_dir}/.grub.cfg.bere.XXXXXX")"
+            awk '
+                /^[[:space:]]*elif[[:space:]]+search[[:space:]].*BLAZE_RECOVERY_VAULT\.json/ {
+                    sub(/^[[:space:]]*elif/, "if")
+                    print "fi"
+                    print $0
+                    next
+                }
+                { print $0 }
+            ' "$efi_grub" > "$tmp_cfg"
+            chmod 0600 "$tmp_cfg"
+            mv -f "$tmp_cfg" "$efi_grub"
+            chmod 0600 "$efi_grub"
+            log "EFI GRUB önyükleme yedeği standalone fallback olarak güncellendi ($efi_grub)."
+        fi
+    fi
+}
+
 cleanup_update_bere() {
     local rc=$?
     if [[ -n "${_BERE_UPD_MP:-}" && -d "${_BERE_UPD_MP:-}" ]]; then
@@ -135,7 +169,8 @@ run_update_bere_mode() {
         fi
     fi
 
-    mkdir -p -m 0755 /run/lock
+    mkdir -p /run/lock
+    chmod 0755 /run/lock
     exec 9>/run/lock/blazeos-bere-vault.lock
     if ! flock -w 60 9; then
         log "HATA: Başka bir BLAZE_REC kasa işlemi sürüyor (kilit zaman aşımı)."
@@ -169,7 +204,8 @@ run_update_bere_mode() {
     local stage_tree="${_BERE_STAGE_DIR}/tree"
     local stage_out="${_BERE_STAGE_DIR}/out"
     local dracut_tmp="${_BERE_STAGE_DIR}/dracut-tmp"
-    mkdir -p -m 0700 "$stage_tree" "$stage_out" "$dracut_tmp"
+    mkdir -p "$stage_tree" "$stage_out" "$dracut_tmp"
+    chmod 0700 "$stage_tree" "$stage_out" "$dracut_tmp"
 
     # 1. Fail-closed RPMDB SHA-256 verification & allowlist staging BEFORE unlocking BLAZE_REC
     local bere_ver=""
@@ -412,6 +448,7 @@ EOF
     relock_vault_device "$VAULT_DEV"
     _BERE_VAULT_UNLOCKED=0
     rm -f /var/lib/blazeos/bere-vault-needs-refresh 2>/dev/null || true
+    sync_efi_grub_fallback_stub ""
 
     log "BLAZE_REC zırhlı kasa BERE/BERP katmanı ($bere_ver, overlay_hook_v1=$hook_ready) başarıyla güncellendi ve salt-okunur kilitlendi."
     exit 0
@@ -720,5 +757,6 @@ if [[ -n "$PKNAME" && -b "/dev/$PKNAME" && "$PARTN" =~ ^[0-9]+$ ]]; then
     fi
 fi
 blockdev --setro "$VAULT_DEV" >/dev/null 2>&1 || true
+sync_efi_grub_fallback_stub "$SYSROOT"
 
 log "BLAZE_REC zırhlı kurtarma bölümü ($VAULT_DEV, mode=$ACTUAL_MODE, full_os_embedded=$FULL_OS_EMBEDDED) başarıyla oluşturuldu ve salt-okunur kilitlendi."

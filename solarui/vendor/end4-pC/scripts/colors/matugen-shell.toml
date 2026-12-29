@@ -1,0 +1,8 @@
+[config]
+version_check = false
+
+# Shell-scoped Material 3 palette output only. Used when BlazeOS theme lock is
+# active or when the user has not installed a global ~/.config/matugen/config.toml.
+[templates.m3colors]
+input_path = '/usr/share/quickshell/end4-pC/scripts/colors/templates/colors.json'
+output_path = '~/.local/state/quickshell/user/generated/colors.json'

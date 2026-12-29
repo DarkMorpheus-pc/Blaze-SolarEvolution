@@ -1,5 +1,5 @@
 schema_version: 1
-distro: "Blaze SolarEvolution 5.14.2"
+distro: "Blaze SolarEvolution 5.14.3"
 base_distro: "fedora:45"
 
 # Every path under blazeos_custom_apps/ MUST match at least one explicit rule below.
@@ -524,6 +524,12 @@ rules:
   - prefix: "usr/lib64/quickshell/libcaelestia-state.so"
     class: "first-party-rpm"
     owner_rpm: "solarui-caelestia"
+  - prefix: "usr/lib64/quickshell/libcava.so.1"
+    class: "first-party-rpm"
+    owner_rpm: "solarui-caelestia"
+  - prefix: "usr/lib64/quickshell/libcava.so.1.0.0"
+    class: "first-party-rpm"
+    owner_rpm: "solarui-caelestia"
   - prefix: "usr/lib64/quickshell/qml/Caelestia"
     class: "first-party-rpm"
     owner_rpm: "solarui-caelestia"
@@ -547,6 +553,9 @@ rules:
     class: "first-party-rpm"
     owner_rpm: "solarui-config"
   - prefix: "etc/profile.d/blaze-fastfetch.sh"
+    class: "first-party-rpm"
+    owner_rpm: "solarui-config"
+  - prefix: "etc/profile.d/blaze-noctalia.sh"
     class: "first-party-rpm"
     owner_rpm: "solarui-config"
   - prefix: "etc/flatpak/remotes.d/flathub.flatpakrepo"

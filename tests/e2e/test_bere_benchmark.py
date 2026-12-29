@@ -60,26 +60,28 @@ class ScenarioResult:
 
 
 class _BenchQemuVM:
-    """Context-managed QEMU OVMF VM supporting installed disks, overlays, and optional ISO."""
+    """Context-managed QEMU VM (UEFI OVMF or Legacy BIOS) supporting installed disks, overlays, and optional ISO."""
 
     def __init__(
         self,
         *,
         disk_path: Path,
-        ovmf_vars_path: Path,
+        ovmf_vars_path: Optional[Path] = None,
         artifacts_dir: Path,
         vm_label: str,
         iso_path: Optional[Path] = None,
         boot_order: str = "c",
         memory_mb: int = 6144,
         cpus: int = 4,
+        firmware: str = "uefi",
     ) -> None:
         self.disk_path = Path(disk_path)
-        self.ovmf_vars_path = Path(ovmf_vars_path)
+        self.ovmf_vars_path = Path(ovmf_vars_path) if ovmf_vars_path else None
         self.iso_path = Path(iso_path) if iso_path else None
         self.boot_order = boot_order
         self.memory_mb = memory_mb
         self.cpus = cpus
+        self.firmware = firmware
         self.vm_label = vm_label
         self.artifacts_dir = Path(artifacts_dir)
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -96,8 +98,11 @@ class _BenchQemuVM:
         self.qga = QgaClient(str(self.qga_sock))
 
     def build_command(self) -> list[str]:
-        if not OVMF_CODE_PATH.is_file() or not self.ovmf_vars_path.is_file():
-            raise FileNotFoundError(f"Missing OVMF firmware/vars: {OVMF_CODE_PATH}, {self.ovmf_vars_path}")
+        if self.firmware == "uefi":
+            if not OVMF_CODE_PATH.is_file() or self.ovmf_vars_path is None or not self.ovmf_vars_path.is_file():
+                raise FileNotFoundError(f"Missing OVMF firmware/vars: {OVMF_CODE_PATH}, {self.ovmf_vars_path}")
+        elif self.firmware != "bios":
+            raise ValueError(f"Unsupported firmware mode: {self.firmware}")
         cmd = [
             "qemu-system-x86_64",
             "-name",
@@ -112,12 +117,17 @@ class _BenchQemuVM:
         if Path("/dev/kvm").exists() and os.access("/dev/kvm", os.R_OK | os.W_OK):
             cmd.append("-enable-kvm")
 
+        if self.firmware == "uefi":
+            cmd.extend(
+                [
+                    "-drive",
+                    f"if=pflash,format=raw,readonly=on,file={OVMF_CODE_PATH}",
+                    "-drive",
+                    f"if=pflash,format=raw,file={self.ovmf_vars_path}",
+                ]
+            )
         cmd.extend(
             [
-                "-drive",
-                f"if=pflash,format=raw,readonly=on,file={OVMF_CODE_PATH}",
-                "-drive",
-                f"if=pflash,format=raw,file={self.ovmf_vars_path}",
                 "-drive",
                 f"file={self.disk_path},if=virtio,format=qcow2",
             ]
@@ -209,10 +219,9 @@ class _BenchQemuVM:
 
 
 def _create_overlay_pair(
-    base_disk: Path, base_vars: Path, out_dir: Path, label: str
-) -> tuple[Path, Path]:
+    base_disk: Path, base_vars: Optional[Path], out_dir: Path, label: str, firmware: str = "uefi"
+) -> tuple[Path, Optional[Path]]:
     ovl = out_dir / f"{label}_disk.qcow2"
-    vrs = out_dir / f"{label}_OVMF_VARS.fd"
     ovl.unlink(missing_ok=True)
     subprocess.run(
         ["qemu-img", "create", "-f", "qcow2", "-b", str(base_disk.resolve()), "-F", "qcow2", str(ovl)],
@@ -220,8 +229,13 @@ def _create_overlay_pair(
         capture_output=True,
         text=True,
     )
-    shutil.copyfile(base_vars, vrs)
-    return ovl, vrs
+    if firmware == "uefi":
+        if base_vars is None or not Path(base_vars).is_file():
+            raise FileNotFoundError(f"Missing base OVMF vars for UEFI overlay: {base_vars}")
+        vrs = out_dir / f"{label}_OVMF_VARS.fd"
+        shutil.copyfile(base_vars, vrs)
+        return ovl, vrs
+    return ovl, None
 
 
 def _has_red_death_banner(png_path: Path) -> bool:
@@ -311,27 +325,39 @@ def _prepare_base_installed_disk(
     artifacts_dir: Path,
     target_disk: Optional[Path] = None,
     target_vars: Optional[Path] = None,
-) -> tuple[Path, Path]:
-    """Install Blaze SolarEvolution onto a 30G UEFI GPT QCOW2 disk with Full BLAZE_REC Vault."""
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    disk_gb: int = 30,
+    firmware: str = "uefi",
+    repo_url: Optional[str] = None,
+) -> tuple[Path, Optional[Path]]:
+    """Install Blaze SolarEvolution onto a GPT QCOW2 disk with Full BLAZE_REC Vault."""
     base_disk = target_disk if target_disk else (work_dir / "base_installed.qcow2")
-    base_vars = target_vars if target_vars else (work_dir / "base_OVMF_VARS.fd")
+    base_vars: Optional[Path] = None
     base_disk.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(OVMF_VARS_PATH, base_vars)
+    if firmware == "uefi":
+        base_vars = target_vars if target_vars else (work_dir / "base_OVMF_VARS.fd")
+        shutil.copyfile(OVMF_VARS_PATH, base_vars)
     subprocess.run(
-        ["qemu-img", "create", "-f", "qcow2", str(base_disk), "30G"],
+        ["qemu-img", "create", "-f", "qcow2", str(base_disk), f"{disk_gb}G"],
         check=True,
         capture_output=True,
         text=True,
     )
 
-    print("[BENCH-PREP] Booting Live ISO in UEFI OVMF to build reference installed disk...")
+    print(
+        f"[BENCH-PREP] Booting Live ISO in {firmware.upper()} "
+        f"({memory_mb} MiB RAM, {cpus} vCPU, {disk_gb} GiB disk) to build reference installed disk..."
+    )
     with _BenchQemuVM(
         disk_path=base_disk,
         ovmf_vars_path=base_vars,
         iso_path=iso_path,
         boot_order="d",
-        memory_mb=6144,
-        cpus=4,
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
         artifacts_dir=artifacts_dir,
         vm_label="prep_install",
     ) as vm:
@@ -407,7 +433,7 @@ printf 'no' > /tmp/anaconda_remove_solarui
 cat > /tmp/run_ks_bench.sh <<'SH'
 #!/bin/bash
 export ANACONDA_PRODUCTNAME="Blaze SolarEvolution"
-export ANACONDA_PRODUCTVERSION="5.05.1"
+export ANACONDA_PRODUCTVERSION="$(sed -n 's/^VERSION_ID="\\?\\([^"]*\\)"\\?/\\1/p' /etc/os-release | head -n1 || echo 5.14.3)"
 export ANACONDA_ISFINAL="true"
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 for i in dm-mod vfat btrfs ext4 xfs loop squashfs overlay; do modprobe "$i" 2>/dev/null || true; done
@@ -476,8 +502,9 @@ echo KS_STARTED
         ovmf_vars_path=base_vars,
         iso_path=None,
         boot_order="c",
-        memory_mb=6144,
-        cpus=4,
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
         artifacts_dir=artifacts_dir,
         vm_label="prep_firstboot",
     ) as vm:
@@ -487,17 +514,53 @@ echo KS_STARTED
             cand = vm.capture_png("00b_installed_firstboot")
             if is_non_black_content(cand, min_non_black_ratio=0.05, min_std_luma=5.0):
                 break
-        chk = vm.qga.run_shell(
-            "set -e; "
-            "blkid -L BLAZE_REC; "
-            "test -f /boot/efi/EFI/BlazeRecovery/grub.cfg; "
-            "grep -q 'BLAZE_RECOVERY_VAULT.json' /boot/efi/EFI/fedora/grub.cfg; "
-            "efibootmgr | grep -q 'BlazeOS Recovery (BERE Vault)'; "
-            "echo FIRSTBOOT_VERIFIED",
-            timeout=30.0,
-        )
+        if firmware == "uefi":
+            chk = vm.qga.run_shell(
+                "set -e; "
+                "blkid -L BLAZE_REC; "
+                "test -f /boot/efi/EFI/BlazeRecovery/grub.cfg; "
+                "grep -q 'BLAZE_RECOVERY_VAULT.json' /boot/efi/EFI/fedora/grub.cfg; "
+                "efibootmgr | grep -q 'BlazeOS Recovery (BERE Vault)'; "
+                "echo FIRSTBOOT_VERIFIED",
+                timeout=30.0,
+            )
+        else:
+            chk = vm.qga.run_shell(
+                "set -e; "
+                "blkid -L BLAZE_REC; "
+                "test -f /boot/grub2/grub.cfg; "
+                "grep -q 'vmlinuz-bere' /boot/grub2/grub.cfg; "
+                "echo FIRSTBOOT_VERIFIED",
+                timeout=30.0,
+            )
         if chk.exitcode != 0 or "FIRSTBOOT_VERIFIED" not in chk.stdout:
             raise RuntimeError(f"Installed base verification failed: {chk.stdout}\n{chk.stderr}")
+        if repo_url:
+            if not repo_url.startswith(("http://", "https://", "file://")) or any(
+                ch in repo_url for ch in ("'", '"', "\n", "\r", ";", "&", "|", "$", "`")
+            ):
+                raise ValueError(f"Invalid --repo-url: {repo_url!r}")
+            print(f"[BENCH-PREP] Upgrading installed base from local repo: {repo_url}")
+            upg = vm.qga.run_shell(
+                f"set -e; "
+                f"cat > /etc/yum.repos.d/blaze-bench-local.repo <<'REPO'\n"
+                f"[blaze-bench-local]\n"
+                f"name=Blaze Local Benchmark Repo\n"
+                f"baseurl={repo_url}\n"
+                f"enabled=1\n"
+                f"gpgcheck=1\n"
+                f"repo_gpgcheck=1\n"
+                f"gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-blaze\n"
+                f"REPO\n"
+                f"dnf5 upgrade -y --refresh --disablerepo='*' --enablerepo=blaze-bench-local --allowerasing; "
+                f"rm -f /etc/yum.repos.d/blaze-bench-local.repo; "
+                f"blazeos-sync-identity --force; "
+                f"sync; "
+                f"echo REPO_UPGRADE_OK",
+                timeout=300.0,
+            )
+            if upg.exitcode != 0 or "REPO_UPGRADE_OK" not in upg.stdout:
+                raise RuntimeError(f"Local repo upgrade failed: {upg.stdout}\n{upg.stderr}")
         vm.qga.run_shell("(sleep 1; sync; poweroff) >/dev/null 2>&1 </dev/null &", timeout=15.0)
         if vm.proc is not None:
             vm.proc.wait(timeout=45.0)
@@ -505,12 +568,27 @@ echo KS_STARTED
     return base_disk, base_vars
 
 
-def _run_f1_rootfs_wipe(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts_dir: Path) -> ScenarioResult:
+def _run_f1_rootfs_wipe(
+    base_disk: Path,
+    base_vars: Optional[Path],
+    ovl_dir: Path,
+    artifacts_dir: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    firmware: str = "uefi",
+) -> ScenarioResult:
     t0 = time.monotonic()
-    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f1")
+    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f1", firmware=firmware)
     shot = "F1_bere_recovery.png"
     with _BenchQemuVM(
-        disk_path=ovl, ovmf_vars_path=vrs, artifacts_dir=artifacts_dir, vm_label="f1"
+        disk_path=ovl,
+        ovmf_vars_path=vrs,
+        artifacts_dir=artifacts_dir,
+        vm_label="f1",
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
     ) as vm:
         _wait_qga_reconnect(vm, timeout=180.0)
         old_boot_id = _get_boot_id(vm)
@@ -561,11 +639,26 @@ def _run_f1_rootfs_wipe(base_disk: Path, base_vars: Path, ovl_dir: Path, artifac
         )
 
 
-def _run_f2_boot_wipe(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts_dir: Path) -> ScenarioResult:
+def _run_f2_boot_wipe(
+    base_disk: Path,
+    base_vars: Optional[Path],
+    ovl_dir: Path,
+    artifacts_dir: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    firmware: str = "uefi",
+) -> ScenarioResult:
     t0 = time.monotonic()
-    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f2")
+    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f2", firmware=firmware)
     with _BenchQemuVM(
-        disk_path=ovl, ovmf_vars_path=vrs, artifacts_dir=artifacts_dir, vm_label="f2"
+        disk_path=ovl,
+        ovmf_vars_path=vrs,
+        artifacts_dir=artifacts_dir,
+        vm_label="f2",
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
     ) as vm:
         _wait_qga_reconnect(vm, timeout=180.0)
         old_boot_id = _get_boot_id(vm)
@@ -607,11 +700,26 @@ def _run_f2_boot_wipe(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts
         )
 
 
-def _run_f3_btrfs_rollback(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts_dir: Path) -> ScenarioResult:
+def _run_f3_btrfs_rollback(
+    base_disk: Path,
+    base_vars: Optional[Path],
+    ovl_dir: Path,
+    artifacts_dir: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    firmware: str = "uefi",
+) -> ScenarioResult:
     t0 = time.monotonic()
-    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f3")
+    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f3", firmware=firmware)
     with _BenchQemuVM(
-        disk_path=ovl, ovmf_vars_path=vrs, artifacts_dir=artifacts_dir, vm_label="f3"
+        disk_path=ovl,
+        ovmf_vars_path=vrs,
+        artifacts_dir=artifacts_dir,
+        vm_label="f3",
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
     ) as vm:
         _wait_qga_reconnect(vm, timeout=180.0)
         old_boot_id = _get_boot_id(vm)
@@ -647,11 +755,26 @@ def _run_f3_btrfs_rollback(base_disk: Path, base_vars: Path, ovl_dir: Path, arti
         )
 
 
-def _run_f4_tamper_and_ro_lock(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts_dir: Path) -> ScenarioResult:
+def _run_f4_tamper_and_ro_lock(
+    base_disk: Path,
+    base_vars: Optional[Path],
+    ovl_dir: Path,
+    artifacts_dir: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    firmware: str = "uefi",
+) -> ScenarioResult:
     t0 = time.monotonic()
-    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f4")
+    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f4", firmware=firmware)
     with _BenchQemuVM(
-        disk_path=ovl, ovmf_vars_path=vrs, artifacts_dir=artifacts_dir, vm_label="f4"
+        disk_path=ovl,
+        ovmf_vars_path=vrs,
+        artifacts_dir=artifacts_dir,
+        vm_label="f4",
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
     ) as vm:
         _wait_qga_reconnect(vm, timeout=180.0)
         ro_res = vm.qga.run_shell(
@@ -714,11 +837,26 @@ def _run_f4_tamper_and_ro_lock(base_disk: Path, base_vars: Path, ovl_dir: Path, 
         )
 
 
-def _run_f5_auth_lock(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts_dir: Path) -> ScenarioResult:
+def _run_f5_auth_lock(
+    base_disk: Path,
+    base_vars: Optional[Path],
+    ovl_dir: Path,
+    artifacts_dir: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    firmware: str = "uefi",
+) -> ScenarioResult:
     t0 = time.monotonic()
-    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f5")
+    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f5", firmware=firmware)
     with _BenchQemuVM(
-        disk_path=ovl, ovmf_vars_path=vrs, artifacts_dir=artifacts_dir, vm_label="f5"
+        disk_path=ovl,
+        ovmf_vars_path=vrs,
+        artifacts_dir=artifacts_dir,
+        vm_label="f5",
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
     ) as vm:
         _wait_qga_reconnect(vm, timeout=180.0)
         old_boot_id = _get_boot_id(vm)
@@ -783,12 +921,28 @@ print(json.dumps({{
         )
 
 
-def _run_f6_zero_usb_reinstall(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts_dir: Path) -> ScenarioResult:
+def _run_f6_zero_usb_reinstall(
+    base_disk: Path,
+    base_vars: Optional[Path],
+    ovl_dir: Path,
+    artifacts_dir: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    firmware: str = "uefi",
+) -> ScenarioResult:
     t0 = time.monotonic()
-    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f6")
+    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f6", firmware=firmware)
     # Zero ISO attached (`iso_path=None`)!
     with _BenchQemuVM(
-        disk_path=ovl, ovmf_vars_path=vrs, iso_path=None, artifacts_dir=artifacts_dir, vm_label="f6"
+        disk_path=ovl,
+        ovmf_vars_path=vrs,
+        iso_path=None,
+        artifacts_dir=artifacts_dir,
+        vm_label="f6",
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
     ) as vm:
         _wait_qga_reconnect(vm, timeout=180.0)
         old_boot_id = _get_boot_id(vm)
@@ -870,20 +1024,38 @@ print(json.dumps({{'vault_item': vault_item, 'boot_ans': boot_ans}}))
         )
 
 
-def _run_f7_update_identity_guard(base_disk: Path, base_vars: Path, ovl_dir: Path, artifacts_dir: Path) -> ScenarioResult:
+def _run_f7_update_identity_guard(
+    base_disk: Path,
+    base_vars: Optional[Path],
+    ovl_dir: Path,
+    artifacts_dir: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    firmware: str = "uefi",
+) -> ScenarioResult:
     t0 = time.monotonic()
-    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f7")
+    ovl, vrs = _create_overlay_pair(base_disk, base_vars, ovl_dir, "f7", firmware=firmware)
     with _BenchQemuVM(
-        disk_path=ovl, ovmf_vars_path=vrs, artifacts_dir=artifacts_dir, vm_label="f7"
+        disk_path=ovl,
+        ovmf_vars_path=vrs,
+        artifacts_dir=artifacts_dir,
+        vm_label="f7",
+        memory_mb=memory_mb,
+        cpus=cpus,
+        firmware=firmware,
     ) as vm:
         _wait_qga_reconnect(vm, timeout=180.0)
         res = vm.qga.run_shell(
             "set -e; "
             "# Simulate upstream fedora-release / default grub stomp and run Blaze identity guard + grub2-mkconfig\n"
+            "EXPECTED_PRETTY=$(grep -E '^PRETTY_NAME=' /usr/share/blazeos/identity/os-release | head -n1); "
+            "test -n \"$EXPECTED_PRETTY\"; "
             "printf 'NAME=\"Fedora Linux\"\\nPRETTY_NAME=\"Fedora Linux 45 (Workstation Edition)\"\\n' > /etc/os-release; "
             "blazeos-sync-identity --force; "
             "grub2-mkconfig -o /boot/grub2/grub.cfg; "
-            "grep -qx 'PRETTY_NAME=\"Blaze SolarEvolution 5.05.1\"' /etc/os-release; "
+            "grep -qxF \"$EXPECTED_PRETTY\" /etc/os-release; "
+            "grep -qE '^PRETTY_NAME=\"Blaze SolarEvolution (5\\.14\\.2|[0-9]+\\.[0-9]+\\.[0-9]+)' /etc/os-release; "
             "grep -qx '45' /etc/dnf/vars/releasever; "
             "grep -q 'DarkMorpheus-pc/Blaze-SolarEvolution' /etc/blazeos/update-channel.conf; "
             "grep -q 'vmlinuz-bere' /boot/grub2/grub.cfg; "
@@ -907,14 +1079,25 @@ def _run_f7_update_identity_guard(base_disk: Path, base_vars: Path, ovl_dir: Pat
         )
 
 
-def _write_benchmark_markdown(results: list[ScenarioResult], out_doc: Path) -> None:
+def _write_benchmark_markdown(
+    results: list[ScenarioResult],
+    out_doc: Path,
+    *,
+    memory_mb: int = 6144,
+    cpus: int = 4,
+    disk_gb: int = 30,
+    firmware: str = "uefi",
+) -> None:
     total = sum(r.points for r in results)
     max_total = sum(r.max_points for r in results)
+    fw_label = "UEFI OVMF" if firmware == "uefi" else "Legacy BIOS"
+    ram_gib = memory_mb / 1024.0
+    ram_str = f"{int(ram_gib)} GiB" if ram_gib.is_integer() else f"{ram_gib:.1f} GiB"
     lines = [
         "# BlazeOS BERE / BERP Dayanıklılık ve Kurtarma Benchmark Raporu",
         "",
         f"- **Tarih:** {time.strftime('%Y-%m-%d %H:%M:%S %Z')}",
-        "- **Test Ortamı:** QEMU/KVM UEFI OVMF (6 GiB RAM, 4 vCPU, 30 GiB GPT VirtIO Disk, Tam `BLAZE_REC` Kasası)",
+        f"- **Test Ortamı:** QEMU/KVM {fw_label} ({ram_str} RAM, {cpus} vCPU, {disk_gb} GiB GPT VirtIO Disk, Tam `BLAZE_REC` Kasası)",
         f"- **Toplam Dayanıklılık Puanı:** **{total} / {max_total}**",
         "",
         "| Senaryo | Test Kapsamı | Durum | Puan | Süre (sn) | Gözlenen Ölçüm | Ekran Görüntüsü |",
@@ -944,10 +1127,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--iso", type=Path, default=get_target_iso_path())
     parser.add_argument("--artifacts-dir", type=Path, default=get_artifacts_dir() / "bere_benchmark")
     parser.add_argument("--base-disk", type=Path, default=None, help="Reuse existing installed base qcow2.")
+    parser.add_argument("--memory-mb", type=int, default=6144, help="Guest RAM in MiB (e.g. 4096 Minimum, 8192 Recommended).")
+    parser.add_argument("--cpus", type=int, default=4, help="Guest vCPU count (e.g. 2 Minimum, 4 Recommended).")
+    parser.add_argument("--disk-gb", type=int, default=30, help="Base disk size in GiB (e.g. 32 Minimum, 64 Recommended).")
+    parser.add_argument("--firmware", choices=["uefi", "bios"], default="uefi", help="Guest firmware mode (uefi or bios).")
+    parser.add_argument("--repo-url", type=str, default=None, help="Optional local signed RPM repo URL to upgrade base disk during prep.")
     args = parser.parse_args(argv)
 
+    if args.memory_mb < 512:
+        print(f"ERROR: --memory-mb must be >= 512 (got {args.memory_mb})", file=sys.stderr)
+        return 2
+    if args.cpus < 1:
+        print(f"ERROR: --cpus must be >= 1 (got {args.cpus})", file=sys.stderr)
+        return 2
+    if args.disk_gb < 16:
+        print(f"ERROR: --disk-gb must be >= 16 (got {args.disk_gb})", file=sys.stderr)
+        return 2
+
     iso_path = Path(args.iso)
-    if not iso_path.is_file():
+    if not iso_path.is_file() and not (args.base_disk and Path(args.base_disk).is_file()):
         print(f"ERROR: Target ISO missing: {iso_path}", file=sys.stderr)
         return 1
 
@@ -958,15 +1156,33 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.base_disk:
             req_disk = Path(args.base_disk)
-            req_vars = req_disk.with_name("base_OVMF_VARS.fd")
-            if req_disk.is_file() and req_vars.is_file():
+            req_vars = req_disk.with_name("base_OVMF_VARS.fd") if args.firmware == "uefi" else None
+            if req_disk.is_file() and (args.firmware == "bios" or (req_vars is not None and req_vars.is_file())):
                 base_disk, base_vars = req_disk, req_vars
             else:
                 base_disk, base_vars = _prepare_base_installed_disk(
-                    iso_path, work_dir, artifacts_dir, target_disk=req_disk, target_vars=req_vars
+                    iso_path,
+                    work_dir,
+                    artifacts_dir,
+                    target_disk=req_disk,
+                    target_vars=req_vars,
+                    memory_mb=args.memory_mb,
+                    cpus=args.cpus,
+                    disk_gb=args.disk_gb,
+                    firmware=args.firmware,
+                    repo_url=args.repo_url,
                 )
         else:
-            base_disk, base_vars = _prepare_base_installed_disk(iso_path, work_dir, artifacts_dir)
+            base_disk, base_vars = _prepare_base_installed_disk(
+                iso_path,
+                work_dir,
+                artifacts_dir,
+                memory_mb=args.memory_mb,
+                cpus=args.cpus,
+                disk_gb=args.disk_gb,
+                firmware=args.firmware,
+                repo_url=args.repo_url,
+            )
 
         ovl_dir = work_dir / "overlays"
         ovl_dir.mkdir(parents=True, exist_ok=True)
@@ -982,7 +1198,15 @@ def main(argv: list[str] | None = None) -> int:
         ]
         for idx, runner in enumerate(runners, start=1):
             print(f"[BENCH] Running {runner.__name__} ({idx}/{len(runners)})...")
-            res = runner(base_disk, base_vars, ovl_dir, artifacts_dir)
+            res = runner(
+                base_disk,
+                base_vars,
+                ovl_dir,
+                artifacts_dir,
+                memory_mb=args.memory_mb,
+                cpus=args.cpus,
+                firmware=args.firmware,
+            )
             results.append(res)
             print(f"[BENCH] {res.code}: {'PASS' if res.passed else 'FAIL'} ({res.points}/{res.max_points}, {res.elapsed_s}s) — {res.details}")
             # Remove used overlay right away to save disk space
@@ -992,7 +1216,14 @@ def main(argv: list[str] | None = None) -> int:
         report_json = artifacts_dir / "bere_benchmark_results.json"
         report_json.write_text(json.dumps([asdict(r) for r in results], indent=2, ensure_ascii=False), encoding="utf-8")
         doc_path = REPO_ROOT / "docs/BERE-BENCHMARKS.md"
-        _write_benchmark_markdown(results, doc_path)
+        _write_benchmark_markdown(
+            results,
+            doc_path,
+            memory_mb=args.memory_mb,
+            cpus=args.cpus,
+            disk_gb=args.disk_gb,
+            firmware=args.firmware,
+        )
         total = sum(r.points for r in results)
         print(f"\n[BENCH] TOTAL SCORE: {total}/100 -> Report written to {doc_path}")
         return 0 if total == 100 else 1

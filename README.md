@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.14.2
+# Blaze SolarEvolution 5.14.3
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.2`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-5`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.3`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-6`, `blaze-firehub 5.05.1-6`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -37,13 +37,22 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
   ```
 - **Durust Mimari Kapsam ve Bilinen Sinirlar:**
   1. **Guncelleme Modeli:** SolarEvolution imaj-tabanli A/B atomik OTA (`ostree`/`bootc`) degil, cift GPG kontrolu (`gpgcheck=1`, `repo_gpgcheck=1`), `/boot` alan butcesi ve Btrfs anlik goruntu / GRUB `'r'` geri alma destekli **DNF5 cevrimdisi paket guncellemesi** kullanir.
-  2. **Guvenlik Taramalari:** Raporlanan OpenSCAP CIS Workstation L1 (`%58.16 [171/294]`) ve Lynis (`72`, `0` uyari) sonuclari `5.05.1 RC` uzerinde kosulmus tekrarlanabilir otomatik tarama ciktisidir; resmi bir CIS/FIPS sertifikasi degildir.
+  2. **Guvenlik Taramalari:** Raporlanan OpenSCAP CIS Workstation L1 (`%62.24 [183/294]`) ve Lynis (`74`, `0` uyari) sonuclari izole QEMU VM'lerde (`4 GiB / 2 vCPU / 32 GiB` ve `8 GiB / 4 vCPU / 64 GiB`) kosulmus tekrarlanabilir otomatik tarama ciktisidir; resmi bir CIS/FIPS sertifikasi degildir.
   3. **Donanim Kodlayici ve BSM Kapsami:** Blaze Motion sifir-kopya kaydi su anda Linux `VA-API` (`Intel` / `AMD`) donanim kodlayicilarini destekler (tescilli NVIDIA NVENC arka ucu henuz uygulanmamistir). Portadora macOS (BSM) icine hicbir Apple/OpenCore ikilisi gomulmez; `/dev/kvm`, `reims-vgpu` ve kullanici tarafindan indirilen kurtarma medyasi gerektirir.
   4. **Ucuncu Taraf Ikili Izleme:** Cekirdek `18` BlazeOS RPM paketi kaynaktan derlenip imzalanirken, [SOURCES.md](SOURCES.md) icinde `"Dogrulanacak"` olarak isaretlenen bazi ucuncu taraf yardimci ikililerin temiz Fedora chroot yeniden derleme sureci devam etmektedir.
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.2
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.3
+
+Bu guvenlik denetimi, kabuk esligi ve kardes depo duzeltme surumu (`5.14.3`, `+0.00.1`, Fedora 45 tabanli), 4 fazli izole VM denetimindeki tum iyilestirmeleri (birlesik skor `75.00 -> 89.35 / 100`), kardes depo duzeltmelerini ve birlesik **Qt 6.12.1 ABI** ISO hizalamasini sunar:
+
+- **Kullanilabilirlik Korumali Guvenlik & Benchmark (`blaze-sentinel-0.3.1-7`, `blaze-scap-compat-5.14.3-1`, `blaze-oobe-5.14.3-1`):** OpenSCAP CPE 2.3 XSD dogrulamasi ve XXE korumasi (`blazeos-scap-adapt`), `blaze-setup` `mkdtemp` duzeltmesi, `blaze-sentinel.service` maruziyeti `6.6 -> 1.3 OK`, `blaze-recovery-gui.service` `9.5 -> 8.1 EXPOSED`, CIS Workstation L1 `%58.16 -> %62.24` (`183/294`), Lynis `72 -> 74` (`0` uyari).
+- **BERP / BERE Kurtarma Dayanikliligi (`blaze-recovery-5.14.3-1`):** Bozuk `/etc/fstab` + `chmod 000 /etc/shadow` (`U1`) senaryosunda `20s` timeout ile `blaze-death-screen` ve `BLAZE_REC` grafiksel kurtarma akisi; bozuk `/boot/grub2/grub.cfg` (`U3`) senaryosunda `grub-efi-stub.cfg` otomatik `BLAZE_REC` gecisi ve `blaze-doctor` `PKG-001` / `PKG-003` duzeltmeleri (`0 FAIL`).
+- **SolarUI Kabuk Esligi & Blaze AI Motion (`solarui-5.14.3-1`, `solarui-config-5.14.3-1`, `solarui-shells-5.14.3-1`, `solarui-caelestia-5.14.3-1`):** `end4-pC` Color Schemes `SOLARUI_THEME_LOCK=1` altinda duzeltildi (`matugen-shell.toml`, `FileDialog`); `ii-p3drovfx` mukerrer `id: root` hatasi giderildi; 6 Blaze AI Motion karakteri dinamik OS surumu, `soul.md` (`0600`) baslangic olusturma, sicaklik/dusunme bayraklari ve kimlik cipa (`drift anchor`) tutarliligiyla guncellendi.
+- **Kardes Depo & Qt 6.12.1 ABI Duzeltmeleri (`blaze-firehub-5.05.1-6`, `blaze-motion-0.1.0-6`, `Noctalia`, `libcava`):** FireHub cevrimdisi Firestore `collection()` korumalari ve dogrudan Wayland (`ozone-platform=wayland`) baslatmasi; `blazectl status` durmus daemon icin yapisal JSON + `exit 0` (`--exit-code` ile `exit 3`); Noctalia `5.3.0` yerel Fedora 45 yeniden derlemesi (`libcurl.so.4` uyarisi giderildi) ve `/etc/profile.d/blaze-noctalia.sh`; `solarui-caelestia` icinde `libsndio.so.7` bagimliligi olmayan yerel Fedora 45 `libcava.so.1.0.0` ve Live ISO'da birlesik Qt 6.12.1 + `quickshell` ABI hizalamasi.
+
+## Onceki Surum — Blaze SolarEvolution 5.14.2
 
 Bu kabuk guncellemesi ve yerellestirme surumu (`5.14.2`, `+0.00.1`, Fedora 45 tabanli), **Caelestia Shell `v2.6.0`** yukseltmesini, yeni bagimsiz `solarui-caelestia` RPM paketlemesini ve **%100 tamamlanmis 873 girdili Turkce (`tr`) katalogunu** sunar:
 

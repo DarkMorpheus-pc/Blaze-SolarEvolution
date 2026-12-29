@@ -95,7 +95,7 @@ post_process() {
     local wallpaper_path="$3"
     local colors_lock_flag="$4"
 
-    if [[ -n "$colors_lock_flag" ]]; then
+    if [[ -n "$colors_lock_flag" ]] || is_theme_locked; then
         return
     fi
 
@@ -106,24 +106,29 @@ post_process() {
 apply_named_scheme() {
     local mode_flag="$1"
     local wallpaper_path="$2"
+    local -a scheme_args=(
+        --scheme "$named_scheme"
+        --mode "$mode_flag"
+        --image "$wallpaper_path"
+        --primary "$named_primary"
+        --secondary "$named_secondary"
+        --scss "$STATE_DIR/user/generated/material_colors.scss"
+        --cache "$STATE_DIR/user/generated/color.txt"
+    )
+    mkdir -p "$STATE_DIR/user/generated"
     if is_theme_locked; then
-        return 0
+        scheme_args+=(--shell-only)
     fi
-    python3 "$SCRIPT_DIR/named_scheme.py" \
-        --scheme "$named_scheme" \
-        --mode "$mode_flag" \
-        --image "$wallpaper_path" \
-        --primary "$named_primary" \
-        --secondary "$named_secondary" \
-        --scss "$STATE_DIR/user/generated/material_colors.scss" \
-        --cache "$STATE_DIR/user/generated/color.txt" || {
-            notify-send "Color scheme" "'$named_scheme' is invalid, going back to Material colors" -a "Shell"
-            config_json_update "$SHELL_CONFIG_FILE" '.appearance.palette.namedScheme = ""'
-            return 1
-        }
-    "$SCRIPT_DIR"/applycolor.sh
-    apply_named_qt &
-    "$SCRIPT_DIR/code/material-code-set-color.sh" &
+    python3 "$SCRIPT_DIR/named_scheme.py" "${scheme_args[@]}" || {
+        notify-send "Color scheme" "'$named_scheme' is invalid, going back to Material colors" -a "Shell"
+        config_json_update "$SHELL_CONFIG_FILE" '.appearance.palette.namedScheme = ""'
+        return 1
+    }
+    if ! is_theme_locked; then
+        "$SCRIPT_DIR"/applycolor.sh
+        apply_named_qt &
+        "$SCRIPT_DIR/code/material-code-set-color.sh" &
+    fi
 }
 
 apply_named_qt() {
@@ -434,16 +439,21 @@ switch() {
         done
     fi
 
-    if is_theme_locked && [[ -z "$colors_lock_flag" ]]; then
-        local locked_matugen_cfg
+    mkdir -p "$STATE_DIR/user/generated"
+    if (is_theme_locked && [[ -z "$colors_lock_flag" ]]) || [[ ! -f "$MATUGEN_DIR/config.toml" ]]; then
+        local shell_colors_template="$XDG_CONFIG_HOME/matugen/templates/colors.json"
+        if [[ ! -f "$shell_colors_template" ]]; then
+            shell_colors_template="$SCRIPT_DIR/templates/colors.json"
+        fi
+        local locked_matugen_cfg=""
         locked_matugen_cfg="$(mktemp --suffix=.toml)"
-        if [[ -f "$XDG_CONFIG_HOME/matugen/templates/colors.json" ]]; then
+        if [[ -f "$shell_colors_template" ]]; then
             cat > "$locked_matugen_cfg" <<EOF
 [config]
 version_check = false
 
 [templates.m3colors]
-input_path = '$XDG_CONFIG_HOME/matugen/templates/colors.json'
+input_path = '$shell_colors_template'
 output_path = '$colors_json_path'
 EOF
             matugen --config "$locked_matugen_cfg" "${matugen_args[@]}"
@@ -502,8 +512,15 @@ main() {
     get_named_scheme_from_config() {
         jq -r '.appearance.palette.namedScheme // ""' "$SHELL_CONFIG_FILE" 2>/dev/null || echo ""
     }
+    ensure_shell_config_file() {
+        if [[ ! -f "$SHELL_CONFIG_FILE" ]]; then
+            mkdir -p "$(dirname "$SHELL_CONFIG_FILE")"
+            printf '{}\n' > "$SHELL_CONFIG_FILE"
+        fi
+    }
     set_named_scheme() {
         local previous
+        ensure_shell_config_file
         previous="$(get_named_scheme_from_config)"
         if [[ "$previous" != "$1" ]]; then
             config_json_update "$SHELL_CONFIG_FILE" --arg name "$1" \
@@ -512,6 +529,7 @@ main() {
     }
     set_named_accent() {
         local slot="$1" value="$2"
+        ensure_shell_config_file
         [[ "$value" == "clear" ]] && value=""
         config_json_update "$SHELL_CONFIG_FILE" --arg slot "$slot" --arg value "$value" \
             '.appearance.palette["namedScheme" + $slot] = $value'
@@ -647,7 +665,11 @@ main() {
         else
             cd "$(xdg-user-dir PICTURES)/Wallpapers/showcase" 2>/dev/null || cd "$(xdg-user-dir PICTURES)/Wallpapers" 2>/dev/null || cd "$(xdg-user-dir PICTURES)" || return 1
         fi
-        imgpath="$(kdialog --getopenfilename . --title 'Choose wallpaper')"
+        if command -v kdialog >/dev/null 2>&1; then
+            imgpath="$(kdialog --getopenfilename . --title 'Choose wallpaper')"
+        elif command -v zenity >/dev/null 2>&1; then
+            imgpath="$(zenity --file-selection --title='Choose wallpaper' 2>/dev/null)"
+        fi
     fi
 
     if [[ -n "$imgpath" && -z "$noswitch_flag" ]]; then
@@ -678,7 +700,7 @@ main() {
         fi
     fi
 
-    if [[ "$mode_flag" == "dark" || "$mode_flag" == "light" ]]; then
+    if [[ ( "$mode_flag" == "dark" || "$mode_flag" == "light" ) && -n "$imgpath" && "$imgpath" != "null" ]]; then
         local imgdir="$(dirname "$imgpath")"
         local imgbase="$(basename "$imgpath")"
         local imgname="${imgbase%.*}"

@@ -118,7 +118,11 @@ if [ ! -d "$HERE/out/repo" ]; then
   echo "ERROR: $HERE/out/repo not found for --local mode (run without --local to verify live GitHub Pages repo)." >&2
   exit 1
 fi
-podman run --rm "${CA_ARGS[@]}" -v "$HERE/out/repo:/repo:ro,Z" "$FEDORA_IMAGE" bash -euo pipefail -c '
+REPO_TMP="$(mktemp -d)"
+cp -a "$HERE/out/repo/." "$REPO_TMP/"
+chmod -R a+rX "$REPO_TMP"
+trap 'rm -rf "$REPO_TMP" "${CA_TMP:-}"' EXIT
+podman run --rm "${CA_ARGS[@]}" -v "$REPO_TMP:/repo:ro,Z" "$FEDORA_IMAGE" bash -euo pipefail -c '
   if [ -d /host-ca-anchors ]; then cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
   cat > /etc/yum.repos.d/blaze-test.repo <<REPO
 [blaze-test]
@@ -217,7 +221,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
-  grep -q "cpe:/o:blazeos:solarevolution:5.14.2" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.14.3" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.14.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.13.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.10" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -300,8 +304,8 @@ REPO
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.2\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.14.2 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.3\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.14.3 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   test -s /usr/share/caelestia/translations/tr.mo
   test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-multimedia.so

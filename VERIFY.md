@@ -13,7 +13,7 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 | Katman / Tier | Kapsam / Artifact | Durum ve Dogrulama Kaynagi / Status & Verification Source |
 | :--- | :--- | :--- |
 | **1. Yayimlanmis Taban Canli ISO** (Published Base Live ISO) | `Blaze-SolarEvolution-5.12.5-RC-x86_64.iso` (`3.59 GB`, Fedora Workstation 45 tabani) | Internet Archive kalici aynasinda kamuya aciktir: `https://archive.org/details/blaze-solar-evolution-5-test` — SHA-256: `e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e` |
-| **2. Yayimlanmis EdDSA Imzali DNF5 Guncelleme Kanali** (Published Signed RPM Channel) | **Blaze SolarEvolution `5.14.2`** (`17` kaynak `.spec` / `19` Ed25519 imzali RPM; `blaze-motion 0.1.0-5`, `universe-motion-studio 0.1.0-7`, `blaze-firehub 5.05.1-5`) | GitHub Pages uzerinde canli yayindadir: `https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo` — `5.05+` ve `5.12.5` sistemler format atmadan `sudo dnf5 upgrade --refresh` veya BlazeHouse ile `5.14.2` surumune yukselir. |
+| **2. Yayimlanmis EdDSA Imzali DNF5 Guncelleme Kanali** (Published Signed RPM Channel) | **Blaze SolarEvolution `5.14.3`** (`17` kaynak `.spec` / `19` Ed25519 imzali RPM; `blaze-motion 0.1.0-6`, `universe-motion-studio 0.1.0-7`, `blaze-firehub 5.05.1-6`) | GitHub Pages uzerinde canli yayindadir: `https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo` — `5.05+` ve `5.12.5` sistemler format atmadan `sudo dnf5 upgrade --refresh` veya BlazeHouse ile `5.14.3` surumune yukselir. |
 | **3. Tarihli QEMU / Donanim Test Raporlari** (Dated First-Party Benchmarks) | [QA_BENCHMARK_REPORT.md](QA_BENCHMARK_REPORT.md) ve yerel RC ISO adaylari (`5.12.7-RC` .. `5.12.9-RC`) | Gelistirici tarafindan tarihli ve tekrarlanabilir QEMU/KVM (`4 vCPU`, `4096 MiB RAM`, `20 GiB` disk, BIOS + UEFI OVMF) kosularinda kaydedilmis birinci taraf olcumlerdir; evrensel donanim garantisi veya ucuncu taraf sertifikasi degildir. |
 
 ---
@@ -105,7 +105,7 @@ blaze-sentinel status --json
 systemd-analyze security akrepd.service akrep-privd.service blaze-sentinel.service
 ```
 
-Beklenen kum havuzu maruziyet hedefi (`5.10.4+` / `5.14.2`):
+Beklenen kum havuzu maruziyet hedefi (`5.10.4+` / `5.14.3`):
 - `akrepd.service`: `0.6 SAFE`
 - `akrep-privd.service`: `4.8 OK` (yalnizca Polkit islemi sirasinda calisir, 60 sn bosta kalinca kendiliginden kapanir)
 - `blaze-sentinel.service`: `ProtectSystem=strict`, `StateDirectory=blaze`

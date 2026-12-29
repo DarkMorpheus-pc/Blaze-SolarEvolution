@@ -43,9 +43,9 @@ use crate::prompt_enhancer::{
     build_semantic_preserving_enhancement, classify_prompt_archetype, PromptTaskArchetype,
 };
 use crate::subagent_router::{
-    build_engineering_role_directive, decide_subagent_route, execute_subagent_route,
-    min_vram_mb_for_local_tag, parse_brain_slash_command, LoraRequestSpec, ModelScheduler,
-    SessionStateStore, SubagentRoutePlan, SubagentStepLog,
+    build_engineering_role_directive, decide_subagent_route, min_vram_mb_for_local_tag,
+    parse_brain_slash_command, LoraRequestSpec, ModelScheduler, SessionStateStore,
+    SubagentRoutePlan, SubagentStepLog,
 };
 use crate::sysdebug::{parse_probe_name, run_probe};
 use crate::voice_pipeline::VisionAttachment;
@@ -2164,8 +2164,24 @@ pub fn wants_browser_cdp(prompt: &str) -> bool {
 /// Builds the 2-layer system prompt combining immutable technical grounding,
 /// optional BlazeOS guide + local Brain memory + safe tool instructions + slang gate,
 /// and the 6 official character engines (Persephone, Köz, Solar, Stolas, Kıvılcım, Sis).
+/// Reads `/etc/os-release` `PRETTY_NAME` when running on BlazeOS, falling back cleanly
+/// on non-Blaze host test environments so AI self-identification never goes stale.
+pub fn detect_blaze_os_pretty_name() -> String {
+    if let Ok(raw) = fs::read_to_string("/etc/os-release") {
+        for line in raw.lines() {
+            if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                let cleaned = val.trim().trim_matches('"').trim_matches('\'').trim();
+                if cleaned.to_ascii_lowercase().contains("blaze") && !cleaned.is_empty() {
+                    return cleaned.to_string();
+                }
+            }
+        }
+    }
+    "BlazeOS SolarEvolution 5.14.3".to_string()
+}
+
 pub fn build_system_prompt(cfg: &OmnibarConfig, memory_facts: &[MemoryFact]) -> String {
-    build_system_prompt_with_brain(cfg, memory_facts, "")
+    build_system_prompt_with_brain_in_dir(cfg, memory_facts, "", None)
 }
 
 pub fn build_system_prompt_with_brain(
@@ -2173,27 +2189,39 @@ pub fn build_system_prompt_with_brain(
     memory_facts: &[MemoryFact],
     brain_context: &str,
 ) -> String {
+    build_system_prompt_with_brain_in_dir(cfg, memory_facts, brain_context, None)
+}
+
+pub fn build_system_prompt_with_brain_in_dir(
+    cfg: &OmnibarConfig,
+    memory_facts: &[MemoryFact],
+    brain_context: &str,
+    brain_dir: Option<&Path>,
+) -> String {
     let is_en = ui_lang().is_en();
     let mut parts = Vec::new();
+    let os_pretty_name = detect_blaze_os_pretty_name();
 
     // Layer 1: Immutable technical & safety core
-    parts.push(
-        t(
-            "Sen BlazeOS SolarEvolution 5.09.3 (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
-masaüstünde çalışan yerel bir asistansın. Teknik olarak doğru ve dürüst yanıt ver. \
-Komut önerirken kesinlikle Debian/Ubuntu (apt/apt-get) komutları yerine bu sistemle uyumlu Fedora 45 / BlazeOS komutlarını \
-(flatpak install -y flathub <AppId>, sudo dnf5 install -y <paket>, resmi Linux arşivi vb.) kullan. \
-Bilmediğin bir bayrağı, linki veya komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
-Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla.",
-            "You are a local desktop assistant running on BlazeOS SolarEvolution 5.09.3 (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
+    parts.push(if is_en {
+        format!(
+            "You are a local desktop assistant running on {os_pretty_name} (Fedora 45 x86_64 based, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal). \
 Give technically accurate and honest answers. \
 When suggesting commands, never use Debian/Ubuntu (apt/apt-get) commands; always use Fedora 45 / BlazeOS compatible commands \
 (flatpak install -y flathub <AppId>, sudo dnf5 install -y <package>, official Linux archives, etc.). \
 Never invent flags, links, or commands you do not know, and warn the user before any command that could cause data loss. \
-Do not use emojis. Respond in clear, natural English unless the user writes in another language, in which case match the user's language.",
+Do not use emojis. Respond in clear, natural English unless the user writes in another language, in which case match the user's language."
         )
-        .to_string(),
-    );
+    } else {
+        format!(
+            "Sen {os_pretty_name} (Fedora 45 x86_64 tabanlı, dnf5, Flathub/flatpak, Wayland/Niri, ptyxis terminal) \
+masaüstünde çalışan yerel bir asistansın. Teknik olarak doğru ve dürüst yanıt ver. \
+Komut önerirken kesinlikle Debian/Ubuntu (apt/apt-get) komutları yerine bu sistemle uyumlu Fedora 45 / BlazeOS komutlarını \
+(flatpak install -y flathub <AppId>, sudo dnf5 install -y <paket>, resmi Linux arşivi vb.) kullan. \
+Bilmediğin bir bayrağı, linki veya komutu uydurma; veri kaybı yaratabilecek komutlarda kullanıcıyı uyar. \
+Emoji kullanma. Kullanıcı Türkçe yazarsa Türkçe, İngilizce yazarsa İngilizce yanıtla."
+        )
+    });
 
     // Slang / Colloquial Friend-Banter Gate (default: OFF, opt-in across all 6 bots)
     if cfg.ai_slang_enabled {
@@ -2541,7 +2569,10 @@ Ek ifade tonu ({}): {}",
         parts.push(eng_role.to_string());
     }
 
-    let char_brain = CharacterBrainStore::open_default();
+    let char_brain = match brain_dir {
+        Some(dir) => CharacterBrainStore::open_in_brain_dir(dir.to_path_buf()),
+        None => CharacterBrainStore::open_default(),
+    };
     let static_char_block = char_brain.build_static_character_prefix(cfg);
     if !static_char_block.trim().is_empty() {
         parts.push(static_char_block);
@@ -3658,9 +3689,11 @@ fn build_provider_request_payload_with_overrides(
                     "content": text
                 }));
             }
+            let temp = persona_temperature(cfg);
             let mut body = serde_json::json!({
                 "model": model,
-                "messages": msgs
+                "messages": msgs,
+                "temperature": temp
             });
             if cfg.ai_provider == BlazeAiProvider::OpenAiCompatible {
                 body["user"] = serde_json::Value::String(format!(
@@ -3721,9 +3754,11 @@ fn build_provider_request_payload_with_overrides(
                     "content": text
                 }));
             }
+            let temp = persona_temperature(cfg);
             serde_json::json!({
                 "model": model,
                 "max_tokens": 4096,
+                "temperature": temp,
                 "system": system_prompt,
                 "messages": msgs
             })
@@ -5617,9 +5652,15 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
         }
     }
 
+    let resolved_brain_dir = resolved_data_dir.join("brain");
     let extra_context = ctx_parts.join("\n\n");
     let mut dynamic_visions: Vec<VisionAttachment> = visions.to_vec();
-    let system_prompt = build_system_prompt_with_brain(cfg, memory_facts, &extra_context);
+    let system_prompt = build_system_prompt_with_brain_in_dir(
+        cfg,
+        memory_facts,
+        &extra_context,
+        Some(&resolved_brain_dir),
+    );
     let mut upgraded_model: Option<String> = None;
     let mut fallback_model_used: Option<String> = None;
     let mut effective_call_cfg = cfg.clone();
@@ -5667,7 +5708,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
     emit_phase(t("Yanıt üretiliyor...", "Generating response..."));
     let (mut raw_reply, mut thinking_text) = if !matches!(subagent_route, SubagentRoutePlan::Direct)
     {
-        match execute_subagent_route(
+        match crate::subagent_router::execute_subagent_route_with_brain_dir(
             cfg,
             secrets,
             memory_facts,
@@ -5677,6 +5718,7 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
             &dynamic_visions,
             &subagent_route,
             live_tx.as_ref(),
+            Some(&resolved_brain_dir),
         )? {
             Some(pipe) => {
                 subagent_steps = pipe.steps;
@@ -7045,8 +7087,15 @@ pub fn send_group_participant_turn(
             t("API anahtarı tanımlı değil", "API key not configured")
         ));
     }
-    let (formatted_history, group_directive) =
+    let (formatted_history, base_group_directive) =
         build_group_participant_history(room_history, participant, all_participants, is_debate_round);
+    let char_brain = CharacterBrainStore::open_default();
+    let drift_anchor = char_brain.build_character_drift_anchor(&p_cfg);
+    let group_directive = if base_group_directive.trim().is_empty() {
+        drift_anchor
+    } else {
+        format!("{base_group_directive}\n\n{drift_anchor}")
+    };
 
     let sys = build_system_prompt_with_brain(&p_cfg, memory_facts, &group_directive);
     let (raw_reply, thinking_text) =
@@ -7064,7 +7113,16 @@ pub fn send_group_participant_turn(
     } else {
         (no_cmds, Vec::new())
     };
-    let cleaned = strip_internal_agent_tags(&strip_chat_search_tags(&no_files));
+    let char_slug = CharacterBrainStore::character_slug(&p_cfg);
+    let char_display = p_cfg.effective_companion_name();
+    let (no_char_learn, character_learnings) = extract_and_store_character_learnings(
+        &no_files,
+        &char_brain,
+        &char_slug,
+        &char_display,
+        p_cfg.ai_local_memory_enabled,
+    );
+    let cleaned = strip_internal_agent_tags(&strip_chat_search_tags(&no_char_learn));
     let final_text = if cleaned.trim().is_empty() {
         raw_reply.trim().to_string()
     } else {
@@ -7091,7 +7149,7 @@ pub fn send_group_participant_turn(
         attached_image_count: 0,
         changed_files: Vec::new(),
         grill_cards: Vec::new(),
-        character_learnings: Vec::new(),
+        character_learnings,
         duration_secs: 0,
         cyber_findings: Vec::new(),
         cyber_audit_summary: String::new(),
@@ -11718,5 +11776,63 @@ mod tests {
 
         let explicit = "Audit package openssl-libs CVE-2026-12345\n\n[Attached File: cargo.lock]\npackage leak";
         assert_eq!(extract_package_hint(explicit).as_deref(), Some("openssl-libs"));
+    }
+
+    #[test]
+    fn payload_includes_persona_temperature_for_all_chat_providers_and_dynamic_os_version() {
+        let mut cfg = OmnibarConfig::default();
+        cfg.apply_character_preset(CompanionCharacter::Kivilcim);
+        let expected_temp = persona_temperature(&cfg);
+
+        for prov in [
+            BlazeAiProvider::OpenAi,
+            BlazeAiProvider::OpenAiCompatible,
+            BlazeAiProvider::Anthropic,
+        ] {
+            cfg.ai_provider = prov;
+            let body = build_provider_request_payload(
+                &cfg,
+                "sys",
+                &[ChatMessage {
+                    role: ChatRole::User,
+                    content: "hi".into(),
+                    timestamp: String::new(),
+                    speaker_name: String::new(),
+                    character_id: None,
+                    model_tag: String::new(),
+                    suggested_actions: Vec::new(),
+                    thinking_text: String::new(),
+                    file_proposals: Vec::new(),
+                    web_links: Vec::new(),
+                    command_proposals: Vec::new(),
+                    tool_steps: Vec::new(),
+                    plan_cards: Vec::new(),
+                    subagent_steps: Vec::new(),
+                    generated_images: Vec::new(),
+                    attached_image_count: 0,
+                    changed_files: Vec::new(),
+                    grill_cards: Vec::new(),
+                    character_learnings: Vec::new(),
+                    duration_secs: 0,
+                    cyber_findings: Vec::new(),
+                    cyber_audit_summary: String::new(),
+                    cyber_evidence_count: 0,
+                }],
+            );
+            assert_eq!(
+                body.get("temperature").and_then(|v| v.as_f64()),
+                Some(expected_temp),
+                "missing persona temperature for {prov:?}"
+            );
+        }
+
+        let tmp = std::env::temp_dir().join(format!("blazeai-brain-override-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = CharacterBrainStore::open_in_brain_dir(tmp.clone());
+        store.ensure_character_seeded("kivilcim", "Kıvılcım").unwrap();
+        let sys = build_system_prompt_with_brain_in_dir(&cfg, &[], "", Some(&tmp));
+        assert!(!sys.contains("5.09.3"), "stale OS version leaked into system prompt");
+        assert!(sys.contains("Kıvılcım"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

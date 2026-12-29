@@ -12,8 +12,8 @@
 use crate::agent_stream::LiveTurnEvent;
 use crate::ai_privacy::{ensure_cyber_local_llm_only, is_strict_loopback_url};
 use crate::blazeai::{
-    build_system_prompt_with_brain, execute_single_model_call_streaming, probe_ollama_models,
-    BlazeAiSecrets, ChatMessage, ChatRole, MemoryFact,
+    build_system_prompt_with_brain_in_dir, execute_single_model_call_streaming, probe_ollama_models,
+    BlazeAiSecrets, ChatMessage, ChatRole, CharacterBrainStore, MemoryFact,
 };
 use crate::brain_store::normalize_turkish;
 use crate::voice_pipeline::VisionAttachment;
@@ -1157,6 +1157,28 @@ pub(crate) fn critic_requested_revision(critic_reply: &str) -> bool {
         || first_line.contains("critical bug")
 }
 
+fn ensure_drift_anchor_context(
+    extra_context: &str,
+    char_brain: &CharacterBrainStore,
+    cfg: &OmnibarConfig,
+    role_block: &str,
+) -> String {
+    let mut parts = Vec::new();
+    let trimmed_extra = extra_context.trim();
+    if !trimmed_extra.is_empty() {
+        parts.push(trimmed_extra.to_string());
+    }
+    let has_anchor = trimmed_extra.contains("[CHARACTER IDENTITY ANCHOR")
+        || trimmed_extra.contains("[KARAKTER KİMLİK ÇIPASI");
+    if !has_anchor {
+        parts.push(char_brain.build_character_drift_anchor(cfg));
+    }
+    if !role_block.trim().is_empty() {
+        parts.push(role_block.trim().to_string());
+    }
+    parts.join("\n\n")
+}
+
 /// Executes the chosen subagent / multi-brain route off the GTK main thread.
 /// Returns `Ok(None)` when `route == Direct` so `blazeai.rs` runs its standard single-turn tool loop.
 #[allow(clippy::too_many_arguments)]
@@ -1171,9 +1193,40 @@ pub fn execute_subagent_route(
     route: &SubagentRoutePlan,
     live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
 ) -> Result<Option<SubagentPipelineResult>, String> {
+    execute_subagent_route_with_brain_dir(
+        cfg,
+        secrets,
+        memory_facts,
+        extra_context,
+        history,
+        latest_prompt,
+        visions,
+        route,
+        live_tx,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_subagent_route_with_brain_dir(
+    cfg: &OmnibarConfig,
+    secrets: &BlazeAiSecrets,
+    memory_facts: &[MemoryFact],
+    extra_context: &str,
+    history: &[ChatMessage],
+    latest_prompt: &str,
+    visions: &[VisionAttachment],
+    route: &SubagentRoutePlan,
+    live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
+    brain_dir: Option<&Path>,
+) -> Result<Option<SubagentPipelineResult>, String> {
     if matches!(route, SubagentRoutePlan::Direct) {
         return Ok(None);
     }
+    let char_brain = match brain_dir {
+        Some(dir) => CharacterBrainStore::open_in_brain_dir(dir.to_path_buf()),
+        None => CharacterBrainStore::open_default(),
+    };
 
     if cfg.cyber_security.enabled {
         ensure_cyber_local_llm_only(cfg.ai_provider, &cfg.effective_ai_base_url())?;
@@ -1206,12 +1259,18 @@ pub fn execute_subagent_route(
                 brain.short_label(),
                 target.model
             ));
-            let ctx = if extra_context.trim().is_empty() {
-                role_brain_directive(*role).to_string()
-            } else {
-                format!("{}\n\n{}", extra_context, role_brain_directive(*role))
-            };
-            let sys = build_system_prompt_with_brain(&step_cfg, memory_facts, &ctx);
+            let ctx = ensure_drift_anchor_context(
+                extra_context,
+                &char_brain,
+                &step_cfg,
+                role_brain_directive(*role),
+            );
+            let sys = build_system_prompt_with_brain_in_dir(
+                &step_cfg,
+                memory_facts,
+                &ctx,
+                brain_dir,
+            );
             let t0 = Instant::now();
             let (reply, thinking) = execute_single_model_call_streaming(
                 &step_cfg,
@@ -1256,12 +1315,18 @@ pub fn execute_subagent_route(
                     "HİBRİT BEYİN (Multi-LoRA: %50 MiMo + %50 DeepSeek): Hem temiz/hızlı kod üret hem de kenar durumlarını ve mantık tutarlılığını tek geçişte doğrula.",
                     "HYBRID BRAIN (Multi-LoRA: 50% MiMo + 50% DeepSeek): Generate clean code while verifying edge cases and logical soundness in a single pass.",
                 );
-                let ctx = if extra_context.trim().is_empty() {
-                    directive.to_string()
-                } else {
-                    format!("{}\n\n{}", extra_context, directive)
-                };
-                let sys = build_system_prompt_with_brain(cfg, memory_facts, &ctx);
+                let ctx = ensure_drift_anchor_context(
+                    extra_context,
+                    &char_brain,
+                    cfg,
+                    directive,
+                );
+                let sys = build_system_prompt_with_brain_in_dir(
+                    cfg,
+                    memory_facts,
+                    &ctx,
+                    brain_dir,
+                );
                 let t0 = Instant::now();
                 let (reply, thinking) = execute_single_model_call_streaming(
                     cfg,
@@ -1308,6 +1373,8 @@ pub fn execute_subagent_route(
                 false,
                 true,
                 live_tx,
+                brain_dir,
+                &char_brain,
             )
             .map(Some)
         }
@@ -1324,6 +1391,8 @@ pub fn execute_subagent_route(
             *include_math,
             false,
             live_tx,
+            brain_dir,
+            &char_brain,
         )
         .map(Some),
     }
@@ -1342,6 +1411,8 @@ fn run_coder_critic_stages(
     include_math: bool,
     is_hybrid_mode: bool,
     live_tx: Option<&async_channel::Sender<LiveTurnEvent>>,
+    brain_dir: Option<&Path>,
+    char_brain: &CharacterBrainStore,
 ) -> Result<SubagentPipelineResult, String> {
     let mut steps: Vec<SubagentStepLog> = Vec::new();
     let mut combined_thinking = String::new();
@@ -1386,12 +1457,18 @@ fn run_coder_critic_stages(
             "HİBRİT BEYİN (Tek Geçişli Sentez + Öz-Denetim): Önce çözümü tasarla, ardından kendi çözümündeki olası kenar durumlarını, mantık/güvenlik hatalarını içsel olarak denetle ve kullanıcıya doğrudan temiz, doğrulanmış nihai yanıtı ver.",
             "HYBRID BRAIN (Single-Pass Synthesis + Self-Audit): Design the solution, rigorously self-audit for edge cases and logic/security flaws internally, and output one clean, verified final answer directly.",
         );
-        let ctx = if extra_context.trim().is_empty() {
-            directive.to_string()
-        } else {
-            format!("{}\n\n{}", extra_context, directive)
-        };
-        let sys = build_system_prompt_with_brain(&hybrid_cfg, memory_facts, &ctx);
+        let ctx = ensure_drift_anchor_context(
+            extra_context,
+            char_brain,
+            &hybrid_cfg,
+            directive,
+        );
+        let sys = build_system_prompt_with_brain_in_dir(
+            &hybrid_cfg,
+            memory_facts,
+            &ctx,
+            brain_dir,
+        );
         let t0 = Instant::now();
         let (reply, thinking) = execute_single_model_call_streaming(
             &hybrid_cfg,
@@ -1427,16 +1504,18 @@ fn run_coder_critic_stages(
         SubagentRole::Coder.localized_label(),
         coder_target.model
     ));
-    let coder_ctx = if extra_context.trim().is_empty() {
-        role_brain_directive(SubagentRole::Coder).to_string()
-    } else {
-        format!(
-            "{}\n\n{}",
-            extra_context,
-            role_brain_directive(SubagentRole::Coder)
-        )
-    };
-    let coder_sys = build_system_prompt_with_brain(&coder_cfg, memory_facts, &coder_ctx);
+    let coder_ctx = ensure_drift_anchor_context(
+        extra_context,
+        char_brain,
+        &coder_cfg,
+        role_brain_directive(SubagentRole::Coder),
+    );
+    let coder_sys = build_system_prompt_with_brain_in_dir(
+        &coder_cfg,
+        memory_facts,
+        &coder_ctx,
+        brain_dir,
+    );
     let t_coder = Instant::now();
     let (draft_reply, draft_think) = execute_single_model_call_streaming(
         &coder_cfg,
@@ -1473,21 +1552,30 @@ fn run_coder_critic_stages(
         critic_role.localized_label(),
         critic_target.model
     ));
+    let critic_drift = char_brain.build_character_drift_anchor(&critic_cfg);
     let critic_directive_owned = if is_hybrid_mode {
-        t(
-            "HİBRİT ELEŞTİRMEN & SENTEZ (DeepSeek): Aşağıdaki MiMo taslağını denetle; hata veya eksikleri doğrudan düzelterek kullanıcıya sunulacak temiz, doğrulanmış nihai çözümü yaz. Eğer taslak zaten kusursuzsa ilk satıra 'ONAYLANDI' yazıp temizleştirilmiş nihai cevabı ver.",
-            "HYBRID CRITIC & SYNTHESIS (DeepSeek): Audit the MiMo draft below; fix any defects directly and output the clean, verified final answer for the user. If the draft is already sound, start line 1 with 'APPROVED' followed by the polished answer.",
-        )
-        .to_string()
-    } else {
         format!(
             "{}\n\n{}",
+            critic_drift,
+            t(
+                "HİBRİT ELEŞTİRMEN & SENTEZ (DeepSeek): Aşağıdaki MiMo taslağını denetle; hata veya eksikleri doğrudan düzelterek kullanıcıya sunulacak temiz, doğrulanmış nihai çözümü yaz. Eğer taslak zaten kusursuzsa ilk satıra 'ONAYLANDI' yazıp temizleştirilmiş nihai cevabı ver.",
+                "HYBRID CRITIC & SYNTHESIS (DeepSeek): Audit the MiMo draft below; fix any defects directly and output the clean, verified final answer for the user. If the draft is already sound, start line 1 with 'APPROVED' followed by the polished answer.",
+            )
+        )
+    } else {
+        format!(
+            "{}\n\n{}\n\n{}",
+            critic_drift,
             role_brain_directive(critic_role),
             caveman_subagent_wire_directive()
         )
     };
-    let critic_sys =
-        build_system_prompt_with_brain(&critic_cfg, memory_facts, &critic_directive_owned);
+    let critic_sys = build_system_prompt_with_brain_in_dir(
+        &critic_cfg,
+        memory_facts,
+        &critic_directive_owned,
+        brain_dir,
+    );
     let critic_prompt = if ui_lang().is_tr() {
         format!(
             "Kullanıcı isteği:\n{}\n\nKod Yazıcı ({}) taslağı:\n{}\n\nLütfen bu çözümü denetle.",
@@ -1605,16 +1693,18 @@ fn run_coder_critic_stages(
             cyber_audit_summary: String::new(),
             cyber_evidence_count: 0,
         }];
-        let synth_ctx = if extra_context.trim().is_empty() {
-            role_brain_directive(SubagentRole::Synthesizer).to_string()
-        } else {
-            format!(
-                "{}\n\n{}",
-                extra_context,
-                role_brain_directive(SubagentRole::Synthesizer)
-            )
-        };
-        let synth_sys = build_system_prompt_with_brain(&coder_cfg, memory_facts, &synth_ctx);
+        let synth_ctx = ensure_drift_anchor_context(
+            extra_context,
+            char_brain,
+            &coder_cfg,
+            role_brain_directive(SubagentRole::Synthesizer),
+        );
+        let synth_sys = build_system_prompt_with_brain_in_dir(
+            &coder_cfg,
+            memory_facts,
+            &synth_ctx,
+            brain_dir,
+        );
         let t_rev = Instant::now();
         let (fixed_reply, rev_think) = execute_single_model_call_streaming(
             &coder_cfg,

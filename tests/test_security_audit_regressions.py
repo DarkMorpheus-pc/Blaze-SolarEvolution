@@ -602,7 +602,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.14.2", p.stdout)
+        self.assertIn("5.14.3", p.stdout)
 
 
     def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
@@ -1025,6 +1025,265 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=5)
 
+
+class TestM2M3SecurityAndParityRegressions(unittest.TestCase):
+    def test_cpe_xml_notes_validity_and_scap_adapt_xxe_rejection(self):
+        import tempfile
+        import xml.etree.ElementTree as ET
+
+        cpe_path = OVERLAY / "usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml"
+        tree = ET.parse(cpe_path)
+        root = tree.getroot()
+        cpe_ns = "http://cpe.mitre.org/dictionary/2.0"
+        notes_elems = root.findall(f".//{{{cpe_ns}}}notes")
+        self.assertTrue(len(notes_elems) > 0, "Expected CPE <notes> elements")
+        for notes in notes_elems:
+            self.assertEqual((notes.text or "").strip(), "", "<notes> must wrap text inside <note> child elements")
+            children = notes.findall(f"{{{cpe_ns}}}note")
+            self.assertTrue(len(children) >= 1, "<notes> must contain at least one <note> element")
+
+        scap_mod = _load_script_module("blazeos_scap_adapt_mod", OVERLAY / "usr/bin/blazeos-scap-adapt")
+        # Valid CPE XML parses cleanly through _safe_parse_xml
+        parsed = scap_mod._safe_parse_xml(cpe_path)
+        self.assertIsNotNone(parsed.getroot())
+
+        # XXE / DOCTYPE payload MUST be rejected
+        xxe_payload = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><root>&xxe;</root>'
+        with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False, encoding="utf-8") as tf:
+            tf.write(xxe_payload)
+            bad_path = Path(tf.name)
+        try:
+            with self.assertRaises(Exception):
+                scap_mod._safe_parse_xml(bad_path)
+        finally:
+            bad_path.unlink(missing_ok=True)
+
+    def test_systemd_sentinel_recovery_gui_hardening_and_setup_mkdtemp(self):
+        sentinel_unit = (OVERLAY / "etc/systemd/system/blaze-sentinel.service").read_text(encoding="utf-8")
+        for directive in (
+            "PrivateNetwork=yes",
+            "DevicePolicy=closed",
+            "ProtectKernelLogs=yes",
+            "ProtectHostname=yes",
+            "ProtectProc=invisible",
+            "RestrictNamespaces=yes",
+            "RestrictAddressFamilies=AF_UNIX",
+            "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE",
+            "RemoveIPC=yes",
+            "KeyringMode=private",
+            "IPAddressDeny=any",
+            "UMask=0077",
+            "SystemCallErrorNumber=EPERM",
+            "SystemCallFilter=@system-service",
+        ):
+            self.assertIn(directive, sentinel_unit)
+
+        gui_unit = (OVERLAY / "etc/systemd/system/blaze-recovery-gui.service").read_text(encoding="utf-8")
+        for directive in (
+            "ProtectClock=yes",
+            "LockPersonality=yes",
+            "RestrictRealtime=yes",
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+            "SystemCallArchitectures=native",
+            "KeyringMode=private",
+            "UMask=0077",
+            "CapabilityBoundingSet=~CAP_SYS_TIME",
+            "SystemCallFilter=~@obsolete @cpu-emulation @debug",
+        ):
+            self.assertIn(directive, gui_unit)
+
+        setup_src = (OVERLAY / "usr/bin/blaze-setup").read_text(encoding="utf-8")
+        self.assertIn('tempfile.mkdtemp(prefix=f"blaze-setup-{os.getuid()}-")', setup_src)
+        self.assertIn("os.chmod(rt_base, 0o700)", setup_src)
+        self.assertNotIn('f"/tmp/blaze-setup-{os.getuid()}"', setup_src)
+
+    def test_bere_u1_tty1_timeout_and_u3_unconditional_grub_fallback(self):
+        import tempfile
+
+        for rel in (
+            "etc/systemd/system/emergency.service.d/override.conf",
+            "etc/systemd/system/rescue.service.d/override.conf",
+            "usr/lib/dracut/modules.d/99blaze-bere/module-setup.sh",
+        ):
+            txt = (OVERLAY / rel).read_text(encoding="utf-8")
+            for needle in (
+                "Conflicts=plymouth-start.service plymouth-quit-wait.service",
+                "ExecStartPre=-/usr/bin/plymouth --wait quit",
+                "ExecStartPre=-/usr/bin/chvt 1",
+                "StandardOutput=tty",
+                "StandardError=tty",
+                "TTYPath=/dev/tty1",
+                "TTYReset=yes",
+                "TTYVHangup=yes",
+            ):
+                self.assertIn(needle, txt, f"{rel} missing {needle}")
+
+        timeout_hook = OVERLAY / "usr/lib/dracut/modules.d/99blaze-bere/blaze-fstab-device-timeout.sh"
+        self.assertTrue(timeout_hook.is_file())
+        self.assertTrue(os.access(timeout_hook, os.X_OK))
+        hook_txt = timeout_hook.read_text(encoding="utf-8")
+        self.assertIn("rd.live.image", hook_txt)
+        self.assertIn("JobRunningTimeoutSec=20s", hook_txt)
+        self.assertIn("/run/systemd/system/device.d/99-blaze-device-timeout.conf", hook_txt)
+        mod_setup = (OVERLAY / "usr/lib/dracut/modules.d/99blaze-bere/module-setup.sh").read_text(encoding="utf-8")
+        self.assertIn('inst_hook pre-pivot 40 "${moddir}/blaze-fstab-device-timeout.sh"', mod_setup)
+
+        death_screen = (OVERLAY / "usr/bin/blaze-death-screen").read_text(encoding="utf-8")
+        self.assertIn("systemctl is-active --quiet local-fs.target", death_screen)
+        self.assertIn("systemctl is-failed --quiet local-fs.target", death_screen)
+
+        prov_vault = (OVERLAY / "usr/libexec/blazeos-provision-bere-vault").read_text(encoding="utf-8")
+        self.assertIn("sync_efi_grub_fallback_stub()", prov_vault)
+        self.assertIn('sync_efi_grub_fallback_stub ""', prov_vault)
+        self.assertIn('sync_efi_grub_fallback_stub "$SYSROOT"', prov_vault)
+
+        for rel in (
+            "boot/efi/EFI/fedora/grub.cfg",
+            "usr/share/blazeos/grub-efi-stub.cfg",
+            "usr/bin/gen_grub_cfgstub",
+        ):
+            txt = (OVERLAY / rel).read_text(encoding="utf-8")
+            self.assertNotIn("elif search --no-floppy --file --set=bere_dev /BLAZE_RECOVERY_VAULT.json", txt, rel)
+            self.assertIn("if search --no-floppy --file --set=bere_dev /BLAZE_RECOVERY_VAULT.json; then", txt, rel)
+
+        # Verify gen_grub_cfgstub writes unconditional BLAZE_REC fallback in both UUID and fallback branches
+        gen_stub_src = (OVERLAY / "usr/bin/gen_grub_cfgstub").read_text(encoding="utf-8")
+        self.assertEqual(gen_stub_src.count("if search --no-floppy --file --set=bere_dev /BLAZE_RECOVERY_VAULT.json; then"), 2)
+        self.assertNotIn("elif search --no-floppy --file --set=bere_dev", gen_stub_src)
+        with tempfile.TemporaryDirectory(prefix="grub-stub-test-") as td:
+            grub_home = Path(td) / "boot/grub2"
+            efi_home = Path(td) / "boot/efi/EFI/fedora"
+            grub_home.mkdir(parents=True)
+            efi_home.mkdir(parents=True)
+            proc = subprocess.run(
+                [str(OVERLAY / "usr/bin/gen_grub_cfgstub"), str(grub_home), str(efi_home)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue((efi_home / "grub.cfg").is_file())
+
+    def test_end4_color_schemes_theme_lock_and_ii_app_category_grid(self):
+        import re
+        import tempfile
+
+        end4_dir = OVERLAY / "usr/share/quickshell/end4-pC"
+        qml_txt = (end4_dir / "services/ColorSchemes.qml").read_text(encoding="utf-8")
+        self.assertIn("import QtQuick.Dialogs", qml_txt)
+        self.assertIn("FileDialog {", qml_txt)
+        self.assertIn("schemeFileDialog", qml_txt)
+        self.assertNotIn("kdialog", qml_txt)
+
+        matugen_toml = end4_dir / "scripts/colors/matugen-shell.toml"
+        end4_tpl = end4_dir / "scripts/colors/templates/colors.json"
+        ii_tpl = OVERLAY / "usr/share/quickshell/ii-p3drovfx/scripts/colors/templates/colors.json"
+        self.assertTrue(matugen_toml.is_file())
+        self.assertTrue(end4_tpl.is_file())
+        self.assertTrue(ii_tpl.is_file())
+        tpl_data = json.loads(end4_tpl.read_text(encoding="utf-8"))
+        for key in ("primary", "on_primary", "surface", "on_surface", "background", "error"):
+            self.assertIn(key, tpl_data)
+
+        # Sandbox run of named_scheme.py --list and --shell-only with SOLARUI_THEME_LOCK=1 and no ~/.config/matugen
+        named_py = end4_dir / "scripts/colors/named_scheme.py"
+        with tempfile.TemporaryDirectory(prefix="end4-scheme-test-") as td:
+            env = dict(
+                os.environ,
+                HOME=td,
+                XDG_CONFIG_HOME=os.path.join(td, "config"),
+                XDG_DATA_HOME=os.path.join(td, "data"),
+                XDG_STATE_HOME=os.path.join(td, "state"),
+                SOLARUI_THEME_LOCK="1",
+                PYTHONDONTWRITEBYTECODE="1",
+            )
+            p_list = subprocess.run(
+                ["python3", str(named_py), "--list"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(p_list.returncode, 0, p_list.stderr)
+            schemes = json.loads(p_list.stdout)
+            self.assertIn("catppuccin", schemes)
+
+            out_scss = Path(env["XDG_STATE_HOME"]) / "quickshell/user/generated/material_colors.scss"
+            out_cache = Path(env["XDG_STATE_HOME"]) / "quickshell/user/generated/color.txt"
+            p_apply = subprocess.run(
+                [
+                    "python3",
+                    str(named_py),
+                    "--scheme",
+                    "catppuccin",
+                    "--mode",
+                    "dark",
+                    "--scss",
+                    str(out_scss),
+                    "--cache",
+                    str(out_cache),
+                    "--shell-only",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(p_apply.returncode, 0, p_apply.stderr)
+            colors_json = Path(env["XDG_STATE_HOME"]) / "quickshell/user/generated/colors.json"
+            self.assertTrue(colors_json.is_file())
+            rendered = json.loads(colors_json.read_text(encoding="utf-8"))
+            self.assertIn("primary", rendered)
+            self.assertRegex(rendered["primary"], r"^#[0-9a-fA-F]{6}$")
+            self.assertTrue(out_scss.is_file())
+            self.assertTrue(out_cache.is_file())
+            # Theme lock MUST NOT mutate KDE color schemes
+            self.assertFalse((Path(env["XDG_DATA_HOME"]) / "color-schemes").exists())
+
+        switchwall_txt = (end4_dir / "scripts/colors/switchwall.sh").read_text(encoding="utf-8")
+        apply_fn = switchwall_txt.split("apply_named_scheme() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("--shell-only", apply_fn)
+        self.assertIn("ensure_shell_config_file", switchwall_txt)
+        self.assertNotIn("return 0", apply_fn)
+
+        app_grid = (
+            OVERLAY / "usr/share/quickshell/ii-p3drovfx/modules/waffle/startMenu/startPage/AppCategoryGrid.qml"
+        ).read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"\bid:\s*root\b", app_grid)), 1)
+        self.assertIn("id: smallGridButtonRoot", app_grid)
+
+    def test_ai_motion_soul_temperature_os_version_and_blaze_diag_invariants(self):
+        blazeai_rs = (ROOT / "solarui/crates/solar-shell/src/blazeai.rs").read_text(encoding="utf-8")
+        self.assertNotIn("BlazeOS SolarEvolution 5.09.3", blazeai_rs)
+        self.assertIn("pub fn detect_blaze_os_pretty_name()", blazeai_rs)
+        self.assertIn("BlazeOS SolarEvolution 5.14.3", blazeai_rs)
+        self.assertIn("pub fn persona_temperature(", blazeai_rs)
+        self.assertIn("let temp = persona_temperature(cfg);", blazeai_rs)
+        self.assertGreaterEqual(blazeai_rs.count('"temperature": temp'), 3)
+        self.assertIn("execute_subagent_route_with_brain_dir", blazeai_rs)
+        self.assertIn("build_character_drift_anchor", blazeai_rs)
+
+        subagent_rs = (ROOT / "solarui/crates/solar-shell/src/subagent_router.rs").read_text(encoding="utf-8")
+        self.assertIn("pub fn execute_subagent_route_with_brain_dir(", subagent_rs)
+        self.assertIn("fn ensure_drift_anchor_context(", subagent_rs)
+
+        proactive_rs = (ROOT / "solarui/crates/solar-shell/src/proactive_ai.rs").read_text(encoding="utf-8")
+        self.assertIn("pub fn compose_proactive_greeting(", proactive_rs)
+        for char_name in ("Persephone", "Koz", "Solar", "Stolas", "Kivilcim", "Sis"):
+            self.assertIn(f"CompanionCharacter::{char_name}", proactive_rs)
+
+        digest_rs = (ROOT / "solarui/crates/solar-shell/src/ai_digest.rs").read_text(encoding="utf-8")
+        self.assertIn("fn ai_endpoint_is_reachable(", digest_rs)
+        self.assertIn("effective_ai_base_url", digest_rs)
+
+        live_rs = (ROOT / "solarui/crates/solar-shell/src/live_companion.rs").read_text(encoding="utf-8")
+        self.assertIn("ensure_character_seeded", live_rs)
+
+        diag_rs = (ROOT / "solarui/crates/blaze-diag/src/checks.rs").read_text(encoding="utf-8")
+        self.assertIn("liveinst.desktop", diag_rs)
+        self.assertIn("/etc/systemd/system/multi-user.target.wants/blazeos-postinstall.service", diag_rs)
+        self.assertIn("postinstall_cleaned", diag_rs)
+        self.assertIn("unprivileged_skipped", diag_rs)
 
 
 if __name__ == "__main__":

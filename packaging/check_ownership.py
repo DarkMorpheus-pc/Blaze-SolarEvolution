@@ -96,6 +96,10 @@ def main() -> int:
     first_party_paths: list[tuple[str, str]] = []
 
     for rel in all_files:
+        parts = Path(rel).parts
+        if "__pycache__" in parts or rel.endswith(".pyc"):
+            counts["excluded"] += 1
+            continue
         m = match_rule(rel, rules)
         if m is None:
             unclassified.append(rel)

@@ -328,14 +328,14 @@ Rectangle {
     }
 
     component SmallGridButton: WButton {
-        id: root
+        id: smallGridButtonRoot
         implicitWidth: 68
         implicitHeight: 68
 
         property real pressedScale: 5 / 6
 
         onDownChanged: {
-            contentItem.scale = root.down ? root.pressedScale : 1; // If/When we do dragging, the scale is 1.25
+            contentItem.scale = smallGridButtonRoot.down ? smallGridButtonRoot.pressedScale : 1; // If/When we do dragging, the scale is 1.25
         }
     }
 }

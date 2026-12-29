@@ -72,7 +72,7 @@ if [ -f /boot/grub2/grubenv ]; then
 fi
 rm -f /var/run/blaze_recovery_trigger /run/blaze_recovery_trigger /var/lib/blaze/berp-trigger /boot/bere/recovery_triggered /etc/blaze_recovery_alert /run/blaze_recovery_alert
 if [ -d /var/lib/blaze ] || [ -f /var/lib/blaze/berp-counter ]; then
-    mkdir -p -m 0755 /var/lib/blaze
+    mkdir -p /var/lib/blaze
     chmod 0755 /var/lib/blaze 2>/dev/null || true
     printf '0\n' > /var/lib/blaze/berp-counter
     chmod 0600 /var/lib/blaze/berp-counter 2>/dev/null || true

@@ -21,8 +21,13 @@
 - **Wayland Girdi Maskesi ve Kabuk İzolasyonu:** Tam ekran şeffaf Quickshell `PanelWindow` katmanlarında masaüstü tıklamalarını yutmamak için `mask: Region` zorunludur; özel pencere/GTK kuralları uygulayan kabuklardan (`We10X` vb.) diğer kabuklara geçilirken `"background"` çalışma alanındaki küçültülmüş pencereler geri çağrılmalı ve önceki `niri.kdl`/GTK anlık görüntüsü kalıntısız geri yüklenmelidir.
 
 ## 5. Sürümleme Politikası (Blaze SolarEvolution)
-- **Mevcut Taban Sürüm:** `Blaze SolarEvolution 5.14.2` (Fedora 45 tabanlı).
+- **Mevcut Taban Sürüm:** `Blaze SolarEvolution 5.14.3` (Fedora 45 tabanlı).
 - **Hata Düzeltme ve İnce Ayar (`+0.00.1`):** Fix, performans veya kararlılık ince ayarlarında patch basamağı 1 artırılır (ör. `5.05.1` -> `5.05.2`).
 - **Yeni İşlevsel Özellik / Gelişmiş Sistem (`+0.01`):** Yeni yetenek veya modül eklendiğinde minor basamağı 0.01 artırılır (ör. `5.05.1` -> `5.06.1`).
 - **Ana Taban Yükseltmesi (`+1`):** Yeni ana Fedora sürümüne geçildiğinde (ör. Fedora 46) ana sürüm numarası 1 artırılır (`Blaze SolarEvolution 6`).
 - **Modül Sürümleme ve BlazeHouse Gösterimi:** Bağımsız birinci taraf modüller kendi semantik sürümlerini taşırken, çekirdek OS paketleri (`blaze-release`, `solarui`, `solarui-config`) OS sürüm politikasına uyumlu ilerler; BlazeHouse güncelleme görünümü kurulu RPM sürümünü `rpm -q` ile sorgulayıp `eski -> yeni` biçiminde göstermelidir.
+
+## 6. Kullanılabilirlik Korumalı Güvenlik ve İzole VM Sınama Kuralları
+- **Kullanılabilirlik Dengesi (Aşırı Sertleştirme Yasağı):** Güvenlik açığı kapatılırken veya OpenSCAP/Lynis/SELinux sertleştirmesi uygulanırken günlük masaüstü kullanılabilirliği (Polkit/Wayland akışları, kabuk ayarları, oyun/uygulama uyumluluğu) düşürülmemelidir. Her sertleştirme değişikliği kullanılabilirlik etkisi ve ölçülebilir benchmark skoru (Lynis/OpenSCAP vb.) ile birlikte değerlendirilir.
+- **Hosttan Bağımsız İzole VM & Donanım Profilleri:** Güvenlik denetimleri, yıkıcı kurtarma senaryoları (BERP/BERE), kabuk özellik taramaları ve birinci taraf uygulama testleri ana bilgisayardan bağımsız QEMU sanal makinelerinde, BlazeOS için belirlenmiş **minimum** (`4 GiB RAM`, `2 vCPU`, `32 GiB disk`) ve **önerilen** (`8 GiB RAM`, `4 vCPU`, `64 GiB disk`) donanım profilleri atanarak yürütülür.
+- **Üçüncü Parti Skill / Plugin Güvenliği:** Harici `SKILL.md`, script veya MCP sunucuları çalışma alanına eklenmeden önce `allowed-tools` kapsamı ve gömülü betikler prompt-injection / yetki aşımı riskine karşı denetlenir ve sürüm/commit sabitlenir.

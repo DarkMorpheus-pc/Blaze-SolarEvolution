@@ -539,6 +539,43 @@ fn pkg_001_rpm_v_and_pkg_002_pkg_003_fix_undo_roundtrips() {
 }
 
 #[test]
+fn pkg_001_ignores_postinstall_liveinst_cleanup_and_pkg_003_tolerates_unprivileged_ledger() {
+    let root = TestRoot::new_clean();
+    fs::create_dir_all(root.target_root.join("usr/lib/sysimage/rpm")).unwrap();
+
+    // Seed unreadable system migration ledger (0000) to simulate root-only 0600 file read by normal user.
+    let mig_dir = root.target_root.join("var/lib/blaze/migrations");
+    fs::create_dir_all(&mig_dir).unwrap();
+    let events_file = mig_dir.join("events.jsonl");
+    fs::write(&events_file, "{}\n").unwrap();
+    fs::set_permissions(&events_file, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut ctx = root.context();
+    ctx.runner = MockRunner::new(vec![
+        (
+            "-V solarui-config",
+            1,
+            "missing     /etc/skel/Desktop/liveinst.desktop\nmissing     /usr/share/applications/liveinst.desktop\nmissing     /etc/systemd/system/multi-user.target.wants/blazeos-postinstall.service\n",
+            "",
+        ),
+        ("-q solarui-config", 0, "solarui-config-5.14.3-1.blaze.noarch\n", ""),
+    ]);
+
+    let rep = run_diagnostics(&ctx, Some(&[DiagCategory::Packages]));
+    let p1 = rep.findings.iter().find(|f| f.check_id == "PKG-001").unwrap();
+    assert_eq!(p1.severity, Severity::Ok, "unexpected PKG-001: {p1:?}");
+    assert!(p1.evidence.iter().any(|e| e.contains("postinstall_cleaned=")));
+
+    let p3 = rep.findings.iter().find(|f| f.check_id == "PKG-003").unwrap();
+    if unsafe { libc::geteuid() != 0 } {
+        assert_eq!(p3.severity, Severity::Ok, "unexpected PKG-003 for non-root: {p3:?}");
+        assert!(p3.evidence.iter().any(|e| e.contains("unprivileged_skipped")));
+    }
+
+    let _ = fs::set_permissions(&events_file, fs::Permissions::from_mode(0o600));
+}
+
+#[test]
 fn ses_001_permissions_and_ses_002_zombie_parser_handle_complex_comms() {
     let root = TestRoot::new_clean();
     let lg_dir = root.user_state_dir.join("last_good_config");

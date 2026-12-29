@@ -1,6 +1,7 @@
 pragma Singleton
 
 import QtQuick
+import QtQuick.Dialogs
 import Quickshell
 import Quickshell.Io
 import qs
@@ -101,20 +102,20 @@ Singleton {
 
     Timer {
         id: pickTimer
-        interval: 500
-        onTriggered: {
-            pickProc.running = false
-            pickProc.running = true
-        }
+        interval: 250
+        onTriggered: schemeFileDialog.open()
     }
 
-    Process {
-        id: pickProc
-        command: ["kdialog", "--getopenfilename", Quickshell.env("HOME"), "application/json"]
-        stdout: StdioCollector { id: pickOutput }
-        onExited: code => {
-            const path = pickOutput.text.trim()
-            if (code !== 0 || path === "") return
+    FileDialog {
+        id: schemeFileDialog
+        parentWindow: null
+        title: Translation.tr("Choose color scheme JSON")
+        currentFolder: "file://" + (Quickshell.env("HOME") || "")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [Translation.tr("JSON files (*.json)"), Translation.tr("All files (*)")]
+        onAccepted: {
+            const path = FileUtils.trimFileProtocol(decodeURIComponent(selectedFile.toString()))
+            if (!path) return
             importProc.command = ["python3", root.scriptPath, "--import-file", path]
             importProc.running = true
         }

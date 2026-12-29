@@ -41,7 +41,8 @@ if search --no-floppy --root-dev-only --fs-uuid --set=dev ${BOOT_UUID}; then
     set prefix=(\$dev)${GRUB_DIR}
     export \$prefix
     configfile \$prefix/grub.cfg
-elif search --no-floppy --file --set=bere_dev /BLAZE_RECOVERY_VAULT.json; then
+fi
+if search --no-floppy --file --set=bere_dev /BLAZE_RECOVERY_VAULT.json; then
     insmod gzio
     insmod part_gpt
     insmod ext2
@@ -65,7 +66,8 @@ elif search --no-floppy --file --set=dev /boot/grub2/grub.cfg; then
     set prefix=(\$dev)/boot/grub2
     export \$prefix
     configfile \$prefix/grub.cfg
-elif search --no-floppy --file --set=bere_dev /BLAZE_RECOVERY_VAULT.json; then
+fi
+if search --no-floppy --file --set=bere_dev /BLAZE_RECOVERY_VAULT.json; then
     insmod gzio
     insmod part_gpt
     insmod ext2

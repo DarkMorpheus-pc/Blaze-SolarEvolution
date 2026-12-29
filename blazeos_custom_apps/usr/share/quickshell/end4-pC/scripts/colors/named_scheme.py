@@ -1,13 +1,31 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
 import re
 import sys
 import tomllib
 from pathlib import Path
 
-SCHEMES_DIR = Path(__file__).resolve().parent / "schemes"
-USER_SCHEMES_DIR = Path.home() / ".config/illogical-impulse/schemes"
+SCRIPT_DIR = Path(__file__).resolve().parent
+SCHEMES_DIR = SCRIPT_DIR / "schemes"
+SHELL_COLORS_TEMPLATE = SCRIPT_DIR / "templates/colors.json"
+SHELL_MATUGEN_CONFIG = SCRIPT_DIR / "matugen-shell.toml"
+XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+XDG_DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")).expanduser()
+XDG_STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")).expanduser()
+USER_SCHEMES_DIR = XDG_CONFIG_HOME / "illogical-impulse/schemes"
+DEFAULT_COLORS_JSON = XDG_STATE_HOME / "quickshell/user/generated/colors.json"
+
+
+def is_theme_locked() -> bool:
+    if os.environ.get("SOLARUI_THEME_LOCK", "0").strip() == "1":
+        return True
+    lock_file = XDG_CONFIG_HOME / "solarui/theme-lock"
+    try:
+        return lock_file.read_text(encoding="utf-8").strip() == "1"
+    except OSError:
+        return False
 
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 SURFACE_KEYS = [
@@ -27,7 +45,8 @@ parser.add_argument("--mode", choices=["dark", "light"], default="dark")
 parser.add_argument("--image", default="")
 parser.add_argument("--scss")
 parser.add_argument("--cache")
-parser.add_argument("--matugen-config", default=str(Path.home() / ".config/matugen/config.toml"))
+parser.add_argument("--matugen-config", default=str(XDG_CONFIG_HOME / "matugen/config.toml"))
+parser.add_argument("--shell-only", action="store_true")
 args = parser.parse_args()
 
 
@@ -214,17 +233,35 @@ def render_token(match):
 
 
 def render(template):
-    return image_token.sub(args.image, token.sub(render_token, template))
+    return image_token.sub(lambda _: args.image, token.sub(render_token, template))
 
 
-config = tomllib.loads(Path(args.matugen_config).read_text())
-for name, entry in config.get("templates", {}).items():
-    source = Path(entry["input_path"]).expanduser()
-    target = Path(entry["output_path"]).expanduser()
-    if not source.is_file():
-        continue
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render(source.read_text()))
+shell_only = args.shell_only or is_theme_locked()
+user_colors_template = XDG_CONFIG_HOME / "matugen/templates/colors.json"
+fallback_template = user_colors_template if user_colors_template.is_file() else SHELL_COLORS_TEMPLATE
+rendered_targets = set()
+
+if not shell_only:
+    matugen_cfg_path = Path(args.matugen_config).expanduser()
+    if not matugen_cfg_path.is_file() and SHELL_MATUGEN_CONFIG.is_file():
+        matugen_cfg_path = SHELL_MATUGEN_CONFIG
+    if matugen_cfg_path.is_file():
+        config = tomllib.loads(matugen_cfg_path.read_text())
+        for name, entry in config.get("templates", {}).items():
+            source = Path(entry["input_path"]).expanduser()
+            if not source.is_file() and name == "m3colors" and fallback_template.is_file():
+                source = fallback_template
+            target = Path(entry["output_path"]).expanduser()
+            if not source.is_file():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(render(source.read_text()))
+            rendered_targets.add(target.resolve())
+
+if shell_only or DEFAULT_COLORS_JSON.resolve() not in rendered_targets:
+    if fallback_template.is_file():
+        DEFAULT_COLORS_JSON.parent.mkdir(parents=True, exist_ok=True)
+        DEFAULT_COLORS_JSON.write_text(render(fallback_template.read_text()))
 
 camel = lambda snake: re.sub(r"_([a-z])", lambda m: m.group(1).upper(), snake)
 lines = [f"$darkmode: {'True' if args.mode == 'dark' else 'False'};", "$transparent: False;"]
@@ -242,11 +279,13 @@ term[0] = palettes[args.mode]["surface"]
 term[7] = palettes[args.mode]["on_surface"]
 for index, value in enumerate(term):
     lines.append(f"$term{index}: {value.upper()};")
+Path(args.scss).parent.mkdir(parents=True, exist_ok=True)
+Path(args.cache).parent.mkdir(parents=True, exist_ok=True)
 Path(args.scss).write_text("\n".join(lines) + "\n")
 Path(args.cache).write_text(roles["default"]["primary"].upper())
 
 
-KDE_SCHEMES_DIR = Path.home() / ".local/share/color-schemes"
+KDE_SCHEMES_DIR = XDG_DATA_HOME / "color-schemes"
 
 
 def kde_group(bg, bg_alt, fg, fg_inactive, accent, link, visited, negative, neutral, positive, fg_active=None):
@@ -295,5 +334,6 @@ def write_kde_scheme(role, term, name):
     (KDE_SCHEMES_DIR / f"{name}.colors").write_text("\n".join(lines))
 
 
-for kde_name in ("IllogicalNamed", "IllogicalNamed2"):
-    write_kde_scheme(roles["default"], term, kde_name)
+if not shell_only:
+    for kde_name in ("IllogicalNamed", "IllogicalNamed2"):
+        write_kde_scheme(roles["default"], term, kde_name)

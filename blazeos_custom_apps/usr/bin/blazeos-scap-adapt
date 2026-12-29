@@ -16,7 +16,13 @@ import argparse
 import os
 import sys
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 from pathlib import Path
+
+try:
+    import defusedxml.ElementTree as _DefusedET  # type: ignore[import-not-found]
+except ImportError:
+    _DefusedET = None
 
 DEFAULT_SRC_DS = Path("/usr/share/xml/scap/ssg/content/ssg-fedora-ds.xml")
 DEFAULT_DST_DS = Path("/usr/share/blazeos/scap/ssg-blazeos-fedora45-ds.xml")
@@ -27,6 +33,7 @@ OVAL_LIN_NS = "http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
 XCCDF_12_NS = "http://checklists.nist.gov/xccdf/1.2"
 XCCDF_11_NS = "http://checklists.nist.gov/xccdf/1.1"
 BLAZE_CPE_NAMES = (
+    ("cpe:/o:blazeos:solarevolution:5.14.3", "Blaze SolarEvolution 5.14.3 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.14.2", "Blaze SolarEvolution 5.14.2 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.14.1", "Blaze SolarEvolution 5.14.1 (Fedora 45 Base)"),
     ("cpe:/o:blazeos:solarevolution:5.14.0", "Blaze SolarEvolution 5.14.0 (Fedora 45 Base)"),
@@ -64,11 +71,45 @@ BLAZE_CPE_NAMES = (
 BLAZE_DEF_ID = "oval:blazeos-installed_OS_is_solarevolution_fedora45:def:1"
 
 
+def _safe_parse_xml(src: Path) -> ET.ElementTree:
+    if _DefusedET is not None:
+        return _DefusedET.parse(src)
+
+    parser = expat.ParserCreate(namespace_separator="}")
+    tb = ET.TreeBuilder()
+
+    def _forbid_dtd_or_entity(*_args, **_kwargs) -> None:
+        raise ValueError(f"Forbidden DTD or XML entity declaration in {src}")
+
+    def _on_ns_decl(prefix: str | None, uri: str) -> None:
+        if prefix:
+            ET.register_namespace(prefix, uri)
+
+    parser.StartDoctypeDeclHandler = _forbid_dtd_or_entity
+    parser.EntityDeclHandler = _forbid_dtd_or_entity
+    parser.UnparsedEntityDeclHandler = _forbid_dtd_or_entity
+    parser.ExternalEntityRefHandler = _forbid_dtd_or_entity
+    parser.NotationDeclHandler = _forbid_dtd_or_entity
+    parser.StartNamespaceDeclHandler = _on_ns_decl
+    parser.StartElementHandler = lambda name, attrs: tb.start(
+        "{" + name if "}" in name else name,
+        {"{" + k if "}" in k else k: v for k, v in attrs.items()},
+    )
+    parser.EndElementHandler = lambda name: tb.end("{" + name if "}" in name else name)
+    parser.CharacterDataHandler = tb.data
+
+    with src.open("rb") as fh:
+        while chunk := fh.read(65536):
+            parser.Parse(chunk, False)
+        parser.Parse(b"", True)
+    return ET.ElementTree(tb.close())
+
+
 def adapt_fedora_datastream(src: Path, dst: Path) -> None:
     if not src.is_file():
         raise FileNotFoundError(f"Upstream Fedora SCAP datastream not found: {src}")
 
-    tree = ET.parse(src)
+    tree = _safe_parse_xml(src)
     root = tree.getroot()
 
     # 1. Inject BlazeOS CPE items into the CPE dictionary component
