@@ -4,12 +4,16 @@
 //! Bundles the 4 Linux-applicable WSM patches via `include_str!` for optional source builds.
 
 use crate::BsmPaths;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
+#[cfg(target_arch = "x86_64")]
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
+#[cfg(target_arch = "x86_64")]
 use solar_common::sha256::sha256_file;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
+#[cfg(target_arch = "x86_64")]
 use std::process::Command;
 
 /// Pinned upstream release tag from `steelbrain/reims-vgpu`.

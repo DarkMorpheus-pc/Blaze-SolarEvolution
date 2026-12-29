@@ -74,6 +74,7 @@ target/
 target_f45/
 Cargo.lock
 !solarui/Cargo.lock
+!niri-src/Cargo.lock
 
 # ============================================================
 # Large evaluation raw/SBOM artifacts (kept locally & in release archive; reports/scripts/charts tracked)

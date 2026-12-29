@@ -103,12 +103,18 @@ jobs:
           set -euo pipefail
           cargo test --workspace --locked --no-run
 
-      - name: Run Library Unit Tests (aarch64)
+      - name: Run Library Unit Tests (aarch64, Rootless User)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_unit_tests }}
-        working-directory: solarui
         run: |
           set -euo pipefail
-          cargo test --workspace --locked --lib --no-fail-fast
+          mkdir -p /tmp/blazeci-home
+          id -u blazeci >/dev/null 2>&1 || useradd -M -d /tmp/blazeci-home -s /bin/bash blazeci
+          mv /root/.cargo /tmp/blazeci-cargo
+          trap 'mv /tmp/blazeci-cargo /root/.cargo 2>/dev/null || true; chown -R 0:0 /root/.cargo solarui/target 2>/dev/null || true' EXIT
+          chown -R blazeci:blazeci /tmp/blazeci-home /tmp/blazeci-cargo solarui/target
+          chmod a+rx . solarui
+          runuser -u blazeci -- env HOME=/tmp/blazeci-home CARGO_HOME=/tmp/blazeci-cargo \
+            cargo test --manifest-path solarui/Cargo.toml --workspace --locked --lib --no-fail-fast
 
       - name: Verify ELF Architecture and Stage Artifact
         run: |
@@ -179,10 +185,10 @@ jobs:
         run: |
           set -euo pipefail
           dnf -y -q install \
-            rust cargo gcc clang pkgconf-pkg-config binutils file \
+            rust cargo gcc clang clang-devel pkgconf-pkg-config binutils file \
             systemd-devel mesa-libgbm-devel libxkbcommon-devel wayland-devel \
             libinput-devel dbus-devel libseat-devel libdisplay-info-devel \
-            pipewire-devel pango-devel cairo-gobject-devel
+            pipewire-devel pango-devel cairo-gobject-devel pixman-devel
 
       - name: Cache Niri Cargo Target
         uses: actions/cache@v4
@@ -300,7 +306,8 @@ jobs:
         run: |
           set -euo pipefail
           M3_SRC="/tmp/src-m3shapes"
-          rm -rf "$M3_SRC" /tmp/build-m3shapes
+          M3_STAGE="/tmp/stage-m3shapes"
+          rm -rf "$M3_SRC" /tmp/build-m3shapes "$M3_STAGE"
           mkdir -p "$M3_SRC"
           git -C "$M3_SRC" init -q
           git -C "$M3_SRC" remote add origin https://github.com/soramanew/m3shapes.git
@@ -308,10 +315,13 @@ jobs:
           git -C "$M3_SRC" checkout -q FETCH_HEAD
           cmake -S "$M3_SRC" -B /tmp/build-m3shapes -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DQT_QML_INSTALL_DIR=lib64/qt6/qml
+            -DCMAKE_INSTALL_PREFIX=/usr
           cmake --build /tmp/build-m3shapes
-          DESTDIR="$(pwd)/dist/aarch64-shells" cmake --install /tmp/build-m3shapes
+          DESTDIR="$M3_STAGE" cmake --install /tmp/build-m3shapes
+          M3_OUT="$(find "$M3_STAGE" -type d -name M3Shapes | head -n1)"
+          test -n "$M3_OUT" && test -d "$M3_OUT"
+          mkdir -p dist/aarch64-shells/usr/lib64/qt6/qml/M3Shapes
+          cp -a "$M3_OUT/." dist/aarch64-shells/usr/lib64/qt6/qml/M3Shapes/
 
       - name: Verify All Native Shell ELF Outputs, Required RPM Paths, and Archive Symlinks
         run: |
@@ -407,7 +417,7 @@ jobs:
           git -C "$SRC" remote add origin https://github.com/DarkMorpheus-pc/BlazeMotion.git
           git -C "$SRC" fetch --depth 1 origin fb6534ceb40799a3fed502534d0ab40729c6cb9f
           git -C "$SRC" checkout -q FETCH_HEAD
-          (cd "$SRC/ui" && npm ci --no-audit --no-fund && npm run build)
+          (cd "$SRC/ui" && npm ci --legacy-peer-deps --no-audit --no-fund && npm run build)
           (cd "$SRC" && \
             CFLAGS="-ffile-prefix-map=${HOME}=/build -fmacro-prefix-map=${HOME}=/build" \
             RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=/tmp=/build" \
@@ -427,7 +437,7 @@ jobs:
           git -C "$SRC" remote add origin https://github.com/DarkMorpheus-pc/Universe-Studio.git
           git -C "$SRC" fetch --depth 1 origin 4cb7fba0c3d643de7fcbe5668b74c6dc3964ad0b
           git -C "$SRC" checkout -q FETCH_HEAD
-          (cd "$SRC/universe-motion-studio-dec-15-2026-11-04-09-pm" && npm ci --no-audit --no-fund && npm run build)
+          (cd "$SRC/universe-motion-studio-dec-15-2026-11-04-09-pm" && npm ci --legacy-peer-deps --no-audit --no-fund && npm run build)
           (cd "$SRC" && \
             CFLAGS="-ffile-prefix-map=${HOME}=/build -fmacro-prefix-map=${HOME}=/build" \
             RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=/tmp=/build" \
