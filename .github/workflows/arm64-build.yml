@@ -543,10 +543,14 @@ jobs:
             --overlay /tmp/blaze-arm64-overlay \
             --dry-run
 
-      - name: Run ARM64 Twin-Lane, Phase 1B, and Phase 2 Test Suites Natively
+      - name: Run ARM64 Twin-Lane, Phase 1B, and Phase 2 Test Suites Natively (Rootless)
         run: |
           set -euo pipefail
-          python3 -m unittest -v \
+          mkdir -p /tmp/blazeci-home
+          id -u blazeci >/dev/null 2>&1 || useradd -M -d /tmp/blazeci-home -s /bin/bash blazeci
+          chown -R blazeci:blazeci /tmp/blazeci-home
+          chmod a+rx .
+          runuser -u blazeci -- env HOME=/tmp/blazeci-home python3 -m unittest -v \
             tests.test_arm64_twin_lane_updates \
             tests.test_arm64_phase1b \
             tests.test_arm64_phase2

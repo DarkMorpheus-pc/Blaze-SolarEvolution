@@ -182,10 +182,30 @@ class TestArm64TwinLaneUpdates(unittest.TestCase):
             self.assertNotEqual(res_root.returncode, 0)
             self.assertIn("refusing dangerous --stage-only", res_root.stderr)
 
-            # 2. Cryptographic rpm -K rejects RPM signed by untrusted key (Fedora key vs Blaze EdDSA key)
+            # 2. Cryptographic rpm -K rejects unsigned / untrusted-key RPM against Blaze EdDSA key
             untrusted_dir = tmp / "untrusted"
             _seed_repodata(untrusted_dir)
-            shutil.copy2(TRACKED_NOARCH_RPM, untrusted_dir / TRACKED_NOARCH_RPM.name)
+            if TRACKED_NOARCH_RPM.is_file():
+                shutil.copy2(TRACKED_NOARCH_RPM, untrusted_dir / TRACKED_NOARCH_RPM.name)
+            elif shutil.which("rpmbuild"):
+                tb = tmp / "dummy_rpmbuild"
+                (tb / "SPECS").mkdir(parents=True)
+                spec_p = tb / "SPECS/dummy-untrusted.spec"
+                spec_p.write_text(
+                    "Name: dummy-untrusted\nVersion: 1.0\nRelease: 1\nSummary: test\nLicense: MIT\nBuildArch: noarch\n"
+                    "%description\ntest\n%files\n",
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    ["rpmbuild", "--define", f"_topdir {tb}", "-bb", str(spec_p)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                built_rpm = next((tb / "RPMS").rglob("*.rpm"))
+                shutil.copy2(built_rpm, untrusted_dir / built_rpm.name)
+            else:
+                self.skipTest("Neither tracked noarch RPM nor rpmbuild available")
             res_untrusted = subprocess.run(
                 [
                     "bash",

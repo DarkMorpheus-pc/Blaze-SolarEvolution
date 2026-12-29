@@ -474,6 +474,7 @@ class Arm64Phase2Tests(unittest.TestCase):
                     "--overlay", str(staged),
                     "--out", str(out_dir),
                     "--packages", "blaze-sentinel",
+                    "--unsigned",
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
