@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from https://github.com/DarkMorpheus-pc/BlazeMotion
 Name:           blaze-motion
 Version:        0.1.0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Blaze Motion game clip recorder and desktop studio
 License:        Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/BlazeMotion
@@ -45,6 +45,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/icons/hicolor/scalable/apps/blaze-motion.svg
 
 %changelog
+* Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-7
+- Support combined blazectl status --json --exit-code flag ordering cleanly and expand unit test coverage
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-6
 - Return structured JSON (running=false, state=stopped) with exit 0 on blazectl status when daemon is stopped (--exit-code preserves exit 3)
 * Thu Dec 24 2026 Blaze Release <release@blazeos.com.tr> - 0.1.0-5

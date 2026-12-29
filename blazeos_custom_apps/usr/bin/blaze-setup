@@ -6,6 +6,7 @@
 
 import os
 import sys
+import atexit
 import json
 import time
 import socket
@@ -1046,6 +1047,7 @@ def launch_gui(url):
     if not os.path.isdir(rt_base):
         rt_base = tempfile.mkdtemp(prefix=f"blaze-setup-{os.getuid()}-")
         os.chmod(rt_base, 0o700)
+        atexit.register(shutil.rmtree, rt_base, ignore_errors=True)
     cache_dir = os.path.join(rt_base, "blaze-setup-cache")
     data_dir = os.path.join(rt_base, "blaze-setup-data")
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)

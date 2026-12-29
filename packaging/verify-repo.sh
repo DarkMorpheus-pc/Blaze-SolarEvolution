@@ -109,7 +109,7 @@ REPO
       dnf5 --setopt=ip_resolve=4 --disablerepo=fedora-cisco-openh264 install --assumeno "${PKGS[@]}" >/tmp/dnf-solve.log 2>&1 || true
       grep -q "Transaction Summary:" /tmp/dnf-solve.log || { cat /tmp/dnf-solve.log >&2; exit 1; }
       tail -n 12 /tmp/dnf-solve.log
-      echo "REMOTE_SIGNED_REPO_VERIFICATION_PASS ($count/18 Ed25519 RPMs + repomd.xml.asc + DNF5 dependency solve)"
+      echo "REMOTE_SIGNED_REPO_VERIFICATION_PASS ($count/${#PKGS[@]} Ed25519 RPMs + repomd.xml.asc + DNF5 dependency solve)"
     '
   exit 0
 fi
@@ -221,7 +221,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
-  grep -q "cpe:/o:blazeos:solarevolution:5.14.3" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.14.4" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.14.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.13.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.10" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -304,8 +304,8 @@ REPO
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.3\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.14.3 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.4\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.14.4 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   test -s /usr/share/caelestia/translations/tr.mo
   test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-multimedia.so

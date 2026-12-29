@@ -96,9 +96,26 @@ fi
 
 if [ "$SKIP_CONTAINERS" -eq 0 ]; then
   echo "=== [4/5] Ephemeral Fedora 45 ShellCheck & Bandit Static Audit ==="
+  AUDIT_CA_ARGS=()
+  AUDIT_CA_TMP=""
+  if [ -d /etc/pki/ca-trust/source/anchors ] && ls /etc/pki/ca-trust/source/anchors/*.crt >/dev/null 2>&1; then
+    AUDIT_CA_TMP="$(mktemp -d)"
+    cp -a /etc/pki/ca-trust/source/anchors/*.crt "$AUDIT_CA_TMP/"
+    AUDIT_CA_ARGS=(-v "$AUDIT_CA_TMP:/host-ca-anchors:ro")
+  fi
   if podman run --rm --security-opt label=disable \
+    "${AUDIT_CA_ARGS[@]}" \
     -v "$ROOT:/workspace:ro" \
     "$FEDORA_IMAGE" bash -euo pipefail -c '
+      if [ -d /host-ca-anchors ]; then
+        cp -a /host-ca-anchors/*.crt /etc/pki/ca-trust/source/anchors/
+        update-ca-trust
+        ca_bundle=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+        [ -f "$ca_bundle" ] || ca_bundle=/etc/pki/tls/certs/ca-bundle.crt
+        export PIP_CERT="$ca_bundle"
+        export SSL_CERT_FILE="$ca_bundle"
+        export REQUESTS_CA_BUNDLE="$ca_bundle"
+      fi
       dnf -y -q --setopt=ip_resolve=4 --setopt=fastestmirror=True --setopt=timeout=20 \
         --disablerepo=fedora-cisco-openh264 install ShellCheck python3-pip python3-defusedxml >/dev/null
       python3 -m venv /tmp/audit-venv
@@ -141,6 +158,7 @@ if [ "$SKIP_CONTAINERS" -eq 0 ]; then
     echo "[FAIL] ShellCheck or Bandit reported findings" >&2
     FAILURES=$((FAILURES + 1))
   fi
+  [ -n "${AUDIT_CA_TMP:-}" ] && rm -rf "$AUDIT_CA_TMP"
 fi
 
 if [ "$SKIP_RUST" -eq 0 ]; then

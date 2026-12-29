@@ -6,7 +6,7 @@
 %global __provides_exclude_from ^/usr/lib64/quickshell/qml/Caelestia/.*$
 
 Name:           solarui-caelestia
-Version:        5.14.3
+Version:        5.14.4
 Release:        1%{?dist}
 Summary:        Caelestia Shell v2.6.0 Qt6 QML plugins and Turkish catalog for SolarUI
 License:        GPL-3.0-or-later
@@ -54,6 +54,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/caelestia/translations/tr.mo
 
 %changelog
+* Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
+- Align lockstep Requires with solarui 5.14.4-1
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1
 - Package Fedora 45 sndio-free libcava.so.1.0.0 alongside Caelestia Qt 6.12 plugins and align lockstep Requires with solarui 5.14.3-1
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-3

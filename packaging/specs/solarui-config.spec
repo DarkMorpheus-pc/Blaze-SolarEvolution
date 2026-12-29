@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.14.3
+Version:        5.14.4
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -299,6 +299,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
+- Align lockstep configuration and release metadata with Blaze SolarEvolution 5.14.4
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1
 - Ship /etc/profile.d/blaze-noctalia.sh (NOCTALIA_ASSETS_DIR), consolidated CIS/Lynis sysctl hardening, and 5.14.3 alignment
 * Mon Dec 28 2026 Blaze Release <release@blazeos.com.tr> - 5.14.2-3

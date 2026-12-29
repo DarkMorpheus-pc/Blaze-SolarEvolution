@@ -6,7 +6,7 @@
 
 Name:           blaze-firehub
 Version:        5.05.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        FireHub unified application store and update companion for BlazeOS
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -42,6 +42,9 @@ chmod 4755 %{buildroot}/opt/FireHub/chrome-sandbox 2>/dev/null || :
 /usr/share/icons/hicolor/512x512/apps/firehub.png
 
 %changelog
+* Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-7
+- Enforce shared typeof appId === string review validation across addReview/deleteReview with live unit coverage
+
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.05.1-6
 - Guard Firestore collection()/doc() calls against null db/auth in offline/uninitialized mode (eliminating Expected first argument to collection() errors)
 - Force ozone-platform=wayland in electron/main.js when WAYLAND_DISPLAY is set without DISPLAY and disable GPU sandbox when /dev/dri/renderD128 is absent

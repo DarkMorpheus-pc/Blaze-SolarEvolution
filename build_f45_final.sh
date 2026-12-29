@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.14.3-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.14.4-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -69,13 +69,13 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.14.3"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.14.3' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.14.4"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.14.4' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.14.3"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.14.4"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.14.3 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.14.4 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
@@ -228,9 +228,17 @@ fi
 echo "  -> Upgrading ROOTFS Qt6 & Quickshell runtime to unified Fedora 45 Qt 6.12.1 ABI..."
 QT612_DIR="'"${BLAZEOS_ROOT:-$(pwd)}"'/packages/qt612"
 (cd "$QT612_DIR" && sha256sum --check --status SHA256SUMS)
+QT612_RPMS=()
+while read -r _sha _rpm; do
+    [ -n "$_rpm" ] || continue
+    case "$_rpm" in */* ) echo "FATAL: unsafe path in SHA256SUMS: $_rpm" >&2; exit 1 ;; esac
+    [ -f "$QT612_DIR/$_rpm" ] || { echo "FATAL: missing QT612 RPM: $_rpm" >&2; exit 1; }
+    QT612_RPMS+=("$QT612_DIR/$_rpm")
+done < "$QT612_DIR/SHA256SUMS"
+[ "${#QT612_RPMS[@]}" -gt 0 ] || { echo "FATAL: no RPMs in $QT612_DIR/SHA256SUMS" >&2; exit 1; }
 rm -f "$ROOTFS/usr/lib64/libqalculate.so.23" "$ROOTFS/usr/lib64/libqalculate.so.23.3.13" \
       "$ROOTFS/usr/lib64/quickshell/libaubio.so.5" "$ROOTFS/usr/lib64/quickshell/libaubio.so.5.4.8"
-rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "$QT612_DIR"/*.rpm
+rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "${QT612_RPMS[@]}"
 
 echo "  -> Verifying GPG signatures & installing signed first-party Blaze RPMs via DNF5..."
 BLAZE_REPO_DIR="'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/out/repo"
@@ -653,7 +661,7 @@ chmod 755 "$ROOTFS/usr/bin/blazeos-desktop-provision" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/blazeos-remove-solarui" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/caelestia" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/quickshell" 2>/dev/null || true
-chmod 755 "$ROOTFS/usr/bin/quickshell.bin" 2>/dev/null || true
+[ -f "$ROOTFS/usr/bin/quickshell.bin" ] && chmod 755 "$ROOTFS/usr/bin/quickshell.bin" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/qs" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/sddm" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/weston" 2>/dev/null || true
@@ -796,7 +804,7 @@ setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/ni
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/noctalia" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/solar-settings" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/quickshell" 2>/dev/null || true
-setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/quickshell.bin" 2>/dev/null || true
+[ -f "$ROOTFS/usr/bin/quickshell.bin" ] && setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/quickshell.bin" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/qs" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/caelestia" 2>/dev/null || true
 setfattr -n security.selinux -v "system_u:object_r:bin_t:s0" "$ROOTFS/usr/bin/liveinst" 2>/dev/null || true
@@ -935,10 +943,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.14.3"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.14.4"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.14.3 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.14.4 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"
