@@ -364,23 +364,41 @@ if [ -f "$ARM64_OFFLINE_DIR/SHA256SUMS" ]; then
     [ "${#ARM64_RPMS[@]}" -gt 0 ] || { echo "FATAL: no RPMs in $ARM64_OFFLINE_DIR/SHA256SUMS" >&2; exit 1; }
     rpm --root "$ROOTFS" -Uvh --replacepkgs --replacefiles --noscripts "${ARM64_RPMS[@]}"
 else
+    mkdir -p "$ROOTFS/dev" "$ROOTFS/proc"
+    touch "$ROOTFS/dev/null" "$ROOTFS/dev/urandom" "$ROOTFS/dev/zero"
+    mount --bind /dev/null "$ROOTFS/dev/null"
+    mount --bind /dev/urandom "$ROOTFS/dev/urandom"
+    mount --bind /dev/zero "$ROOTFS/dev/zero"
+    mount -t proc proc "$ROOTFS/proc"
     dnf5 --installroot="$ROOTFS" --releasever=45 --forcearch=aarch64 -y \
+        --setopt=ip_resolve=4 --setopt=timeout=30 \
         --setopt=install_weak_deps=False \
         --setopt=updates-testing.enabled=0 \
         --disablerepo=fedora-cisco-openh264 \
         install \
-        quickshell qt6-qt5compat qt6-qtmultimedia qt6-qtquick3d qt6-qtquicktimeline \
+        quickshell qt6-qt5compat qt6-qtmultimedia qt6-qtquick3d qt6-qtquicktimeline qt6-qtshadertools \
         libqalculate tomlplusplus aubio-lib jemalloc libseat \
-        kitty sddm plymouth-plugin-script fastfetch cliphist wl-clipboard seatd \
+        kitty sddm sddm-wayland-generic weston gnome-keyring gnome-keyring-pam \
+        plymouth-plugin-script fastfetch cliphist wl-clipboard seatd \
         brightnessctl cava grim matugen playerctl slurp swappy \
         squashfs-tools htop mate-polkit adw-gtk3-theme \
         linux-firmware mesa-dri-drivers mesa-vulkan-drivers grub2-efi-aa64 shim-aa64
+    dnf5 --installroot="$ROOTFS" --releasever=45 --forcearch=aarch64 -y \
+        --setopt=ip_resolve=4 --setopt=timeout=30 \
+        --setopt=install_weak_deps=False \
+        --setopt=updates-testing.enabled=0 \
+        --disablerepo=fedora-cisco-openh264 \
+        upgrade "qt6-*"
     # Best-effort ARM64 laptop/Snapdragon firmware & DeviceTree packages when published in F45 repos
     for opt_pkg in dtbloader qcom-firmware qcom-wwan-firmware qcom-accel-firmware; do
         dnf5 --installroot="$ROOTFS" --releasever=45 --forcearch=aarch64 -y \
+            --setopt=ip_resolve=4 --setopt=timeout=30 \
             --setopt=install_weak_deps=False --setopt=updates-testing.enabled=0 \
+            --disablerepo=fedora-cisco-openh264 \
             install "$opt_pkg" 2>/dev/null || true
     done
+    umount "$ROOTFS/proc" "$ROOTFS/dev/zero" "$ROOTFS/dev/urandom" "$ROOTFS/dev/null"
+    rm -rf "$ROOTFS/var/cache/libdnf5/"*
 fi
 rpm --root "$ROOTFS" -q qt6-qtmultimedia >/dev/null 2>&1 || { echo "FATAL: qt6-qtmultimedia is missing from aarch64 ROOTFS" >&2; exit 1; }
 rpm --root "$ROOTFS" -q kitty >/dev/null 2>&1 || test -x "$ROOTFS/usr/bin/kitty" || { echo "FATAL: native aarch64 kitty is missing from ROOTFS" >&2; exit 1; }
