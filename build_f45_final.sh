@@ -1263,10 +1263,10 @@ for ldd_bin in \
     /usr/bin/quickshell \
     /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-core.so; do
     if [ -e "$ROOTFS$ldd_bin" ]; then
-        LDD_MISS="$(LC_ALL=C chroot "$ROOTFS" ldd "$ldd_bin" 2>&1 | grep "not found" || true)"
-        if [ -n "$LDD_MISS" ]; then
+        LDD_OUT="$(LC_ALL=C chroot "$ROOTFS" ldd "$ldd_bin" 2>&1)"
+        if grep -q "not found" <<<"$LDD_OUT"; then
             echo "FATAL: unresolved shared libraries for $ldd_bin ($TARGET_ARCH):" >&2
-            echo "$LDD_MISS" >&2
+            grep "not found" <<<"$LDD_OUT" >&2
             exit 1
         fi
     fi

@@ -84,6 +84,8 @@ if [[ -z "$OUT_REAL" \
   echo "ERROR: Refusing unsafe destination overlay path: $OUT_REAL (must not equal or overlap src/repo/home/root)" >&2
   exit 1
 fi
+OUT_OVERLAY="$OUT_REAL"
+SRC_OVERLAY="$SRC_REAL"
 
 UNPACK_TMPS=()
 UNPACK_RESULT=""
@@ -154,7 +156,7 @@ import struct
 import sys
 from pathlib import Path
 
-out_root = Path(sys.argv[1])
+out_root = Path(sys.argv[1]).resolve()
 solarui_bins = sys.argv[2]
 niri_bin = sys.argv[3]
 shells_dir = sys.argv[4]

@@ -276,6 +276,27 @@ class Arm64Phase2Tests(unittest.TestCase):
             self.assertEqual(manifest["pruned_dangling_lib_symlinks"], 3)
             self.assertEqual(manifest["total_aarch64_elf_count"], 8 + len(CAELESTIA_LIB_NAMES))
 
+            # Relative --out and symlinked-parent --out must canonicalize cleanly and keep valid symlinks
+            sym_parent_real = base / "sym_parent_real"
+            sym_parent_real.mkdir()
+            sym_parent_link = base / "sym_parent_link"
+            sym_parent_link.symlink_to(sym_parent_real)
+            r_rel = subprocess.run(
+                [
+                    "bash", str(SCRIPTS / "stage-arm64-overlay.sh"),
+                    "--src", str(src),
+                    "--out", "sym_parent_link/rel_staged_out",
+                    "--shells-dir", str(shells_tar),
+                ],
+                cwd=str(base),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+            )
+            self.assertIn("ARM64_OVERLAY_STAGED", r_rel.stdout)
+            rel_out = sym_parent_real / "rel_staged_out"
+            self.assertTrue((rel_out / "usr/lib64/quickshell/libcava.so.1").is_symlink())
+            self.assertTrue((rel_out / "usr/lib64/libguest-abs.so").is_symlink())
+            self.assertFalse((rel_out / "usr/lib64/libescape.so").is_symlink())
+
             # Fail-closed foreign/invalid ELF checks across ALL 4 input paths!
             bad_cases = [
                 ("niri_x86", ["--niri-bin", str(base / "bad_niri")], base / "bad_niri", elf_x86),
