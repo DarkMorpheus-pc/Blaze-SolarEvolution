@@ -206,12 +206,17 @@ case "$USAGE_PROFILE" in
         install_optional firefox celluloid papers loupe file-roller ;;
     developer)
         # OS & Distro Development & Remastering suite (Debian, Fedora, Arch forking tools)
+        QEMU_DEV_PKGS="qemu-system-x86"
+        if [ "$(uname -m)" = "aarch64" ]; then
+            QEMU_DEV_PKGS="qemu-system-aarch64 edk2-aarch64"
+        fi
+        # shellcheck disable=SC2086
         install_optional \
             git gcc gcc-c++ make cmake meson ninja-build rust cargo podman toolbox distrobox \
             debootstrap dpkg-dev devscripts fakeroot \
             mock rpm-build rpmdevtools lorax livecd-tools createrepo_c dnf-plugins-core pykickstart fedora-packager \
             arch-install-scripts pacman \
-            qemu-system-x86 qemu-img xorriso squashfs-tools dosfstools mtools btrfs-progs parted e2fsprogs ;;
+            $QEMU_DEV_PKGS qemu-img xorriso squashfs-tools dosfstools mtools btrfs-progs parted e2fsprogs ;;
 esac
 
 case "$DESKTOP" in

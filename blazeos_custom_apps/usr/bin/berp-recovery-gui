@@ -1708,8 +1708,17 @@ def _resolve_efi_source(candidates):
     return None
 
 
-def _repair_efi_binaries(tx, esp_mp):
+def _efi_arch_filenames(arch=None):
+    """Return arch-matched UEFI filenames `(boot_efi, shim_efi, grub_efi, mm_efi, boot_csv, fb_efi)`."""
+    machine = (arch or os.uname().machine).strip().lower()
+    if machine in ("aarch64", "arm64"):
+        return ("BOOTAA64.EFI", "shimaa64.efi", "grubaa64.efi", "mmaa64.efi", "BOOTAA64.CSV", "fbaa64.efi")
+    return ("BOOTX64.EFI", "shimx64.efi", "grubx64.efi", "mmx64.efi", "BOOTX64.CSV", "fbx64.efi")
+
+
+def _repair_efi_binaries(tx, esp_mp, arch=None):
     """Stage 1: Repair missing or backup-restorable EFI binaries atomically via `tx`."""
+    boot_efi, shim_efi, grub_efi, mm_efi, boot_csv, fb_efi_name = _efi_arch_filenames(arch)
     efi_fedora = os.path.join(esp_mp, "EFI/fedora")
     efi_boot = os.path.join(esp_mp, "EFI/BOOT")
     os.makedirs(efi_fedora, exist_ok=True)
@@ -1722,7 +1731,7 @@ def _repair_efi_binaries(tx, esp_mp):
             f"/run/initramfs/live/{rel_subpath}",
         ])
 
-    for fn in ("shimx64.efi", "grubx64.efi", "mmx64.efi", "BOOTX64.CSV"):
+    for fn in (shim_efi, grub_efi, mm_efi, boot_csv):
         dst_f = os.path.join(efi_fedora, fn)
         if not os.path.isfile(dst_f):
             src_f = _find_live_or_esp(f"EFI/fedora/{fn}")
@@ -1730,7 +1739,7 @@ def _repair_efi_binaries(tx, esp_mp):
                 st = tx.copy_file(src_f, dst_f)
                 logs.append(f"[EFI] {fn}: {st}")
 
-    for fn in ("fbx64.efi",):
+    for fn in (fb_efi_name,):
         dst_f = os.path.join(efi_boot, fn)
         if not os.path.isfile(dst_f):
             src_f = _find_live_or_esp(f"EFI/BOOT/{fn}")
@@ -1738,28 +1747,28 @@ def _repair_efi_binaries(tx, esp_mp):
                 st = tx.copy_file(src_f, dst_f)
                 logs.append(f"[EFI] {fn}: {st}")
 
-    fb_efi = os.path.join(efi_boot, "BOOTX64.EFI")
-    fb_backup = os.path.join(efi_boot, "BOOTX64.EFI.grub-backup")
+    fb_efi = os.path.join(efi_boot, boot_efi)
+    fb_backup = os.path.join(efi_boot, f"{boot_efi}.grub-backup")
     if os.path.isfile(fb_backup):
         st = tx.copy_file(fb_backup, fb_efi)
-        logs.append(f"[EFI] BOOTX64.EFI (grub-backup): {st}")
+        logs.append(f"[EFI] {boot_efi} (grub-backup): {st}")
     else:
-        live_fb = _find_live_or_esp("EFI/BOOT/BOOTX64.EFI")
+        live_fb = _find_live_or_esp(f"EFI/BOOT/{boot_efi}")
         if live_fb and not is_same_target_file(live_fb, fb_efi):
             st = tx.copy_file(live_fb, fb_efi)
-            logs.append(f"[EFI] BOOTX64.EFI (live/host): {st}")
+            logs.append(f"[EFI] {boot_efi} (live/host): {st}")
         elif not os.path.isfile(fb_efi):
             cand = _resolve_efi_source([
-                os.path.join(efi_fedora, "shimx64.efi"),
-                os.path.join(efi_fedora, "grubx64.efi"),
-                "/boot/efi/EFI/fedora/shimx64.efi",
-                "/boot/efi/EFI/fedora/grubx64.efi",
+                os.path.join(efi_fedora, shim_efi),
+                os.path.join(efi_fedora, grub_efi),
+                f"/boot/efi/EFI/fedora/{shim_efi}",
+                f"/boot/efi/EFI/fedora/{grub_efi}",
             ])
             if cand:
                 st = tx.copy_file(cand, fb_efi)
-                logs.append(f"[EFI] BOOTX64.EFI (fallback {os.path.basename(cand)}): {st}")
+                logs.append(f"[EFI] {boot_efi} (fallback {os.path.basename(cand)}): {st}")
         else:
-            logs.append("[EFI] BOOTX64.EFI: skipped_samefile (already valid on ESP)")
+            logs.append(f"[EFI] {boot_efi}: skipped_samefile (already valid on ESP)")
     return "\n".join(logs)
 
 
@@ -1924,7 +1933,8 @@ def _repair_grub_cfg_stage(tx, target_root, esp_mp):
                     m_b = re.match(r"^Boot([0-9A-Fa-f]{4})\*?\s+BlazeOS(?:\s|\t|$)", ln)
                     if m_b:
                         subprocess.run(["efibootmgr", "-b", m_b.group(1), "-B"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                ldr = r"\EFI\fedora\shimx64.efi" if os.path.isfile(os.path.join(esp_mp, "EFI/fedora/shimx64.efi")) else r"\EFI\fedora\grubx64.efi"
+                _, shim_efi, grub_efi, _, _, _ = _efi_arch_filenames()
+                ldr = f"\\EFI\\fedora\\{shim_efi}" if os.path.isfile(os.path.join(esp_mp, f"EFI/fedora/{shim_efi}")) else f"\\EFI\\fedora\\{grub_efi}"
                 ep = subprocess.run(
                     ["efibootmgr", "--create", "--disk", f"/dev/{pk}", "--part", pn, "--label", "BlazeOS", "--loader", ldr, "--unicode"],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -1959,6 +1969,13 @@ def repair_grub_transactional(target_root, is_btrfs, root_dev, active_fsroot):
             if efi_log:
                 stage_logs.append(efi_log)
         else:
+            if os.uname().machine.lower() in ("aarch64", "arm64"):
+                raise RuntimeError(
+                    tr_en(
+                        "ARM64 sistemler yalnızca UEFI önyükleme destekler; EFI Sistem Bölümü (/boot/efi) bulunamadı.",
+                        "ARM64 systems require UEFI boot; EFI System Partition (/boot/efi) is missing.",
+                    )
+                )
             boot_src = ""
             try:
                 boot_src = strip_btrfs_source(
@@ -2055,7 +2072,7 @@ ISO_PULL_STATE = {
 }
 
 
-def _inspect_mounted_tree(mount_dir, cd_label="", base_name="", size_mb=0):
+def _inspect_mounted_tree(mount_dir, cd_label="", base_name="", size_mb=0, host_arch=None):
     """Inspect an already-mounted ISO/media root directory for kernel, initrd, and distro family."""
     info = {
         "supported": False,
@@ -2070,11 +2087,14 @@ def _inspect_mounted_tree(mount_dir, cd_label="", base_name="", size_mb=0):
     if not mount_dir or not os.path.isdir(mount_dir):
         return info
 
-    # 1. BlazeOS / Fedora (dmsquash-live)
-    for k_cand, i_cand in [
-        ("/boot/x86_64/loader/linux", "/boot/x86_64/loader/initrd"),
+    # 1. BlazeOS / Fedora (dmsquash-live) — strictly match host arch or arch-neutral pxeboot
+    raw_arch = (host_arch or os.uname().machine).strip().lower()
+    arch_norm = "aarch64" if raw_arch in ("aarch64", "arm64") else raw_arch
+    fedora_candidates = [
+        (f"/boot/{arch_norm}/loader/linux", f"/boot/{arch_norm}/loader/initrd"),
         ("/images/pxeboot/vmlinuz", "/images/pxeboot/initrd.img"),
-    ]:
+    ]
+    for k_cand, i_cand in fedora_candidates:
         if os.path.isfile(mount_dir + k_cand) and os.path.isfile(mount_dir + i_cand):
             info["supported"] = True
             info["distro_family"] = "fedora"
@@ -2099,9 +2119,9 @@ def _inspect_mounted_tree(mount_dir, cd_label="", base_name="", size_mb=0):
         info["initrd_path"] = "/" + os.path.relpath(casper_i[0], mount_dir)
         return info
 
-    # 3. Arch / CachyOS / EndeavourOS (archiso)
-    arch_k = sorted(glob.glob(os.path.join(mount_dir, "arch/boot/x86_64/vmlinuz*")))
-    arch_i = sorted(glob.glob(os.path.join(mount_dir, "arch/boot/x86_64/initramfs*.img")))
+    # 3. Arch / CachyOS / EndeavourOS (archiso) — strictly match host arch
+    arch_k = sorted(glob.glob(os.path.join(mount_dir, f"arch/boot/{arch_norm}/vmlinuz*")))
+    arch_i = sorted(glob.glob(os.path.join(mount_dir, f"arch/boot/{arch_norm}/initramfs*.img")))
     if arch_k and arch_i:
         info["supported"] = True
         info["distro_family"] = "arch"
@@ -4846,7 +4866,7 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                 return err_pw
             disk = (data.get("disk") or "").strip()
             label_type = (data.get("label_type") or "gpt").strip().lower()
-            if not re.fullmatch(r"/dev/(sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)", disk) or not os.path.exists(disk):
+            if not re.fullmatch(r"/dev/(sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)", disk) or not os.path.exists(disk):
                 return {"status": "error", "message": tr_en(f"Geçersiz hedef disk: {disk}", f"Invalid target disk: {disk}")}
             if is_protected_recovery_device(disk):
                 return {
@@ -4909,7 +4929,7 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                         "The BLAZE_REC label is reserved for the system recovery vault.",
                     ),
                 }
-            if not re.fullmatch(r"/dev/(sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+)", disk) or not os.path.exists(disk):
+            if not re.fullmatch(r"/dev/(sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)", disk) or not os.path.exists(disk):
                 return {"status": "error", "message": tr_en(f"Geçersiz hedef disk: {disk}", f"Invalid target disk: {disk}")}
             if fstype not in ("btrfs", "ext4", "xfs", "vfat", "swap", "raw"):
                 return {"status": "error", "message": tr_en(f"Desteklenmeyen dosya sistemi: {fstype}", f"Unsupported filesystem: {fstype}")}
@@ -5032,7 +5052,7 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                         "The BLAZE_REC label is reserved for the system recovery vault.",
                     ),
                 }
-            if not re.fullmatch(r"/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)", dev) or not os.path.exists(dev):
+            if not re.fullmatch(r"/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+|mmcblk[0-9]+p[0-9]+)", dev) or not os.path.exists(dev):
                 return {"status": "error", "message": tr_en(f"Geçersiz bölüm aygıtı: {dev}", f"Invalid partition device: {dev}")}
             if is_protected_recovery_device(dev):
                 return {
@@ -5084,7 +5104,7 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
             if not ok_pw:
                 return err_pw
             dev = (data.get("device") or "").strip()
-            if not re.fullmatch(r"/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)", dev) or not os.path.exists(dev):
+            if not re.fullmatch(r"/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+|mmcblk[0-9]+p[0-9]+)", dev) or not os.path.exists(dev):
                 return {"status": "error", "message": tr_en(f"Geçersiz bölüm aygıtı: {dev}", f"Invalid partition device: {dev}")}
             if is_protected_recovery_device(dev):
                 return {
@@ -5447,6 +5467,14 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
 
                 elif target == "efi":
                     if not os.path.exists("/sys/firmware/efi"):
+                        if os.uname().machine.lower() in ("aarch64", "arm64"):
+                            return {
+                                "status": "error",
+                                "message": tr_en(
+                                    "ARM64 (aarch64) sistemler UEFI gerektirir (/sys/firmware/efi mevcut değil); Legacy BIOS modu desteklenmez.",
+                                    "ARM64 (aarch64) systems require UEFI (/sys/firmware/efi not present); Legacy BIOS mode is not supported.",
+                                ),
+                            }
                         return {
                             "status": "ok",
                             "output": tr_en(
@@ -5516,16 +5544,17 @@ menuentry "BlazeOS Direct ISO Boot ({safe_name})" --id=blaze_iso_boot {{
                         except Exception:
                             pass
 
-                    if bl_choice == "limine" and os.path.exists(os.path.join(esp_mp, "EFI/limine/BOOTX64.EFI")):
-                        loader = r"\EFI\limine\BOOTX64.EFI"
-                    elif os.path.exists(os.path.join(esp_mp, "EFI/fedora/shimx64.efi")):
-                        loader = r"\EFI\fedora\shimx64.efi"
-                    elif os.path.exists(os.path.join(esp_mp, "EFI/fedora/grubx64.efi")):
-                        loader = r"\EFI\fedora\grubx64.efi"
-                    elif os.path.exists(os.path.join(esp_mp, "EFI/limine/BOOTX64.EFI")):
-                        loader = r"\EFI\limine\BOOTX64.EFI"
+                    boot_efi, shim_efi, grub_efi, _, _, _ = _efi_arch_filenames()
+                    if bl_choice == "limine" and os.path.exists(os.path.join(esp_mp, f"EFI/limine/{boot_efi}")):
+                        loader = f"\\EFI\\limine\\{boot_efi}"
+                    elif os.path.exists(os.path.join(esp_mp, f"EFI/fedora/{shim_efi}")):
+                        loader = f"\\EFI\\fedora\\{shim_efi}"
+                    elif os.path.exists(os.path.join(esp_mp, f"EFI/fedora/{grub_efi}")):
+                        loader = f"\\EFI\\fedora\\{grub_efi}"
+                    elif os.path.exists(os.path.join(esp_mp, f"EFI/limine/{boot_efi}")):
+                        loader = f"\\EFI\\limine\\{boot_efi}"
                     else:
-                        loader = r"\EFI\BOOT\BOOTX64.EFI"
+                        loader = f"\\EFI\\BOOT\\{boot_efi}"
 
                     cmd = [
                         "efibootmgr",

@@ -70,7 +70,7 @@ pub fn validate_mock_config_name(raw: &str) -> Result<String> {
 fn resolve_mock_config_name() -> Result<String> {
     match std::env::var("PORTADORA_MOCK_CONFIG") {
         Ok(v) if !v.trim().is_empty() => validate_mock_config_name(&v),
-        _ => Ok("fedora-45-x86_64".to_string()),
+        _ => Ok(format!("fedora-45-{}", crate::ir::HOST_ARCH)),
     }
 }
 
@@ -1607,7 +1607,7 @@ pub fn build_and_verify_fedora_rpm(
             format!("spec_sha256={spec_sha256}"),
         ],
         patch_set: Vec::new(),
-        target_arch: "x86_64".to_string(),
+        target_arch: crate::ir::HOST_ARCH.to_string(),
         optimization_profile: OptimizationProfile::Generic,
         fingerprint_sha256: String::new(),
     };
@@ -2004,14 +2004,14 @@ mod tests {
         fs::write(
             snap_nr.join(".SRCINFO"),
             format!(
-                "pkgbase = nr-bin\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\tarch = x86_64\n\tinstall = nr.install\n\tsource = nr-bin\n\tsha256sums = {hash}\npkgname = nr-bin\n"
+                "pkgbase = nr-bin\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\tarch = x86_64\n\tarch = aarch64\n\tinstall = nr.install\n\tsource = nr-bin\n\tsha256sums = {hash}\npkgname = nr-bin\n"
             ),
         )
         .unwrap();
         fs::write(
             snap_nr.join("PKGBUILD"),
             format!(
-                "pkgname=nr-bin\npkgver=1.0.0\npkgrel=1\narch=(x86_64)\ninstall=nr.install\nsource=('nr-bin')\nsha256sums=('{hash}')\npackage() {{ install -Dm755 nr-bin \"$pkgdir/usr/bin/nr\"; }}\n"
+                "pkgname=nr-bin\npkgver=1.0.0\npkgrel=1\narch=(x86_64 aarch64)\ninstall=nr.install\nsource=('nr-bin')\nsha256sums=('{hash}')\npackage() {{ install -Dm755 nr-bin \"$pkgdir/usr/bin/nr\"; }}\n"
             ),
         )
         .unwrap();
@@ -2030,14 +2030,14 @@ mod tests {
         fs::write(
             snap_cargo.join(".SRCINFO"),
             format!(
-                "pkgbase = demo-cargo\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\tarch = x86_64\n\tmakedepends = rust\n\tsource = src.tar.gz\n\tsha256sums = {hash}\npkgname = demo-cargo\n"
+                "pkgbase = demo-cargo\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\tarch = x86_64\n\tarch = aarch64\n\tmakedepends = rust\n\tsource = src.tar.gz\n\tsha256sums = {hash}\npkgname = demo-cargo\n"
             ),
         )
         .unwrap();
         fs::write(
             snap_cargo.join("PKGBUILD"),
             format!(
-                "pkgname=demo-cargo\npkgver=1.0.0\npkgrel=1\narch=(x86_64)\nmakedepends=(rust)\nsource=('src.tar.gz')\nsha256sums=('{hash}')\nbuild() {{ cargo build --release; }}\n"
+                "pkgname=demo-cargo\npkgver=1.0.0\npkgrel=1\narch=(x86_64 aarch64)\nmakedepends=(rust)\nsource=('src.tar.gz')\nsha256sums=('{hash}')\nbuild() {{ cargo build --release; }}\n"
             ),
         )
         .unwrap();
@@ -2075,14 +2075,14 @@ mod tests {
         fs::write(
             snap.join(".SRCINFO"),
             format!(
-                "pkgbase = hello-tool-bin\n\tpkgdesc = Real Fedora 45 RPM test tool\n\tpkgver = 1.2.3\n\tpkgrel = 1\n\turl = https://example.org/hello-tool\n\tarch = x86_64\n\tlicense = MIT\n\tsource = hello-tool\n\tsha256sums = {hash}\npkgname = hello-tool-bin\n"
+                "pkgbase = hello-tool-bin\n\tpkgdesc = Real Fedora 45 RPM test tool\n\tpkgver = 1.2.3\n\tpkgrel = 1\n\turl = https://example.org/hello-tool\n\tarch = x86_64\n\tarch = aarch64\n\tlicense = MIT\n\tsource = hello-tool\n\tsha256sums = {hash}\npkgname = hello-tool-bin\n"
             ),
         )
         .unwrap();
         fs::write(
             snap.join("PKGBUILD"),
             format!(
-                "pkgname=hello-tool-bin\npkgdesc='Real Fedora 45 RPM test tool'\npkgver=1.2.3\npkgrel=1\nurl='https://example.org/hello-tool'\narch=(x86_64)\nlicense=('MIT')\nsource=('hello-tool')\nsha256sums=('{hash}')\npackage() {{\n  install -Dm755 hello-tool \"$pkgdir/usr/bin/hello-tool\"\n}}\n"
+                "pkgname=hello-tool-bin\npkgdesc='Real Fedora 45 RPM test tool'\npkgver=1.2.3\npkgrel=1\nurl='https://example.org/hello-tool'\narch=(x86_64 aarch64)\nlicense=('MIT')\nsource=('hello-tool')\nsha256sums=('{hash}')\npackage() {{\n  install -Dm755 hello-tool \"$pkgdir/usr/bin/hello-tool\"\n}}\n"
             ),
         )
         .unwrap();

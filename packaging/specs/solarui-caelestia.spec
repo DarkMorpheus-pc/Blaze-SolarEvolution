@@ -12,7 +12,7 @@ Summary:        Caelestia Shell v2.6.0 Qt6 QML plugins and Turkish catalog for S
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 Requires:       solarui = %{version}-%{release}
 Requires:       qt6-qtbase
 Requires:       qt6-qtdeclarative

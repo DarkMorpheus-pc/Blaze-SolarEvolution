@@ -240,7 +240,7 @@ pub fn is_elf_file(path: &Path) -> bool {
     f.read_exact(&mut magic).is_ok() && magic == ELF_MAGIC
 }
 
-/// Parses `/sbin/ldconfig -p` output into a set of available x86-64 shared library SONAMEs.
+/// Parses `/sbin/ldconfig -p` output into a set of available host-arch shared library SONAMEs.
 pub fn query_host_ldconfig_libs() -> HashSet<String> {
     let mut set = HashSet::new();
     let out = Command::new("/sbin/ldconfig").arg("-p").output();
@@ -250,11 +250,12 @@ pub fn query_host_ldconfig_libs() -> HashSet<String> {
     if !output.status.success() {
         return set;
     }
+    let arch_tag = crate::ir::host_ldconfig_arch_tag(crate::ir::HOST_ARCH);
     let text = String::from_utf8_lossy(&output.stdout);
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some((soname, rest)) = trimmed.split_once(" (") {
-            if rest.contains("x86-64") {
+            if rest.contains(arch_tag) {
                 set.insert(soname.trim().to_string());
             }
         }
@@ -314,6 +315,23 @@ pub fn inspect_elf_binary(
     host_glibc: Option<&str>,
     bundled_libs: &HashSet<String>,
 ) -> Result<ElfBinaryReport> {
+    inspect_elf_binary_for_arch(
+        path,
+        host_libs,
+        host_glibc,
+        bundled_libs,
+        crate::ir::HOST_ARCH,
+    )
+}
+
+/// Architecture-parameterized ELF64 binary inspection helper (testable across `x86_64` and `aarch64`).
+pub fn inspect_elf_binary_for_arch(
+    path: &Path,
+    host_libs: &HashSet<String>,
+    host_glibc: Option<&str>,
+    bundled_libs: &HashSet<String>,
+    expected_arch: &str,
+) -> Result<ElfBinaryReport> {
     let meta = fs::metadata(path)?;
     if meta.len() as usize > MAX_ELF_INSPECT_BYTES {
         bail!("ELF binary exceeds inspection cap ({MAX_ELF_INSPECT_BYTES} bytes)");
@@ -330,9 +348,9 @@ pub fn inspect_elf_binary(
     }
 
     let mut notes = Vec::new();
-    let mut abi_compatible = parsed.arch == "x86_64" && missing_host_libs.is_empty();
-    if parsed.arch != "x86_64" {
-        notes.push(format!("Non-x86_64 ELF architecture: {}", parsed.arch));
+    let mut abi_compatible = parsed.arch == expected_arch && missing_host_libs.is_empty();
+    if parsed.arch != expected_arch {
+        notes.push(format!("Non-{expected_arch} ELF architecture: {}", parsed.arch));
     }
     if let (Some(req), Some(host)) = (&min_glibc, host_glibc) {
         if let (Some(r_mm), Some(h_mm)) = (parse_major_minor(req), parse_major_minor(host)) {
@@ -370,9 +388,9 @@ pub fn inspect_elf_binary(
 mod tests {
     use super::*;
 
-    /// Constructs a minimal valid synthetic ELF64 x86_64 binary containing PT_LOAD,
-    /// PT_INTERP, PT_DYNAMIC (DT_NEEDED, DT_RUNPATH, DT_STRTAB, DT_STRSZ), and string table.
-    fn make_synthetic_elf64() -> Vec<u8> {
+    /// Constructs a minimal valid synthetic ELF64 binary for `e_machine` (`62` = x86_64, `183` = aarch64)
+    /// containing PT_LOAD, PT_INTERP, PT_DYNAMIC (DT_NEEDED, DT_RUNPATH, DT_STRTAB, DT_STRSZ), and string table.
+    fn make_synthetic_elf64_for_machine(e_machine: u16, interp_bytes: &[u8]) -> Vec<u8> {
         let mut buf = vec![0u8; 4096];
         // ELF64 header
         buf[0..4].copy_from_slice(&ELF_MAGIC);
@@ -380,7 +398,7 @@ mod tests {
         buf[5] = ELFDATA2LSB;
         buf[6] = 1; // EV_CURRENT
         buf[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
-        buf[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        buf[18..20].copy_from_slice(&e_machine.to_le_bytes());
         buf[20..24].copy_from_slice(&1u32.to_le_bytes());
         buf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
         buf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
@@ -388,7 +406,6 @@ mod tests {
         buf[56..58].copy_from_slice(&3u16.to_le_bytes()); // e_phnum = 3
 
         let interp_off = 512usize;
-        let interp_bytes = b"/lib64/ld-linux-x86-64.so.2\0";
         buf[interp_off..interp_off + interp_bytes.len()].copy_from_slice(interp_bytes);
 
         let strtab_off = 1024usize;
@@ -433,6 +450,10 @@ mod tests {
         buf
     }
 
+    fn make_synthetic_elf64() -> Vec<u8> {
+        make_synthetic_elf64_for_machine(62, b"/lib64/ld-linux-x86-64.so.2\0")
+    }
+
     #[test]
     fn parses_synthetic_elf64_interp_needed_and_runpath() {
         let elf = make_synthetic_elf64();
@@ -444,6 +465,57 @@ mod tests {
         );
         assert_eq!(parsed.needed_libs, vec!["libc.so.6", "libssl.so.3"]);
         assert_eq!(parsed.runpath, vec!["$ORIGIN/../lib"]);
+    }
+
+    #[test]
+    fn inspect_elf_binary_for_arch_handles_aarch64_and_cross_arch_rejection() {
+        assert_eq!(crate::ir::host_ldconfig_arch_tag("x86_64"), "x86-64");
+        assert_eq!(crate::ir::host_ldconfig_arch_tag("aarch64"), "AArch64");
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let arm_path = tmp.path().join("demo-aarch64");
+        let x86_path = tmp.path().join("demo-x86_64");
+        fs::write(
+            &arm_path,
+            make_synthetic_elf64_for_machine(183, b"/lib/ld-linux-aarch64.so.1\0"),
+        )
+        .unwrap();
+        fs::write(&x86_path, make_synthetic_elf64()).unwrap();
+
+        let host_libs: HashSet<String> = ["libc.so.6", "libssl.so.3"]
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+        let bundled = HashSet::new();
+
+        let arm_on_arm =
+            inspect_elf_binary_for_arch(&arm_path, &host_libs, Some("2.41"), &bundled, "aarch64")
+                .unwrap();
+        assert_eq!(arm_on_arm.arch, "aarch64");
+        assert_eq!(
+            arm_on_arm.interp.as_deref(),
+            Some("/lib/ld-linux-aarch64.so.1")
+        );
+        assert!(arm_on_arm.abi_compatible);
+        assert!(arm_on_arm.notes.is_empty());
+
+        let arm_on_x86 =
+            inspect_elf_binary_for_arch(&arm_path, &host_libs, Some("2.41"), &bundled, "x86_64")
+                .unwrap();
+        assert!(!arm_on_x86.abi_compatible);
+        assert!(arm_on_x86
+            .notes
+            .iter()
+            .any(|n| n.contains("Non-x86_64 ELF architecture: aarch64")));
+
+        let x86_on_arm =
+            inspect_elf_binary_for_arch(&x86_path, &host_libs, Some("2.41"), &bundled, "aarch64")
+                .unwrap();
+        assert!(!x86_on_arm.abi_compatible);
+        assert!(x86_on_arm
+            .notes
+            .iter()
+            .any(|n| n.contains("Non-aarch64 ELF architecture: x86_64")));
     }
 
     #[test]

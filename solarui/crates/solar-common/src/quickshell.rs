@@ -87,10 +87,7 @@ fn disk_cache_path() -> Option<PathBuf> {
     Some(PathBuf::from(rt).join("solar/quickshell-abi.cache"))
 }
 
-#[cfg(target_arch = "aarch64")]
-const O_NOFOLLOW: i32 = 0o100000;
-#[cfg(not(target_arch = "aarch64"))]
-const O_NOFOLLOW: i32 = 0o400000;
+const O_NOFOLLOW: i32 = libc::O_NOFOLLOW;
 
 fn read_disk_cache(cache_path: &Path, expected_fp: &str) -> Option<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;

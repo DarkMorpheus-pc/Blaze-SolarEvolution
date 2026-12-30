@@ -164,25 +164,75 @@ def set_epp(epp: str) -> None:
         write_sysfs_value(p, epp)
 
 
+def set_cpufreq_governor_fallback(profile: str, epp: str) -> int:
+    """Fallback for ARM64 cpufreq-dt / scmi / apple-soc-cpufreq kernels lacking ACPI platform_profile & EPP."""
+    want_map = {
+        "cool": ("powersave", "schedutil"),
+        "quiet": ("powersave", "schedutil"),
+        "low-power": ("powersave", "schedutil"),
+        "power": ("powersave", "schedutil"),
+        "balance_power": ("schedutil", "powersave"),
+        "balanced": ("schedutil", "ondemand"),
+        "default": ("schedutil", "ondemand"),
+        "balanced-performance": ("performance", "schedutil"),
+        "balance_performance": ("schedutil", "performance"),
+        "performance": ("performance", "schedutil"),
+    }
+    key = profile if profile != "-" else epp
+    preferred = want_map.get(key, ("schedutil",))
+    gov_paths = sorted(
+        glob.glob(os.path.join(sys_root(), "devices/system/cpu/cpufreq/policy*/scaling_governor"))
+    ) or sorted(
+        glob.glob(os.path.join(sys_root(), "devices/system/cpu/cpu*/cpufreq/scaling_governor"))
+    )
+    written = 0
+    for gov_path in gov_paths:
+        avail_path = os.path.join(os.path.dirname(gov_path), "scaling_available_governors")
+        available = set()
+        if os.path.isfile(avail_path):
+            try:
+                available = set(read_sysfs_value(avail_path).split())
+            except (OSError, ValueError):
+                available = set()
+        chosen = None
+        for cand in preferred:
+            if not available or cand in available:
+                chosen = cand
+                break
+        if chosen:
+            try:
+                write_sysfs_value(gov_path, chosen)
+                written += 1
+            except OSError:
+                continue
+    return written
+
+
 def set_thermal_bundle(profile: str, epp: str, turbo: str) -> None:
     """Applies platform_profile + EPP + turbo in one single privileged invocation."""
-    applied = 0
+    profile_or_epp_applied = 0
+    turbo_applied = 0
     if profile != "-":
-        set_platform_profile(profile)
-        applied += 1
+        try:
+            set_platform_profile(profile)
+            profile_or_epp_applied += 1
+        except FileNotFoundError:
+            pass
     if epp != "-":
         try:
             set_epp(epp)
-            applied += 1
+            profile_or_epp_applied += 1
         except FileNotFoundError:
             pass
     if turbo != "-":
         try:
             set_turbo(turbo)
-            applied += 1
+            turbo_applied += 1
         except FileNotFoundError:
             pass
-    if applied == 0:
+    if profile_or_epp_applied == 0 and (profile != "-" or epp != "-"):
+        profile_or_epp_applied += set_cpufreq_governor_fallback(profile, epp)
+    if profile_or_epp_applied + turbo_applied == 0:
         raise FileNotFoundError("No supported thermal/CPU power interfaces found on this hardware")
 
 

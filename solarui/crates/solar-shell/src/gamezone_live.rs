@@ -1759,7 +1759,13 @@ pub fn scan_standalone_game_folder(
         if is_ignored_helper_binary(&fl) {
             continue;
         }
-        if fl.ends_with(".appimage") || fl.ends_with(".x86_64") || fl.ends_with(".exe") || fl == "start.sh" {
+        if fl.ends_with(".appimage")
+            || fl.ends_with(".x86_64")
+            || fl.ends_with(".aarch64")
+            || fl.ends_with(".arm64")
+            || fl.ends_with(".exe")
+            || fl == "start.sh"
+        {
             // Prefer top-level game executable inside a game folder
             if depth >= 1 || fl.ends_with(".appimage") {
                 candidate_bin = Some(p);

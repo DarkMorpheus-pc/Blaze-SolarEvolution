@@ -9,7 +9,7 @@ Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 Conflicts:      solarui-config < 5.14.0
 Requires:       gtk4
 Requires:       qt6-qtmultimedia

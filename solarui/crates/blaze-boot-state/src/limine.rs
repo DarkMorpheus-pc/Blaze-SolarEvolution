@@ -196,7 +196,43 @@ fn parse_default_entry_from_conf(path: &Path) -> Option<usize> {
     None
 }
 
-/// Inspects EFI System Partition (`esp_root`) and Limine binaries/configuration readiness,
+/// Returns `(limine_efi_binary, fedora_shim_efi, fedora_grub_efi)` for a target architecture.
+pub fn uefi_binary_names_for_arch(arch: &str) -> (&'static str, &'static str, &'static str) {
+    match arch {
+        "aarch64" | "arm64" => ("BOOTAA64.EFI", "shimaa64.efi", "grubaa64.efi"),
+        _ => ("BOOTX64.EFI", "shimx64.efi", "grubx64.efi"),
+    }
+}
+
+fn has_limine_efi_for_arch(esp_root: &Path, arch: &str) -> bool {
+    let (primary_boot, _, _) = uefi_binary_names_for_arch(arch);
+    esp_root.join("EFI/limine").join(primary_boot).is_file()
+}
+
+fn has_any_limine_efi(esp_root: &Path) -> bool {
+    has_limine_efi_for_arch(esp_root, std::env::consts::ARCH)
+        || esp_root.join("EFI/limine/BOOTX64.EFI").is_file()
+        || esp_root.join("EFI/limine/BOOTAA64.EFI").is_file()
+}
+
+/// Resolves the Fedora GRUB2 chainload EFI binary matching `arch` only
+/// (never falls back to an opposite-arch EFI executable that UEFI firmware cannot run).
+fn resolve_fedora_grub_chainload_efi_for_arch(esp_root: &Path, arch: &str) -> Option<String> {
+    let (_, primary_shim, primary_grub) = uefi_binary_names_for_arch(arch);
+    for candidate in [primary_shim, primary_grub] {
+        let rel = format!("EFI/fedora/{candidate}");
+        if esp_root.join(&rel).is_file() {
+            return Some(format!("boot():/{rel}"));
+        }
+    }
+    None
+}
+
+fn resolve_fedora_grub_chainload_efi(esp_root: &Path) -> Option<String> {
+    resolve_fedora_grub_chainload_efi_for_arch(esp_root, std::env::consts::ARCH)
+}
+
+/// Inspects ESP + Limine layout without mutating anything, returning a rich status report
 /// always surfacing the honest early-kernel-panic limitation notice (`07-acik-kararlar.md`).
 pub fn inspect_limine_support(
     _target_root: &Path,
@@ -211,7 +247,7 @@ pub fn inspect_limine_support(
     };
     let is_fat = matches!(esp_fstype.as_str(), "vfat" | "fat" | "msdos");
     let esp_vfat_supported = esp_exists && is_fat;
-    let limine_efi_present = esp_root.join("EFI/limine/BOOTX64.EFI").is_file();
+    let limine_efi_present = has_any_limine_efi(esp_root);
     let limine_bios_present =
         boot_root.join("limine-bios.sys").is_file() || boot_root.join("limine/limine-bios.sys").is_file();
     let conf_path = esp_root.join("EFI/limine/limine.conf");
@@ -900,22 +936,13 @@ fn append_recovery_and_chainload_entries(
         )),
     });
 
-    if esp_root.join("EFI/fedora/shimx64.efi").is_file() {
+    if let Some(efi_chainload) = resolve_fedora_grub_chainload_efi(esp_root) {
         entries.push(LimineMenuEntry {
             title: "GNU GRUB2 (Blaze SolarEvolution)".to_owned(),
             protocol: "efi",
             kernel_path: None,
             module_path: None,
-            efi_path: Some("boot():/EFI/fedora/shimx64.efi".to_owned()),
-            cmdline: None,
-        });
-    } else if esp_root.join("EFI/fedora/grubx64.efi").is_file() {
-        entries.push(LimineMenuEntry {
-            title: "GNU GRUB2 (Blaze SolarEvolution)".to_owned(),
-            protocol: "efi",
-            kernel_path: None,
-            module_path: None,
-            efi_path: Some("boot():/EFI/fedora/grubx64.efi".to_owned()),
+            efi_path: Some(efi_chainload),
             cmdline: None,
         });
     }
@@ -934,7 +961,7 @@ fn write_limine_conf_mirrors(
     written.push(primary_conf);
 
     let boot_conf = esp_root.join("EFI/BOOT/limine.conf");
-    if esp_root.join("EFI/BOOT").is_dir() || esp_root.join("EFI/limine/BOOTX64.EFI").is_file() {
+    if esp_root.join("EFI/BOOT").is_dir() || has_any_limine_efi(esp_root) {
         atomic_write_bytes_esp(&boot_conf, conf_text.as_bytes())?;
         written.push(boot_conf);
     }
@@ -1245,4 +1272,47 @@ fn snap_sources_subvol(
         Some(base) if !base.is_empty() => format!("{base}/.blaze-snapshots/{short}"),
         _ => format!(".blaze-snapshots/{short}"),
     })
+}
+
+#[cfg(test)]
+mod arm64_uefi_tests {
+    use super::*;
+
+    #[test]
+    fn uefi_binary_names_match_arch() {
+        assert_eq!(
+            uefi_binary_names_for_arch("x86_64"),
+            ("BOOTX64.EFI", "shimx64.efi", "grubx64.efi")
+        );
+        assert_eq!(
+            uefi_binary_names_for_arch("aarch64"),
+            ("BOOTAA64.EFI", "shimaa64.efi", "grubaa64.efi")
+        );
+        assert_eq!(
+            uefi_binary_names_for_arch("arm64"),
+            ("BOOTAA64.EFI", "shimaa64.efi", "grubaa64.efi")
+        );
+    }
+
+    #[test]
+    fn detects_arm64_limine_and_fedora_chainload_on_esp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let esp = tmp.path();
+        fs::create_dir_all(esp.join("EFI/limine")).unwrap();
+        fs::create_dir_all(esp.join("EFI/fedora")).unwrap();
+        assert!(!has_any_limine_efi(esp));
+        assert_eq!(resolve_fedora_grub_chainload_efi(esp), None);
+
+        fs::write(esp.join("EFI/limine/BOOTAA64.EFI"), b"AA64-LIMINE").unwrap();
+        fs::write(esp.join("EFI/fedora/shimaa64.efi"), b"AA64-SHIM").unwrap();
+        assert!(has_limine_efi_for_arch(esp, "aarch64"));
+        assert!(!has_limine_efi_for_arch(esp, "x86_64"));
+        assert!(has_any_limine_efi(esp));
+        assert_eq!(
+            resolve_fedora_grub_chainload_efi_for_arch(esp, "aarch64").as_deref(),
+            Some("boot():/EFI/fedora/shimaa64.efi")
+        );
+        // Must NOT fall back to an opposite-arch EFI executable
+        assert_eq!(resolve_fedora_grub_chainload_efi_for_arch(esp, "x86_64"), None);
+    }
 }

@@ -7,7 +7,7 @@ export QS_DROP_EXPENSIVE_FONTS="${QS_DROP_EXPENSIVE_FONTS:-1}"
 export XCURSOR_THEME="${XCURSOR_THEME:-Moga-Cursor}"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-32}"
 if [ -z "${QSG_RENDER_LOOP:-}" ]; then
-    if [ "${LIBGL_ALWAYS_SOFTWARE:-0}" = "1" ] || grep -qE -i 'hypervisor|qemu|kvm|virtualbox|vmware' /proc/cpuinfo /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor 2>/dev/null; then
+    if [ "${LIBGL_ALWAYS_SOFTWARE:-0}" = "1" ] || systemd-detect-virt --vm --quiet 2>/dev/null || grep -qE -i 'hypervisor|qemu|kvm|virtualbox|vmware' /proc/cpuinfo /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor 2>/dev/null; then
         export QSG_RENDER_LOOP=basic
     else
         export QSG_RENDER_LOOP=threaded

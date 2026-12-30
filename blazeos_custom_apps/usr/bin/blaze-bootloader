@@ -7,6 +7,19 @@ set -e
 
 SYSROOT=""
 COMMAND=""
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    aarch64|arm64)
+        EFI_BOOT_NAME="BOOTAA64.EFI"
+        SHIM_EFI="shimaa64.efi"
+        GRUB_EFI="grubaa64.efi"
+        ;;
+    *)
+        EFI_BOOT_NAME="BOOTX64.EFI"
+        SHIM_EFI="shimx64.efi"
+        GRUB_EFI="grubx64.efi"
+        ;;
+esac
 
 # Parse optional --sysroot in any position relative to command
 while [[ $# -gt 0 ]]; do
@@ -137,16 +150,18 @@ do_status() {
     fi
     
     # Check Limine installation
-    if [[ -f "$esp/EFI/limine/BOOTX64.EFI" ]]; then
-        echo -e "  ${C_BOLD}Limine Bootloader:${C_RESET} ${C_GREEN}Kurulu${C_RESET} ($esp/EFI/limine/BOOTX64.EFI)"
+    if [[ -f "$esp/EFI/limine/$EFI_BOOT_NAME" ]]; then
+        echo -e "  ${C_BOLD}Limine Bootloader:${C_RESET} ${C_GREEN}Kurulu${C_RESET} ($esp/EFI/limine/$EFI_BOOT_NAME)"
         log_warn "$LIMINE_DEGRADED_WARN_TR"
     else
         echo -e "  ${C_BOLD}Limine Bootloader:${C_RESET} ${C_YELLOW}Kurulu değil${C_RESET}"
     fi
 
     # Check GRUB installation
-    if [[ -f "$esp/EFI/fedora/shimx64.efi" || -f "$esp/EFI/fedora/grubx64.efi" ]]; then
-        echo -e "  ${C_BOLD}GNU GRUB2:${C_RESET}         ${C_GREEN}Kurulu${C_RESET} ($esp/EFI/fedora/shimx64.efi)"
+    if [[ -f "$esp/EFI/fedora/$SHIM_EFI" ]]; then
+        echo -e "  ${C_BOLD}GNU GRUB2:${C_RESET}         ${C_GREEN}Kurulu${C_RESET} ($esp/EFI/fedora/$SHIM_EFI)"
+    elif [[ -f "$esp/EFI/fedora/$GRUB_EFI" ]]; then
+        echo -e "  ${C_BOLD}GNU GRUB2:${C_RESET}         ${C_GREEN}Kurulu${C_RESET} ($esp/EFI/fedora/$GRUB_EFI)"
     else
         echo -e "  ${C_BOLD}GNU GRUB2:${C_RESET}         ${C_YELLOW}Kurulu değil${C_RESET}"
     fi
@@ -180,9 +195,9 @@ do_switch_to_limine() {
     }
 
     # 1. Install Limine EFI binary
-    local limine_src="/usr/share/limine/BOOTX64.EFI"
-    if [[ ! -f "$limine_src" && -f "${SYSROOT}/usr/share/limine/BOOTX64.EFI" ]]; then
-        limine_src="${SYSROOT}/usr/share/limine/BOOTX64.EFI"
+    local limine_src="/usr/share/limine/$EFI_BOOT_NAME"
+    if [[ ! -f "$limine_src" && -f "${SYSROOT}/usr/share/limine/$EFI_BOOT_NAME" ]]; then
+        limine_src="${SYSROOT}/usr/share/limine/$EFI_BOOT_NAME"
     fi
 
     if [[ ! -f "$limine_src" ]]; then
@@ -191,8 +206,8 @@ do_switch_to_limine() {
     fi
 
     mkdir -p "$esp/EFI/limine"
-    cp -f "$limine_src" "$esp/EFI/limine/BOOTX64.EFI"
-    log_ok "Limine EFI ikilisi kopyalandı: $esp/EFI/limine/BOOTX64.EFI"
+    cp -f "$limine_src" "$esp/EFI/limine/$EFI_BOOT_NAME"
+    log_ok "Limine EFI ikilisi kopyalandı: $esp/EFI/limine/$EFI_BOOT_NAME"
 
     # 2. Locate newest kernel & initramfs for BIOS fallback staging (and unprivileged fallback sync)
     local boot_dir="${SYSROOT}/boot"
@@ -251,14 +266,14 @@ do_switch_to_limine() {
 
     write_bootloader_choice "limine"
 
-    # Backup and install default UEFI fallback (/EFI/BOOT/BOOTX64.EFI) BEFORE syncing
+    # Backup and install default UEFI fallback (/EFI/BOOT/$EFI_BOOT_NAME) BEFORE syncing
     # so `blaze-bootctl` bootloader detection sees consistent Limine markers.
     mkdir -p "$esp/EFI/BOOT"
-    if [[ -f "$esp/EFI/BOOT/BOOTX64.EFI" && ! -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup" ]]; then
-        cp -f "$esp/EFI/BOOT/BOOTX64.EFI" "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup"
+    if [[ -f "$esp/EFI/BOOT/$EFI_BOOT_NAME" && ! -f "$esp/EFI/BOOT/${EFI_BOOT_NAME}.grub-backup" ]]; then
+        cp -f "$esp/EFI/BOOT/$EFI_BOOT_NAME" "$esp/EFI/BOOT/${EFI_BOOT_NAME}.grub-backup"
     fi
-    cp -f "$limine_src" "$esp/EFI/BOOT/BOOTX64.EFI"
-    log_ok "Limine UEFI fallback (/EFI/BOOT/BOOTX64.EFI) olarak da kuruldu."
+    cp -f "$limine_src" "$esp/EFI/BOOT/$EFI_BOOT_NAME"
+    log_ok "Limine UEFI fallback (/EFI/BOOT/$EFI_BOOT_NAME) olarak da kuruldu."
 
     local synced_via_bootctl=0
     local bootctl_bin=""
@@ -331,19 +346,19 @@ interface_branding_colour: 6
 
 /GNU GRUB2 (Blaze SolarEvolution)
     protocol: efi
-    path: boot():/EFI/fedora/shimx64.efi
+    path: boot():/EFI/fedora/${SHIM_EFI}
 LIMEOF
         cp -f "$esp/EFI/limine/limine.conf" "$esp/EFI/BOOT/limine.conf" 2>/dev/null || true
         cp -f "$esp/EFI/limine/limine.conf" "$esp/limine.conf" 2>/dev/null || true
         log_ok "Limine yapılandırması oluşturuldu: $esp/EFI/limine/limine.conf"
     fi
 
-    # 4. BIOS Limine Support: install limine-bios.sys and limine.conf to all candidate locations
+    # 4. BIOS Limine Support (strictly x86_64 only — ARM64 is UEFI-only and raw MBR sectors may hold SoC SPL/U-Boot!)
     local bios_sys="/usr/share/limine/limine-bios.sys"
     if [[ ! -f "$bios_sys" && -f "${SYSROOT}/usr/share/limine/limine-bios.sys" ]]; then
         bios_sys="${SYSROOT}/usr/share/limine/limine-bios.sys"
     fi
-    if [[ -f "$bios_sys" ]]; then
+    if [[ "$HOST_ARCH" == "x86_64" && -f "$bios_sys" ]]; then
         for target_loc in "${boot_dir}" "${boot_dir}/limine" "${SYSROOT}/" "${SYSROOT}/limine" "$esp" "$esp/limine"; do
             if [[ -d "$target_loc" ]]; then
                 cp -f "$bios_sys" "$target_loc/limine-bios.sys" 2>/dev/null || true
@@ -422,7 +437,7 @@ LIMEOF
 
                 # Create new entry
                 if efibootmgr --create --disk "/dev/$esp_disk" --part "$esp_part" \
-                    --loader '\EFI\limine\BOOTX64.EFI' \
+                    --loader "\\EFI\\limine\\${EFI_BOOT_NAME}" \
                     --label "BlazeOS (Limine)" \
                     --unicode &>/dev/null; then
                     log_ok "BlazeOS (Limine) EFI NVRAM BootOrder başına başarıyla eklendi!"
@@ -442,10 +457,10 @@ do_switch_to_grub() {
 
     local esp
     esp=$(find_esp_dir || true)
-    if [[ -n "$esp" && -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup" ]]; then
-        cp -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup" "$esp/EFI/BOOT/BOOTX64.EFI"
-        rm -f "$esp/EFI/BOOT/BOOTX64.EFI.grub-backup"
-        log_ok "UEFI fallback ($esp/EFI/BOOT/BOOTX64.EFI) GRUB2 olarak geri yüklendi."
+    if [[ -n "$esp" && -f "$esp/EFI/BOOT/${EFI_BOOT_NAME}.grub-backup" ]]; then
+        cp -f "$esp/EFI/BOOT/${EFI_BOOT_NAME}.grub-backup" "$esp/EFI/BOOT/$EFI_BOOT_NAME"
+        rm -f "$esp/EFI/BOOT/${EFI_BOOT_NAME}.grub-backup"
+        log_ok "UEFI fallback ($esp/EFI/BOOT/$EFI_BOOT_NAME) GRUB2 olarak geri yüklendi."
     fi
 
     write_bootloader_choice "grub2"

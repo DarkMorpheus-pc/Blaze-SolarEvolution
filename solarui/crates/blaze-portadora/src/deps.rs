@@ -105,7 +105,7 @@ pub fn parse_dependency_map_toml(raw: &str) -> Result<DependencyMapFile, String>
         toml::from_str(raw).map_err(|e| format!("Invalid dependency map TOML: {e}"))?;
     if !parsed.target.distribution.eq_ignore_ascii_case("fedora")
         || parsed.target.release != "45"
-        || parsed.target.architecture != "x86_64"
+        || !matches!(parsed.target.architecture.as_str(), "x86_64" | "aarch64" | "any")
         || !is_safe_map_version(&parsed.target.map_version)
     {
         return Err("Unsupported or invalid [target] header in dependency map".to_string());

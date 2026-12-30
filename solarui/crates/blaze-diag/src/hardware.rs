@@ -441,7 +441,11 @@ fn is_physical_block_name(name: &str) -> bool {
     {
         return false;
     }
-    name.starts_with("nvme") || name.starts_with("sd") || name.starts_with("vd") || name.starts_with("hd")
+    name.starts_with("nvme")
+        || name.starts_with("sd")
+        || name.starts_with("vd")
+        || name.starts_with("hd")
+        || (name.starts_with("mmcblk") && !name.contains("boot") && !name.contains("rpmb"))
 }
 
 fn classify_block_kind(name: &str) -> &'static str {
@@ -449,6 +453,8 @@ fn classify_block_kind(name: &str) -> &'static str {
         "nvme"
     } else if name.starts_with("vd") {
         "virtio"
+    } else if name.starts_with("mmcblk") {
+        "mmc"
     } else {
         "sata"
     }
@@ -1434,4 +1440,29 @@ pub fn evaluate_hardware_category(ctx: &DiagContext) -> (Vec<CheckFinding>, Hard
         ],
         telemetry,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_arm64_mmcblk_devices_and_excludes_boot_rpmb_partitions() {
+        assert!(is_physical_block_name("mmcblk0"));
+        assert!(is_physical_block_name("mmcblk1"));
+        assert!(!is_physical_block_name("mmcblk0boot0"));
+        assert!(!is_physical_block_name("mmcblk0boot1"));
+        assert!(!is_physical_block_name("mmcblk0rpmb"));
+        assert!(is_physical_block_name("nvme0n1"));
+        assert!(is_physical_block_name("vda"));
+        assert!(is_physical_block_name("sda"));
+        assert!(!is_physical_block_name("loop0"));
+        assert!(!is_physical_block_name("zram0"));
+        assert!(!is_physical_block_name("dm-0"));
+
+        assert_eq!(classify_block_kind("mmcblk0"), "mmc");
+        assert_eq!(classify_block_kind("nvme0n1"), "nvme");
+        assert_eq!(classify_block_kind("vda"), "virtio");
+        assert_eq!(classify_block_kind("sda"), "sata");
+    }
 }

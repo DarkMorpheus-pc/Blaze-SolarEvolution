@@ -9,7 +9,7 @@ Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 Requires:       python3
 
 %description

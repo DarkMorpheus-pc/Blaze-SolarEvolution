@@ -640,7 +640,16 @@ pub fn ensure_ollama_serving(base_url: &str) -> Result<(), String> {
     .to_string())
 }
 
-/// Resolves the latest official Linux x86_64 Ollama release archive URL and optional SHA-256 digest.
+/// Returns preferred official Ollama Linux release archive names for a CPU architecture.
+pub fn preferred_ollama_archives_for_arch(arch: &str) -> &'static [&'static str] {
+    match arch {
+        "aarch64" | "arm64" => &["ollama-linux-arm64.tar.zst", "ollama-linux-arm64.tgz"],
+        _ => &["ollama-linux-amd64.tar.zst", "ollama-linux-amd64.tgz"],
+    }
+}
+
+/// Resolves the latest official Linux Ollama release archive URL and optional SHA-256 digest
+/// for the running host architecture (`x86_64` or `aarch64`).
 pub fn resolve_official_ollama_release() -> Result<(String, Option<String>), String> {
     let out = Command::new("/usr/bin/curl")
         .args([
@@ -687,9 +696,10 @@ pub fn resolve_official_ollama_release() -> Result<(String, Option<String>), Str
             .to_string()
         })?;
 
-    for preferred_name in ["ollama-linux-amd64.tar.zst", "ollama-linux-amd64.tgz"] {
+    let host_arch = std::env::consts::ARCH;
+    for preferred_name in preferred_ollama_archives_for_arch(host_arch) {
         for asset in assets {
-            if asset.get("name").and_then(|n| n.as_str()) == Some(preferred_name) {
+            if asset.get("name").and_then(|n| n.as_str()) == Some(*preferred_name) {
                 if let Some(url) = asset
                     .get("browser_download_url")
                     .and_then(|u| u.as_str())
@@ -705,11 +715,13 @@ pub fn resolve_official_ollama_release() -> Result<(String, Option<String>), Str
             }
         }
     }
-    Err(t(
-        "x86_64 Linux için resmi Ollama arşivi bulunamadı",
-        "Official Ollama archive for x86_64 Linux not found",
-    )
-    .to_string())
+    Err(format!(
+        "{host_arch} {}",
+        t(
+            "Linux için resmi Ollama arşivi bulunamadı",
+            "official Ollama Linux archive not found",
+        )
+    ))
 }
 
 fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String> {
@@ -1305,5 +1317,21 @@ mod tests {
 
         assert_eq!(recommend_cache_aware_keep_alive(8_192, 4_096, true), "30s");
         assert_eq!(recommend_cache_aware_keep_alive(32_768, 12_288, false), "15m");
+    }
+
+    #[test]
+    fn preferred_ollama_archives_match_target_arch() {
+        assert_eq!(
+            preferred_ollama_archives_for_arch("x86_64"),
+            &["ollama-linux-amd64.tar.zst", "ollama-linux-amd64.tgz"]
+        );
+        assert_eq!(
+            preferred_ollama_archives_for_arch("aarch64"),
+            &["ollama-linux-arm64.tar.zst", "ollama-linux-arm64.tgz"]
+        );
+        assert_eq!(
+            preferred_ollama_archives_for_arch("arm64"),
+            &["ollama-linux-arm64.tar.zst", "ollama-linux-arm64.tgz"]
+        );
     }
 }

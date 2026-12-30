@@ -168,9 +168,10 @@ impl HardwareDetector {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if name.starts_with("card") && !name.contains('-') {
-                    // Primary GPU card directory
+                    // Primary GPU card directory: check PCI vendor first (x86_64/PCIe),
+                    // then fall back to DeviceTree / platform-bus SoC DRM driver info (ARM64).
                     let vendor_path = entry.path().join("device/vendor");
-                    if let Ok(v_str) = fs::read_to_string(vendor_path) {
+                    let detected_name: Option<String> = if let Ok(v_str) = fs::read_to_string(vendor_path) {
                         let v = v_str.trim();
                         let v_name = match v {
                             "0x8086" => "Intel",
@@ -179,9 +180,15 @@ impl HardwareDetector {
                                 "NVIDIA"
                             }
                             "0x1002" => "AMD Radeon",
+                            "0x1af4" => "VirtIO GPU",
                             _ => "Generic GPU",
                         };
-                        vendors.push(v_name.to_string());
+                        Some(v_name.to_string())
+                    } else {
+                        Self::detect_platform_gpu_name(&entry.path().join("device"))
+                    };
+                    if let Some(v_name) = detected_name {
+                        vendors.push(v_name.clone());
                         devices.push(format!("{}: {}", name, v_name));
                     }
                 }
@@ -195,6 +202,40 @@ impl HardwareDetector {
         };
 
         (vendor_str, devices, has_dgpu)
+    }
+
+    fn detect_platform_gpu_name(device_dir: &Path) -> Option<String> {
+        if let Ok(uevent) = fs::read_to_string(device_dir.join("uevent")) {
+            for line in uevent.lines() {
+                if let Some(drv) = line.strip_prefix("DRIVER=") {
+                    let drv = drv.trim();
+                    if !drv.is_empty() {
+                        let friendly = match drv {
+                            "asahi" => "Apple AGX",
+                            "msm" => "Qualcomm Adreno",
+                            "panfrost" | "panthor" => "ARM Mali",
+                            "v3d" | "vc4" => "Broadcom VideoCore",
+                            "virtio-pci" | "virtio_gpu" => "VirtIO GPU",
+                            "simple-framebuffer" | "simpledrm" => "SimpleDRM",
+                            other => return Some(format!("SoC GPU ({other})")),
+                        };
+                        return Some(friendly.to_string());
+                    }
+                }
+            }
+        }
+        if let Ok(raw) = fs::read(device_dir.join("of_node/compatible")) {
+            let first = raw
+                .split(|&b| b == 0)
+                .next()
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(compat) = first {
+                return Some(format!("SoC GPU ({compat})"));
+            }
+        }
+        None
     }
 
     fn detect_ram_mb() -> u64 {
@@ -218,7 +259,11 @@ impl HardwareDetector {
         if let Ok(entries) = fs::read_dir(ps_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("BAT") {
+                let is_battery = name.starts_with("BAT")
+                    || fs::read_to_string(entry.path().join("type"))
+                        .map(|t| t.trim().eq_ignore_ascii_case("Battery"))
+                        .unwrap_or(false);
+                if is_battery {
                     let status_path = entry.path().join("status");
                     if let Ok(status) = fs::read_to_string(status_path) {
                         let s = status.trim().to_lowercase();
@@ -254,6 +299,31 @@ mod tests {
         assert!(!p_legacy.blur_enabled);
         assert!(!p_legacy.shadows_enabled);
         assert_eq!(p_legacy.animation_duration_ms, 0);
+    }
+
+    #[test]
+    fn test_platform_gpu_detection_for_arm64_socs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dev = tmp.path();
+        fs::write(dev.join("uevent"), "DRIVER=asahi\nOF_NAME=gpu\n").unwrap();
+        assert_eq!(
+            HardwareDetector::detect_platform_gpu_name(dev).as_deref(),
+            Some("Apple AGX")
+        );
+
+        fs::write(dev.join("uevent"), "DRIVER=msm\n").unwrap();
+        assert_eq!(
+            HardwareDetector::detect_platform_gpu_name(dev).as_deref(),
+            Some("Qualcomm Adreno")
+        );
+
+        fs::remove_file(dev.join("uevent")).unwrap();
+        fs::create_dir_all(dev.join("of_node")).unwrap();
+        fs::write(dev.join("of_node/compatible"), b"arm,mali-valhall\0arm,mali\0").unwrap();
+        assert_eq!(
+            HardwareDetector::detect_platform_gpu_name(dev).as_deref(),
+            Some("SoC GPU (arm,mali-valhall)")
+        );
     }
 }
 

@@ -20,19 +20,11 @@ pub const MAX_CLOCK_FONT_BYTES: u64 = 16 * 1024 * 1024;
 
 const SYSTEM_FONT_ROOTS: &[&str] = &["/usr/share/fonts", "/usr/local/share/fonts"];
 
-#[cfg(target_arch = "aarch64")]
-const O_DIRECTORY_LINUX: i32 = 0o40000;
-#[cfg(not(target_arch = "aarch64"))]
-const O_DIRECTORY_LINUX: i32 = 0o200000;
-
-#[cfg(target_arch = "aarch64")]
-const O_NOFOLLOW_LINUX: i32 = 0o100000;
-#[cfg(not(target_arch = "aarch64"))]
-const O_NOFOLLOW_LINUX: i32 = 0o400000;
-
-const O_CLOEXEC_LINUX: i32 = 0o2000000;
-const O_NONBLOCK_LINUX: i32 = 0o4000;
-const O_RDONLY_LINUX: i32 = 0;
+const O_DIRECTORY_LINUX: i32 = libc::O_DIRECTORY;
+const O_NOFOLLOW_LINUX: i32 = libc::O_NOFOLLOW;
+const O_CLOEXEC_LINUX: i32 = libc::O_CLOEXEC;
+const O_NONBLOCK_LINUX: i32 = libc::O_NONBLOCK;
+const O_RDONLY_LINUX: i32 = libc::O_RDONLY;
 
 extern "C" {
     fn open(pathname: *const std::ffi::c_char, flags: i32, ...) -> i32;

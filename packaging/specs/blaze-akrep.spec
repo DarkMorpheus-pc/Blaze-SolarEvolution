@@ -9,7 +9,7 @@ Summary:        BlazeOS Akrep Security Center
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 
 Requires:       blaze-akrep-daemon = %{version}-%{release}
 Requires:       blaze-akrep-ui = %{version}-%{release}

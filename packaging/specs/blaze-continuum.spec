@@ -9,7 +9,7 @@ Summary:        Blaze Continuum stateful session teleportation (experimental)
 License:        MIT or GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 Requires:       criu
 Requires:       python3-gobject
 Requires:       gtk4

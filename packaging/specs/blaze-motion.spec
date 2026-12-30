@@ -9,7 +9,7 @@ Summary:        Blaze Motion game clip recorder and desktop studio
 License:        Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/BlazeMotion
 Source0:        %{name}-%{version}.tar
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 Requires:       webkit2gtk4.1
 Requires:       gtk3
 Requires:       pipewire-libs

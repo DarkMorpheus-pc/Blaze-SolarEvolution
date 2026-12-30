@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 // ============================================================================
-// Exact Linux x86_64 Kernel uinput / evdev ABI Constants & Structs
+// Exact Linux LP64 (x86_64/aarch64) Kernel uinput / evdev ABI Constants & Structs
 // ============================================================================
 
 const EV_SYN: u16 = 0x00;
@@ -109,7 +109,7 @@ struct RawInputEvent {
     value: i32,
 }
 
-// Compile-time Linux x86_64 kernel ABI layout verification
+// Compile-time Linux LP64 (x86_64/aarch64) kernel ABI layout verification
 const _: () = assert!(std::mem::size_of::<UinputSetup>() == 92);
 const _: () = assert!(std::mem::size_of::<UinputAbsSetup>() == 28);
 const _: () = assert!(std::mem::size_of::<InputAbsInfo>() == 24);
@@ -946,7 +946,7 @@ unsafe fn ioctl_checked(
     req: libc::c_ulong,
     arg: libc::c_int,
 ) -> Result<(), String> {
-    if libc::ioctl(fd, req, arg) < 0 {
+    if libc::ioctl(fd, req, arg as libc::c_ulong) < 0 {
         return Err(format!(
             "uinput ioctl 0x{:x} failed: {}",
             req,

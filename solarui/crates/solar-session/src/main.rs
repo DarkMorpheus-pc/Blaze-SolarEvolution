@@ -189,18 +189,22 @@ fn main() -> Result<()> {
     std::env::set_var("CLUTTER_BACKEND", "wayland");
 
     // ChromeOS Ash Performance & Low-Power Idle Optimizations
-    let is_vm = std::path::Path::new("/sys/class/dmi/id/product_name")
-        .exists()
-        && std::fs::read_to_string("/sys/class/dmi/id/product_name")
-            .map(|s| {
-                let lower = s.to_lowercase();
-                lower.contains("virtualbox")
-                    || lower.contains("vmware")
-                    || lower.contains("qemu")
-                    || lower.contains("kvm")
-                    || lower.contains("bochs")
-            })
-            .unwrap_or(false);
+    let is_vm = std::process::Command::new("systemd-detect-virt")
+        .args(["--vm", "--quiet"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+        || (std::path::Path::new("/sys/class/dmi/id/product_name").exists()
+            && std::fs::read_to_string("/sys/class/dmi/id/product_name")
+                .map(|s| {
+                    let lower = s.to_lowercase();
+                    lower.contains("virtualbox")
+                        || lower.contains("vmware")
+                        || lower.contains("qemu")
+                        || lower.contains("kvm")
+                        || lower.contains("bochs")
+                })
+                .unwrap_or(false));
 
     if is_vm {
         info!("Virtual Machine environment detected; configuring rock-solid basic QtQuick render loop.");

@@ -162,7 +162,7 @@ fn run_isolated_attack_simulation(engine: &SentinelEngine) -> Vec<String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
     #[cfg(target_os = "linux")]
-    const O_NOFOLLOW_FLAG: i32 = 0o400000;
+    const O_NOFOLLOW_FLAG: i32 = libc::O_NOFOLLOW;
     #[cfg(not(target_os = "linux"))]
     const O_NOFOLLOW_FLAG: i32 = 0;
 

@@ -346,6 +346,7 @@ dependencies = [
  "blaze-sentinel-core",
  "chrono",
  "crossterm",
+ "libc",
  "serde",
  "serde_json",
  "solar-common",
@@ -1596,6 +1597,7 @@ name = "solar-common"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
  "material-colors",
  "serde",
  "serde_json",

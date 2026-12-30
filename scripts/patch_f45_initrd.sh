@@ -12,15 +12,27 @@ if [[ ! -f "$ORIG_INITRD" ]]; then
   exit 1
 fi
 
+PLYMOUTH_SCRIPT_SO="$OVERLAY/usr/lib64/plymouth/script.so"
+PLYMOUTH_SCRIPT_FROM_ROOTFS=0
+if [[ -f "$ROOTFS_SRC/usr/lib64/plymouth/script.so" ]]; then
+  PLYMOUTH_SCRIPT_SO="$ROOTFS_SRC/usr/lib64/plymouth/script.so"
+  PLYMOUTH_SCRIPT_FROM_ROOTFS=1
+fi
+
+BLAZE_RECOVERY_BIN="$OVERLAY/usr/bin/blaze-recovery"
+if [[ -f "$ROOTFS_SRC/usr/bin/blaze-recovery" ]]; then
+  BLAZE_RECOVERY_BIN="$ROOTFS_SRC/usr/bin/blaze-recovery"
+fi
+
 for req in \
   "$OVERLAY/etc/plymouth/plymouthd.conf" \
-  "$OVERLAY/usr/lib64/plymouth/script.so" \
+  "$PLYMOUTH_SCRIPT_SO" \
   "$OVERLAY/usr/share/plymouth/themes/spinner/watermark.png" \
   "$OVERLAY/usr/share/plymouth/themes/blazeos/blazeos.plymouth" \
   "$OVERLAY/usr/share/plymouth/themes/blazeos/blazeos.script" \
   "$OVERLAY/transparent_boot_logo.png" \
   "$OVERLAY/usr/bin/blaze-death-screen" \
-  "$OVERLAY/usr/bin/blaze-recovery" \
+  "$BLAZE_RECOVERY_BIN" \
   "$OVERLAY/usr/share/blazeos/identity/os-release" \
   "$OVERLAY/usr/share/blazeos/identity/fedora-release" \
   "$OVERLAY/usr/share/blazeos/identity/system-release-cpe" \
@@ -42,6 +54,12 @@ with open(path, "rb") as f:
 trailer = b"TRAILER!!!"
 zstd_magic = b"\x28\xb5\x2f\xfd"
 
+# Fedora aarch64 initrds do not prepend an uncompressed x86 CPU microcode early CPIO
+# and start directly at byte offset 0 with the Zstandard stream.
+if data.startswith(zstd_magic):
+    print(0)
+    raise SystemExit(0)
+
 t_idx = data.find(trailer)
 if t_idx < 0:
     raise SystemExit("ERROR: TRAILER!!! marker not found in initrd")
@@ -58,7 +76,7 @@ print(z_idx)
 PY
 )"
 
-echo "Detected zstd offset after TRAILER!!!: $OFFSET"
+echo "Detected zstd offset in initrd: $OFFSET"
 
 TMP_DIR="$(mktemp -d /tmp/blaze_patch_initrd.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -66,7 +84,11 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 UNPACK_DIR="$TMP_DIR/rootfs"
 mkdir -p "$UNPACK_DIR" "$(dirname "$OUT_INITRD")"
 
-head -c "$OFFSET" "$ORIG_INITRD" > "$TMP_DIR/early.cpio"
+if [[ "$OFFSET" -gt 0 ]]; then
+  head -c "$OFFSET" "$ORIG_INITRD" > "$TMP_DIR/early.cpio"
+else
+  : > "$TMP_DIR/early.cpio"
+fi
 
 fakeroot bash -c '
   set -euo pipefail
@@ -76,13 +98,80 @@ fakeroot bash -c '
   rootfs_src="$4"
   unpack_dir="$5"
   out_zst="$6"
+  plymouth_script_so="$7"
+  plymouth_from_rootfs="$8"
+  blaze_recovery_bin="$9"
 
   cd "$unpack_dir"
   tail -c +$((offset + 1)) "$orig_initrd" | zstd -d -c | cpio -id --no-absolute-filenames --quiet
 
+  # Detect native initrd ELF e_machine so we NEVER silently inject foreign-arch ELF binaries
+  # (e.g., x86_64 overlay script.so / blaze-recovery / rootfs helpers into an aarch64 initrd).
+  elf_e_machine() {
+    python3 - "$1" <<'\''PYELF'\''
+import struct, sys
+p = sys.argv[1]
+try:
+    with open(p, "rb") as f:
+        hdr = f.read(20)
+    if len(hdr) >= 20 and hdr[:4] == b"\x7fELF":
+        endian = "<" if hdr[5] == 1 else ">"
+        print(struct.unpack(endian + "H", hdr[18:20])[0])
+except OSError:
+    pass
+PYELF
+  }
+
+  initrd_machine=""
+  for probe in usr/bin/plymouthd usr/lib/systemd/systemd usr/bin/bash usr/bin/sh usr/lib64/plymouth/script.so; do
+    if [[ -f "$probe" && ! -L "$probe" ]]; then
+      initrd_machine="$(elf_e_machine "$probe")"
+      [[ -n "$initrd_machine" ]] && break
+    fi
+  done
+  if [[ -z "$initrd_machine" ]]; then
+    for probe in usr/bin/* usr/lib64/*.so*; do
+      if [[ -f "$probe" && ! -L "$probe" ]]; then
+        initrd_machine="$(elf_e_machine "$probe")"
+        [[ -n "$initrd_machine" ]] && break
+      fi
+    done
+  fi
+
+  verify_elf_arch() {
+    local bin_path="$1"
+    local label="$2"
+    [[ -z "$initrd_machine" ]] && return 0
+    local bin_machine
+    bin_machine="$(elf_e_machine "$bin_path")"
+    if [[ -n "$bin_machine" && "$bin_machine" != "$initrd_machine" ]]; then
+      echo "ERROR: ELF arch mismatch for ${label} (${bin_path}: e_machine=${bin_machine}, initrd expects e_machine=${initrd_machine})" >&2
+      exit 1
+    fi
+  }
+
   # 1. BlazeOS Plymouth boot theme
   install -D -m 0644 "$overlay/etc/plymouth/plymouthd.conf" etc/plymouth/plymouthd.conf
-  install -D -m 0755 "$overlay/usr/lib64/plymouth/script.so" usr/lib64/plymouth/script.so
+  if [[ "$plymouth_from_rootfs" -eq 1 ]]; then
+    verify_elf_arch "$plymouth_script_so" "plymouth/script.so"
+    install -D -m 0755 "$plymouth_script_so" usr/lib64/plymouth/script.so
+  else
+    overlay_ply_machine="$(elf_e_machine "$plymouth_script_so")"
+    existing_ply_machine=""
+    if [[ -f usr/lib64/plymouth/script.so && ! -L usr/lib64/plymouth/script.so ]]; then
+      existing_ply_machine="$(elf_e_machine usr/lib64/plymouth/script.so)"
+    fi
+    if [[ -n "$initrd_machine" && -n "$overlay_ply_machine" && "$overlay_ply_machine" != "$initrd_machine" ]]; then
+      if [[ "$existing_ply_machine" == "$initrd_machine" ]]; then
+        echo "Preserving native initrd usr/lib64/plymouth/script.so (e_machine=${existing_ply_machine})"
+      else
+        echo "ERROR: ELF arch mismatch for plymouth/script.so (${plymouth_script_so}: e_machine=${overlay_ply_machine}, initrd expects e_machine=${initrd_machine})" >&2
+        exit 1
+      fi
+    else
+      install -D -m 0755 "$plymouth_script_so" usr/lib64/plymouth/script.so
+    fi
+  fi
   install -D -m 0644 "$overlay/usr/share/plymouth/themes/spinner/watermark.png" usr/share/plymouth/themes/spinner/watermark.png
 
   mkdir -p usr/share/plymouth/themes/blazeos
@@ -93,11 +182,14 @@ fakeroot bash -c '
 
   # 2. BlazeOS Screen of Death (blaze-death-screen) & standalone BERP (blaze-recovery)
   install -D -m 0755 "$overlay/usr/bin/blaze-death-screen" usr/bin/blaze-death-screen
-  install -D -m 0755 "$overlay/usr/bin/blaze-recovery" usr/bin/blaze-recovery
+  verify_elf_arch "$blaze_recovery_bin" "blaze-recovery"
+  install -D -m 0755 "$blaze_recovery_bin" usr/bin/blaze-recovery
   for helper_bin in lsblk chvt du blockdev; do
     if [[ -x "$rootfs_src/usr/bin/$helper_bin" ]]; then
+      verify_elf_arch "$rootfs_src/usr/bin/$helper_bin" "rootfs/usr/bin/$helper_bin"
       install -D -m 0755 "$rootfs_src/usr/bin/$helper_bin" "usr/bin/$helper_bin"
     elif [[ -x "$rootfs_src/usr/sbin/$helper_bin" ]]; then
+      verify_elf_arch "$rootfs_src/usr/sbin/$helper_bin" "rootfs/usr/sbin/$helper_bin"
       install -D -m 0755 "$rootfs_src/usr/sbin/$helper_bin" "usr/sbin/$helper_bin"
     fi
   done
@@ -138,6 +230,7 @@ EOF
     var/lib/dracut/hooks/pre-udev \
     var/lib/dracut/hooks/cleanup \
     var/lib/dracut/hooks/shutdown
+  mkdir -p usr/lib/dracut
   rm -rf usr/lib/dracut/hooks
   ln -s ../../../var/lib/dracut/hooks usr/lib/dracut/hooks
 
@@ -221,9 +314,13 @@ PYEOF
   sh -n usr/bin/dmsquash-live-root
 
   find . -mindepth 1 -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --quiet | zstd -T0 -15 -c > "$out_zst"
-' _ "$ORIG_INITRD" "$OFFSET" "$OVERLAY" "$ROOTFS_SRC" "$UNPACK_DIR" "$TMP_DIR/main.cpio.zst"
+' _ "$ORIG_INITRD" "$OFFSET" "$OVERLAY" "$ROOTFS_SRC" "$UNPACK_DIR" "$TMP_DIR/main.cpio.zst" "$PLYMOUTH_SCRIPT_SO" "$PLYMOUTH_SCRIPT_FROM_ROOTFS" "$BLAZE_RECOVERY_BIN"
 
-cat "$TMP_DIR/early.cpio" "$TMP_DIR/main.cpio.zst" > "$OUT_INITRD.tmp"
+if [[ -s "$TMP_DIR/early.cpio" ]]; then
+  cat "$TMP_DIR/early.cpio" "$TMP_DIR/main.cpio.zst" > "$OUT_INITRD.tmp"
+else
+  cp -f "$TMP_DIR/main.cpio.zst" "$OUT_INITRD.tmp"
+fi
 python3 - "$OUT_INITRD.tmp" <<'PYALIGN'
 import os, sys
 
