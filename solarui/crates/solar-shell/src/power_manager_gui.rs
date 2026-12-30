@@ -23,39 +23,32 @@ use std::f64::consts::PI;
 use std::rc::Rc;
 use std::time::Duration;
 
-fn power_manager_css() -> String {
-    let cfg = SolarConfig::load();
-    let tk = solar_common::theme::resolve_theme_tokens(&cfg.appearance);
+fn power_manager_css_for(app_cfg: &solar_common::BlazeAppearanceConfig) -> String {
+    let tk = solar_common::theme::resolve_theme_tokens(app_cfg);
     let is_light = tk.is_light;
+    let (ar, ag, ab) = tk.accent_rgb;
 
-    let hero_bg = if is_light {
-        "linear-gradient(135deg, rgba(232, 243, 255, 0.96), rgba(244, 248, 255, 0.94))"
+    let hero_bg = if tk.is_glass {
+        tk.surface_bg.clone()
+    } else if is_light {
+        "linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(242, 246, 252, 0.96))".to_string()
     } else {
-        "linear-gradient(135deg, rgba(16, 30, 56, 0.88), rgba(14, 22, 42, 0.90))"
+        "linear-gradient(135deg, rgba(25, 27, 34, 0.96), rgba(18, 20, 26, 0.96))".to_string()
     };
-    let card_bg = if is_light {
-        "rgba(255, 255, 255, 0.94)"
+    let card_bg = tk.surface_bg.clone();
+    let tile_bg = tk.raised_bg.clone();
+    let tile_hover = tk.hover_bg.clone();
+    let border = tk.border_subtle.clone();
+    let fg = tk.text_primary.to_string();
+    let muted = tk.text_secondary.to_string();
+    let header_bg = tk.accent_hex.clone();
+    let r_card = tk.radius_card;
+    let r_ctrl = tk.radius_control;
+    let win_bg = if tk.is_glass {
+        "transparent".to_string()
     } else {
-        "rgba(20, 27, 45, 0.84)"
+        tk.shell_bg.clone()
     };
-    let tile_bg = if is_light {
-        "rgba(248, 250, 252, 0.96)"
-    } else {
-        "rgba(28, 37, 60, 0.72)"
-    };
-    let tile_hover = if is_light {
-        "rgba(224, 240, 255, 0.92)"
-    } else {
-        "rgba(36, 54, 88, 0.85)"
-    };
-    let border = if is_light {
-        "rgba(15, 23, 42, 0.11)"
-    } else {
-        "rgba(148, 163, 184, 0.16)"
-    };
-    let fg = if is_light { "#0f172a" } else { "#f8fafc" };
-    let muted = if is_light { "#475569" } else { "#94a3b8" };
-    let header_bg = if is_light { "#0076CE" } else { "#0b5cab" };
 
     format!(
         r#"
@@ -66,28 +59,31 @@ window.blaze-power-window {{
 }}
 .pm-topbar {{
     background: {header_bg};
-    color: #ffffff;
+    color: {accent_fg};
     padding: 12px 20px;
 }}
 .pm-topbar-title {{
     font-size: 16px;
     font-weight: 600;
-    color: #ffffff;
+    color: {accent_fg};
 }}
 .pm-topbar-sub {{
     font-size: 12px;
-    color: rgba(255, 255, 255, 0.82);
+    color: {accent_fg};
+    opacity: 0.85;
 }}
 .pm-hero {{
     background: {hero_bg};
     border: 1px solid {border};
-    border-radius: 16px;
-    padding: 18px 22px;
+    border-radius: {r_card}px;
+    padding: 20px 22px;
+    box-shadow: {shadow_card};
 }}
 .pm-big-pct {{
     font-size: 40px;
     font-weight: 700;
     color: {fg};
+    font-feature-settings: "tnum";
 }}
 .pm-status-sub {{
     font-size: 13px;
@@ -104,12 +100,14 @@ window.blaze-power-window {{
     font-size: 14px;
     font-weight: 700;
     color: {fg};
+    font-feature-settings: "tnum";
 }}
 .pm-card {{
     background: {card_bg};
     border: 1px solid {border};
-    border-radius: 14px;
+    border-radius: {r_card}px;
     padding: 16px 18px;
+    box-shadow: {shadow_card};
 }}
 .pm-card-title {{
     font-size: 15px;
@@ -123,23 +121,28 @@ window.blaze-power-window {{
 .pm-tile {{
     background: {tile_bg};
     color: {fg};
-    border: 1.5px solid {border};
-    border-radius: 12px;
+    border: 1px solid {border};
+    border-radius: {r_ctrl}px;
     padding: 14px 10px;
     min-height: 78px;
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }}
 .pm-tile:hover {{
     background: {tile_hover};
-    border-color: rgba(0, 118, 206, 0.55);
+    border-color: rgba({ar}, {ag}, {ab}, 0.55);
+}}
+.lf-reduced-motion .pm-tile {{
+    transition: none;
 }}
 .pm-tile-active {{
-    background: linear-gradient(135deg, #0076CE, #0a64b8);
-    color: #ffffff;
-    border: 1.5px solid #38bdf8;
-    box-shadow: 0 6px 20px rgba(0, 118, 206, 0.34);
+    background: linear-gradient(135deg, {accent}, rgba({ar}, {ag}, {ab}, 0.86));
+    color: {accent_fg};
+    border: 1px solid {accent};
+    box-shadow: 0 6px 20px rgba({ar}, {ag}, {ab}, 0.30);
 }}
 .pm-tile-active label {{
-    color: #ffffff;
+    color: {accent_fg};
 }}
 .pm-tile-title {{
     font-size: 13px;
@@ -150,9 +153,9 @@ window.blaze-power-window {{
     opacity: 0.84;
 }}
 .pm-pill-badge {{
-    background: rgba(0, 118, 206, 0.14);
-    color: #38bdf8;
-    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: rgba({ar}, {ag}, {ab}, 0.14);
+    color: {accent};
+    border: 1px solid rgba({ar}, {ag}, {ab}, 0.34);
     border-radius: 999px;
     padding: 3px 10px;
     font-size: 11.5px;
@@ -166,13 +169,14 @@ window.blaze-power-window {{
     font-size: 12px;
     font-weight: 600;
     color: {fg};
+    font-feature-settings: "tnum";
 }}
 .pm-health-excellent {{ color: #16a34a; font-weight: 700; }}
 .pm-health-good {{ color: #0284c7; font-weight: 700; }}
 .pm-health-fair {{ color: #d97706; font-weight: 700; }}
 .pm-health-poor {{ color: #dc2626; font-weight: 700; }}
 "#,
-        win_bg = if is_light { "#eef4fb" } else { "#0b1120" },
+        win_bg = win_bg,
         fg = fg,
         header_bg = header_bg,
         hero_bg = hero_bg,
@@ -181,6 +185,14 @@ window.blaze-power-window {{
         card_bg = card_bg,
         tile_bg = tile_bg,
         tile_hover = tile_hover,
+        r_card = r_card,
+        r_ctrl = r_ctrl,
+        shadow_card = tk.shadow_card,
+        accent = tk.accent_hex,
+        accent_fg = tk.accent_fg,
+        ar = ar,
+        ag = ag,
+        ab = ab,
     )
 }
 
@@ -320,33 +332,43 @@ fn translate_battery_status(status: &str, ac_online: bool) -> String {
 /// Builds the complete Blaze Power Manager view (reused by both SolarUI Settings
 /// "Güç ve Pil" tab and standalone `solar-shell power`).
 pub fn build_power_manager_view(standalone: bool) -> GtkBox {
-    if let Some(display) = gdk::Display::default() {
-        let provider = CssProvider::new();
-        provider.load_from_string(&power_manager_css());
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_USER + 12,
-        );
+    thread_local! {
+        static PM_CSS_INSTALLED: Cell<bool> = const { Cell::new(false) };
     }
+    PM_CSS_INSTALLED.with(|installed| {
+        if installed.get() {
+            return;
+        }
+        if let Some(display) = gdk::Display::default() {
+            installed.set(true);
+            let provider = CssProvider::new();
+            let init_app = SolarConfig::load().effective_appearance();
+            provider.load_from_string(&power_manager_css_for(&init_app));
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 12,
+            );
+            let provider_live = provider;
+            crate::appearance_sync::install_live_theme_watcher(move |next_app| {
+                provider_live.load_from_string(&power_manager_css_for(next_app));
+            });
+        }
+    });
 
     let root = GtkBox::new(Orientation::Vertical, 12);
     if !standalone {
         let hdr = GtkBox::new(Orientation::Horizontal, 10);
-        let title_col = GtkBox::new(Orientation::Vertical, 2);
+        hdr.set_valign(Align::Center);
+        let title_col = crate::settings_design::build_page_hero_header(
+            "power",
+            t("Güç ve Pil", "Power & Battery"),
+            t(
+                "Pil sağlığı, şarj eşikleri, Serin/Sessiz/Ultra Performans termal fan profilleri ve pil uzatıcı",
+                "Battery health, charge thresholds, Cool/Quiet/Ultra Performance thermal fan profiles, and battery extender",
+            ),
+        );
         title_col.set_hexpand(true);
-        let title = Label::new(Some(t("Güç ve Pil", "Power & Battery")));
-        title.add_css_class("page-title");
-        title.set_halign(Align::Start);
-        let sub = Label::new(Some(t(
-            "Pil sağlığı, şarj eşikleri, Serin/Sessiz/Ultra Performans termal fan profilleri ve pil uzatıcı",
-            "Battery health, charge thresholds, Cool/Quiet/Ultra Performance thermal fan profiles, and battery extender",
-        )));
-        sub.add_css_class("page-subtitle");
-        sub.set_halign(Align::Start);
-        sub.set_wrap(true);
-        title_col.append(&title);
-        title_col.append(&sub);
         hdr.append(&title_col);
 
         let open_standalone_btn = Button::with_label(t("Ayrı pencerede aç", "Open standalone"));

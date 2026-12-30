@@ -6,7 +6,7 @@
 %global __provides_exclude_from ^/usr/lib64/quickshell/qml/Caelestia/.*$
 
 Name:           solarui-caelestia
-Version:        5.14.4
+Version:        5.15.0
 Release:        1%{?dist}
 Summary:        Caelestia Shell v2.6.0 Qt6 QML plugins and Turkish catalog for SolarUI
 License:        GPL-3.0-or-later
@@ -54,6 +54,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/share/caelestia/translations/tr.mo
 
 %changelog
+* Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
+- Align lockstep Requires with solarui 5.15.0-1
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
 - Align lockstep Requires with solarui 5.14.4-1
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1

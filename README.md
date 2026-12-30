@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.14.4
+# Blaze SolarEvolution 5.15.0
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.14.4`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.15.0`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -43,7 +43,15 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.14.4
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.15.0
+
+Bu ozellik ve guncelleme guvenilirligi surumu (`5.15.0`, `+0.01`, Fedora 45 tabanli), bastan tasarlanan **SolarUI Ayarlari v2 (3 Moduler Tasarim Dili Paketi)** motorunu, **`blaze_prime` 60fps 3B SuperWallpaper** paketini ve **guncelleme sonrasi Btrfs geri donus / cokme korumasi** sertlestirmelerini tek atomik DNF5 yukseltmesinde sunar:
+
+- **SolarUI Ayarlari v2 & 3 Moduler Tasarim Dili Paketi (`solarui-5.15.0-1`):** `Ctrl+K` canli arama, `SystemUI'yi yenile` akisi, `Legacy` sifir-animasyon/opak kapisi ve birbirinden tam yalitilmis 3 yerel GTK4+Cairo tasarim dili: **Blaze Kinetic** (stok; saf monokrom omurga, `5x7` nokta-matris basliklar ve Blaze Kor vurgusu), **Solar Glass** (Part 2; optik cam kenarlari, G2 squircle ikonlar ve yatay kapsul anahtarlar) ve **Living Expressive** (Part 3; cevrimdisi Google HCT dinamik renk motoru, 3 bolmeli Pixel HCT pasta renk daireleri, resmi `m3.material.io` Spatial/Effects hareket fizigi, onay/carpi ikonlu `54x32px` anahtarlar, `16px` durak noktali daralan dikey kaydiricilar, Connected Button Groups ve 35-sekil organik vitrin).
+- **Guncelleme Sonrasi Cokme & Btrfs Geri Donus Sertlestirmesi (`blaze-recovery-5.15.0-1`, `blaze-tools-5.15.0-1`, `solarui-config-5.15.0-1`):** `blaze-bootctl` / `blaze-boot-state` icinde `/run/blaze/boot-state.lock` ve `/run/blaze/pending-reboot-after-swap` kilidiyle canli root takasi sonrasinda ayni acilistaki tum Btrfs mutasyonlari ve `blazeos-offline-update` calismasi guvenle ertelenir; mahsur kalmis (stranded) snapshot hedefleri reddedilir; `solarui-config` `%post` korumasina eklenen kural kurulu sistemlerin guncellemesinde `blazeos-postinstall` / `grub2-mkconfig` yeniden tetiklenmesini onler; `blaze-death-screen` ve `60-blaze-io-schedulers.rules` sertlestirildi.
+- **Yeni 60fps 3B SuperWallpaper (`blaze_prime`) & CPE 2.3 Hizalama (`solarui-5.15.0-1`, `blaze-release-5.15.0-1`, `blaze-scap-compat-5.15.0-1`):** Asteroit halkali magma gezegeni `blaze_prime` 60fps dongusu ve gecis paketi eklendi; `blaze-release`, `blaze-scap-compat` ve tum kilitli (`lockstep`) OS paketleri `5.15.0-1.blaze` surumune hizalandi.
+
+## Onceki Surum — Blaze SolarEvolution 5.14.4
 
 Bu kararlılık, dogrulama sıkılastırması ve uyumluluk ince ayar surumu (`5.14.4`, `+0.00.1`, Fedora 45 tabanli), `5.14.3` denetimi sonrasi belirlenen guvenilirlik ve dokumantasyon iyilestirmelerini icerir:
 

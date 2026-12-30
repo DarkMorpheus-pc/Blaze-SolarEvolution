@@ -6,7 +6,7 @@
 %global __provides_exclude_from ^/usr/share/(quickshell|ii-icon-pack|icons)/.*$
 
 Name:           solarui-shells
-Version:        5.14.4
+Version:        5.15.0
 Release:        1%{?dist}
 Summary:        SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack
 License:        GPL-3.0-or-later
@@ -70,6 +70,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
+* Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
+- Align shell assets package with Blaze SolarEvolution 5.15.0
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
 - Align shell assets package with Blaze SolarEvolution 5.14.4
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1

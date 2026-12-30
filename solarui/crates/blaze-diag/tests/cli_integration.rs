@@ -558,7 +558,7 @@ fn pkg_001_ignores_postinstall_liveinst_cleanup_and_pkg_003_tolerates_unprivileg
             "missing     /etc/skel/Desktop/liveinst.desktop\nmissing     /usr/share/applications/liveinst.desktop\nmissing     /etc/systemd/system/multi-user.target.wants/blazeos-postinstall.service\n",
             "",
         ),
-        ("-q solarui-config", 0, "solarui-config-5.14.4-1.blaze.noarch\n", ""),
+        ("-q solarui-config", 0, "solarui-config-5.15.0-1.blaze.noarch\n", ""),
     ]);
 
     let rep = run_diagnostics(&ctx, Some(&[DiagCategory::Packages]));

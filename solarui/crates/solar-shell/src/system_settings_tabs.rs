@@ -405,7 +405,7 @@ fn run_cmd_stdout(program: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn run_cmd_result(program: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run_cmd_result(program: &str, args: &[&str]) -> Result<String, String> {
     match Command::new(program).args(args).env("LC_ALL", "C").output() {
         Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
         Ok(out) => {
@@ -423,7 +423,7 @@ fn run_cmd_result(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn run_timedatectl_privileged(args: &[&str]) -> Result<(), String> {
+pub(crate) fn run_timedatectl_privileged(args: &[&str]) -> Result<(), String> {
     if run_cmd_result("timedatectl", args).is_ok() {
         return Ok(());
     }
@@ -433,7 +433,7 @@ fn run_timedatectl_privileged(args: &[&str]) -> Result<(), String> {
     run_cmd_result("pkexec", &pk_args).map(|_| ())
 }
 
-fn fetch_wifi_snapshot(rescan: bool) -> WifiHardwareSnapshot {
+pub(crate) fn fetch_wifi_snapshot(rescan: bool) -> WifiHardwareSnapshot {
     let mut snap = WifiHardwareSnapshot::default();
 
     let dev_raw = run_cmd_stdout("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE", "device", "status"]);
@@ -521,7 +521,7 @@ fn has_sysfs_bluetooth_adapter() -> bool {
         .unwrap_or(false)
 }
 
-fn fetch_bt_snapshot() -> BtControllerSnapshot {
+pub(crate) fn fetch_bt_snapshot() -> BtControllerSnapshot {
     if !has_sysfs_bluetooth_adapter() {
         return BtControllerSnapshot::default();
     }
@@ -543,7 +543,7 @@ fn fetch_bt_snapshot() -> BtControllerSnapshot {
     }
 }
 
-fn fetch_datetime_status() -> DateTimeStatus {
+pub(crate) fn fetch_datetime_status() -> DateTimeStatus {
     let show_raw = run_cmd_stdout("timedatectl", &["show"]);
     let mut st = if show_raw.contains("Timezone=") {
         parse_timedatectl_show(&show_raw)
@@ -559,7 +559,7 @@ fn fetch_datetime_status() -> DateTimeStatus {
     st
 }
 
-fn fetch_timezones_list() -> Vec<String> {
+pub(crate) fn fetch_timezones_list() -> Vec<String> {
     let raw = run_cmd_stdout("timedatectl", &["list-timezones"]);
     let mut tzs: Vec<String> = raw
         .lines()
@@ -1590,7 +1590,7 @@ fn localized_weekday(wd: chrono::Weekday) -> &'static str {
     }
 }
 
-fn format_localized_date(now: &chrono::DateTime<chrono::Local>) -> String {
+pub(crate) fn format_localized_date(now: &chrono::DateTime<chrono::Local>) -> String {
     use chrono::Datelike;
     format!(
         "{} · {}",

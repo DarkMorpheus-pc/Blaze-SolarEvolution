@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.14.4
+Version:        5.15.0
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -105,6 +105,9 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
+- Ship redesigned SolarUI Settings v2 with 3 modular design language packs (Blaze Kinetic stock, Solar Glass Part 2, Living Expressive Part 3 calibrated to official Material 3 Expressive specs)
+- Include 60fps blaze_prime 3D SuperWallpaper and align runtime OS version fallback to 5.15.0
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
 - Bump BlazeOS runtime crate branding fallback and binaries to 5.14.4
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1

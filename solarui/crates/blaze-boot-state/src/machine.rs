@@ -52,6 +52,7 @@ const ACTIVE_TXN_FILE: &str = "active-transaction.json";
 const DRIVER_GATE_ALERT_FILE: &str = "driver-gate-alert.json";
 const GRUB_SCRIPTS_HASH_FILE: &str = "grub-scripts.sha256";
 const LIVE_RECONCILE_STAMP: &str = "/run/blaze/boot-reconciled";
+const PENDING_REBOOT_AFTER_SWAP_REL: &str = "run/blaze/pending-reboot-after-swap";
 const LOCK_FILE: &str = "boot-state.lock";
 const DEFAULT_MAX_BOOT_ATTEMPTS: u32 = 2;
 
@@ -523,14 +524,25 @@ struct BootStateLock {
 
 impl BootStateLock {
     fn acquire_exclusive(opts: &BootStateOptions) -> Result<Self, BootStateError> {
-        let dir = opts.resolve_blaze_state_dir();
-        fs::create_dir_all(&dir)?;
-        let lock_path = dir.join(LOCK_FILE);
+        // On live systems with active systemd, keep the flock on tmpfs `/run/blaze`
+        // so v1->v2 migration swapping `/var/lib/blaze` can never split the lock inode
+        // or self-deadlock on resumed partial migrations.
+        let lock_path =
+            if is_live_system_root(&opts.target_root) && Path::new("/run/systemd/system").is_dir() {
+                let run_dir = PathBuf::from("/run/blaze");
+                fs::create_dir_all(&run_dir)?;
+                run_dir.join(LOCK_FILE)
+            } else {
+                let dir = opts.resolve_blaze_state_dir();
+                fs::create_dir_all(&dir)?;
+                dir.join(LOCK_FILE)
+            };
         let file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&lock_path)?;
         let fd = file.as_raw_fd();
         loop {
@@ -917,6 +929,7 @@ fn execute_rollback_to_target(
         if let Some(ref info) = btrfs_info {
             let entry = backend.swap_root(info, &target_manifest.root_snapshot, to_id, mode)?;
             record_leftover_subvol(&opts.resolve_blaze_state_dir(), entry.clone())?;
+            write_pending_reboot_after_swap(opts);
             leftover = Some(entry);
         }
         "root".to_owned()
@@ -1038,6 +1051,7 @@ pub fn txn_begin(
 ) -> Result<TxnBeginReport, BootStateError> {
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    ensure_no_pending_reboot_after_swap(opts)?;
 
     let adapter = opts.composite_adapter();
     let Some(info) = backend.detect_root(opts)? else {
@@ -1189,6 +1203,7 @@ pub fn txn_commit(
 ) -> Result<TxnCommitReport, BootStateError> {
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    ensure_no_pending_reboot_after_swap(opts)?;
 
     let store = GenerationStore::new(opts.resolve_gen_root());
     let state_dir = opts.resolve_blaze_state_dir();
@@ -1452,6 +1467,56 @@ fn write_live_reconcile_stamp(path: Option<&Path>) {
     let _ = fs::write(p, b"1\n");
 }
 
+fn pending_reboot_marker_path(opts: &BootStateOptions) -> PathBuf {
+    opts.target_root.join(PENDING_REBOOT_AFTER_SWAP_REL)
+}
+
+fn current_boot_id() -> Option<String> {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn write_pending_reboot_after_swap(opts: &BootStateOptions) {
+    // On live `/` under chroot-based tests without systemd PID 1, `/run` is not a
+    // reboot-cleared tmpfs; only write on live root when systemd is active, or on
+    // non-live temp target roots for deterministic unit/integration testing.
+    if is_live_system_root(&opts.target_root) && !Path::new("/run/systemd/system").is_dir() {
+        return;
+    }
+    let marker = pending_reboot_marker_path(opts);
+    let body = current_boot_id()
+        .map(|id| format!("{id}\n"))
+        .unwrap_or_else(|| "1\n".to_owned());
+    let _ = atomic_write_text(&marker, &body);
+}
+
+fn ensure_no_pending_reboot_after_swap(opts: &BootStateOptions) -> Result<(), BootStateError> {
+    let marker = pending_reboot_marker_path(opts);
+    if !marker.is_file() {
+        return Ok(());
+    }
+    let recorded = fs::read_to_string(&marker).unwrap_or_default();
+    let trimmed = recorded.trim();
+    if is_live_system_root(&opts.target_root)
+        && !trimmed.is_empty()
+        && trimmed != "1"
+    {
+        if let Some(cur) = current_boot_id() {
+            if cur != trimmed {
+                // Stale marker from an earlier boot; remove and proceed cleanly.
+                let _ = fs::remove_file(&marker);
+                return Ok(());
+            }
+        }
+    }
+    Err(BootStateError::Validation(
+        "root subvolume was swapped on this boot; reboot before mutating generations or running updates"
+            .into(),
+    ))
+}
+
 /// Evaluates boot-time state on startup: catches interrupted `PENDING_TXN` power cuts,
 /// decrements `TRIAL(N)` boot counters or triggers rollback on exhaustion, and enforces T9 `BERE`.
 pub fn reconcile_boot(
@@ -1653,6 +1718,7 @@ pub fn reconcile_boot(
                         SwapMode::Restore,
                     )?;
                     record_leftover_subvol(&state_dir, entry.clone())?;
+                    write_pending_reboot_after_swap(opts);
                     leftover = Some(entry);
                 }
                 let pin_opts = opts.pin_options();
@@ -1900,6 +1966,7 @@ pub fn reconcile_boot(
             1,
         )?;
         remove_active_txn(&state_dir);
+        let swapped = leftover.is_some();
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::RolledBackPowerCut,
             active_generation_id: Some(fallback_id),
@@ -1907,7 +1974,7 @@ pub fn reconcile_boot(
             leftover_subvolume: leftover.map(|l| l.subvol_name),
             restored_kernel: restored_kver,
             booted_from_snapshot,
-            reboot_recommended: params.perform_root_swap && booted_from_snapshot,
+            reboot_recommended: params.perform_root_swap && (booted_from_snapshot || swapped),
             adapter_state: next_state,
         });
     }
@@ -2037,6 +2104,8 @@ pub fn reconcile_boot(
                 true,
                 1,
             )?;
+            remove_active_txn(&state_dir);
+            let swapped = leftover.is_some();
             return Ok(ReconcileReport {
                 outcome,
                 active_generation_id: Some(fallback_id),
@@ -2044,7 +2113,7 @@ pub fn reconcile_boot(
                 leftover_subvolume: leftover.map(|l| l.subvol_name),
                 restored_kernel: restored_kver,
                 booted_from_snapshot,
-                reboot_recommended: params.perform_root_swap && booted_from_snapshot,
+                reboot_recommended: params.perform_root_swap && (booted_from_snapshot || swapped),
                 adapter_state: next_state,
             });
         }
@@ -2125,6 +2194,7 @@ pub fn mark_good(
 ) -> Result<MarkGoodReport, BootStateError> {
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    ensure_no_pending_reboot_after_swap(opts)?;
     mark_good_locked(opts, backend, gen_id_override, prune_leftovers, run_gc)
 }
 
@@ -2311,6 +2381,7 @@ pub fn bless_boot(
 ) -> Result<BlessBootReport, BootStateError> {
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    ensure_no_pending_reboot_after_swap(opts)?;
 
     let store = GenerationStore::new(opts.resolve_gen_root());
     let adapter = opts.composite_adapter();
@@ -2434,6 +2505,7 @@ pub fn manual_rollback(
 ) -> Result<RollbackReport, BootStateError> {
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    ensure_no_pending_reboot_after_swap(opts)?;
 
     let store = GenerationStore::new(opts.resolve_gen_root());
     let adapter = opts.composite_adapter();
@@ -2485,6 +2557,7 @@ pub fn manual_rollback(
         })?;
         let entry = backend.swap_root(&info, &target_manifest.root_snapshot, &to_id, mode)?;
         record_leftover_subvol(&opts.resolve_blaze_state_dir(), entry.clone())?;
+        write_pending_reboot_after_swap(opts);
         let rk = if archive_root(&opts.boot_root).join(&to_id).join("artifacts.json").is_file() {
             Some(restore_pinned_kernel_to_boot(&opts.pin_options(), &to_id, "root")?)
         } else {
@@ -2546,6 +2619,7 @@ pub fn create_manual_generation(
 ) -> Result<Manifest, BootStateError> {
     ensure_mutate_allowed(opts)?;
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    ensure_no_pending_reboot_after_swap(opts)?;
 
     let info = backend.detect_root(opts)?.ok_or_else(|| {
         BootStateError::UnsupportedFs("cannot create Btrfs snapshot on non-Btrfs root".into())
@@ -2656,6 +2730,9 @@ pub fn gc_all(
         ensure_mutate_allowed(opts)?;
     }
     let _lock = BootStateLock::acquire_exclusive(opts)?;
+    if !dry_run {
+        ensure_no_pending_reboot_after_swap(opts)?;
+    }
     let store = GenerationStore::new(opts.resolve_gen_root());
     let btrfs_info = backend.detect_root(opts)?;
     gc_generations_and_snapshots_locked(
@@ -2850,4 +2927,418 @@ pub fn sync_limine_config(
         btrfs_info.as_ref().map(|i| i.root_subvol.as_str()),
         &state,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    struct TestBtrfsBackend {
+        root_subvol: String,
+    }
+
+    impl RootBackend for TestBtrfsBackend {
+        fn detect_root(
+            &self,
+            _opts: &BootStateOptions,
+        ) -> Result<Option<BtrfsRootInfo>, BootStateError> {
+            Ok(Some(BtrfsRootInfo {
+                device: "/dev/test-btrfs".into(),
+                root_subvol: self.root_subvol.clone(),
+            }))
+        }
+
+        fn check_preflight(
+            &self,
+            _opts: &BootStateOptions,
+            _strict: bool,
+        ) -> Result<(), BootStateError> {
+            Ok(())
+        }
+
+        fn migrate_v2_if_needed(
+            &self,
+            _opts: &BootStateOptions,
+            _strict: bool,
+        ) -> Result<bool, BootStateError> {
+            Ok(false)
+        }
+
+        fn create_snapshot(
+            &self,
+            _opts: &BootStateOptions,
+            short_name: &str,
+        ) -> Result<String, BootStateError> {
+            Ok(format!(".blaze-snapshots/{short_name}"))
+        }
+
+        fn delete_snapshot(
+            &self,
+            _opts: &BootStateOptions,
+            _snap_ref: &str,
+            _active_subvol: Option<&str>,
+        ) -> Result<bool, BootStateError> {
+            Ok(true)
+        }
+
+        fn swap_root(
+            &self,
+            _info: &BtrfsRootInfo,
+            _snap_ref: &str,
+            target_gen_id: &str,
+            mode: SwapMode,
+        ) -> Result<LeftoverSubvolEntry, BootStateError> {
+            Ok(LeftoverSubvolEntry {
+                subvol_name: "root_old_test".into(),
+                target_gen_id: target_gen_id.to_owned(),
+                mode,
+                created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            })
+        }
+
+        fn cleanup_leftovers(
+            &self,
+            _opts: &BootStateOptions,
+            _info: &BtrfsRootInfo,
+            _store: &GenerationStore,
+        ) -> Result<Vec<String>, BootStateError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn setup_fixture(tmp: &TempDir) -> (BootStateOptions, GenerationStore) {
+        let target = tmp.path().join("target");
+        let boot = target.join("boot");
+        fs::create_dir_all(boot.join("grub2")).unwrap();
+        fs::create_dir_all(boot.join("loader/entries")).unwrap();
+        fs::create_dir_all(target.join("var/lib/blaze")).unwrap();
+        let opts = BootStateOptions {
+            target_root: target.clone(),
+            boot_root: boot.clone(),
+            esp_root: Some(boot.join("efi")),
+            gen_root: Some(target.join("var/lib/blaze/generations")),
+            blaze_state_dir: Some(target.join("var/lib/blaze")),
+            dracut_state_dir: target.join("var/lib/blaze/dracut-state"),
+            grubenv_path: Some(boot.join("grub2/grubenv")),
+            btrfs_device: Some("/dev/test-btrfs".into()),
+            bootloader_override: Some(BootloaderKind::FileOnly),
+        };
+        let store = GenerationStore::new(opts.resolve_gen_root());
+        store.init(2).unwrap();
+        store
+            .create_generation(CreateGenerationParams {
+                id: "gen-good".into(),
+                parent_id: None,
+                layout_version: Some(2),
+                reason: GenerationReason::Manual,
+                max_boot_attempts: 2,
+                root_snapshot: ".blaze-snapshots/gen-good".into(),
+                excluded_subvolumes: Vec::new(),
+                artifacts: Vec::new(),
+                active_kernel: None,
+                package_set_sha256: None,
+                blaze_packages: BTreeMap::new(),
+                ai_transaction_id: None,
+                notes: None,
+            })
+            .unwrap();
+        store
+            .transition("gen-good", GenerationStatus::PendingTxn, None)
+            .unwrap();
+        store
+            .transition("gen-good", GenerationStatus::Trial, None)
+            .unwrap();
+        store
+            .transition("gen-good", GenerationStatus::Good, None)
+            .unwrap();
+        (opts, store)
+    }
+
+    #[test]
+    fn trial_exhausted_live_swap_recommends_reboot_and_blocks_followup_mutations() {
+        let tmp = TempDir::new().unwrap();
+        let (opts, store) = setup_fixture(&tmp);
+        store
+            .create_generation(CreateGenerationParams {
+                id: "gen-trial".into(),
+                parent_id: Some("gen-good".into()),
+                layout_version: Some(2),
+                reason: GenerationReason::DnfOfflineUpgrade,
+                max_boot_attempts: 1,
+                root_snapshot: ".blaze-snapshots/gen-trial".into(),
+                excluded_subvolumes: Vec::new(),
+                artifacts: Vec::new(),
+                active_kernel: None,
+                package_set_sha256: None,
+                blaze_packages: BTreeMap::new(),
+                ai_transaction_id: None,
+                notes: None,
+            })
+            .unwrap();
+        store
+            .transition("gen-trial", GenerationStatus::PendingTxn, None)
+            .unwrap();
+        store
+            .transition("gen-trial", GenerationStatus::Trial, None)
+            .unwrap();
+        // Match boot -8 recording the single allowed attempt before boot -7 reconciles.
+        store.record_boot_attempt("gen-trial").unwrap();
+
+        let adapter = opts.composite_adapter();
+        adapter
+            .save_state(&BootAdapterState {
+                schema_version: 1,
+                blaze_txn: BootTxnFlag::Done,
+                boot_tries: 0,
+                blaze_active_gen: Some("gen-trial".into()),
+                blaze_active_entry: None,
+                blaze_fallback_gen: Some("gen-good".into()),
+                blaze_fallback_entry: None,
+                blaze_fallback_kernel: Some("7.3.10-test".into()),
+                blaze_boot_mode: None,
+                boot_counter: 1,
+                boot_success: 0,
+                bere_escalation: false,
+                post_rollback_guard_gen: None,
+                updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            })
+            .unwrap();
+
+        let backend = TestBtrfsBackend {
+            root_subvol: "root".into(),
+        };
+        let rep = reconcile_boot(
+            &opts,
+            &backend,
+            &ReconcileParams {
+                consume_try: true,
+                perform_root_swap: true,
+                force_fail_reason: None,
+                once_per_boot: true,
+                explicit_rollback_requested: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(rep.outcome, ReconcileOutcome::RolledBackTrialExhausted);
+        assert!(!rep.booted_from_snapshot);
+        assert_eq!(rep.leftover_subvolume.as_deref(), Some("root_old_test"));
+        assert!(rep.reboot_recommended);
+        assert!(pending_reboot_marker_path(&opts).is_file());
+
+        // Follow-up mutations on the old mounted root inode must all fail closed
+        // specifically with the pending-reboot-after-swap validation error.
+        for (label, msg) in [
+            (
+                "txn_begin",
+                txn_begin(&opts, &backend, &TxnBeginParams::default())
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "txn_commit",
+                txn_commit(&opts, &backend, &TxnCommitParams::default())
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "create_manual_generation",
+                create_manual_generation(&opts, &backend, GenerationReason::Manual, None)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "mark_good",
+                mark_good(&opts, &backend, None, false, false)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "bless_boot",
+                bless_boot(&opts, &backend, &BlessBootParams::default())
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "gc_all",
+                gc_all(&opts, &backend, GcPolicy::default(), false)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "manual_rollback",
+                manual_rollback(&opts, &backend, "gen-good", SwapMode::Restore, "retry")
+                    .unwrap_err()
+                    .to_string(),
+            ),
+        ] {
+            assert!(
+                msg.contains("root subvolume was swapped on this boot"),
+                "{label} returned wrong error: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn txn_abort_restore_root_and_manual_rollback_write_swap_marker() {
+        let tmp = TempDir::new().unwrap();
+        let (opts, store) = setup_fixture(&tmp);
+        store
+            .create_generation(CreateGenerationParams {
+                id: "gen-abort".into(),
+                parent_id: Some("gen-good".into()),
+                layout_version: Some(2),
+                reason: GenerationReason::DnfOfflineUpgrade,
+                max_boot_attempts: 1,
+                root_snapshot: ".blaze-snapshots/gen-abort".into(),
+                excluded_subvolumes: Vec::new(),
+                artifacts: Vec::new(),
+                active_kernel: None,
+                package_set_sha256: None,
+                blaze_packages: BTreeMap::new(),
+                ai_transaction_id: None,
+                notes: None,
+            })
+            .unwrap();
+        store
+            .transition("gen-abort", GenerationStatus::PendingTxn, None)
+            .unwrap();
+        let backend = TestBtrfsBackend {
+            root_subvol: "root".into(),
+        };
+        txn_abort(&opts, &backend, Some("gen-abort"), true, "dnf failed").unwrap();
+        assert!(pending_reboot_marker_path(&opts).is_file());
+
+        // Clear marker (simulating reboot) and verify manual_rollback sets it again.
+        fs::remove_file(pending_reboot_marker_path(&opts)).unwrap();
+        manual_rollback(&opts, &backend, "gen-good", SwapMode::Restore, "manual").unwrap();
+        assert!(pending_reboot_marker_path(&opts).is_file());
+    }
+
+    #[test]
+    fn power_cut_live_swap_recommends_reboot_and_no_swap_skips_marker() {
+        let tmp = TempDir::new().unwrap();
+        let (opts, store) = setup_fixture(&tmp);
+        store
+            .create_generation(CreateGenerationParams {
+                id: "gen-cut".into(),
+                parent_id: Some("gen-good".into()),
+                layout_version: Some(2),
+                reason: GenerationReason::DnfOfflineUpgrade,
+                max_boot_attempts: 1,
+                root_snapshot: ".blaze-snapshots/gen-cut".into(),
+                excluded_subvolumes: Vec::new(),
+                artifacts: Vec::new(),
+                active_kernel: None,
+                package_set_sha256: None,
+                blaze_packages: BTreeMap::new(),
+                ai_transaction_id: None,
+                notes: None,
+            })
+            .unwrap();
+        store
+            .transition("gen-cut", GenerationStatus::PendingTxn, None)
+            .unwrap();
+
+        let adapter = opts.composite_adapter();
+        adapter
+            .save_state(&BootAdapterState {
+                schema_version: 1,
+                blaze_txn: BootTxnFlag::Pending,
+                boot_tries: 0,
+                blaze_active_gen: Some("gen-cut".into()),
+                blaze_active_entry: None,
+                blaze_fallback_gen: Some("gen-good".into()),
+                blaze_fallback_entry: None,
+                blaze_fallback_kernel: Some("7.3.10-test".into()),
+                blaze_boot_mode: None,
+                boot_counter: 0,
+                boot_success: 0,
+                bere_escalation: false,
+                post_rollback_guard_gen: None,
+                updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            })
+            .unwrap();
+
+        let backend = TestBtrfsBackend {
+            root_subvol: "root".into(),
+        };
+
+        // Without root swap: must NOT recommend reboot or write swap marker.
+        let dry = reconcile_boot(
+            &opts,
+            &backend,
+            &ReconcileParams {
+                consume_try: true,
+                perform_root_swap: false,
+                force_fail_reason: None,
+                once_per_boot: false,
+                explicit_rollback_requested: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(dry.outcome, ReconcileOutcome::RolledBackPowerCut);
+        assert!(!dry.reboot_recommended);
+        assert!(!pending_reboot_marker_path(&opts).exists());
+
+        // Reset gen-cut to pending_txn and execute with real root swap.
+        let tmp2 = TempDir::new().unwrap();
+        let (opts2, store2) = setup_fixture(&tmp2);
+        store2
+            .create_generation(CreateGenerationParams {
+                id: "gen-cut2".into(),
+                parent_id: Some("gen-good".into()),
+                layout_version: Some(2),
+                reason: GenerationReason::DnfOfflineUpgrade,
+                max_boot_attempts: 1,
+                root_snapshot: ".blaze-snapshots/gen-cut2".into(),
+                excluded_subvolumes: Vec::new(),
+                artifacts: Vec::new(),
+                active_kernel: None,
+                package_set_sha256: None,
+                blaze_packages: BTreeMap::new(),
+                ai_transaction_id: None,
+                notes: None,
+            })
+            .unwrap();
+        store2
+            .transition("gen-cut2", GenerationStatus::PendingTxn, None)
+            .unwrap();
+        opts2
+            .composite_adapter()
+            .save_state(&BootAdapterState {
+                schema_version: 1,
+                blaze_txn: BootTxnFlag::Pending,
+                boot_tries: 0,
+                blaze_active_gen: Some("gen-cut2".into()),
+                blaze_active_entry: None,
+                blaze_fallback_gen: Some("gen-good".into()),
+                blaze_fallback_entry: None,
+                blaze_fallback_kernel: Some("7.3.10-test".into()),
+                blaze_boot_mode: None,
+                boot_counter: 0,
+                boot_success: 0,
+                bere_escalation: false,
+                post_rollback_guard_gen: None,
+                updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            })
+            .unwrap();
+        let rep = reconcile_boot(
+            &opts2,
+            &backend,
+            &ReconcileParams {
+                consume_try: true,
+                perform_root_swap: true,
+                force_fail_reason: None,
+                once_per_boot: false,
+                explicit_rollback_requested: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.outcome, ReconcileOutcome::RolledBackPowerCut);
+        assert!(!rep.booted_from_snapshot);
+        assert!(rep.reboot_recommended);
+        assert!(pending_reboot_marker_path(&opts2).is_file());
+    }
 }

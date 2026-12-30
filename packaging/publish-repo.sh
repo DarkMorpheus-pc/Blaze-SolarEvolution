@@ -62,7 +62,7 @@ core_packages = [
 ]
 manifest = {
     "product": "Blaze SolarEvolution",
-    "series": "5.14.4",
+    "series": "5.15.0",
     "base_fedora": "45",
     "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "repo_url": "https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo/",
@@ -76,7 +76,7 @@ if os.environ.get("BLAZE_UPGRADE_TARGET_VER"):
         "series": os.environ.get("BLAZE_UPGRADE_SERIES", "6.0"),
         "target_releasever": os.environ["BLAZE_UPGRADE_TARGET_VER"],
         "ready": os.environ.get("BLAZE_UPGRADE_READY", "false").lower() == "true",
-        "min_blaze_release": pkgs.get("blaze-release", "5.14.4-1.blaze"),
+        "min_blaze_release": pkgs.get("blaze-release", "5.15.0-1.blaze"),
         "notes": os.environ.get("BLAZE_UPGRADE_NOTES", "Yeni Blaze SolarEvolution ana surum yukseltmesi hazir."),
     }
 with open(os.path.join(repo_dir, "channel.json"), "w", encoding="utf-8") as f:

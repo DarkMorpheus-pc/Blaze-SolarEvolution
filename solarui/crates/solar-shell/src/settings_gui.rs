@@ -16,10 +16,15 @@ use solar_common::{
 };
 use std::cell::{Cell, RefCell};
 use crate::living_flow::{
-    apply_living_flow_theme_dynamic, build_living_flow_topbar, load_png_emblem, FluidCloud,
-    FluidCloudTone, LiveLivingFlowTheme,
+    apply_living_flow_theme_dynamic, load_png_emblem, FluidCloud, FluidCloudTone,
+    LiveLivingFlowTheme,
 };
 use crate::pixel_clock::{PixelClockConfig, PixelClockStyle};
+use crate::settings_design::{
+    build_history_strip, build_page_hero_header, build_settings_topbar, build_squircle_badge,
+    build_system_hero_row, find_page_meta_by_title, generate_settings_design_css,
+    is_legacy_animations_disabled, page_meta, read_blaze_os_version,
+};
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -207,6 +212,9 @@ fn create_symbolic_icon(icon_name: &str, css_class: &str) -> Image {
 }
 
 pub(crate) fn build_page_header(title: &str, subtitle: &str) -> GtkBox {
+    if let Some(meta) = find_page_meta_by_title(title) {
+        return build_page_hero_header(meta.page_id, title, subtitle);
+    }
     let header = GtkBox::new(Orientation::Vertical, 4);
     header.add_css_class("settings-page-header");
 
@@ -295,7 +303,7 @@ pub fn launch_settings_window_with_tab(initial_tab: Option<&str>) {
     main_loop.run();
 }
 
-fn restart_taskbar_if_enabled() {
+pub(crate) fn restart_taskbar_if_enabled() {
     let cfg = SolarConfig::load();
     // Kill existing taskbar instance
     let _ = Command::new("pkill")
@@ -391,7 +399,8 @@ fn generate_settings_extra_css(cfg: &BlazeAppearanceConfig) -> String {
         }}
 
         .settings-kv-row {{
-            padding: 4px 0px;
+            padding: 8px 4px;
+            border-bottom: 1px solid {border_subtle};
         }}
 
         .kv-key {{
@@ -729,6 +738,7 @@ fn generate_settings_extra_css(cfg: &BlazeAppearanceConfig) -> String {
             padding: 4px;
             box-shadow: none;
         }}
+        {design_extra}
     "#,
         tp = tk.text_primary,
         ts = tk.text_secondary,
@@ -754,7 +764,16 @@ fn generate_settings_extra_css(cfg: &BlazeAppearanceConfig) -> String {
         r_card = r_card,
         r_ctrl = r_ctrl,
         r_inner = r_inner,
+        design_extra = generate_settings_design_css(cfg),
     )
+}
+
+#[derive(Clone, Default)]
+struct SettingsKeySlots {
+    focus_search: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    dismiss_search: Rc<RefCell<Option<Rc<dyn Fn() -> bool>>>>,
+    go_back: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    go_forward: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 }
 
 fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
@@ -763,8 +782,8 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     let window = Window::builder()
         .title(t("SolarUI Ayarları", "SolarUI Settings"))
         .decorated(false)
-        .default_width(1060)
-        .default_height(680)
+        .default_width(1140)
+        .default_height(720)
         .resizable(true)
         .build();
 
@@ -774,10 +793,37 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
         glib::Propagation::Proceed
     });
 
+    let key_slots = SettingsKeySlots::default();
     let key_ctrl = gtk4::EventControllerKey::new();
     let win_esc = window.downgrade();
-    key_ctrl.connect_key_pressed(move |_, key, _, _| {
+    let slots_k = key_slots.clone();
+    key_ctrl.connect_key_pressed(move |_, key, _, state| {
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let alt = state.contains(gdk::ModifierType::ALT_MASK);
+        if ctrl && (key == gdk::Key::k || key == gdk::Key::K) {
+            if let Some(ref f) = *slots_k.focus_search.borrow() {
+                f();
+                return glib::Propagation::Stop;
+            }
+        }
+        if alt && key == gdk::Key::Left {
+            if let Some(ref f) = *slots_k.go_back.borrow() {
+                f();
+                return glib::Propagation::Stop;
+            }
+        }
+        if alt && key == gdk::Key::Right {
+            if let Some(ref f) = *slots_k.go_forward.borrow() {
+                f();
+                return glib::Propagation::Stop;
+            }
+        }
         if key == gdk::Key::Escape {
+            if let Some(ref dismiss) = *slots_k.dismiss_search.borrow() {
+                if dismiss() {
+                    return glib::Propagation::Stop;
+                }
+            }
             if let Some(w) = win_esc.upgrade() {
                 w.close();
             }
@@ -788,7 +834,7 @@ fn build_settings_ui(main_loop: glib::MainLoop, initial_tab: Option<&str>) {
     window.add_controller(key_ctrl);
 
     let default_page = resolve_settings_tab_id(initial_tab);
-    populate_settings_window(&window, &main_loop, default_page, None, live_theme);
+    populate_settings_window(&window, &main_loop, default_page, None, live_theme, key_slots);
     window.present();
 }
 
@@ -837,6 +883,7 @@ fn apply_ui_language_change(
     main_loop: &glib::MainLoop,
     active_tab: String,
     live_theme: LiveLivingFlowTheme,
+    key_slots: SettingsKeySlots,
 ) {
     let mut resolved = save_ui_language_pref(pref).unwrap_or_else(|_| ui_lang());
     crate::providers::sync_external_shell_languages(pref);
@@ -870,7 +917,14 @@ fn apply_ui_language_change(
             UiLanguagePref::En => "Interface language set to English",
         };
         let tab_id = resolve_settings_tab_id(Some(&active_tab));
-        populate_settings_window(&win_clone, &loop_clone, tab_id, Some(toast), live_theme);
+        populate_settings_window(
+            &win_clone,
+            &loop_clone,
+            tab_id,
+            Some(toast),
+            live_theme,
+            key_slots,
+        );
     });
 }
 
@@ -880,26 +934,69 @@ fn populate_settings_window(
     default_page: &str,
     initial_toast: Option<&str>,
     live_theme: LiveLivingFlowTheme,
+    key_slots: SettingsKeySlots,
 ) {
     let shell_box = GtkBox::new(Orientation::Vertical, 0);
     shell_box.add_css_class("lf-window-shell");
+    let reduce_motion = is_legacy_animations_disabled();
+    let reduced_motion_flag: Rc<Cell<bool>> = Rc::new(Cell::new(reduce_motion));
+    if reduce_motion {
+        shell_box.add_css_class("lf-reduced-motion");
+    }
+
+    let hero_refreshers: Rc<RefCell<Vec<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(Vec::new()));
+    let appearance_refresh_slot: Rc<RefCell<Option<Rc<dyn Fn(BlazeThemePreset)>>>> =
+        Rc::new(RefCell::new(None));
+    let topbar_sync_slot: Rc<RefCell<Option<Rc<dyn Fn(BlazeThemePreset)>>>> =
+        Rc::new(RefCell::new(None));
 
     let fluid_cloud = FluidCloud::new(
         initial_toast.unwrap_or_else(|| t("Ayarlar güncel", "Settings up to date")),
     );
-    let emblem = create_symbolic_icon("preferences-system-symbolic", "lf-topbar-icon");
+    let nav_slot: Rc<RefCell<Option<Rc<dyn Fn(&str, bool)>>>> = Rc::new(RefCell::new(None));
+    let on_search_nav: Rc<dyn Fn(&str)> = {
+        let ns = nav_slot.clone();
+        Rc::new(move |pid: &str| {
+            if let Some(ref f) = *ns.borrow() {
+                f(pid, true);
+            }
+        })
+    };
+    let on_mode_changed: Rc<dyn Fn(BlazeThemePreset)> = {
+        let ar = appearance_refresh_slot.clone();
+        let hr = hero_refreshers.clone();
+        Rc::new(move |preset: BlazeThemePreset| {
+            if let Some(ref f) = *ar.borrow() {
+                f(preset);
+            }
+            for rf in hr.borrow().iter() {
+                rf();
+            }
+        })
+    };
     let loop_top = main_loop.clone();
-    let topbar = build_living_flow_topbar(
+    let topbar_bundle = build_settings_topbar(
         window,
-        Some(emblem),
         t("SolarUI Ayarları", "SolarUI Settings"),
-        "Blaze SolarEvolution",
-        Some(&fluid_cloud),
-        Some(Box::new(move || loop_top.quit())),
+        &fluid_cloud,
+        live_theme.clone(),
+        reduced_motion_flag.clone(),
+        Box::new(move || loop_top.quit()),
+        on_search_nav,
+        Some(on_mode_changed),
     );
-    shell_box.append(&topbar);
+    *topbar_sync_slot.borrow_mut() = Some(topbar_bundle.sync_quick_mode.clone());
+    shell_box.append(&topbar_bundle.topbar);
 
-    // Two-Pane Graphite Layout: Left Navigation Rail + Right Settings Stage
+    // Wire window-level Ctrl+K and Escape search hooks (safe across TR/EN rebuilds)
+    {
+        let open_fn = topbar_bundle.open_search.clone();
+        *key_slots.focus_search.borrow_mut() = Some(open_fn);
+        let dismiss_fn = topbar_bundle.dismiss_search.clone();
+        *key_slots.dismiss_search.borrow_mut() = Some(dismiss_fn);
+    }
+
+    // Two-Pane Concept C Layout: Left Squircle Navigation Rail + Right Settings Stage
     let split_box = GtkBox::new(Orientation::Horizontal, 0);
     split_box.set_vexpand(true);
     split_box.set_hexpand(true);
@@ -911,11 +1008,15 @@ fn populate_settings_window(
     let sidebar_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
-        .min_content_width(240)
+        .min_content_width(256)
         .vexpand(true)
         .build();
 
     let nav_list = GtkBox::new(Orientation::Vertical, 0);
+
+    let stage_column = GtkBox::new(Orientation::Vertical, 0);
+    stage_column.set_hexpand(true);
+    stage_column.set_vexpand(true);
 
     let stage_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -927,8 +1028,13 @@ fn populate_settings_window(
     let stack = Stack::new();
     stack.set_hhomogeneous(false);
     stack.set_vhomogeneous(false);
-    stack.set_transition_type(StackTransitionType::None);
-    stack.set_transition_duration(0);
+    if reduce_motion {
+        stack.set_transition_type(StackTransitionType::None);
+        stack.set_transition_duration(0);
+    } else {
+        stack.set_transition_type(StackTransitionType::Crossfade);
+        stack.set_transition_duration(190);
+    }
     stack.add_css_class("settings-stage");
 
     let active_page: Rc<RefCell<String>> = Rc::new(RefCell::new(default_page.to_string()));
@@ -937,21 +1043,75 @@ fn populate_settings_window(
         let loop_lang = main_loop.clone();
         let active_page_lang = active_page.clone();
         let theme_lang = live_theme.clone();
+        let slots_lang = key_slots.clone();
         Rc::new(move |pref: UiLanguagePref| {
             let current_tab = active_page_lang.borrow().clone();
-            apply_ui_language_change(pref, &win_lang, &loop_lang, current_tab, theme_lang.clone());
+            apply_ui_language_change(
+                pref,
+                &win_lang,
+                &loop_lang,
+                current_tab,
+                theme_lang.clone(),
+                slots_lang.clone(),
+            );
+        })
+    };
+
+    let apply_reduced_motion: Rc<dyn Fn(bool)> = {
+        let rm_flag = reduced_motion_flag.clone();
+        let shell_w = shell_box.downgrade();
+        let stack_w = stack.downgrade();
+        let rev_w = topbar_bundle.search_revealer.downgrade();
+        let hr = hero_refreshers.clone();
+        Rc::new(move |reduced: bool| {
+            rm_flag.set(reduced);
+            if let Some(sb) = shell_w.upgrade() {
+                if reduced {
+                    sb.add_css_class("lf-reduced-motion");
+                } else {
+                    sb.remove_css_class("lf-reduced-motion");
+                }
+            }
+            if let Some(st) = stack_w.upgrade() {
+                if reduced {
+                    st.set_transition_type(StackTransitionType::None);
+                    st.set_transition_duration(0);
+                } else {
+                    st.set_transition_type(StackTransitionType::Crossfade);
+                    st.set_transition_duration(190);
+                }
+            }
+            if let Some(rv) = rev_w.upgrade() {
+                if reduced {
+                    rv.set_transition_type(gtk4::RevealerTransitionType::None);
+                    rv.set_transition_duration(0);
+                } else {
+                    rv.set_transition_type(gtk4::RevealerTransitionType::Crossfade);
+                    rv.set_transition_duration(160);
+                }
+            }
+            for rf in hr.borrow().iter() {
+                rf();
+            }
         })
     };
 
     // ── BUILD ALL PAGES ───────────────────────────────────────────────────────
-    let personalize_tab =
-        build_personalize_tab(on_lang_change.clone(), live_theme.clone(), fluid_cloud.clone());
+    let personalize_tab = build_personalize_tab(
+        on_lang_change.clone(),
+        live_theme.clone(),
+        fluid_cloud.clone(),
+        reduced_motion_flag.clone(),
+        appearance_refresh_slot.clone(),
+        topbar_sync_slot.clone(),
+        hero_refreshers.clone(),
+    );
     let solarwallpaper_tab = build_solar_wallpaper_tab(fluid_cloud.clone());
     let clock_tab = build_pixel_clock_tab();
     let taskbar_tab = build_taskbar_tab();
     let display_tab = build_display_tab();
     let shell_tab = build_shell_tab();
-    let perf_tab = build_performance_tab(live_theme.clone());
+    let perf_tab = build_performance_tab(live_theme.clone(), apply_reduced_motion);
     let power_tab = crate::power_manager_gui::build_power_manager_view(false);
     let health_tab = build_health_tab();
     let caelestia_tab = build_caelestia_tab();
@@ -1039,8 +1199,9 @@ fn populate_settings_window(
     // Shortcuts & Welcome HUD Page (Interactive Keyboard Shortcuts Center)
     let hud_tab = build_shortcuts_center_tab(fluid_cloud.clone());
 
-    // About Page
-    let about_tab = GtkBox::new(Orientation::Vertical, 8);
+    // About Page (Dynamic OS version + Concept C System Hero Bento Row)
+    let os_ver = read_blaze_os_version();
+    let about_tab = GtkBox::new(Orientation::Vertical, 10);
     about_tab.append(&build_page_header(
         t("Hakkında", "About"),
         t(
@@ -1048,50 +1209,36 @@ fn populate_settings_window(
             "SolarUI version and system platform details",
         ),
     ));
+    let (about_hero, about_hero_refresh) =
+        build_system_hero_row(create_logo_image(36), reduced_motion_flag);
+    hero_refreshers.borrow_mut().push(about_hero_refresh);
+    about_tab.append(&about_hero);
 
-    let a_sec = GtkBox::new(Orientation::Vertical, 12);
+    let a_sec = GtkBox::new(Orientation::Vertical, 8);
     a_sec.add_css_class("section-box");
     a_sec.set_halign(gtk4::Align::Fill);
 
-    let about_id = GtkBox::new(Orientation::Horizontal, 16);
-    let big_logo = create_logo_image(56);
-    big_logo.set_valign(gtk4::Align::Center);
-    about_id.append(&big_logo);
+    let a_head = Label::new(Some(t("Sistem Ayrıntıları", "System Details")));
+    a_head.add_css_class("section-title");
+    a_head.set_halign(gtk4::Align::Start);
+    a_sec.append(&a_head);
 
-    let about_titles = GtkBox::new(Orientation::Vertical, 4);
-    about_titles.set_valign(gtk4::Align::Center);
-
-    let a_name = Label::new(Some("SolarUI"));
-    a_name.add_css_class("section-title");
-    a_name.set_halign(gtk4::Align::Start);
-    about_titles.append(&a_name);
-
-    let a_sig = Label::new(Some(t(
-        "Blaze SolarEvolution 5.12.9 masaüstü ortamı",
-        "Blaze SolarEvolution 5.12.9 desktop environment",
-    )));
+    let a_sig_txt = if ui_lang().is_tr() {
+        format!("SolarUI — Blaze SolarEvolution {} masaüstü ortamı", os_ver)
+    } else {
+        format!("SolarUI — Blaze SolarEvolution {} desktop environment", os_ver)
+    };
+    let a_sig = Label::new(Some(&a_sig_txt));
     a_sig.add_css_class("setting-subtext");
     a_sig.set_halign(gtk4::Align::Start);
-    about_titles.append(&a_sig);
-    about_id.append(&about_titles);
-    a_sec.append(&about_id);
+    a_sec.append(&a_sig);
 
     let sep = Separator::new(Orientation::Horizontal);
     a_sec.append(&sep);
 
     let kern_ver = std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "7.2.x".to_string());
-
-    let os_ver = std::fs::read_to_string("/etc/os-release")
-        .ok()
-        .and_then(|txt| {
-            txt.lines()
-                .find_map(|l| l.strip_prefix("VERSION_ID="))
-                .map(|v| v.trim().trim_matches('"').to_string())
-        })
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "5.12.9".to_string());
+        .unwrap_or_else(|_| "—".to_string());
 
     a_sec.append(&build_kv_row(t("Sürüm", "Version"), &os_ver));
     a_sec.append(&build_kv_row(t("Çekirdek", "Kernel"), &format!("Linux {}", kern_ver)));
@@ -1263,9 +1410,15 @@ fn populate_settings_window(
 
         let btn = Button::new();
         btn.add_css_class("lf-nav-pill");
-        let row_box = GtkBox::new(Orientation::Horizontal, 8);
-        let nav_icon = create_symbolic_icon(icon_name, "settings-nav-icon");
-        row_box.append(&nav_icon);
+        let row_box = GtkBox::new(Orientation::Horizontal, 10);
+        let pmeta = page_meta(page_id);
+        let badge = build_squircle_badge(
+            icon_name,
+            pmeta.badge_top_hex,
+            pmeta.badge_bottom_hex,
+            26,
+        );
+        row_box.append(&badge);
 
         let b_lbl = Label::new(Some(label_txt));
         b_lbl.set_halign(gtk4::Align::Start);
@@ -1283,32 +1436,171 @@ fn populate_settings_window(
     }
 
     let all_btns = Rc::new(nav_buttons);
-    for (page_id, title_str, btn) in all_btns.iter() {
-        let pid = page_id.clone();
-        let t_str = title_str.clone();
-        let btns_ref = all_btns.clone();
-        let stack_ref = stack.clone();
-        let stage_ref = stage_scroll.clone();
+    let all_btn_weaks: Rc<Vec<(String, String, glib::WeakRef<Button>)>> = Rc::new(
+        all_btns
+            .iter()
+            .map(|(id, t_str, b)| (id.clone(), t_str.clone(), b.downgrade()))
+            .collect(),
+    );
+    let history: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(vec![default_page.to_string()]));
+    let hist_pos: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+
+    let back_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let fwd_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let on_back_ui: Rc<dyn Fn()> = {
+        let bs = back_slot.clone();
+        Rc::new(move || {
+            if let Some(ref f) = *bs.borrow() {
+                f();
+            }
+        })
+    };
+    let on_fwd_ui: Rc<dyn Fn()> = {
+        let fs = fwd_slot.clone();
+        Rc::new(move || {
+            if let Some(ref f) = *fs.borrow() {
+                f();
+            }
+        })
+    };
+    let (history_strip, back_btn, fwd_btn, crumb_cat, crumb_page) =
+        build_history_strip(default_page, on_back_ui, on_fwd_ui);
+
+    // Use WeakRefs inside navigate_to so TR/EN rebuilds drop old widget trees & timers cleanly.
+    let navigate_to: Rc<dyn Fn(&str, bool)> = {
+        let btns_ref = all_btn_weaks;
+        let stack_w = stack.downgrade();
+        let stage_w = stage_scroll.downgrade();
         let cloud_nav = fluid_cloud.clone();
         let active_page_nav = active_page.clone();
-        btn.connect_clicked(move |_| {
-            for (other_id, _, other_btn) in btns_ref.iter() {
-                if other_id == &pid {
-                    other_btn.add_css_class("active");
-                } else {
-                    other_btn.remove_css_class("active");
+        let hist_ref = history.clone();
+        let pos_ref = hist_pos.clone();
+        let back_w = back_btn.downgrade();
+        let fwd_w = fwd_btn.downgrade();
+        let c_cat_w = crumb_cat.downgrade();
+        let c_page_w = crumb_page.downgrade();
+        Rc::new(move |pid: &str, push_history: bool| {
+            let mut matched_title: Option<String> = None;
+            for (other_id, title_str, other_btn_w) in btns_ref.iter() {
+                if let Some(other_btn) = other_btn_w.upgrade() {
+                    if other_id == pid {
+                        other_btn.add_css_class("active");
+                        matched_title = Some(title_str.clone());
+                    } else {
+                        other_btn.remove_css_class("active");
+                    }
                 }
             }
-            *active_page_nav.borrow_mut() = pid.clone();
-            stack_ref.set_visible_child_name(&pid);
-            stage_ref.vadjustment().set_value(0.0);
-            cloud_nav.pulse(&t_str, FluidCloudTone::Info, false);
+            if push_history {
+                let mut h = hist_ref.borrow_mut();
+                let cur = pos_ref.get();
+                if h.get(cur).map(|s| s.as_str()) != Some(pid) {
+                    h.truncate(cur + 1);
+                    h.push(pid.to_string());
+                    pos_ref.set(h.len() - 1);
+                }
+            }
+            {
+                let h = hist_ref.borrow();
+                let cur = pos_ref.get();
+                if let Some(b) = back_w.upgrade() {
+                    b.set_sensitive(cur > 0);
+                }
+                if let Some(f) = fwd_w.upgrade() {
+                    f.set_sensitive(cur + 1 < h.len());
+                }
+            }
+            let meta = page_meta(pid);
+            if let Some(cc) = c_cat_w.upgrade() {
+                cc.set_text(meta.category());
+            }
+            if let Some(cp) = c_page_w.upgrade() {
+                cp.set_text(meta.title());
+            }
+            *active_page_nav.borrow_mut() = pid.to_string();
+            if let Some(st) = stack_w.upgrade() {
+                st.set_visible_child_name(pid);
+            }
+            if let Some(sc) = stage_w.upgrade() {
+                sc.vadjustment().set_value(0.0);
+            }
+            if let Some(t_str) = matched_title {
+                cloud_nav.pulse(&t_str, FluidCloudTone::Info, false);
+            }
+        })
+    };
+
+    *nav_slot.borrow_mut() = Some(navigate_to.clone());
+
+    {
+        let nav_b = navigate_to.clone();
+        let h_b = history.clone();
+        let p_b = hist_pos.clone();
+        let f_back: Rc<dyn Fn()> = Rc::new(move || {
+            let cur = p_b.get();
+            if cur > 0 {
+                let prev_id = h_b.borrow()[cur - 1].clone();
+                p_b.set(cur - 1);
+                nav_b(&prev_id, false);
+            }
+        });
+        *back_slot.borrow_mut() = Some(f_back.clone());
+        *key_slots.go_back.borrow_mut() = Some(f_back);
+    }
+    {
+        let nav_f = navigate_to.clone();
+        let h_f = history.clone();
+        let p_f = hist_pos.clone();
+        let f_fwd: Rc<dyn Fn()> = Rc::new(move || {
+            let next_opt = {
+                let h = h_f.borrow();
+                let cur = p_f.get();
+                if cur + 1 < h.len() {
+                    Some((cur + 1, h[cur + 1].clone()))
+                } else {
+                    None
+                }
+            };
+            if let Some((next_pos, next_id)) = next_opt {
+                p_f.set(next_pos);
+                nav_f(&next_id, false);
+            }
+        });
+        *fwd_slot.borrow_mut() = Some(f_fwd.clone());
+        *key_slots.go_forward.borrow_mut() = Some(f_fwd);
+    }
+
+    for (page_id, _, btn) in all_btns.iter() {
+        let pid = page_id.clone();
+        let nav_c = navigate_to.clone();
+        btn.connect_clicked(move |_| {
+            nav_c(&pid, true);
         });
     }
 
-    // Compact TR / EN quick language switcher pinned at the sidebar footer
+    // Break closure slots when this shell_box is torn down during TR/EN rebuilds.
+    {
+        let ns = nav_slot;
+        let bs = back_slot;
+        let fs = fwd_slot;
+        let ar = appearance_refresh_slot;
+        let ts = topbar_sync_slot;
+        let hr = hero_refreshers;
+        shell_box.connect_destroy(move |_| {
+            *ns.borrow_mut() = None;
+            *bs.borrow_mut() = None;
+            *fs.borrow_mut() = None;
+            *ar.borrow_mut() = None;
+            *ts.borrow_mut() = None;
+            hr.borrow_mut().clear();
+        });
+    }
+
+    // Compact TR / EN quick language switcher + dynamic version chip pinned at sidebar footer
+    let sidebar_footer_col = GtkBox::new(Orientation::Vertical, 6);
+    sidebar_footer_col.add_css_class("lf-sidebar-footer");
+
     let sidebar_footer = GtkBox::new(Orientation::Horizontal, 8);
-    sidebar_footer.add_css_class("lf-sidebar-footer");
     sidebar_footer.set_valign(gtk4::Align::Center);
 
     let lang_icon = create_symbolic_icon("preferences-desktop-locale-symbolic", "settings-nav-icon");
@@ -1351,21 +1643,40 @@ fn populate_settings_window(
     });
     lang_seg.append(&en_btn);
     sidebar_footer.append(&lang_seg);
+    sidebar_footer_col.append(&sidebar_footer);
+
+    let ver_chip = Label::new(Some(&format!("SolarEvolution v{}", os_ver)));
+    ver_chip.add_css_class("sd-version-chip");
+    ver_chip.set_halign(gtk4::Align::Start);
+    ver_chip.set_margin_start(4);
+    sidebar_footer_col.append(&ver_chip);
 
     stack.set_visible_child_name(default_page);
     sidebar_scroll.set_child(Some(&nav_list));
     sidebar_pane.append(&sidebar_scroll);
-    sidebar_pane.append(&sidebar_footer);
+    sidebar_pane.append(&sidebar_footer_col);
     stage_scroll.set_child(Some(&stack));
+    stage_column.append(&history_strip);
+    stage_column.append(&stage_scroll);
 
     split_box.append(&sidebar_pane);
-    split_box.append(&stage_scroll);
-    shell_box.append(&split_box);
+    split_box.append(&stage_column);
+
+    let content_overlay = gtk4::Overlay::new();
+    content_overlay.set_vexpand(true);
+    content_overlay.set_hexpand(true);
+    content_overlay.set_child(Some(&split_box));
+    content_overlay.add_overlay(&topbar_bundle.search_revealer);
+    shell_box.append(&content_overlay);
 
     window.set_child(Some(&shell_box));
+    gtk4::prelude::GtkWindowExt::set_focus(window, None::<&gtk4::Widget>);
 }
 
-fn build_performance_tab(live_theme: LiveLivingFlowTheme) -> GtkBox {
+fn build_performance_tab(
+    live_theme: LiveLivingFlowTheme,
+    apply_reduced_motion: Rc<dyn Fn(bool)>,
+) -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
         t("Performans", "Performance"),
@@ -1491,6 +1802,7 @@ fn build_performance_tab(live_theme: LiveLivingFlowTheme) -> GtkBox {
         let _ = sc.save();
         let eff = sc.effective_appearance();
         theme_perf.apply(&eff);
+        apply_reduced_motion(prof == PerformanceProfile::Legacy);
         crate::appearance_sync::sync_system_appearance(&sc);
         restart_taskbar_if_enabled();
     });
@@ -1600,7 +1912,7 @@ fn parse_sentinel_posture_counts(val: &serde_json::Value) -> (u64, u64) {
     (passed, total)
 }
 
-fn probe_live_health_components() -> Vec<(&'static str, String, &'static str)> {
+pub(crate) fn probe_live_health_components() -> Vec<(&'static str, String, &'static str)> {
     // 1. SolarCore / Daemon check
     let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
         .ok()
@@ -2724,7 +3036,7 @@ fn sync_noctalia_json_bar(opacity: Option<f64>) {
     }
 }
 
-fn apply_taskbar_preset(preset: &str) {
+pub(crate) fn apply_taskbar_preset(preset: &str) {
     let mut doc = load_or_create_noctalia_toml();
     let (op, border_opt, radius) = match preset {
         "glass" => (0.32, Some("outline"), 16),
@@ -4667,6 +4979,9 @@ fn build_appearance_preview_canvas(state: Rc<RefCell<BlazeAppearanceConfig>>) ->
 fn build_appearance_section(
     live_theme: LiveLivingFlowTheme,
     fluid_cloud: FluidCloud,
+    appearance_refresh_slot: Rc<RefCell<Option<Rc<dyn Fn(BlazeThemePreset)>>>>,
+    topbar_sync_slot: Rc<RefCell<Option<Rc<dyn Fn(BlazeThemePreset)>>>>,
+    hero_refreshers: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
 ) -> GtkBox {
     let sec = GtkBox::new(Orientation::Vertical, 12);
     sec.add_css_class("section-box");
@@ -4721,6 +5036,8 @@ fn build_appearance_section(
         let theme_c = live_theme.clone();
         let cloud_c = fluid_cloud.clone();
         let reb_c = rebuild_slot.clone();
+        let tb_sync = topbar_sync_slot;
+        let hr = hero_refreshers;
         Rc::new(move |next: BlazeAppearanceConfig, toast: Option<&str>| {
             let prev = st_c.borrow().clone();
             let mut full = SolarConfig::load();
@@ -4738,6 +5055,12 @@ fn build_appearance_section(
                 crate::appearance_sync::reload_active_quickshell_for_icon_change(&full);
             }
             prev_c.queue_draw();
+            if let Some(ref ts) = *tb_sync.borrow() {
+                ts(eff.preset);
+            }
+            for rf in hr.borrow().iter() {
+                rf();
+            }
             if let Some(msg) = toast {
                 cloud_c.pulse(msg, FluidCloudTone::Success, false);
             }
@@ -4746,6 +5069,23 @@ fn build_appearance_section(
             }
         })
     };
+
+    // Sync Personalization UI when the topbar Dark | Glass | Light pill changes theme externally.
+    {
+        let st_ext = state.clone();
+        let prev_ext = preview_canvas.downgrade();
+        let reb_ext = rebuild_slot.clone();
+        *appearance_refresh_slot.borrow_mut() = Some(Rc::new(move |_preset: BlazeThemePreset| {
+            let eff = SolarConfig::load().effective_appearance();
+            *st_ext.borrow_mut() = eff;
+            if let Some(pc) = prev_ext.upgrade() {
+                pc.queue_draw();
+            }
+            if let Some(ref f) = *reb_ext.borrow() {
+                f();
+            }
+        }));
+    }
 
     {
         let commit_r = commit_change.clone();
@@ -4814,7 +5154,21 @@ fn build_appearance_section(
                     dl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                     col.append(&top);
                     col.append(&dl);
-                    btn.set_child(Some(&col));
+
+                    if cur.preset == *preset {
+                        dl.set_margin_end(24);
+                        let ov = gtk4::Overlay::new();
+                        ov.set_child(Some(&col));
+                        let chk = Image::from_icon_name("object-select-symbolic");
+                        chk.set_pixel_size(12);
+                        chk.add_css_class("sd-corner-check");
+                        chk.set_halign(gtk4::Align::End);
+                        chk.set_valign(gtk4::Align::End);
+                        ov.add_overlay(&chk);
+                        btn.set_child(Some(&ov));
+                    } else {
+                        btn.set_child(Some(&col));
+                    }
 
                     let chosen = *preset;
                     let c_btn = commit_in.clone();
@@ -5522,6 +5876,10 @@ fn build_personalize_tab(
     on_lang_change: Rc<dyn Fn(UiLanguagePref)>,
     live_theme: LiveLivingFlowTheme,
     fluid_cloud: FluidCloud,
+    reduced_motion_flag: Rc<Cell<bool>>,
+    appearance_refresh_slot: Rc<RefCell<Option<Rc<dyn Fn(BlazeThemePreset)>>>>,
+    topbar_sync_slot: Rc<RefCell<Option<Rc<dyn Fn(BlazeThemePreset)>>>>,
+    hero_refreshers: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
 ) -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 8);
     tab.append(&build_page_header(
@@ -5532,8 +5890,20 @@ fn build_personalize_tab(
         ),
     ));
 
+    // Concept C Hero Bento Row: Blaze SolarEvolution identity + Storage + Concentric Rings
+    let (hero_row, hero_refresh) =
+        build_system_hero_row(create_logo_image(36), reduced_motion_flag);
+    hero_refreshers.borrow_mut().push(hero_refresh);
+    tab.append(&hero_row);
+
     // Focal-Point Section: System Appearance & Live Frosted Glass Preview
-    tab.append(&build_appearance_section(live_theme, fluid_cloud.clone()));
+    tab.append(&build_appearance_section(
+        live_theme,
+        fluid_cloud.clone(),
+        appearance_refresh_slot,
+        topbar_sync_slot,
+        hero_refreshers,
+    ));
 
     // Section 0: Interface Language Selector (Auto / Türkçe / English)
     let lang_sec = GtkBox::new(Orientation::Vertical, 10);
@@ -8806,7 +9176,7 @@ fn load_scaled_picture_async(pic: &gtk4::Picture, path: String, max_w: i32, max_
     });
 }
 
-fn run_sddm_customize_async(
+pub(crate) fn run_sddm_customize_async(
     args: Vec<String>,
     on_done: impl FnOnce(Result<(), String>) + 'static,
 ) {

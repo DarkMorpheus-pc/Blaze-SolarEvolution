@@ -7,6 +7,25 @@ plymouth_call() {
     /usr/bin/plymouth "$@" >/dev/null 2>&1 || :
 }
 
+# Never execute an offline update against an old root subvolume inode after
+# blaze-boot-reconcile swapped `root` on this same boot. Reboot cleanly first.
+SWAP_REBOOT_MARKER="/run/blaze/pending-reboot-after-swap"
+if [ -f "$SWAP_REBOOT_MARKER" ]; then
+    _marker_boot_id="$(tr -d '[:space:]' < "$SWAP_REBOOT_MARKER" 2>/dev/null || true)"
+    _cur_boot_id="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+    if [ -z "$_marker_boot_id" ] || [ "$_marker_boot_id" = "1" ] || [ -z "$_cur_boot_id" ] || [ "$_marker_boot_id" = "$_cur_boot_id" ]; then
+        plymouth_call display-message --text="Geri yükleme tamamlandı; güncelleme için sistem yeniden başlatılıyor…"
+        echo "blazeos-offline-update: ${SWAP_REBOOT_MARKER} active for this boot; deferring offline update and rebooting." >&2
+        sync
+        /usr/bin/systemctl --no-block --ignore-inhibitors reboot >/dev/null 2>&1 \
+            || /usr/bin/systemctl --no-block start --job-mode=replace-irreversibly reboot.target >/dev/null 2>&1 \
+            || /usr/sbin/reboot \
+            || :
+        exit 0
+    fi
+    rm -f "$SWAP_REBOOT_MARKER" 2>/dev/null || :
+fi
+
 UPGRADE_TARGET_FILE="/var/lib/blazeos/pending-system-upgrade-releasever"
 PENDING_VER=""
 if [ -f "$UPGRADE_TARGET_FILE" ]; then

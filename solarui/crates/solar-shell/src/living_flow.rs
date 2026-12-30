@@ -163,6 +163,13 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         "rgba(237, 237, 237, 0.28)"
     };
     let slider_knob = if tk.is_light { "#ffffff" } else { "#f4f4f5" };
+    let slider_center = if tk.is_light {
+        "#ffffff"
+    } else if tk.accent_fg == "#09090b" || tk.accent_fg == "#171717" {
+        "#18181b"
+    } else {
+        "#ffffff"
+    };
     let r_win = tk.radius_window;
     let r_card = tk.radius_card;
     let r_ctrl = tk.radius_control;
@@ -359,7 +366,7 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         color: {danger};
     }}
 
-    /* Surface Cards (Better-UI 3-Layer Shadow in Light, Hairline + Specular in Dark/Glass) */
+    /* Surface Cards (ColorOS 17 Specular Glass Rim + OriginOS 6 Soft Ambient Shadow) */
     .lf-card,
     .section-box,
     .installer-card {{
@@ -368,11 +375,11 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         border: 1px solid {card_border};
         border-radius: {r_card}px;
         padding: {pad_card}px 20px;
-        margin-bottom: 16px;
+        margin-bottom: 14px;
         box-shadow: {shadow_card};
-        transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-                    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-                    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
     }}
 
     .lf-card:hover,
@@ -566,11 +573,11 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         transform: scale(0.98);
     }}
 
-    /* Sidebar & Navigation Rows */
+    /* Sidebar & Floating Glass Navigation Pills (ColorOS 17 + OriginOS 6) */
     .lf-sidebar {{
         background-color: {canvas_bg};
         border-right: 1px solid {border_subtle};
-        padding: 12px 8px;
+        padding: 12px 10px;
     }}
 
     .lf-nav-pill {{
@@ -579,16 +586,18 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         color: {ts};
         border: 1px solid transparent;
         border-radius: {r_ctrl}px;
-        min-height: 36px;
+        min-height: 38px;
         padding: 6px 12px 6px {pad_icon}px;
-        margin-bottom: 4px;
+        margin-bottom: 3px;
         font-size: 13.5px;
         font-weight: 400;
         letter-spacing: 0px;
         box-shadow: none;
-        transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-                    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-                    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
     }}
 
     .lf-nav-pill:hover {{
@@ -596,13 +605,16 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         color: {tp};
     }}
 
+    .lf-nav-pill:active {{
+        transform: scale(0.985);
+    }}
+
     .lf-nav-pill.active {{
         background-color: {accent_soft};
         color: {tp};
         font-weight: 600;
         border: 1px solid {accent_border};
-        border-left: 2px solid {accent};
-        box-shadow: none;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba({ar}, {ag}, {ab}, 0.14);
     }}
 
     .lf-step-pill {{
@@ -783,14 +795,14 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
     checkbutton > check {{
         background-color: {input_bg};
         background-image: none;
-        border: 1px solid {border_strong};
-        border-radius: 4px;
-        min-width: 16px;
-        min-height: 16px;
+        border: 1.5px solid {border_strong};
+        border-radius: 6px;
+        min-width: 18px;
+        min-height: 18px;
         margin-right: 8px;
         color: {accent_fg};
-        transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-                    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
     }}
 
     checkbutton:checked > check {{
@@ -799,52 +811,95 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         color: {accent_fg};
     }}
 
+    /* ColorOS 17 Chunky Pill Switch */
     switch {{
         background-color: {raised_bg};
         background-image: none;
         border: 1px solid {border_default};
         border-radius: 999px;
-        min-width: 40px;
-        min-height: 24px;
-        transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-                    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        min-width: 46px;
+        min-height: 26px;
+        box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
+        transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+                    border-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+                    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
     }}
 
     switch:checked {{
         background-color: {accent};
         border-color: {accent};
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 10px rgba({ar}, {ag}, {ab}, 0.28);
     }}
 
     switch > slider {{
         background-color: {slider_knob};
         background-image: none;
         border-radius: 999px;
-        min-width: 18px;
-        min-height: 18px;
+        min-width: 20px;
+        min-height: 20px;
         margin: 2px;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.20);
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.24);
+        transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
     }}
 
+    /* OriginOS 6 Thin-Track Hollow-Ring Slider */
     scale trough {{
         background-color: {raised_bg};
-        border: 1px solid {border_subtle};
+        border: none;
         border-radius: 999px;
-        min-height: 6px;
+        min-height: 4px;
     }}
 
     scale highlight {{
         background-color: {accent};
         border-radius: 999px;
-        min-height: 6px;
+        min-height: 4px;
     }}
 
     scale slider {{
-        background-color: {slider_knob};
-        border: 1px solid {border_strong};
+        background-color: {slider_center};
+        border: 2.5px solid {accent};
         border-radius: 999px;
-        min-width: 16px;
-        min-height: 16px;
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+        min-width: 14px;
+        min-height: 14px;
+        margin: -6px;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.26);
+        transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    }}
+
+    scale slider:hover {{
+        transform: scale(1.12);
+        box-shadow: 0 2px 10px rgba({ar}, {ag}, {ab}, 0.36);
+    }}
+
+    /* Legacy / Reduced-Motion Gate (AGENTS.md Rule 6) */
+    .lf-reduced-motion,
+    .lf-reduced-motion *,
+    .lf-reduced-motion button,
+    .lf-reduced-motion entry,
+    .lf-reduced-motion switch,
+    .lf-reduced-motion switch > slider,
+    .lf-reduced-motion scale slider,
+    .lf-reduced-motion checkbutton > check,
+    .lf-reduced-motion scrollbar slider,
+    .lf-reduced-motion .lf-card,
+    .lf-reduced-motion .section-box,
+    .lf-reduced-motion .sd-hero-card,
+    .lf-reduced-motion .sd-search-pill,
+    .lf-reduced-motion .wp-card,
+    .lf-reduced-motion .monitor-card,
+    .lf-reduced-motion .settings-nav-icon,
+    .lf-reduced-motion .lf-nav-pill,
+    .lf-reduced-motion .lf-fluid-cloud {{
+        transition: none;
+    }}
+
+    .lf-reduced-motion scale slider:hover,
+    .lf-reduced-motion .lf-win-btn:active,
+    .lf-reduced-motion .lf-btn-primary:active,
+    .lf-reduced-motion .lf-nav-pill:active {{
+        transform: none;
     }}
 
     progressbar > text {{
@@ -945,6 +1000,7 @@ pub fn generate_living_flow_css(cfg: &BlazeAppearanceConfig) -> String {
         scroll_thumb = scroll_thumb,
         scroll_thumb_hover = scroll_thumb_hover,
         slider_knob = slider_knob,
+        slider_center = slider_center,
         r_win = r_win,
         r_card = r_card,
         r_ctrl = r_ctrl,
@@ -1223,5 +1279,7 @@ mod tests {
         assert!(glass_light.contains("background-color: transparent;"));
         assert!(glass_light.contains("#14171f"));
         assert!(!glass_light.contains("inset 0 1px 0 inset"));
+        assert!(glass_light.contains(".lf-reduced-motion"));
+        assert!(glass_light.contains("transform: none;"));
     }
 }

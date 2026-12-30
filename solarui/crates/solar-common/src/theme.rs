@@ -1,4 +1,6 @@
 use material_colors::color::Argb;
+use material_colors::hct::Hct;
+use material_colors::scheme::variant::{SchemeExpressive, SchemeTonalSpot, SchemeVibrant};
 use material_colors::theme::ThemeBuilder;
 use serde::{Deserialize, Serialize};
 
@@ -232,6 +234,340 @@ fn argb_to_hex(argb: Argb) -> String {
 
 use crate::config::{StudioDensityMode, StudioRadiusScale, StudioThemeConfig, StudioThemePreset};
 
+/// First-class modular BlazeOS Design Language Pack selector.
+/// Switching packs triggers a non-destructive Android-style SystemUI reload
+/// (re-initializing icons, geometry, telemetry widgets, Niri blur/corners, and first-party apps).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlazeDesignLanguage {
+    /// Part 1 (Stock Default): OriginOS/ColorOS borderless card ergonomics fused with
+    /// Nothing OS 3.5 monochrome 90/8/2 hardware telemetry, Blaze Ember focal dots,
+    /// and pure circular 5x7 LED dot-matrix brand wordmarks.
+    #[default]
+    #[serde(alias = "kinetic", alias = "blaze_kinetic")]
+    BlazeKinetic,
+    /// Part 2: Oppo Living Flow + Apple Liquid Glass specular surfaces + OriginOS calm.
+    #[serde(alias = "glass", alias = "solar_glass")]
+    SolarGlass,
+    /// Part 3: Google Material 3 Expressive wallpaper-tinted dynamics + OriginOS breathing space.
+    #[serde(alias = "expressive", alias = "living_expressive")]
+    LivingExpressive,
+}
+
+impl BlazeDesignLanguage {
+    pub const ALL: [BlazeDesignLanguage; 3] = [
+        BlazeDesignLanguage::BlazeKinetic,
+        BlazeDesignLanguage::SolarGlass,
+        BlazeDesignLanguage::LivingExpressive,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::BlazeKinetic => "blaze-kinetic",
+            Self::SolarGlass => "solar-glass",
+            Self::LivingExpressive => "living-expressive",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::BlazeKinetic => "Blaze Kinetic",
+            Self::SolarGlass => "Solar Glass",
+            Self::LivingExpressive => "Living Expressive",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::BlazeKinetic => crate::t(
+                "Mat monokrom omurga, 5x7 nokta-matris ve Blaze Kor vurgusu",
+                "Matte monochrome spine, 5x7 dot-matrix & Blaze Ember",
+            ),
+            Self::SolarGlass => crate::t(
+                "Living Flow + Liquid Glass optik cam kenarları",
+                "Living Flow + Liquid Glass optical specular edges",
+            ),
+            Self::LivingExpressive => crate::t(
+                "Material 3 Expressive dinamik renk + OriginOS boşluk",
+                "Material 3 Expressive dynamic color + OriginOS space",
+            ),
+        }
+    }
+
+    pub fn is_implemented(self) -> bool {
+        matches!(
+            self,
+            Self::BlazeKinetic | Self::SolarGlass | Self::LivingExpressive
+        )
+    }
+
+    pub fn part_badge(self) -> &'static str {
+        match self {
+            Self::BlazeKinetic => crate::t("STOK", "STOCK"),
+            Self::SolarGlass => "PART 2",
+            Self::LivingExpressive => "PART 3",
+        }
+    }
+
+    /// Signature default focal accent hex for each design language pack.
+    /// Both Dark and Light defaults are verified for WCAG AA contrast (>= 4.5:1)
+    /// against their computed `accent_fg_for_hex` foreground ink.
+    pub fn default_accent_hex(self, is_light: bool) -> &'static str {
+        match (self, is_light) {
+            (Self::BlazeKinetic, false) => "#e02626",
+            (Self::BlazeKinetic, true) => "#d71921",
+            (Self::SolarGlass, false) => "#38bdf8",
+            (Self::SolarGlass, true) => "#0071e3",
+            (Self::LivingExpressive, false) => "#d0bcff",
+            (Self::LivingExpressive, true) => "#6750a4",
+        }
+    }
+}
+
+/// Google Material 3 Expressive HCT dynamic color harmony selector for
+/// `BlazeDesignLanguage::LivingExpressive` (powered by `material_colors`):
+/// - `TonalSpot` (default): Google's official Android 16 QPR1 velvety tonal harmony
+///   (plush `primaryContainer` surfaces without neon gamut clipping).
+/// - `Vibrant`: heightened chroma on `primary` with vivid rotated secondary & tertiary containers.
+/// - `Expressive`: Google's bold `+240 deg` artistic multi-hue expressive triad.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlazeExpressiveScheme {
+    #[default]
+    #[serde(
+        alias = "tonal",
+        alias = "dengeli",
+        alias = "yumusak",
+        alias = "soft",
+        alias = "pastel",
+        alias = "tonal_spot"
+    )]
+    TonalSpot,
+    #[serde(alias = "canli", alias = "vivid")]
+    Vibrant,
+    #[serde(alias = "artistik", alias = "playful", alias = "ifade")]
+    Expressive,
+}
+
+impl BlazeExpressiveScheme {
+    pub const ALL: [BlazeExpressiveScheme; 3] = [
+        BlazeExpressiveScheme::TonalSpot,
+        BlazeExpressiveScheme::Vibrant,
+        BlazeExpressiveScheme::Expressive,
+    ];
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Vibrant,
+            2 => Self::Expressive,
+            _ => Self::TonalSpot,
+        }
+    }
+
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::TonalSpot => 0,
+            Self::Vibrant => 1,
+            Self::Expressive => 2,
+        }
+    }
+}
+
+/// Full Google HCT Material 3 Expressive tonal color palette resolved dynamically
+/// from any seed hex, polarity (`is_light`), and `BlazeExpressiveScheme` variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedExpressivePalette {
+    pub is_light: bool,
+    pub primary: String,
+    pub on_primary: String,
+    pub primary_container: String,
+    pub on_primary_container: String,
+    pub secondary: String,
+    pub on_secondary: String,
+    pub secondary_container: String,
+    pub on_secondary_container: String,
+    pub tertiary: String,
+    pub on_tertiary: String,
+    pub tertiary_container: String,
+    pub on_tertiary_container: String,
+    pub surface: String,
+    pub surface_container_lowest: String,
+    pub surface_container_low: String,
+    pub surface_container: String,
+    pub surface_container_high: String,
+    pub surface_container_highest: String,
+    pub on_surface: String,
+    pub on_surface_variant: String,
+    pub outline: String,
+    pub outline_variant: String,
+    pub primary_rgb: (u8, u8, u8),
+    pub secondary_rgb: (u8, u8, u8),
+    pub tertiary_rgb: (u8, u8, u8),
+    pub surface_rgb: (u8, u8, u8),
+    pub surface_low_rgb: (u8, u8, u8),
+    pub primary_container_rgb: (u8, u8, u8),
+    pub on_primary_container_rgb: (u8, u8, u8),
+    pub secondary_container_rgb: (u8, u8, u8),
+    pub on_secondary_container_rgb: (u8, u8, u8),
+    pub tertiary_container_rgb: (u8, u8, u8),
+    pub on_tertiary_container_rgb: (u8, u8, u8),
+}
+
+/// Resolves a complete WCAG-verified Google HCT Material 3 Expressive dynamic tonal
+/// scheme directly from `seed_hex`, `is_light`, and `BlazeExpressiveScheme`.
+pub fn resolve_expressive_palette(
+    seed_hex: &str,
+    is_light: bool,
+    variant: BlazeExpressiveScheme,
+) -> ResolvedExpressivePalette {
+    // Normalize dark pastel stock lavender `#d0bcff` back to vibrant seed `#6750a4`
+    // so HCT chroma stays lush across Light/Dark polarity switches.
+    let effective_seed = if seed_hex.eq_ignore_ascii_case("#d0bcff") {
+        "#6750a4"
+    } else {
+        seed_hex
+    };
+    let (sr, sg, sb) = hex_to_rgb(effective_seed);
+    let hct = Hct::new(Argb::new(255, sr, sg, sb));
+    let is_dark = !is_light;
+    let ds = match variant {
+        BlazeExpressiveScheme::Vibrant => SchemeVibrant::new(hct, is_dark, None).scheme,
+        BlazeExpressiveScheme::TonalSpot => SchemeTonalSpot::new(hct, is_dark, None).scheme,
+        BlazeExpressiveScheme::Expressive => SchemeExpressive::new(hct, is_dark, None).scheme,
+    };
+
+    let rgb = |a: Argb| (a.red, a.green, a.blue);
+    let p = ds.primary();
+    let s = ds.secondary();
+    let t = ds.tertiary();
+    let sf = ds.surface();
+    let sfl = ds.surface_container_low();
+    let pc = ds.primary_container();
+    let opc = ds.on_primary_container();
+    let sc = ds.secondary_container();
+    let osc = ds.on_secondary_container();
+    let tc = ds.tertiary_container();
+    let otc = ds.on_tertiary_container();
+
+    ResolvedExpressivePalette {
+        is_light,
+        primary: argb_to_hex(p),
+        on_primary: argb_to_hex(ds.on_primary()),
+        primary_container: argb_to_hex(pc),
+        on_primary_container: argb_to_hex(opc),
+        secondary: argb_to_hex(s),
+        on_secondary: argb_to_hex(ds.on_secondary()),
+        secondary_container: argb_to_hex(sc),
+        on_secondary_container: argb_to_hex(osc),
+        tertiary: argb_to_hex(t),
+        on_tertiary: argb_to_hex(ds.on_tertiary()),
+        tertiary_container: argb_to_hex(tc),
+        on_tertiary_container: argb_to_hex(otc),
+        surface: argb_to_hex(sf),
+        surface_container_lowest: argb_to_hex(ds.surface_container_lowest()),
+        surface_container_low: argb_to_hex(sfl),
+        surface_container: argb_to_hex(ds.surface_container()),
+        surface_container_high: argb_to_hex(ds.surface_container_high()),
+        surface_container_highest: argb_to_hex(ds.surface_container_highest()),
+        on_surface: argb_to_hex(ds.on_surface()),
+        on_surface_variant: argb_to_hex(ds.on_surface_variant()),
+        outline: argb_to_hex(ds.outline()),
+        outline_variant: argb_to_hex(ds.outline_variant()),
+        primary_rgb: rgb(p),
+        secondary_rgb: rgb(s),
+        tertiary_rgb: rgb(t),
+        surface_rgb: rgb(sf),
+        surface_low_rgb: rgb(sfl),
+        primary_container_rgb: rgb(pc),
+        on_primary_container_rgb: rgb(opc),
+        secondary_container_rgb: rgb(sc),
+        on_secondary_container_rgb: rgb(osc),
+        tertiary_container_rgb: rgb(tc),
+        on_tertiary_container_rgb: rgb(otc),
+    }
+}
+
+/// Apple Liquid Glass material density selector for `BlazeDesignLanguage::SolarGlass`
+/// (matching macOS Tahoe 26 / iOS 26.1 System Settings > Appearance):
+/// - `Regular` (default): balanced translucent refractive glass + crisp specular rims
+/// - `Clear`: higher translucency and heightened optical specular edge highlights
+/// - `Frosted`: calmer high-contrast tinted glass for maximum legibility
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlazeGlassMaterial {
+    #[default]
+    #[serde(alias = "normal", alias = "balanced")]
+    Regular,
+    #[serde(alias = "berrak", alias = "transparent")]
+    Clear,
+    #[serde(alias = "mat", alias = "tinted", alias = "opaque")]
+    Frosted,
+}
+
+impl BlazeGlassMaterial {
+    pub const ALL: [BlazeGlassMaterial; 3] = [
+        BlazeGlassMaterial::Regular,
+        BlazeGlassMaterial::Clear,
+        BlazeGlassMaterial::Frosted,
+    ];
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Clear,
+            2 => Self::Frosted,
+            _ => Self::Regular,
+        }
+    }
+
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::Regular => 0,
+            Self::Clear => 1,
+            Self::Frosted => 2,
+        }
+    }
+}
+
+/// Nothing OS 5.0 three-voice page header typography selector for `BlazeKinetic`.
+/// - `EditorialSerif` (default): light architectural Serif (`Noto Serif`, 31px, 400)
+/// - `DotMatrix`: pure-Rust Cairo `5x7` circular LED dot-matrix headers
+/// - `CleanSans`: calm Swiss grotesk sans-serif
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlazeTitleStyle {
+    #[default]
+    #[serde(alias = "serif", alias = "editorial_serif")]
+    EditorialSerif,
+    #[serde(alias = "dot", alias = "dot_matrix", alias = "ndot")]
+    DotMatrix,
+    #[serde(alias = "sans", alias = "clean_sans")]
+    CleanSans,
+}
+
+impl BlazeTitleStyle {
+    pub const ALL: [BlazeTitleStyle; 3] = [
+        BlazeTitleStyle::EditorialSerif,
+        BlazeTitleStyle::DotMatrix,
+        BlazeTitleStyle::CleanSans,
+    ];
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::DotMatrix,
+            2 => Self::CleanSans,
+            _ => Self::EditorialSerif,
+        }
+    }
+
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::EditorialSerif => 0,
+            Self::DotMatrix => 1,
+            Self::CleanSans => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlazeThemeCategory {
     Dark,
@@ -461,6 +797,12 @@ impl BlazeAccentSwatch {
 
 pub const BLAZE_ACCENT_SWATCHES: &[BlazeAccentSwatch] = &[
     BlazeAccentSwatch {
+        id: "blaze-crimson",
+        name_tr: "Blaze Kor",
+        name_en: "Blaze Crimson",
+        hex: "#e02626",
+    },
+    BlazeAccentSwatch {
         id: "ice-blue",
         name_tr: "Buz Mavi",
         name_en: "Ice Blue",
@@ -491,6 +833,12 @@ pub const BLAZE_ACCENT_SWATCHES: &[BlazeAccentSwatch] = &[
         hex: "#2563eb",
     },
     BlazeAccentSwatch {
+        id: "expressive-iris",
+        name_tr: "İris Lavanta",
+        name_en: "Iris Lavender",
+        hex: "#6750a4",
+    },
+    BlazeAccentSwatch {
         id: "monochrome",
         name_tr: "Monokrom",
         name_en: "Monochrome",
@@ -500,6 +848,26 @@ pub const BLAZE_ACCENT_SWATCHES: &[BlazeAccentSwatch] = &[
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BlazeAppearanceConfig {
+    /// Active modular BlazeOS Design Language Pack (stock default: `BlazeKinetic`).
+    #[serde(default)]
+    pub design_language: BlazeDesignLanguage,
+    /// Apple Liquid Glass material density (`Regular`, `Clear`, or `Frosted`) used when
+    /// `design_language == BlazeDesignLanguage::SolarGlass`.
+    #[serde(default)]
+    pub glass_material: BlazeGlassMaterial,
+    /// Google Material 3 Expressive HCT dynamic color harmony variant (`Vibrant`,
+    /// `TonalSpot`, or `Expressive`) used when `design_language == BlazeDesignLanguage::LivingExpressive`.
+    #[serde(default)]
+    pub expressive_scheme: BlazeExpressiveScheme,
+    /// Optional Nothing OS 5.0 three-voice page header style (`EditorialSerif` default,
+    /// `DotMatrix`, or `CleanSans`). `None` falls back to `dot_matrix_titles` for
+    /// backwards compatibility with pre-5.0 configs, otherwise `EditorialSerif`.
+    #[serde(default)]
+    pub title_style: Option<BlazeTitleStyle>,
+    /// Legacy boolean flag for 5x7 circular dot-matrix page titles in Settings
+    /// (brand wordmarks like `BLAZE SOLAREVOLUTION` always render in dot-matrix under BlazeKinetic).
+    #[serde(default)]
+    pub dot_matrix_titles: bool,
     #[serde(default)]
     pub preset: BlazeThemePreset,
     #[serde(default = "default_blaze_accent_hex")]
@@ -578,6 +946,11 @@ fn default_animation_speed() -> f32 {
 impl Default for BlazeAppearanceConfig {
     fn default() -> Self {
         Self {
+            design_language: BlazeDesignLanguage::default(),
+            glass_material: BlazeGlassMaterial::default(),
+            expressive_scheme: BlazeExpressiveScheme::default(),
+            title_style: None,
+            dot_matrix_titles: false,
             preset: BlazeThemePreset::AntigravityObsidian,
             accent_hex: default_blaze_accent_hex(),
             radius_scale: StudioRadiusScale::Balanced,
@@ -602,6 +975,11 @@ impl Default for BlazeAppearanceConfig {
 impl BlazeAppearanceConfig {
     pub fn from_legacy_studio(st: &StudioThemeConfig) -> Self {
         Self {
+            design_language: BlazeDesignLanguage::default(),
+            glass_material: BlazeGlassMaterial::default(),
+            expressive_scheme: BlazeExpressiveScheme::default(),
+            title_style: None,
+            dot_matrix_titles: false,
             preset: BlazeThemePreset::from_studio_preset(st.preset),
             accent_hex: normalize_hex_color(&st.accent_hex),
             radius_scale: st.radius_scale,
@@ -642,6 +1020,24 @@ impl BlazeAppearanceConfig {
 
     pub fn clamped_border_contrast(&self) -> u8 {
         self.border_contrast.clamp(20, 100)
+    }
+
+    /// Resolves effective Nothing OS 5.0 three-voice display header style, preserving
+    /// backwards compatibility with configs that only set `dot_matrix_titles = true`.
+    pub fn effective_title_style(&self) -> BlazeTitleStyle {
+        if let Some(style) = self.title_style {
+            style
+        } else if self.dot_matrix_titles {
+            BlazeTitleStyle::DotMatrix
+        } else {
+            BlazeTitleStyle::EditorialSerif
+        }
+    }
+
+    /// Updates both `title_style` and the legacy `dot_matrix_titles` mirror flag in sync.
+    pub fn set_title_style(&mut self, style: BlazeTitleStyle) {
+        self.title_style = Some(style);
+        self.dot_matrix_titles = matches!(style, BlazeTitleStyle::DotMatrix);
     }
 }
 
@@ -949,12 +1345,12 @@ pub fn resolve_theme_tokens(cfg: &BlazeAppearanceConfig) -> ResolvedThemeTokens 
             )
         };
 
-    // Concentric radius system (outer = inner + pad)
+    // Concentric radius system (outer = inner + pad; Soft follows ColorOS 17 / OriginOS 6 Living Flow curves)
     let (radius_window, radius_card, radius_control, radius_inner, radius_pill) =
         match cfg.radius_scale {
             StudioRadiusScale::Sharp => (8, 8, 6, 4, 6),
-            StudioRadiusScale::Balanced => (16, 14, 10, 8, 10),
-            StudioRadiusScale::Soft => (20, 18, 12, 10, 12),
+            StudioRadiusScale::Balanced => (18, 16, 12, 8, 12),
+            StudioRadiusScale::Soft => (24, 20, 14, 10, 14),
         };
 
     // Strict 4px spacing scale + 2px optical icon-side padding nudge
@@ -1803,6 +2199,17 @@ mod appearance_tests {
                 // Concentric radius invariant: outer window > card > control > inner
                 assert!(t.radius_window >= t.radius_card);
                 assert!(t.radius_card > t.radius_control);
+                assert_eq!(t.radius_window, 18);
+                assert_eq!(t.radius_card, 16);
+                assert_eq!(t.radius_control, 12);
+                let mut soft_cfg = cfg.clone();
+                soft_cfg.radius_scale = StudioRadiusScale::Soft;
+                let soft_t = resolve_theme_tokens(&soft_cfg);
+                assert_eq!((soft_t.radius_window, soft_t.radius_card, soft_t.radius_control), (24, 20, 14));
+                let mut sharp_cfg = cfg.clone();
+                sharp_cfg.radius_scale = StudioRadiusScale::Sharp;
+                let sharp_t = resolve_theme_tokens(&sharp_cfg);
+                assert_eq!((sharp_t.radius_window, sharp_t.radius_card, sharp_t.radius_control), (8, 8, 6));
                 assert!(t.radius_control > t.radius_inner);
 
                 // Optical icon-side padding is 2px tighter than text side
@@ -2053,5 +2460,153 @@ configured = true
         assert!(is_valid_hex(&resolved.secondary));
         assert!(is_valid_hex(&resolved.tertiary));
         assert!(is_valid_hex(&resolved.container));
+    }
+
+    #[test]
+    fn design_language_defaults_to_blaze_kinetic_and_parses_aliases() {
+        let mut def = BlazeAppearanceConfig::default();
+        assert_eq!(def.design_language, BlazeDesignLanguage::BlazeKinetic);
+        assert!(!def.dot_matrix_titles);
+        assert_eq!(def.effective_title_style(), BlazeTitleStyle::EditorialSerif);
+        assert!(BlazeDesignLanguage::BlazeKinetic.is_implemented());
+        assert!(BlazeDesignLanguage::SolarGlass.is_implemented());
+        assert!(BlazeDesignLanguage::LivingExpressive.is_implemented());
+        assert_eq!(def.glass_material, BlazeGlassMaterial::Regular);
+        assert_eq!(def.expressive_scheme, BlazeExpressiveScheme::TonalSpot);
+
+        def.set_title_style(BlazeTitleStyle::DotMatrix);
+        assert_eq!(def.effective_title_style(), BlazeTitleStyle::DotMatrix);
+        assert!(def.dot_matrix_titles);
+        def.set_title_style(BlazeTitleStyle::CleanSans);
+        assert_eq!(def.effective_title_style(), BlazeTitleStyle::CleanSans);
+        assert!(!def.dot_matrix_titles);
+
+        // WCAG AA foreground contrast check on ALL 3 implemented packs
+        for pack in BlazeDesignLanguage::ALL {
+            for is_light in [false, true] {
+                let hex = pack.default_accent_hex(is_light);
+                let fg = accent_fg_for_hex(hex);
+                let ratio = wcag_contrast_ratio(hex_to_rgb(hex), hex_to_rgb(fg));
+                assert!(
+                    ratio >= 4.5,
+                    "{:?} (light={}) accent {} on {} contrast {:.2} < 4.5",
+                    pack,
+                    is_light,
+                    hex,
+                    fg,
+                    ratio
+                );
+            }
+        }
+
+        // BlazeExpressiveScheme index round-trip, serde aliases & full HCT palette WCAG AA check
+        // across all 8 BLAZE_ACCENT_SWATCHES + #d0bcff -> #6750a4 dark seed normalization
+        assert_eq!(
+            resolve_expressive_palette("#d0bcff", false, BlazeExpressiveScheme::TonalSpot),
+            resolve_expressive_palette("#6750a4", false, BlazeExpressiveScheme::TonalSpot)
+        );
+        for (idx, sc) in [
+            (0, BlazeExpressiveScheme::TonalSpot),
+            (1, BlazeExpressiveScheme::Vibrant),
+            (2, BlazeExpressiveScheme::Expressive),
+        ] {
+            assert_eq!(BlazeExpressiveScheme::from_index(idx), sc);
+            assert_eq!(sc.to_index(), idx);
+            for sw in BLAZE_ACCENT_SWATCHES {
+                for is_light in [false, true] {
+                    let pal = resolve_expressive_palette(sw.hex, is_light, sc);
+                    let p_ratio =
+                        wcag_contrast_ratio(hex_to_rgb(&pal.primary), hex_to_rgb(&pal.on_primary));
+                    let pc_ratio = wcag_contrast_ratio(
+                        hex_to_rgb(&pal.primary_container),
+                        hex_to_rgb(&pal.on_primary_container),
+                    );
+                    let sc_ratio = wcag_contrast_ratio(
+                        hex_to_rgb(&pal.secondary_container),
+                        hex_to_rgb(&pal.on_secondary_container),
+                    );
+                    let tc_ratio = wcag_contrast_ratio(
+                        hex_to_rgb(&pal.tertiary_container),
+                        hex_to_rgb(&pal.on_tertiary_container),
+                    );
+                    let sf_ratio =
+                        wcag_contrast_ratio(hex_to_rgb(&pal.surface), hex_to_rgb(&pal.on_surface));
+                    let sv_ratio = wcag_contrast_ratio(
+                        hex_to_rgb(&pal.surface),
+                        hex_to_rgb(&pal.on_surface_variant),
+                    );
+                    assert!(p_ratio >= 4.5, "HCT primary {:.2} < 4.5 ({}, {:?}, light={})", p_ratio, sw.hex, sc, is_light);
+                    assert!(pc_ratio >= 4.5, "HCT primary_container {:.2} < 4.5 ({}, {:?}, light={})", pc_ratio, sw.hex, sc, is_light);
+                    assert!(sc_ratio >= 4.5, "HCT secondary_container {:.2} < 4.5 ({}, {:?}, light={})", sc_ratio, sw.hex, sc, is_light);
+                    assert!(tc_ratio >= 4.5, "HCT tertiary_container {:.2} < 4.5 ({}, {:?}, light={})", tc_ratio, sw.hex, sc, is_light);
+                    assert!(sf_ratio >= 7.0, "HCT surface {:.2} < 7.0 ({}, {:?}, light={})", sf_ratio, sw.hex, sc, is_light);
+                    assert!(sv_ratio >= 4.5, "HCT on_surface_variant {:.2} < 4.5 ({}, {:?}, light={})", sv_ratio, sw.hex, sc, is_light);
+                }
+            }
+        }
+        for (alias, expected) in [
+            ("tonal", BlazeExpressiveScheme::TonalSpot),
+            ("canli", BlazeExpressiveScheme::Vibrant),
+            ("vibrant", BlazeExpressiveScheme::Vibrant),
+            ("yumusak", BlazeExpressiveScheme::TonalSpot),
+            ("pastel", BlazeExpressiveScheme::TonalSpot),
+            ("tonal-spot", BlazeExpressiveScheme::TonalSpot),
+            ("artistik", BlazeExpressiveScheme::Expressive),
+            ("expressive", BlazeExpressiveScheme::Expressive),
+        ] {
+            let src = format!("[appearance]\nexpressive_scheme = \"{}\"\n", alias);
+            let cfg: SolarConfig = toml::from_str(&src).unwrap();
+            assert_eq!(cfg.appearance.expressive_scheme, expected, "alias={alias}");
+        }
+
+        // Legacy `dot_matrix_titles = true` maps cleanly to `BlazeTitleStyle::DotMatrix`
+        let toml_src = r#"
+[appearance]
+design_language = "kinetic"
+dot_matrix_titles = true
+"#;
+        let parsed: SolarConfig = toml::from_str(toml_src).unwrap();
+        assert_eq!(parsed.appearance.design_language, BlazeDesignLanguage::BlazeKinetic);
+        assert!(parsed.appearance.dot_matrix_titles);
+        assert_eq!(parsed.appearance.effective_title_style(), BlazeTitleStyle::DotMatrix);
+
+        let serif_toml = r#"
+[appearance]
+title_style = "clean-sans"
+"#;
+        let parsed_sans: SolarConfig = toml::from_str(serif_toml).unwrap();
+        assert_eq!(parsed_sans.appearance.effective_title_style(), BlazeTitleStyle::CleanSans);
+
+        let glass_toml = r#"
+[appearance]
+design_language = "solar-glass"
+glass_material = "clear"
+"#;
+        let parsed_glass: SolarConfig = toml::from_str(glass_toml).unwrap();
+        assert_eq!(parsed_glass.appearance.design_language, BlazeDesignLanguage::SolarGlass);
+        assert_eq!(parsed_glass.appearance.glass_material, BlazeGlassMaterial::Clear);
+
+        // BlazeGlassMaterial index round-trip & serde alias coverage
+        for (idx, mat) in [
+            (0, BlazeGlassMaterial::Regular),
+            (1, BlazeGlassMaterial::Clear),
+            (2, BlazeGlassMaterial::Frosted),
+        ] {
+            assert_eq!(BlazeGlassMaterial::from_index(idx), mat);
+            assert_eq!(mat.to_index(), idx);
+        }
+        for (alias, expected) in [
+            ("normal", BlazeGlassMaterial::Regular),
+            ("balanced", BlazeGlassMaterial::Regular),
+            ("berrak", BlazeGlassMaterial::Clear),
+            ("transparent", BlazeGlassMaterial::Clear),
+            ("mat", BlazeGlassMaterial::Frosted),
+            ("tinted", BlazeGlassMaterial::Frosted),
+            ("opaque", BlazeGlassMaterial::Frosted),
+        ] {
+            let src = format!("[appearance]\nglass_material = \"{}\"\n", alias);
+            let cfg: SolarConfig = toml::from_str(&src).unwrap();
+            assert_eq!(cfg.appearance.glass_material, expected, "alias={alias}");
+        }
     }
 }

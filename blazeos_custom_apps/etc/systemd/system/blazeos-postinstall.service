@@ -4,6 +4,7 @@ Before=display-manager.service gdm.service sddm.service
 After=local-fs.target
 ConditionKernelCommandLine=!rd.live.image
 ConditionPathExists=!/run/initramfs/live
+ConditionPathExists=!/etc/blazeos-postinstall-done
 ConditionPathExists=/usr/bin/blazeos-postinstall
 
 [Service]

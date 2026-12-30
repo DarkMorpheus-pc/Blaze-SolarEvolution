@@ -50,7 +50,9 @@ pub mod prompt_enhancer;
 pub mod providers;
 pub mod router;
 pub mod session_recovery_gui;
+pub mod settings_design;
 pub mod settings_gui;
+pub mod settings_v2;
 pub mod shelf;
 pub mod shell_settings_sync;
 pub mod shell_transition;
@@ -649,7 +651,7 @@ async fn main() -> Result<()> {
                 initial_tab = args.get(2).cloned();
             }
             tokio::task::block_in_place(move || {
-                settings_gui::launch_settings_window_with_tab(initial_tab.as_deref());
+                settings_v2::launch_settings_window_with_tab(initial_tab.as_deref());
             });
             Ok(())
         }

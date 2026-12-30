@@ -503,7 +503,7 @@ mod tests {
         )
         .unwrap();
         txn_commit(&env.opts, &backend, &TxnCommitParams::default()).unwrap();
-        reconcile_boot(
+        let rep = reconcile_boot(
             &env.opts,
             &backend,
             &ReconcileParams {
@@ -512,6 +512,9 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(rep.reboot_recommended);
+        // Simulate reboot clearing /run/blaze/pending-reboot-after-swap before next-boot mark_good.
+        fs::remove_file(env.opts.target_root.join("run/blaze/pending-reboot-after-swap")).unwrap();
         mark_good(&env.opts, &backend, Some("gen-good"), false, false).unwrap();
 
         backend.swaps.borrow_mut().clear();
@@ -1137,6 +1140,9 @@ mod tests {
         assert!(r_pending.adapter_state.blaze_fallback_kernel.is_none());
         assert!(fs::symlink_metadata(env.opts.target_root.join("system-update")).is_err());
 
+        // Simulate reboot clearing /run/blaze/pending-reboot-after-swap before next transaction.
+        fs::remove_file(env.opts.target_root.join("run/blaze/pending-reboot-after-swap")).unwrap();
+
         // 2. Active TRIAL(1) -> explicit rollback immediately returns to base_id.
         txn_begin(
             &env.opts,
@@ -1179,6 +1185,9 @@ mod tests {
         assert_eq!(r_trial.active_generation_id.as_deref(), Some(base_id.as_str()));
         assert_eq!(r_trial.restored_kernel.as_deref(), Some("7.3.6-test"));
         assert!(r_trial.reboot_recommended);
+
+        // Simulate reboot clearing /run/blaze/pending-reboot-after-swap before next transaction.
+        fs::remove_file(env.opts.target_root.join("run/blaze/pending-reboot-after-swap")).unwrap();
 
         // 3. Complete a second GOOD generation (`gen-good-2`), plant `/system-update`:
         //    first explicit rollback cancels staged update without reverting `gen-good-2`;

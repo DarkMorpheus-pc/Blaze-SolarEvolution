@@ -221,7 +221,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
-  grep -q "cpe:/o:blazeos:solarevolution:5.14.4" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
+  grep -q "cpe:/o:blazeos:solarevolution:5.15.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.14.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.13.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.12.10" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -306,11 +306,14 @@ REPO
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.meta.json
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.poster.jpg
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.thumb.jpg
+  echo "--- 5.15.0 post-update crash hardening & Settings v2 binary checks:"
+  grep -q "pending-reboot-after-swap" /usr/libexec/blazeos-offline-update
+  blaze-recovery --version | grep -q "5.15.0"
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.14.4\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.14.4 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.15.0\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.15.0 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   test -s /usr/share/caelestia/translations/tr.mo
   test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-multimedia.so
