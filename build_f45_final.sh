@@ -378,6 +378,7 @@ else
         install \
         quickshell qt6-qt5compat qt6-qtmultimedia qt6-qtquick3d qt6-qtquicktimeline qt6-qtshadertools \
         libqalculate tomlplusplus aubio-lib jemalloc libseat \
+        sdbus-cpp libsodium libjxl libical libwebp libsndfile md4c \
         kitty sddm sddm-wayland-generic weston gnome-keyring gnome-keyring-pam \
         plymouth-plugin-script fastfetch cliphist wl-clipboard seatd \
         brightnessctl cava grim matugen playerctl slurp swappy \
@@ -566,7 +567,10 @@ else
 fi
 # Keep Fedora RPM native /usr/bin/quickshell intact so future dnf5 Qt6 upgrades
 # update it atomically without leaving an untracked stale /usr/bin/quickshell-fedora binary.
-rm -f "$ROOTFS/usr/bin/quickshell-fedora" "$ROOTFS/usr/lib64/libQt6ShaderTools.so.6.12.0"
+rm -f "$ROOTFS/usr/bin/quickshell-fedora"
+if [ "$TARGET_ARCH" = "x86_64" ]; then
+    rm -f "$ROOTFS/usr/lib64/libQt6ShaderTools.so.6.12.0"
+fi
 chmod 755 "$ROOTFS/usr/bin/quickshell"
 # Fail the build if the Fedora plugin or executable can see a mismatched ABI,
 # or if /usr/bin/qs does not resolve cleanly to the Fedora ELF executable.
@@ -974,7 +978,7 @@ echo "  -> Updating dynamic linker cache (ldconfig)..."
 chroot "$ROOTFS" ldconfig 2>/dev/null || ldconfig -r "$ROOTFS" -f /etc/ld.so.conf -C /etc/ld.so.cache 2>/dev/null || true
 
 echo "  -> Setting SELinux contexts with setfiles -F..."
-if [ "$TARGET_ARCH" = "$HOST_ARCH" ]; then
+if [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ -f /etc/fedora-release ]; then
     LD_LIBRARY_PATH="$ROOTFS/usr/lib64" "$ROOTFS/usr/sbin/setfiles" -F -r "$ROOTFS" "$ROOTFS/etc/selinux/targeted/contexts/files/file_contexts" "$ROOTFS" 2>&1 | tail -10
 elif [ -x /usr/sbin/setfiles ]; then
     /usr/sbin/setfiles -F -r "$ROOTFS" "$ROOTFS/etc/selinux/targeted/contexts/files/file_contexts" "$ROOTFS" 2>&1 | tail -10
@@ -1248,6 +1252,25 @@ for so_p in m3_sos:
 
 print(f"Pre-squashfs ELF arch gate OK ({arch}, e_machine={exp}, verified={len(required) + len(m3_sos)})")
 PYELFCHK
+echo "  -> Verifying dynamic library resolution (ldd) for core runtime binaries..."
+for ldd_bin in \
+    /usr/bin/solar-shell \
+    /usr/bin/niri \
+    /usr/bin/noctalia \
+    /usr/bin/blaze-house \
+    /usr/bin/blaze-recovery \
+    /usr/bin/akrepd \
+    /usr/bin/quickshell \
+    /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-core.so; do
+    if [ -e "$ROOTFS$ldd_bin" ]; then
+        LDD_MISS="$(LC_ALL=C chroot "$ROOTFS" ldd "$ldd_bin" 2>&1 | grep "not found" || true)"
+        if [ -n "$LDD_MISS" ]; then
+            echo "FATAL: unresolved shared libraries for $ldd_bin ($TARGET_ARCH):" >&2
+            echo "$LDD_MISS" >&2
+            exit 1
+        fi
+    fi
+done
 if [ "$TARGET_ARCH" = "x86_64" ]; then
     python3 "$ROOT_DIR/packaging/check_ownership.py" --rootfs "$ROOTFS"
 fi

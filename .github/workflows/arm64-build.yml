@@ -12,7 +12,6 @@ on:
       - "scripts/prepare-arm64-base.sh"
       - "scripts/test-arm64-qemu.sh"
       - "scripts/patch_f45_initrd.sh"
-      - "scripts/prepare-arm64-base.sh"
       - "scripts/stage-arm64-overlay.sh"
       - "tests/test_arm64_*.py"
       - ".github/workflows/arm64-build.yml"
@@ -23,9 +22,11 @@ on:
       - "niri-src/**"
       - "packaging/**"
       - "build_f45_final.sh"
+      - "scripts/arm64-cloud-bootstrap.sh"
       - "scripts/patch_f45_initrd.sh"
       - "scripts/prepare-arm64-base.sh"
       - "scripts/stage-arm64-overlay.sh"
+      - "scripts/test-arm64-qemu.sh"
       - "tests/test_arm64_*.py"
       - ".github/workflows/arm64-build.yml"
   workflow_dispatch:
@@ -110,6 +111,7 @@ jobs:
           ORIG_CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}"
           mkdir -p /tmp/blazeci-home "$ORIG_CARGO_HOME"
           id -u blazeci >/dev/null 2>&1 || useradd -M -d /tmp/blazeci-home -s /bin/bash blazeci
+          rm -rf /tmp/blazeci-cargo
           mv "$ORIG_CARGO_HOME" /tmp/blazeci-cargo
           trap 'mv /tmp/blazeci-cargo "'"$ORIG_CARGO_HOME"'" 2>/dev/null || true; chown -R 0:0 "'"$ORIG_CARGO_HOME"'" solarui/target 2>/dev/null || true' EXIT
           chown -R blazeci:blazeci /tmp/blazeci-home /tmp/blazeci-cargo solarui/target
@@ -141,8 +143,9 @@ jobs:
           done
           test "$COUNT" -gt 0
           echo "Verified and staged $COUNT native aarch64 ELF binaries."
-          (cd "$OUT_DIR" && sha256sum ./* > ../aarch64-bin.sha256)
-          cat dist/aarch64-bin.sha256
+          (cd "$OUT_DIR" && sha256sum ./*) > /tmp/aarch64-bin.SHA256SUMS
+          mv /tmp/aarch64-bin.SHA256SUMS "$OUT_DIR/SHA256SUMS"
+          cat "$OUT_DIR/SHA256SUMS"
 
       - name: Check RPM Specs Parseability on aarch64 (noarch + multi-arch)
         run: |
@@ -222,8 +225,8 @@ jobs:
             echo "ERROR: niri is not ARM aarch64: $INFO" >&2
             exit 1
           }
-          (cd "$OUT_DIR" && sha256sum niri > ../aarch64-niri.sha256)
-          cat dist/aarch64-niri.sha256
+          (cd "$OUT_DIR" && sha256sum niri > SHA256SUMS)
+          cat "$OUT_DIR/SHA256SUMS"
 
       - name: Upload Native ARM64 Niri Artifact
         uses: actions/upload-artifact@v4
@@ -458,6 +461,7 @@ jobs:
           git -C "$SRC" checkout -q FETCH_HEAD
           (cd "$SRC" && \
             RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=/tmp=/build" \
+            CFLAGS="-ffile-prefix-map=${HOME}=/build -ffile-prefix-map=/tmp=/build" \
             cargo build --release --locked -p blaze-continuum)
           install -m 0755 "$SRC/target/release/blaze-continuum" dist/aarch64-sister-apps/usr/bin/blaze-continuum
           strip --strip-unneeded dist/aarch64-sister-apps/usr/bin/blaze-continuum
@@ -530,6 +534,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TARGET_REL" =~ ^[0-9]+$ ]] || { echo "ERROR: invalid TARGET_REL=$TARGET_REL" >&2; exit 2; }
+          (cd "/tmp/arm64-artifacts/blaze-solarui-aarch64-f${TARGET_REL}" && sha256sum --check --status SHA256SUMS)
+          (cd "/tmp/arm64-artifacts/blaze-niri-aarch64-f${TARGET_REL}" && sha256sum --check --status SHA256SUMS)
           (cd "/tmp/arm64-artifacts/blaze-shells-native-aarch64-f${TARGET_REL}" && sha256sum --check --status SHA256SUMS)
           (cd "/tmp/arm64-artifacts/blaze-sister-apps-aarch64-f${TARGET_REL}" && sha256sum --check --status SHA256SUMS)
           bash scripts/stage-arm64-overlay.sh \

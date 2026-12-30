@@ -92,13 +92,13 @@ fi
 if command -v dnf >/dev/null 2>&1; then
   echo "Detected DNF-based host."
   run_cmd "${SUDO[@]}" dnf -y install \
-    git podman xorriso squashfs-tools isomd5sum python3 tar zstd \
+    git podman xorriso squashfs-tools erofs-utils isomd5sum python3 tar zstd \
     qemu-system-aarch64 edk2-aarch64 rpm-build createrepo_c curl
 elif command -v apt-get >/dev/null 2>&1; then
   echo "Detected APT-based host."
   run_cmd "${SUDO[@]}" apt-get update
   run_cmd "${SUDO[@]}" apt-get install -y \
-    git podman xorriso squashfs-tools isomd5sum python3 tar zstd \
+    git podman xorriso squashfs-tools erofs-utils isomd5sum python3 tar zstd \
     qemu-system-arm qemu-efi-aarch64 rpm createrepo-c curl
 else
   echo "ERROR: Unsupported package manager (expected dnf or apt-get)." >&2

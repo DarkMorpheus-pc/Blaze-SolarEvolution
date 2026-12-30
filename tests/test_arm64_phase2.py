@@ -150,6 +150,9 @@ class Arm64Phase2Tests(unittest.TestCase):
             (src / "usr/lib64/libfake-x86.so.1.0.0").write_bytes(elf_x86 + b"X86-LIB")
             (src / "usr/lib64/libfake-x86.so.1").symlink_to("libfake-x86.so.1.0.0")
             (src / "usr/lib64/libfake-x86.so").symlink_to("libfake-x86.so.1")
+            (src / "usr/lib64/libguest-abs.so.1").symlink_to("/usr/lib64/guest-only-nonexistent-on-host.so")
+            (src / "usr/lib64/libguest-abs.so").symlink_to("libguest-abs.so.1")
+            (src / "usr/lib64/libescape.so").symlink_to("../../../../etc/passwd")
             (src / "opt/FireHub/firehub").write_bytes(elf_x86 + b"X86-ELECTRON")
             (src / "usr/bin/blaze-shared-script").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             (src / "etc/solarui/niri.kdl").write_text("// shared config\n", encoding="utf-8")
@@ -218,6 +221,10 @@ class Arm64Phase2Tests(unittest.TestCase):
             self.assertFalse((out / "usr/lib64/libfake-x86.so.1.0.0").exists())
             self.assertFalse((out / "usr/lib64/libfake-x86.so.1").is_symlink() or (out / "usr/lib64/libfake-x86.so.1").exists())
             self.assertFalse((out / "usr/lib64/libfake-x86.so").is_symlink() or (out / "usr/lib64/libfake-x86.so").exists())
+            self.assertFalse((out / "usr/lib64/libescape.so").is_symlink() or (out / "usr/lib64/libescape.so").exists())
+            self.assertTrue((out / "usr/lib64/libguest-abs.so.1").is_symlink())
+            self.assertTrue((out / "usr/lib64/libguest-abs.so").is_symlink())
+            self.assertEqual((out / "usr/lib64/libguest-abs.so").readlink(), Path("libguest-abs.so.1"))
             self.assertFalse((out / "usr/bin/stale-x86-tool").exists())
             self.assertFalse((out / "usr/bin/quickshell").exists())
             self.assertFalse((out / "usr/bin/quickshell.bin").exists())
@@ -266,7 +273,7 @@ class Arm64Phase2Tests(unittest.TestCase):
             manifest = json.loads((out / ".blaze-arm64-stage-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["arch"], "aarch64")
             self.assertEqual(manifest["purged_foreign_elf_count"], 4)
-            self.assertEqual(manifest["pruned_dangling_lib_symlinks"], 2)
+            self.assertEqual(manifest["pruned_dangling_lib_symlinks"], 3)
             self.assertEqual(manifest["total_aarch64_elf_count"], 8 + len(CAELESTIA_LIB_NAMES))
 
             # Fail-closed foreign/invalid ELF checks across ALL 4 input paths!
@@ -742,6 +749,15 @@ class Arm64Phase2Tests(unittest.TestCase):
         )
         self.assertNotEqual(prep_bad.returncode, 0)
         self.assertIn("Refusing unsafe --work", prep_bad.stderr)
+        prep_txt = (SCRIPTS / "prepare-arm64-base.sh").read_text(encoding="utf-8")
+        self.assertIn('OVERLAY="${OVERLAY_ARG:-$WORK/overlay}"', prep_txt)
+        self.assertIn('LC_ALL=C rpm --dbpath "$TMP_PLY/rpmdb" -K "$PLY_RPM"', prep_txt)
+        self.assertIn("cpio -idmu --no-absolute-filenames", prep_txt)
+        self.assertIn('rm -f "$dst_file"', prep_txt)
+        self.assertIn("trap cleanup_tmp_ply EXIT", prep_txt)
+        build_txt = (ROOT / "build_f45_final.sh").read_text(encoding="utf-8")
+        self.assertIn("sdbus-cpp libsodium libjxl libical libwebp libsndfile md4c", build_txt)
+        self.assertIn("unresolved shared libraries", build_txt)
 
         # verify-repo.sh CLI + Twin-Lane arch URL + no cross-arch fallback to packaging/out/repo
         help_res = subprocess.run(

@@ -9,7 +9,7 @@ export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_ISO="${BASE_ISO:-$REPO_ROOT/f45_base/Fedora-Workstation-Live-45-1.4.aarch64.iso}"
 WORK="${WORK:-$REPO_ROOT/work_f45_stable_aarch64}"
-OVERLAY="${BLAZEOS_OVERLAY:-$WORK/overlay}"
+OVERLAY_ARG="${BLAZEOS_OVERLAY:-}"
 SKIP_ROOTFS=0
 SKIP_INITRD=0
 SKIP_PLYMOUTH_INSTALL=0
@@ -41,9 +41,9 @@ while [[ $# -gt 0 ]]; do
       WORK="${1#*=}"; shift ;;
     --overlay)
       [[ $# -ge 2 ]] || { echo "ERROR: --overlay requires a directory" >&2; exit 2; }
-      OVERLAY="$2"; shift 2 ;;
+      OVERLAY_ARG="$2"; shift 2 ;;
     --overlay=*)
-      OVERLAY="${1#*=}"; shift ;;
+      OVERLAY_ARG="${1#*=}"; shift ;;
     --skip-rootfs)
       SKIP_ROOTFS=1; shift ;;
     --skip-initrd)
@@ -56,6 +56,8 @@ while [[ $# -gt 0 ]]; do
       echo "ERROR: Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+OVERLAY="${OVERLAY_ARG:-$WORK/overlay}"
 
 WORK_REAL="$(realpath -m "$WORK")"
 REPO_REAL="$(realpath "$REPO_ROOT")"
@@ -76,17 +78,26 @@ fi
 
 [[ -f "$BASE_ISO" ]] || { echo "ERROR: Base aarch64 ISO not found: $BASE_ISO" >&2; exit 1; }
 
+TMP_PLY=""
+cleanup_tmp_ply() {
+  if [[ -n "$TMP_PLY" && -d "$TMP_PLY" ]]; then
+    rm -rf "$TMP_PLY"
+  fi
+}
+trap cleanup_tmp_ply EXIT
+
 extract_iso_file() {
   local iso_file="$1"
   local rel_path="$2"
   local dst_file="$3"
   mkdir -p "$(dirname "$dst_file")"
+  rm -f "$dst_file"
   if command -v 7z >/dev/null 2>&1; then
     7z e -so "$iso_file" "$rel_path" > "$dst_file"
   elif command -v bsdtar >/dev/null 2>&1; then
     bsdtar -xOf "$iso_file" "$rel_path" > "$dst_file"
   elif command -v xorriso >/dev/null 2>&1; then
-    xorriso -osirrox on -indev "$iso_file" -extract "/$rel_path" "$dst_file" >/dev/null 2>&1
+    xorriso -osirrox on -indev "$iso_file" -extract "/$rel_path" "$dst_file" >/dev/null
   else
     echo "ERROR: Need 7z, bsdtar, or xorriso to extract files from $iso_file" >&2
     exit 1
@@ -202,7 +213,7 @@ else
 fi
 
 if [[ "$SKIP_PLYMOUTH_INSTALL" -eq 0 && ! -f "$WORK/rootfs/usr/lib64/plymouth/script.so" ]]; then
-  echo "==> Downloading and extracting native Fedora 45 aarch64 plymouth-plugin-script..."
+  echo "==> Downloading, verifying OpenPGP signature, and extracting native Fedora 45 aarch64 plymouth-plugin-script..."
   TMP_PLY="$(mktemp -d)"
   dnf5 --releasever=45 --forcearch=aarch64 \
     --setopt=updates-testing.enabled=0 \
@@ -210,14 +221,31 @@ if [[ "$SKIP_PLYMOUTH_INSTALL" -eq 0 && ! -f "$WORK/rootfs/usr/lib64/plymouth/sc
     download --destdir="$TMP_PLY" plymouth-plugin-script
   PLY_RPM="$(find "$TMP_PLY" -maxdepth 1 -name 'plymouth-plugin-script-*.aarch64.rpm' | head -n1)"
   test -f "$PLY_RPM"
-  (cd "$TMP_PLY" && rpm2cpio "$PLY_RPM" | cpio -idmu --quiet ./usr/lib64/plymouth/script.so)
+  FEDORA_GPG_KEY=""
+  for cand_key in \
+    "$WORK/rootfs/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary" \
+    "$WORK/rootfs/usr/share/pki/rpm-gpg/RPM-GPG-KEY-45-fedora" \
+    "$WORK/rootfs/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary"; do
+    if [[ -f "$cand_key" ]]; then
+      FEDORA_GPG_KEY="$cand_key"
+      break
+    fi
+  done
+  [[ -n "$FEDORA_GPG_KEY" ]] || { echo "ERROR: Fedora 45 GPG key missing in $WORK/rootfs; refusing unverified RPM extraction" >&2; exit 1; }
+  mkdir -p "$TMP_PLY/rpmdb"
+  rpm --dbpath "$TMP_PLY/rpmdb" --import "$FEDORA_GPG_KEY"
+  LC_ALL=C rpm --dbpath "$TMP_PLY/rpmdb" -K "$PLY_RPM" | grep -q "digests signatures OK" || {
+    echo "ERROR: OpenPGP signature verification failed for downloaded $PLY_RPM" >&2
+    exit 1
+  }
+  (cd "$TMP_PLY" && rpm2cpio "$PLY_RPM" | cpio -idmu --no-absolute-filenames --quiet ./usr/lib64/plymouth/script.so)
   file -b "$TMP_PLY/usr/lib64/plymouth/script.so" | grep -q "ARM aarch64" || {
-    rm -rf "$TMP_PLY"
     echo "ERROR: Downloaded plymouth script.so is not ARM aarch64" >&2
     exit 1
   }
   install -D -m 0755 "$TMP_PLY/usr/lib64/plymouth/script.so" "$WORK/rootfs/usr/lib64/plymouth/script.so"
   rm -rf "$TMP_PLY"
+  TMP_PLY=""
 fi
 
 if [[ "$SKIP_INITRD" -eq 0 ]]; then

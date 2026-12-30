@@ -345,7 +345,10 @@ if libcava_real.is_file() and not libcava_real.is_symlink():
 # 5b. Prune dangling relative symlinks left behind under usr/lib64 and usr/lib
 # after purging foreign x86_64 shared objects (e.g. libqalculate.so.23 -> *.x86_64,
 # bundled Qt 6.11 libQt6*.so* symlinks) so they never clobber native Fedora aarch64 libs.
+# Strictly confine resolution inside out_root using lexists so host paths are never probed
+# and valid relative -> absolute guest symlinks survive intact.
 pruned_dangling_libs = 0
+out_root_str = str(out_root.resolve())
 for lib_sub in ("usr/lib64", "usr/lib"):
     lib_root = out_root / lib_sub
     if not lib_root.is_dir():
@@ -360,7 +363,9 @@ for lib_sub in ("usr/lib64", "usr/lib"):
                 tgt = os.readlink(p)
                 if tgt.startswith("/"):
                     continue
-                if not (p.parent / tgt).exists():
+                resolved = os.path.normpath(os.path.join(dirpath, tgt))
+                in_root = os.path.commonpath([out_root_str, resolved]) == out_root_str
+                if (not in_root) or (not os.path.lexists(resolved)):
                     p.unlink()
                     removed_pass += 1
                     pruned_dangling_libs += 1

@@ -80,36 +80,45 @@ def _make_ephemeral_gpg_and_sign(base: Path, label: str, rpms: list[Path]) -> Pa
     env = os.environ.copy()
     env["GNUPGHOME"] = str(gnupg)
     uid = f"Blaze CI Test {label} <ci-{label}@example.invalid>"
-    subprocess.run(
-        ["gpg", "--batch", "--passphrase", "", "--quick-generate-key", uid, "ed25519", "sign", "never"],
-        env=env,
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    pub_key = base / f"RPM-GPG-KEY-ephemeral-{label}"
-    pub_out = subprocess.run(
-        ["gpg", "--armor", "--export", uid],
-        env=env,
-        check=True,
-        capture_output=True,
-    )
-    pub_key.write_bytes(pub_out.stdout)
-    for rpm_path in rpms:
+    try:
         subprocess.run(
-            [
-                "rpmsign",
-                "--define", f"_gpg_name {uid}",
-                "--define", f"_gpg_path {gnupg}",
-                "--addsign",
-                str(rpm_path),
-            ],
+            ["gpg", "--batch", "--passphrase", "", "--quick-generate-key", uid, "ed25519", "sign", "never"],
             env=env,
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    return pub_key
+        pub_key = base / f"RPM-GPG-KEY-ephemeral-{label}"
+        pub_out = subprocess.run(
+            ["gpg", "--armor", "--export", uid],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        pub_key.write_bytes(pub_out.stdout)
+        for rpm_path in rpms:
+            subprocess.run(
+                [
+                    "rpmsign",
+                    "--define", f"_gpg_name {uid}",
+                    "--define", f"_gpg_path {gnupg}",
+                    "--addsign",
+                    str(rpm_path),
+                ],
+                env=env,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return pub_key
+    finally:
+        if shutil.which("gpgconf"):
+            subprocess.run(
+                ["gpgconf", "--kill", "gpg-agent"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
 
 def _seed_repodata(repo_dir: Path) -> None:
