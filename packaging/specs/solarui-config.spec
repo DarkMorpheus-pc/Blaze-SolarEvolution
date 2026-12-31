@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.15.2.1
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -312,6 +312,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-5
+- Align lockstep release with solarui 5.15.2.1-5
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-4
 - Ship Caelestia LockSurface.qml SuperWallpaper Frame 0 backdrop hook and align lockstep release with solarui 5.15.2.1-4
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-3

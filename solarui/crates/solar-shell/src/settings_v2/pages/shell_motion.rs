@@ -69,6 +69,13 @@ pub fn build_shell_page(ctx: &PageCtx) -> ScrolledWindow {
                 "#0369a1",
             ),
             (
+                ShellEngine::IiP3drovfx,
+                "ii-p3drovfx",
+                t("Material 3 + ada & canlı widgetlar", "Material 3 + island & live widgets"),
+                "#f43f5e",
+                "#be123c",
+            ),
+            (
                 ShellEngine::We10x,
                 "We10X",
                 t("Klasik Windows 10 masaüstü", "Classic Windows 10 desktop"),
@@ -209,6 +216,7 @@ pub fn build_shell_page(ctx: &PageCtx) -> ScrolledWindow {
         SurfaceProvider::Noctalia,
         SurfaceProvider::Caelestia,
         SurfaceProvider::End4Pc,
+        SurfaceProvider::IiP3drovfx,
         SurfaceProvider::We10x,
         SurfaceProvider::SolarUI,
     ];

@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.15.2.1
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -105,6 +105,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-5
+- Restore ii-p3drovfx desktop shell choice card and surface provider entry in SolarUI Settings v2
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-4
 - Native per-shell SuperWallpaper lockscreen integration (Noctalia, Caelestia, end4-pC, ii-p3drovfx) via shared superwallpaper-lock.json bridge and Noctalia [lockscreen] Frame 0 staging
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-3
