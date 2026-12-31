@@ -37,6 +37,7 @@ pub mod mcp_client;
 pub mod mcp_oauth;
 pub mod mcp_vault;
 pub mod noctalia_config;
+pub mod new_year;
 pub mod pixel_clock;
 pub mod shortcuts_center;
 pub mod bsm_compositor;
@@ -524,6 +525,10 @@ async fn main() -> Result<()> {
                         .arg("welcome")
                         .status();
                 });
+            }
+
+            if !live_installer_present {
+                new_year::spawn_new_year_watcher();
             }
 
             if !live_installer_present
@@ -1148,6 +1153,10 @@ async fn main() -> Result<()> {
         "play-startup-chime" => {
             let force = args.iter().skip(2).any(|a| a == "--force");
             let _ = delight::play_startup_chime(force)?;
+            Ok(())
+        }
+        "new-year" => {
+            new_year::handle_cli(&args[2..])?;
             Ok(())
         }
         "magic-pointer" => {

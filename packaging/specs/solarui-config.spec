@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.15.0
+Version:        5.15.2.1
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -72,6 +72,7 @@ PY
 %config(noreplace) /etc/fastfetch/config.jsonc
 /etc/profile.d/blaze-fastfetch.sh
 /etc/profile.d/blaze-noctalia.sh
+/etc/profile.d/blaze-new-year.sh
 /etc/flatpak/remotes.d/flathub.flatpakrepo
 %config(noreplace) /etc/sddm/niri.kdl
 %config(noreplace) /etc/sddm/weston.ini
@@ -311,6 +312,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-1
+- Align lockstep SolarUI configuration and profile scripts with 5.15.2.1
 * Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
 - Harden post-update boot reconciliation and postinstall upgrade guard (%post) to prevent re-running postinstall/grub2-mkconfig on upgraded systems
 - Align lockstep configuration and release metadata with Blaze SolarEvolution 5.15.0

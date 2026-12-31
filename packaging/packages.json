@@ -125,7 +125,7 @@
  },
  {
   "name": "solarui",
-  "ver": "5.15.0",
+  "ver": "5.15.2.1",
   "sum": "SolarUI desktop shell manager, session and settings",
   "desc": "Niri-based Wayland session manager, multi-shell switcher (Noctalia/Caelestia/end4-pC/ii-p3drovfx/We10X), Pixel lock/SDDM clock styles, Portadora AUR Bridge & Rootless CIL, Portadora macOS (BSM) & Tam macOS Modu, Blaze Freeze-Guard watchdog, Blaze AI Motion & Cyber Intelligence Audit Engine, game subtitle auto-translator, omnibar and settings GUI.",
   "lic": "GPL-3.0-or-later AND Apache-2.0",
@@ -194,7 +194,7 @@
  },
  {
   "name": "solarui-config",
-  "ver": "5.15.0",
+  "ver": "5.15.2.1",
   "sum": "SolarUI and BlazeOS system, compositor, skeleton, and service configurations",
   "desc": "Blaze-authored system, Niri compositor, NetworkManager, sysctl, systemd unit, Plymouth theme, Wayland session, and skeleton configuration defaults.",
   "lic": "GPL-3.0-or-later AND MIT AND OFL-1.1",
@@ -208,6 +208,7 @@
    "/etc/fastfetch/config.jsonc",
    "/etc/profile.d/blaze-fastfetch.sh",
    "/etc/profile.d/blaze-noctalia.sh",
+   "/etc/profile.d/blaze-new-year.sh",
    "/etc/flatpak/remotes.d/flathub.flatpakrepo",
    "/etc/sddm/niri.kdl",
    "/etc/sddm/weston.ini",
@@ -475,7 +476,7 @@
  },
  {
   "name": "solarui-shells",
-  "ver": "5.15.0",
+  "ver": "5.15.2.1",
   "sum": "SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack",
   "desc": "Packaged BlazeOS Niri ports of end4-pC and ii-p3drovfx Quickshell shells, plus Material You dynamic ii-icon-pack generator and pre-rendered Squircle icon theme.",
   "lic": "GPL-3.0-or-later",
@@ -538,7 +539,7 @@
  },
  {
   "name": "solarui-caelestia",
-  "ver": "5.15.0",
+  "ver": "5.15.2.1",
   "sum": "Caelestia Shell v2.6.0 Qt6 QML plugins and Turkish catalog for SolarUI",
   "desc": "BlazeOS Fedora 45 (Qt 6.12) build of Caelestia Shell v2.6.0 C++ QML plugins (including Multimedia, Shaders, State, and I18n modules) with complete Turkish (tr) translations, Niri IPC adaptation, and Weather privacy hardening.",
   "lic": "GPL-3.0-or-later",
