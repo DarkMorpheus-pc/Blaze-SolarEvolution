@@ -603,6 +603,72 @@ button.v2-pack-card:disabled {{
     opacity: 0.50;
 }}
 
+/* Living Expressive Part 3 — M3 Expressive Tonal Preview Stage & Morphing Tiles */
+.v2-preview-hero-card {{
+    background-image: none;
+    background-color: {card_bg};
+    border: none;
+    border-radius: 28px;
+    box-shadow: {subtle_shadow};
+    padding: 18px 20px;
+}}
+
+button.v2-preview-tile {{
+    background-image: none;
+    background-color: {card_bg};
+    border: 2px solid transparent;
+    border-radius: {r_tile}px;
+    box-shadow: {subtle_shadow};
+    padding: 9px;
+    color: {text_primary};
+    transition: background-color {dur_eff_fast}ms {eff_fast}, border-color {dur_eff_fast}ms {eff_fast}, border-radius {dur_sp_def}ms {sp_def};
+}}
+
+button.v2-preview-tile:hover {{
+    background-color: {card_hover_bg};
+    border-radius: 18px;
+}}
+
+button.v2-preview-tile.v2-preview-tile-active {{
+    background-color: {primary_container};
+    border: 2px solid {primary};
+    color: {on_primary_container};
+    box-shadow: 0 6px 20px rgba({pr}, {pg}, {pb}, 0.18);
+}}
+
+button.v2-preview-tile.v2-preview-tile-active .v2-row-title {{
+    color: {on_primary_container};
+}}
+
+button.v2-preview-tile.v2-preview-tile-active .v2-row-sub {{
+    color: {on_primary_container};
+    opacity: 0.84;
+}}
+
+button.v2-variant-chip {{
+    background-image: none;
+    background-color: {recessed_bg};
+    border: 1.5px solid transparent;
+    border-radius: 999px;
+    padding: 5px 14px;
+    color: {text_secondary};
+    font-size: 11px;
+    font-weight: 600;
+    transition: background-color {dur_eff_fast}ms {eff_fast}, border-radius {dur_sp_def}ms {sp_def};
+}}
+
+button.v2-variant-chip:hover {{
+    background-color: {card_hover_bg};
+    border-radius: 12px;
+    color: {text_primary};
+}}
+
+button.v2-variant-chip.v2-variant-active {{
+    background-color: {primary_container};
+    border-color: {primary};
+    color: {on_primary_container};
+}}
+
 .v2-status-live-pill {{
     background-color: {tertiary_container};
     border: none;
@@ -1246,6 +1312,8 @@ window.v2-reduced-motion scale.v2-scale trough slider:hover,
 window.v2-reduced-motion scale.v2-scale trough slider:active,
 window.v2-reduced-motion button.v2-choice-card,
 window.v2-reduced-motion button.v2-pack-card,
+window.v2-reduced-motion button.v2-preview-tile,
+window.v2-reduced-motion button.v2-variant-chip,
 window.v2-reduced-motion .v2-bento-toggle,
 window.v2-reduced-motion button.v2-rail-profile-btn,
 window.v2-reduced-motion button.v2-row-btn,

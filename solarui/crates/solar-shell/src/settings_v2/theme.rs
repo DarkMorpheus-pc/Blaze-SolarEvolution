@@ -812,6 +812,61 @@ button.v2-pack-card:disabled {{
     box-shadow: none;
 }}
 
+/* Blaze Kinetic Part 1 — Hardware Live Preview Stage & Gallery Tiles */
+.v2-preview-hero-card {{
+    background-color: {card_bg};
+    background-image: radial-gradient(circle, {micro_dot_bg} 1.0px, transparent 1.0px);
+    background-size: 14px 14px;
+    border: none;
+    border-radius: {r_card}px;
+    box-shadow: {card_shadow};
+    padding: 16px 18px;
+}}
+
+button.v2-preview-tile {{
+    background-image: none;
+    background-color: {card_bg};
+    border: 1.5px solid transparent;
+    border-radius: {r_tile}px;
+    box-shadow: {card_shadow};
+    padding: 8px;
+    color: {text_primary};
+    transition: background-color {dur_fast}ms ease, border-color {dur_fast}ms ease, box-shadow {dur_fast}ms ease;
+}}
+
+button.v2-preview-tile:hover {{
+    background-color: {card_hover_bg};
+    border-color: {micro_dot_bg};
+}}
+
+button.v2-preview-tile.v2-preview-tile-active {{
+    border: 1.5px solid {stark_inv_bg};
+    box-shadow: 0 0 0 1px rgba({ar}, {ag}, {ab}, 0.24), {card_shadow};
+}}
+
+button.v2-variant-chip {{
+    background-image: none;
+    background-color: {recessed_bg};
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 4px 12px;
+    color: {text_secondary};
+    font-size: 11px;
+    font-weight: 600;
+    transition: background-color {dur_fast}ms ease, border-color {dur_fast}ms ease, color {dur_fast}ms ease;
+}}
+
+button.v2-variant-chip:hover {{
+    background-color: {card_hover_bg};
+    color: {text_primary};
+}}
+
+button.v2-variant-chip.v2-variant-active {{
+    background-color: {stark_inv_bg};
+    border-color: {stark_inv_bg};
+    color: {stark_inv_fg};
+}}
+
 .v2-status-live-pill {{
     background-color: {recessed_bg};
     border-radius: 999px;
@@ -1296,6 +1351,8 @@ window.v2-reduced-motion scale.v2-scale trough slider,
 window.v2-reduced-motion scale.v2-scale trough slider:hover,
 window.v2-reduced-motion button.v2-choice-card,
 window.v2-reduced-motion button.v2-pack-card,
+window.v2-reduced-motion button.v2-preview-tile,
+window.v2-reduced-motion button.v2-variant-chip,
 window.v2-reduced-motion .v2-bento-toggle,
 window.v2-reduced-motion button.v2-rail-profile-btn,
 window.v2-reduced-motion button.v2-row-btn,
@@ -1603,5 +1660,44 @@ mod tests {
             effective_pack_appearance(&custom_unconfigured).accent_hex,
             "#10b981"
         );
+    }
+
+    #[test]
+    fn preview_stage_and_gallery_css_emitted_across_all_three_packs() {
+        for pack in BlazeDesignLanguage::ALL {
+            let mut cfg = BlazeAppearanceConfig::default();
+            cfg.design_language = pack;
+            cfg.preset = BlazeThemePreset::AntigravityObsidian;
+            let css = generate_v2_css(&cfg);
+            assert!(
+                css.contains(".v2-preview-hero-card"),
+                "missing .v2-preview-hero-card for {pack:?}"
+            );
+            assert!(
+                css.contains("button.v2-preview-tile"),
+                "missing button.v2-preview-tile for {pack:?}"
+            );
+            assert!(
+                css.contains("button.v2-preview-tile.v2-preview-tile-active"),
+                "missing active tile rule for {pack:?}"
+            );
+            assert!(
+                css.contains("button.v2-variant-chip"),
+                "missing button.v2-variant-chip for {pack:?}"
+            );
+            assert!(
+                css.contains("window.v2-reduced-motion button.v2-preview-tile"),
+                "missing reduced-motion tile rule for {pack:?}"
+            );
+            assert!(
+                css.contains("window.v2-reduced-motion button.v2-variant-chip"),
+                "missing reduced-motion variant chip rule for {pack:?}"
+            );
+        }
+        let mut glass_cfg = BlazeAppearanceConfig::default();
+        glass_cfg.design_language = BlazeDesignLanguage::SolarGlass;
+        let glass_css = generate_v2_css(&glass_cfg);
+        assert!(glass_css.contains("window.v2-reduced-motion .v2-preview-hero-card"));
+        assert!(glass_css.contains("button.v2-variant-chip:not(.v2-variant-active)"));
     }
 }

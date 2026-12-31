@@ -728,6 +728,62 @@ button.v2-pack-card:disabled {{
     opacity: 0.50;
 }}
 
+/* Solar Glass Part 2 — Luminous Liquid Glass Preview Stage & Tiles */
+.v2-preview-hero-card {{
+    background-image: {glass_sheen};
+    background-color: {card_bg};
+    border: 1px solid {card_border};
+    border-radius: {r_card}px;
+    box-shadow: 0 12px 34px rgba({ar}, {ag}, {ab}, 0.12), {card_shadow};
+    padding: 18px;
+}}
+
+button.v2-preview-tile {{
+    background-image: {glass_sheen};
+    background-color: {card_bg};
+    border: 1px solid {card_border};
+    border-radius: {r_tile}px;
+    box-shadow: {card_shadow};
+    padding: 9px;
+    color: {text_primary};
+    transition: background-color {dur_fast}ms ease, border-color {dur_fast}ms ease, box-shadow {dur_fast}ms ease;
+}}
+
+button.v2-preview-tile:hover {{
+    background-color: {card_hover_bg};
+    border-color: rgba({ar}, {ag}, {ab}, 0.48);
+}}
+
+button.v2-preview-tile.v2-preview-tile-active {{
+    background-color: {card_hover_bg};
+    border: 1.5px solid {accent_hex};
+    box-shadow: 0 0 0 1px rgba({ar}, {ag}, {ab}, 0.30), 0 8px 24px rgba({ar}, {ag}, {ab}, 0.18), {card_shadow};
+}}
+
+button.v2-variant-chip {{
+    background-image: {glass_sheen};
+    background-color: {recessed_bg};
+    border: 1px solid {card_border};
+    border-radius: 999px;
+    padding: 5px 13px;
+    color: {text_secondary};
+    font-size: 11px;
+    font-weight: 600;
+    transition: background-color {dur_fast}ms ease, border-color {dur_fast}ms ease, color {dur_fast}ms ease;
+}}
+
+button.v2-variant-chip:hover {{
+    background-color: {card_hover_bg};
+    border-color: rgba({ar}, {ag}, {ab}, 0.45);
+    color: {text_primary};
+}}
+
+button.v2-variant-chip.v2-variant-active {{
+    background-color: {accent_soft};
+    border-color: {accent_hex};
+    color: {accent_hex};
+}}
+
 .v2-status-live-pill {{
     background-color: {accent_soft};
     border: 1px solid rgba({ar}, {ag}, {ab}, 0.34);
@@ -1246,9 +1302,12 @@ window.v2-reduced-motion .v2-rail {{
 window.v2-reduced-motion .v2-card,
 window.v2-reduced-motion .v2-card-padded,
 window.v2-reduced-motion .v2-dot-grid-card,
+window.v2-reduced-motion .v2-preview-hero-card,
 window.v2-reduced-motion .v2-bento-tile,
 window.v2-reduced-motion .v2-bento-toggle,
 window.v2-reduced-motion button.v2-pack-card,
+window.v2-reduced-motion button.v2-preview-tile,
+window.v2-reduced-motion button.v2-variant-chip:not(.v2-variant-active),
 window.v2-reduced-motion button.v2-choice-card,
 window.v2-reduced-motion button.v2-rail-profile-btn,
 window.v2-reduced-motion .v2-breadcrumb-chip,
@@ -1274,6 +1333,8 @@ window.v2-reduced-motion scale.v2-scale trough slider,
 window.v2-reduced-motion scale.v2-scale trough slider:hover,
 window.v2-reduced-motion button.v2-choice-card,
 window.v2-reduced-motion button.v2-pack-card,
+window.v2-reduced-motion button.v2-preview-tile,
+window.v2-reduced-motion button.v2-variant-chip,
 window.v2-reduced-motion .v2-bento-toggle,
 window.v2-reduced-motion button.v2-rail-profile-btn,
 window.v2-reduced-motion button.v2-row-btn,

@@ -1,9 +1,11 @@
 //! Interactive Cairo visual preview picker for BlazeOS Pixel-inspired lock & SDDM clock styles.
 
 use cairo::Context;
+use gtk4::gdk_pixbuf::Pixbuf;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, DrawingArea, Grid, Label, Orientation};
 use pangocairo::pango::FontDescription;
+use solar_common::BlazeDesignLanguage;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -139,7 +141,7 @@ pub fn build_sddm_options_args(
     args
 }
 
-fn parse_accent_rgb(hex: &str) -> (f64, f64, f64) {
+pub(crate) fn parse_accent_rgb(hex: &str) -> (f64, f64, f64) {
     let clean = hex.trim().trim_start_matches('#');
     if clean.is_ascii() && clean.len() >= 6 {
         let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(56) as f64 / 255.0;
@@ -190,7 +192,7 @@ fn draw_centered_glyph(
     let _ = cr.restore();
 }
 
-fn draw_clock_preview(cr: &Context, width: i32, height: i32, style: &str, accent: (f64, f64, f64)) {
+pub fn draw_clock_preview(cr: &Context, width: i32, height: i32, style: &str, accent: (f64, f64, f64)) {
     let w = width as f64;
     let h = height as f64;
     let r = 10.0;
@@ -363,6 +365,349 @@ fn draw_clock_preview(cr: &Context, width: i32, height: i32, style: &str, accent
     let _ = cr.restore();
 }
 
+/// Draws a cover-cropped `Pixbuf` (preserving aspect ratio) or atmospheric fallback gradient
+/// inside a rounded rectangle of radius `r`.
+pub fn draw_rounded_cover_pixbuf(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    r: f64,
+    pixbuf: Option<&Pixbuf>,
+    fallback_top: (f64, f64, f64),
+    fallback_bot: (f64, f64, f64),
+) {
+    let w = w.max(1.0);
+    let h = h.max(1.0);
+    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(w - rad, rad, rad, -PI / 2.0, 0.0);
+    cr.arc(w - rad, h - rad, rad, 0.0, PI / 2.0);
+    cr.arc(rad, h - rad, rad, PI / 2.0, PI);
+    cr.arc(rad, rad, rad, PI, 3.0 * PI / 2.0);
+    cr.close_path();
+    let _ = cr.save();
+    cr.clip();
+
+    if let Some(pb) = pixbuf {
+        let pw = pb.width().max(1) as f64;
+        let ph = pb.height().max(1) as f64;
+        let scale = (w / pw).max(h / ph);
+        let sw = pw * scale;
+        let sh = ph * scale;
+        let ox = (w - sw) * 0.5;
+        let oy = (h - sh) * 0.5;
+        let _ = cr.save();
+        cr.translate(ox, oy);
+        cr.scale(scale, scale);
+        cr.set_source_pixbuf(pb, 0.0, 0.0);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    } else {
+        let grad = cairo::LinearGradient::new(0.0, 0.0, w, h);
+        grad.add_color_stop_rgb(0.0, fallback_top.0, fallback_top.1, fallback_top.2);
+        grad.add_color_stop_rgb(1.0, fallback_bot.0, fallback_bot.1, fallback_bot.2);
+        let _ = cr.set_source(&grad);
+        let _ = cr.paint();
+    }
+    let _ = cr.restore();
+}
+
+/// Draws a full 16:9 live Pixie SDDM login screen preview with the active wallpaper,
+/// pack-tuned corner curvature, 24h/12h clock style typography, date header, power bar,
+/// and bottom user unlock pill.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_sddm_stage_preview(
+    cr: &Context,
+    width: i32,
+    height: i32,
+    style: &str,
+    use_24h: bool,
+    auto_color: bool,
+    accent: (f64, f64, f64),
+    bg_pixbuf: Option<&Pixbuf>,
+    username: &str,
+    is_en: bool,
+    pack: BlazeDesignLanguage,
+) {
+    let w = width.max(1) as f64;
+    let h = height.max(1) as f64;
+    let r = match pack {
+        BlazeDesignLanguage::BlazeKinetic => 14.0,
+        BlazeDesignLanguage::SolarGlass => 20.0,
+        BlazeDesignLanguage::LivingExpressive => 24.0,
+    };
+
+    let norm_style = solar_common::lock_clock::normalize_clock_style(style);
+    let eff_accent = if auto_color {
+        accent
+    } else {
+        (0.86, 0.90, 0.98)
+    };
+
+    let bg_top = mix_rgb((0.06, 0.09, 0.15), eff_accent, 0.24);
+    let bg_bot = mix_rgb((0.03, 0.05, 0.09), eff_accent, 0.09);
+
+    draw_rounded_cover_pixbuf(cr, w, h, r, bg_pixbuf, bg_top, bg_bot);
+
+    // Clip all overlays to the rounded stage frame
+    let rad = r.min(w * 0.5).min(h * 0.5);
+    cr.new_sub_path();
+    cr.arc(w - rad, rad, rad, -PI / 2.0, 0.0);
+    cr.arc(w - rad, h - rad, rad, 0.0, PI / 2.0);
+    cr.arc(rad, h - rad, rad, PI / 2.0, PI);
+    cr.arc(rad, rad, rad, PI, 3.0 * PI / 2.0);
+    cr.close_path();
+    let _ = cr.save();
+    cr.clip();
+
+    // Subtle legibility scrim over real wallpaper
+    let scrim = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+    scrim.add_color_stop_rgba(0.0, 0.03, 0.04, 0.07, 0.42);
+    scrim.add_color_stop_rgba(0.5, 0.03, 0.04, 0.07, 0.24);
+    scrim.add_color_stop_rgba(1.0, 0.02, 0.03, 0.06, 0.62);
+    let _ = cr.set_source(&scrim);
+    let _ = cr.paint();
+
+    // Top-left date header
+    let date_txt = if is_en {
+        "Thursday, Dec 31"
+    } else {
+        "Perşembe, 31 Aralık"
+    };
+    let date_layout = pangocairo::functions::create_layout(cr);
+    let date_font = FontDescription::from_string("DM Sans Medium 10");
+    date_layout.set_font_description(Some(&date_font));
+    date_layout.set_text(date_txt);
+    cr.set_source_rgba(0.94, 0.96, 1.0, 0.88);
+    cr.move_to(16.0, 13.0);
+    pangocairo::functions::show_layout(cr, &date_layout);
+
+    // Top-right mini power indicator dots (sleep / reboot / shutdown)
+    cr.set_line_width(1.2);
+    for i in 0..3 {
+        let px = w - 18.0 - (i as f64) * 16.0;
+        let py = 19.0;
+        cr.new_sub_path();
+        cr.arc(px, py, 4.2, 0.0, 2.0 * PI);
+        cr.set_source_rgba(0.92, 0.95, 1.0, if i == 0 { 0.82 } else { 0.48 });
+        let _ = cr.stroke();
+    }
+
+    // Time digits according to 24h vs 12h selection
+    let (h1, h2, m1, m2, hm_full, ampm) = if use_24h {
+        ("1", "7", "3", "9", "17:39", None)
+    } else {
+        ("0", "5", "3", "9", "05:39", Some("PM"))
+    };
+
+    let bright = mix_rgb(eff_accent, (1.0, 1.0, 1.0), 0.30);
+    let warm_mid = mix_rgb(eff_accent, (0.12, 0.15, 0.22), 0.22);
+    let pastel = mix_rgb(eff_accent, (1.0, 1.0, 1.0), 0.78);
+    let soft_alt = mix_rgb(eff_accent, (0.86, 0.90, 1.0), 0.60);
+    let deep = mix_rgb(eff_accent, (0.04, 0.08, 0.16), 0.56);
+    let slate = mix_rgb(eff_accent, (0.18, 0.24, 0.36), 0.46);
+    let dark_stroke = mix_rgb(eff_accent, (0.02, 0.04, 0.09), 0.80);
+
+    let cx = w * 0.50;
+    let cy = h * 0.47;
+
+    match norm_style {
+        "dynamic" => {
+            let f = "Google Sans Flex Heavy 40";
+            draw_centered_glyph(cr, h1, f, cx - 26.0, cy - 26.0, -5.0, bright, None);
+            draw_centered_glyph(cr, h2, f, cx + 26.0, cy - 24.0, 4.0, warm_mid, None);
+            draw_centered_glyph(cr, m1, f, cx - 24.0, cy + 28.0, 4.0, warm_mid, None);
+            draw_centered_glyph(cr, m2, f, cx + 28.0, cy + 26.0, -5.0, bright, None);
+        }
+        "small" => {
+            let f = "Google Sans Flex Heavy 26";
+            let sx = 34.0;
+            let sy = 56.0;
+            draw_centered_glyph(cr, h1, f, sx, sy, -3.0, bright, None);
+            draw_centered_glyph(cr, h2, f, sx + 22.0, sy, 3.0, warm_mid, None);
+            draw_centered_glyph(cr, ":", f, sx + 37.0, sy - 2.0, 0.0, warm_mid, None);
+            draw_centered_glyph(cr, m1, f, sx + 52.0, sy, -3.0, bright, None);
+            draw_centered_glyph(cr, m2, f, sx + 74.0, sy, 3.0, warm_mid, None);
+            cr.set_source_rgba(pastel.0, pastel.1, pastel.2, 0.72);
+            cr.rectangle(22.0, 76.0, 96.0, 3.5);
+            let _ = cr.fill();
+        }
+        "overlap" => {
+            let f = "Google Sans Flex Heavy 44";
+            let cut = Some((bg_bot, 5.6));
+            draw_centered_glyph(cr, h1, f, cx - 22.0, cy - 24.0, 0.0, pastel, None);
+            draw_centered_glyph(cr, h2, f, cx + 20.0, cy - 24.0, 0.0, soft_alt, cut);
+            draw_centered_glyph(cr, m1, f, cx - 22.0, cy + 24.0, 0.0, soft_alt, cut);
+            draw_centered_glyph(cr, m2, f, cx + 20.0, cy + 24.0, 0.0, pastel, cut);
+        }
+        "inflate" => {
+            let f = "Cherry Bomb One Bold 38";
+            draw_centered_glyph(cr, h1, f, cx - 26.0, cy - 25.0, -6.0, deep, Some(((0.97, 0.98, 1.0), 4.4)));
+            draw_centered_glyph(cr, h2, f, cx + 26.0, cy - 23.0, 6.0, pastel, Some((dark_stroke, 4.4)));
+            draw_centered_glyph(cr, m1, f, cx - 24.0, cy + 26.0, -4.0, soft_alt, Some((dark_stroke, 4.4)));
+            draw_centered_glyph(cr, m2, f, cx + 26.0, cy + 28.0, 7.0, slate, Some(((0.97, 0.98, 1.0), 4.4)));
+        }
+        "puff" => {
+            let f = "DynaPuff Bold 38";
+            draw_centered_glyph(cr, h1, f, cx - 26.0, cy - 25.0, -5.0, pastel, Some((dark_stroke, 4.0)));
+            draw_centered_glyph(cr, h2, f, cx + 26.0, cy - 26.0, 5.0, deep, Some(((0.97, 0.98, 1.0), 4.0)));
+            draw_centered_glyph(cr, m1, f, cx - 24.0, cy + 26.0, -3.0, slate, Some(((0.97, 0.98, 1.0), 4.0)));
+            draw_centered_glyph(cr, m2, f, cx + 26.0, cy + 27.0, 6.0, soft_alt, Some((dark_stroke, 4.0)));
+        }
+        "liquid" => {
+            let f = "Google Sans Flex Bold 44";
+            let layout = pangocairo::functions::create_layout(cr);
+            let desc = FontDescription::from_string(f);
+            layout.set_font_description(Some(&desc));
+            layout.set_text(hm_full);
+            let (tw, th) = layout.pixel_size();
+            let gx = (w - tw as f64) * 0.5;
+            let gy = cy - (th as f64) * 0.52;
+
+            let _ = cr.save();
+            cr.move_to(gx, gy + 3.0);
+            pangocairo::functions::layout_path(cr, &layout);
+            cr.set_source_rgba(0.01, 0.03, 0.08, 0.48);
+            let _ = cr.fill();
+            let _ = cr.restore();
+
+            let _ = cr.save();
+            cr.move_to(gx, gy);
+            pangocairo::functions::layout_path(cr, &layout);
+            let body = cairo::LinearGradient::new(0.0, gy, 0.0, gy + th as f64);
+            body.add_color_stop_rgba(0.0, 0.96, 0.99, 1.0, 0.68);
+            body.add_color_stop_rgba(0.42, 0.68, 0.84, 0.98, 0.36);
+            body.add_color_stop_rgba(0.72, 0.40, 0.58, 0.80, 0.46);
+            body.add_color_stop_rgba(1.0, 0.90, 0.96, 1.0, 0.66);
+            let _ = cr.set_source(&body);
+            let _ = cr.fill_preserve();
+
+            cr.set_line_width(1.9);
+            let rim = cairo::LinearGradient::new(gx, gy, gx + tw as f64, gy + th as f64);
+            rim.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.96);
+            rim.add_color_stop_rgba(0.5, 0.78, 0.90, 1.0, 0.58);
+            rim.add_color_stop_rgba(1.0, 0.96, 0.99, 1.0, 0.92);
+            let _ = cr.set_source(&rim);
+            let _ = cr.stroke();
+            let _ = cr.restore();
+        }
+        "frosted" => {
+            let f = "Google Sans Flex SemiBold 44";
+            let layout = pangocairo::functions::create_layout(cr);
+            let desc = FontDescription::from_string(f);
+            layout.set_font_description(Some(&desc));
+            layout.set_text(hm_full);
+            let (tw, th) = layout.pixel_size();
+            let gx = (w - tw as f64) * 0.5;
+            let gy = cy - (th as f64) * 0.52;
+
+            let _ = cr.save();
+            cr.move_to(gx, gy);
+            pangocairo::functions::layout_path(cr, &layout);
+            let frost = cairo::LinearGradient::new(0.0, gy, 0.0, gy + th as f64);
+            frost.add_color_stop_rgba(0.0, 0.99, 0.99, 1.0, 0.95);
+            frost.add_color_stop_rgba(0.52, 0.76, 0.86, 0.99, 0.88);
+            frost.add_color_stop_rgba(1.0, 0.92, 0.95, 0.94, 0.92);
+            let _ = cr.set_source(&frost);
+            let _ = cr.fill_preserve();
+            cr.set_line_width(1.0);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.78);
+            let _ = cr.stroke();
+            let _ = cr.restore();
+        }
+        _ => {
+            let f = "Plus Jakarta Sans Bold 38";
+            let top_pair = format!("{h1}{h2}");
+            let bot_pair = format!("{m1}{m2}");
+            draw_centered_glyph(cr, &top_pair, f, cx, cy - 26.0, 0.0, bright, None);
+            draw_centered_glyph(cr, &bot_pair, f, cx, cy + 24.0, 0.0, pastel, None);
+        }
+    }
+
+    if let Some(period) = ampm {
+        let p_layout = pangocairo::functions::create_layout(cr);
+        let p_font = FontDescription::from_string("JetBrains Mono Bold 9");
+        p_layout.set_font_description(Some(&p_font));
+        p_layout.set_text(period);
+        let (pw, _) = p_layout.pixel_size();
+        let px = if norm_style == "small" {
+            122.0
+        } else if norm_style == "liquid" || norm_style == "frosted" {
+            cx + 90.0
+        } else {
+            cx + 58.0
+        };
+        let py = if norm_style == "small" {
+            46.0
+        } else {
+            cy + 20.0
+        };
+        cr.set_source_rgba(pastel.0, pastel.1, pastel.2, 0.88);
+        cr.move_to(px.min(w - pw as f64 - 14.0), py);
+        pangocairo::functions::show_layout(cr, &p_layout);
+    }
+
+    // Bottom center user unlock pill
+    let clean_user = if username.trim().is_empty() {
+        "blazeuser"
+    } else {
+        username.trim()
+    };
+    let pill_text = if is_en {
+        format!("{clean_user}  ·  Press any key or click to unlock")
+    } else {
+        format!("{clean_user}  ·  Kilidi açmak için tıklayın")
+    };
+    let u_layout = pangocairo::functions::create_layout(cr);
+    let u_font = FontDescription::from_string("DM Sans Medium 9.5");
+    u_layout.set_font_description(Some(&u_font));
+    u_layout.set_text(&pill_text);
+    let (uw, uh) = u_layout.pixel_size();
+    let pill_w = (uw as f64 + 24.0).min(w - 28.0);
+    let pill_h = (uh as f64 + 10.0).max(24.0);
+    let pill_x = (w - pill_w) * 0.5;
+    let pill_y = h - pill_h - 12.0;
+    let pr = pill_h * 0.5;
+    cr.new_sub_path();
+    cr.arc(pill_x + pill_w - pr, pill_y + pr, pr, -PI / 2.0, PI / 2.0);
+    cr.arc(pill_x + pr, pill_y + pr, pr, PI / 2.0, 3.0 * PI / 2.0);
+    cr.close_path();
+    match pack {
+        BlazeDesignLanguage::BlazeKinetic => cr.set_source_rgba(0.05, 0.05, 0.06, 0.78),
+        BlazeDesignLanguage::SolarGlass => cr.set_source_rgba(1.0, 1.0, 1.0, 0.16),
+        BlazeDesignLanguage::LivingExpressive => {
+            cr.set_source_rgba(eff_accent.0 * 0.28, eff_accent.1 * 0.28, eff_accent.2 * 0.34, 0.76)
+        }
+    }
+    let _ = cr.fill_preserve();
+    cr.set_line_width(1.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+    let _ = cr.stroke();
+
+    cr.set_source_rgba(0.95, 0.97, 1.0, 0.92);
+    cr.move_to(pill_x + 12.0, pill_y + (pill_h - uh as f64) * 0.5);
+    pangocairo::functions::show_layout(cr, &u_layout);
+
+    // Subtle specular/technical border around the stage frame
+    cr.new_sub_path();
+    cr.arc(w - rad, rad, rad, -PI / 2.0, 0.0);
+    cr.arc(w - rad, h - rad, rad, 0.0, PI / 2.0);
+    cr.arc(rad, h - rad, rad, PI / 2.0, PI);
+    cr.arc(rad, rad, rad, PI, 3.0 * PI / 2.0);
+    cr.close_path();
+    cr.set_line_width(1.2);
+    match pack {
+        BlazeDesignLanguage::BlazeKinetic => cr.set_source_rgba(1.0, 1.0, 1.0, 0.16),
+        BlazeDesignLanguage::SolarGlass => cr.set_source_rgba(1.0, 1.0, 1.0, 0.32),
+        BlazeDesignLanguage::LivingExpressive => {
+            cr.set_source_rgba(eff_accent.0, eff_accent.1, eff_accent.2, 0.42)
+        }
+    }
+    let _ = cr.stroke();
+
+    let _ = cr.restore();
+}
+
 pub fn build_clock_style_picker<F>(
     initial_style: &str,
     accent_hex: &str,
@@ -454,7 +799,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_style_options_expose_all_six_styles_in_order() {
+    fn clock_style_options_expose_all_eight_styles_in_order() {
         let ids: Vec<&str> = CLOCK_STYLE_OPTIONS.iter().map(|o| o.id).collect();
         assert_eq!(
             ids,
@@ -521,11 +866,37 @@ mod tests {
 
     #[test]
     fn parse_accent_rgb_handles_non_ascii_without_panicking() {
-        let fallback = parse_accent_rgb("#🔥12345");
+        let fallback = parse_accent_rgb("#\u{1f525}12345");
         assert!((fallback.0 - 0.22).abs() < 0.01);
         let ok = parse_accent_rgb("#FF8000");
         assert!((ok.0 - 1.0).abs() < 0.01);
         assert!((ok.1 - 0.502).abs() < 0.01);
         assert!((ok.2 - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn sddm_stage_preview_renders_all_styles_and_packs_cleanly() {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 480, 240).unwrap();
+        let cr = Context::new(&surface).unwrap();
+        for pack in BlazeDesignLanguage::ALL {
+            for opt in CLOCK_STYLE_OPTIONS {
+                for use_24h in [true, false] {
+                    draw_sddm_stage_preview(
+                        &cr,
+                        480,
+                        240,
+                        opt.id,
+                        use_24h,
+                        true,
+                        (0.22, 0.74, 0.97),
+                        None,
+                        "blazeuser",
+                        false,
+                        pack,
+                    );
+                }
+            }
+        }
+        assert_eq!(surface.status(), Ok(()));
     }
 }

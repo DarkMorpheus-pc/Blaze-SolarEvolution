@@ -5,7 +5,7 @@
 
 Name:           solarui-config
 Version:        5.15.2.1
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -312,6 +312,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-3
+- Align lockstep release with solarui 5.15.2.1-3
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-2
 - Rename profile.d hook to zz-blaze-new-year.sh so it loads after PackageKit.sh in tr_TR.UTF-8 locale
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-1

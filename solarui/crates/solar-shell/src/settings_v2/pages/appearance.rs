@@ -1404,7 +1404,174 @@ pub fn build_personalize_page(ctx: &PageCtx) -> ScrolledWindow {
 // 2. SOLARWALLPAPER (`solarwallpaper`)
 // ==============================================================================
 
+fn rgb_u8_to_f64((r, g, b): (u8, u8, u8)) -> (f64, f64, f64) {
+    (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
+}
+
+fn load_scaled_pixbuf_opt(path: &str, max_w: i32, max_h: i32) -> Option<gtk4::gdk_pixbuf::Pixbuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).is_file() {
+        return None;
+    }
+    gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(trimmed, max_w, max_h, true).ok()
+}
+
+fn resolve_solarwallpaper_preview_path(
+    item: &crate::solar_wallpaper::BuiltinSolarWallpaper,
+    is_dark: bool,
+    accent_override: &str,
+) -> String {
+    let asset = std::path::Path::new(&item.video_path);
+    if let Some(p) =
+        crate::solar_wallpaper::resolve_effective_poster_with_accent(asset, is_dark, accent_override)
+    {
+        if p.is_file() {
+            return p.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(ref poster) = item.poster_path {
+        if std::path::Path::new(poster).is_file() {
+            return poster.clone();
+        }
+    }
+    if std::path::Path::new(&item.thumb_path).is_file() {
+        return item.thumb_path.clone();
+    }
+    String::new()
+}
+
+fn draw_solarwallpaper_hero_canvas(
+    cr: &cairo::Context,
+    w: i32,
+    h: i32,
+    pixbuf: Option<&gtk4::gdk_pixbuf::Pixbuf>,
+    title: &str,
+    kind_badge: &str,
+    mode_badge: &str,
+    accent: (f64, f64, f64),
+    pack: BlazeDesignLanguage,
+) {
+    let wf = w.max(1) as f64;
+    let hf = h.max(1) as f64;
+    let rad = match pack {
+        BlazeDesignLanguage::BlazeKinetic => 14.0,
+        BlazeDesignLanguage::SolarGlass => 20.0,
+        BlazeDesignLanguage::LivingExpressive => 24.0,
+    };
+    crate::clock_preview_ui::draw_rounded_cover_pixbuf(
+        cr,
+        wf,
+        hf,
+        rad,
+        pixbuf,
+        (0.08, 0.10, 0.16),
+        (0.03, 0.04, 0.08),
+    );
+
+    // Clip overlays to rounded hero canvas
+    let r = rad.min(wf * 0.5).min(hf * 0.5);
+    cr.new_sub_path();
+    cr.arc(wf - r, r, r, -PI / 2.0, 0.0);
+    cr.arc(wf - r, hf - r, r, 0.0, PI / 2.0);
+    cr.arc(r, hf - r, r, PI / 2.0, PI);
+    cr.arc(r, r, r, PI, 3.0 * PI / 2.0);
+    cr.close_path();
+    let _ = cr.save();
+    cr.clip();
+
+    // Bottom gradient scrim for crisp caption contrast
+    let scrim = cairo::LinearGradient::new(0.0, hf * 0.45, 0.0, hf);
+    scrim.add_color_stop_rgba(0.0, 0.02, 0.03, 0.05, 0.0);
+    scrim.add_color_stop_rgba(1.0, 0.02, 0.03, 0.05, 0.78);
+    let _ = cr.set_source(&scrim);
+    let _ = cr.paint();
+
+    // Top-right mode pill
+    let mode_layout = pangocairo::functions::create_layout(cr);
+    let mode_font = pangocairo::pango::FontDescription::from_string(match pack {
+        BlazeDesignLanguage::BlazeKinetic => "JetBrains Mono Bold 8.5",
+        _ => "DM Sans SemiBold 9",
+    });
+    mode_layout.set_font_description(Some(&mode_font));
+    mode_layout.set_text(mode_badge);
+    let (mw, mh) = mode_layout.pixel_size();
+    let mpw = mw as f64 + 18.0;
+    let mph = (mh as f64 + 8.0).max(22.0);
+    let mpx = wf - mpw - 12.0;
+    let mpy = 12.0;
+    let mpr = mph * 0.5;
+    cr.new_sub_path();
+    cr.arc(mpx + mpw - mpr, mpy + mpr, mpr, -PI / 2.0, PI / 2.0);
+    cr.arc(mpx + mpr, mpy + mpr, mpr, PI / 2.0, 3.0 * PI / 2.0);
+    cr.close_path();
+    match pack {
+        BlazeDesignLanguage::BlazeKinetic => cr.set_source_rgba(0.04, 0.04, 0.05, 0.82),
+        BlazeDesignLanguage::SolarGlass => cr.set_source_rgba(1.0, 1.0, 1.0, 0.18),
+        BlazeDesignLanguage::LivingExpressive => {
+            cr.set_source_rgba(accent.0 * 0.30, accent.1 * 0.30, accent.2 * 0.36, 0.82)
+        }
+    }
+    let _ = cr.fill_preserve();
+    cr.set_line_width(1.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.28);
+    let _ = cr.stroke();
+    cr.set_source_rgba(0.96, 0.98, 1.0, 0.94);
+    cr.move_to(mpx + 9.0, mpy + (mph - mh as f64) * 0.5);
+    pangocairo::functions::show_layout(cr, &mode_layout);
+
+    // Bottom-left title + kind badge
+    let t_layout = pangocairo::functions::create_layout(cr);
+    let t_font = pangocairo::pango::FontDescription::from_string(match pack {
+        BlazeDesignLanguage::BlazeKinetic => "Plus Jakarta Sans Bold 13",
+        BlazeDesignLanguage::SolarGlass => "Plus Jakarta Sans SemiBold 13.5",
+        BlazeDesignLanguage::LivingExpressive => "Plus Jakarta Sans Bold 14",
+    });
+    t_layout.set_font_description(Some(&t_font));
+    t_layout.set_text(title);
+    let (_, th) = t_layout.pixel_size();
+
+    let s_layout = pangocairo::functions::create_layout(cr);
+    let s_font = pangocairo::pango::FontDescription::from_string(match pack {
+        BlazeDesignLanguage::BlazeKinetic => "JetBrains Mono Medium 8.5",
+        _ => "DM Sans Medium 9.5",
+    });
+    s_layout.set_font_description(Some(&s_font));
+    s_layout.set_text(kind_badge);
+    let (_, sh) = s_layout.pixel_size();
+
+    cr.set_source_rgba(0.98, 0.99, 1.0, 0.96);
+    cr.move_to(16.0, hf - (th as f64) - (sh as f64) - 16.0);
+    pangocairo::functions::show_layout(cr, &t_layout);
+
+    cr.set_source_rgba(0.84, 0.89, 0.96, 0.84);
+    cr.move_to(16.0, hf - (sh as f64) - 12.0);
+    pangocairo::functions::show_layout(cr, &s_layout);
+
+    // Outer specular/technical hairline
+    cr.new_sub_path();
+    cr.arc(wf - r, r, r, -PI / 2.0, 0.0);
+    cr.arc(wf - r, hf - r, r, 0.0, PI / 2.0);
+    cr.arc(r, hf - r, r, PI / 2.0, PI);
+    cr.arc(r, r, r, PI, 3.0 * PI / 2.0);
+    cr.close_path();
+    cr.set_line_width(1.2);
+    match pack {
+        BlazeDesignLanguage::BlazeKinetic => cr.set_source_rgba(1.0, 1.0, 1.0, 0.16),
+        BlazeDesignLanguage::SolarGlass => cr.set_source_rgba(1.0, 1.0, 1.0, 0.34),
+        BlazeDesignLanguage::LivingExpressive => {
+            cr.set_source_rgba(accent.0, accent.1, accent.2, 0.42)
+        }
+    }
+    let _ = cr.stroke();
+    let _ = cr.restore();
+}
+
 pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
+    let is_glass = ctx.is_solar_glass();
+    let is_expressive = ctx.is_living_expressive();
+    let pack = ctx.design_language;
+    let is_en = ui_lang().is_en();
+
     let (scroll, col) = page_canvas(
         ctx,
         "SolarWallpaper",
@@ -1418,7 +1585,528 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
     let swp = cfg.solar_wallpaper.clone();
     let status_lbl = status_pill("");
 
-    // ColorOS 17 3-column playback mode selector with hollow circular radio rings
+    let builtins = crate::solar_wallpaper::list_builtin_solarwallpapers();
+    let initial_idx_opt = builtins
+        .iter()
+        .position(|b| b.video_path == swp.video_path);
+    let initial_preview_idx = initial_idx_opt.unwrap_or(0);
+
+    let selected_mode = Rc::new(Cell::new(swp.mode));
+    let selected_idx: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(initial_idx_opt));
+    let selected_accent_override = Rc::new(RefCell::new(swp.accent_override.clone()));
+    let mode_rings: Rc<RefCell<Vec<(SolarWallpaperMode, Rc<Cell<bool>>, gtk4::glib::WeakRef<DrawingArea>)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let hero_pixbuf: Rc<RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(None));
+    let hero_title: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let hero_badge: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+
+    let mode_badge_for = |m: SolarWallpaperMode| -> String {
+        match m {
+            SolarWallpaperMode::Static => t("STATİK", "STATIC").to_string(),
+            SolarWallpaperMode::Transition => t("GEÇİŞLİ", "TRANSITION").to_string(),
+            SolarWallpaperMode::Loop => t("CANLI DÖNGÜ", "LIVE LOOP").to_string(),
+        }
+    };
+
+    // Populate initial hero state from active built-in scene
+    if let Some(first) = builtins.get(initial_preview_idx) {
+        let p_path = resolve_solarwallpaper_preview_path(
+            first,
+            !ctx.is_light.get(),
+            &selected_accent_override.borrow(),
+        );
+        *hero_pixbuf.borrow_mut() = load_scaled_pixbuf_opt(&p_path, 920, 520);
+        *hero_title.borrow_mut() = if is_en {
+            first.title_en.clone()
+        } else {
+            first.title_tr.clone()
+        };
+        let cap = crate::solar_wallpaper::ui_capabilities_for_asset(
+            std::path::Path::new(&first.video_path),
+            !ctx.is_light.get(),
+        );
+        *hero_badge.borrow_mut() = format!(
+            "{}{}",
+            if is_en { cap.badge_en } else { cap.badge_tr },
+            if first.supports_transition {
+                t(" · SDDM Geçişi", " · SDDM Transition")
+            } else {
+                ""
+            }
+        );
+    } else {
+        *hero_title.borrow_mut() = t("Aktif sahne yok", "No active scene").to_string();
+        *hero_badge.borrow_mut() = swp.video_path.clone();
+    }
+
+    // ── 1. 3-Pack Live Scene Hero Preview Card ────────────────────────────────
+    let hero_card = GtkBox::new(Orientation::Vertical, 12);
+    hero_card.add_css_class("v2-preview-hero-card");
+    hero_card.set_hexpand(true);
+
+    let hero_hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let hero_kicker = Label::new(Some(if is_glass {
+        t("OPTİK SAHNE ÖNİZLEME", "OPTICAL STAGE PREVIEW")
+    } else if is_expressive {
+        t("CANLI SAHNE ÖNİZLEME", "LIVE SCENE PREVIEW")
+    } else {
+        "SOLARWALLPAPER · STAGE"
+    }));
+    hero_kicker.add_css_class("v2-micro-label");
+    hero_kicker.set_halign(Align::Start);
+    hero_kicker.set_hexpand(true);
+    hero_hdr.append(&hero_kicker);
+
+    let hero_live_pill = GtkBox::new(Orientation::Horizontal, 5);
+    hero_live_pill.add_css_class("v2-status-live-pill");
+    if is_expressive {
+        hero_live_pill.append(&expressive_legend_dot(
+            0,
+            ctx.accent_rgb.clone(),
+            ctx.is_light.clone(),
+            ctx.expressive_scheme.clone(),
+            6,
+        ));
+    } else {
+        hero_live_pill.append(&ember_status_dot(
+            Rc::new(Cell::new(true)),
+            ctx.accent_rgb.clone(),
+            6,
+        ));
+    }
+    let hero_pack_lbl = Label::new(Some(if is_glass {
+        "SOLAR GLASS"
+    } else if is_expressive {
+        "EXPRESSIVE"
+    } else {
+        "KINETIC"
+    }));
+    hero_pack_lbl.add_css_class("v2-micro-label");
+    hero_live_pill.append(&hero_pack_lbl);
+    hero_hdr.append(&hero_live_pill);
+    hero_card.append(&hero_hdr);
+
+    let hero_da = DrawingArea::new();
+    hero_da.set_hexpand(true);
+    hero_da.set_content_height(216);
+    {
+        let pb_c = hero_pixbuf.clone();
+        let title_c = hero_title.clone();
+        let badge_c = hero_badge.clone();
+        let mode_c = selected_mode.clone();
+        let acc_c = ctx.accent_rgb.clone();
+        hero_da.set_draw_func(move |_, cr, w, h| {
+            let m_txt = mode_badge_for(mode_c.get());
+            draw_solarwallpaper_hero_canvas(
+                cr,
+                w,
+                h,
+                pb_c.borrow().as_ref(),
+                &title_c.borrow(),
+                &badge_c.borrow(),
+                &m_txt,
+                rgb_u8_to_f64(acc_c.get()),
+                pack,
+            );
+        });
+    }
+    hero_card.append(&hero_da);
+
+    // Dynamic shader color variant bar (populated automatically for scenes with variants, e.g. Liquid Glass)
+    let variant_row = GtkBox::new(Orientation::Horizontal, 8);
+    variant_row.set_hexpand(true);
+    variant_row.set_visible(false);
+    hero_card.append(&variant_row);
+
+    let rebuild_variant_chips: Rc<dyn Fn(usize)> = {
+        let builtins_rc = Rc::new(builtins.clone());
+        let var_row_c = variant_row.clone();
+        let is_light_c = ctx.is_light.clone();
+        let sel_acc_c = selected_accent_override.clone();
+        let sel_mode_c = selected_mode.clone();
+        let rings_ref_outer = mode_rings.clone();
+        let hero_pb_c = hero_pixbuf.clone();
+        let hero_da_w = hero_da.downgrade();
+        let st_c = status_lbl.clone();
+        let cloud_c = ctx.fluid_cloud.clone();
+        Rc::new(move |idx: usize| {
+            while let Some(child) = var_row_c.first_child() {
+                var_row_c.remove(&child);
+            }
+            let Some(item) = builtins_rc.get(idx) else {
+                var_row_c.set_visible(false);
+                return;
+            };
+            let cap = crate::solar_wallpaper::ui_capabilities_for_asset(
+                std::path::Path::new(&item.video_path),
+                !is_light_c.get(),
+            );
+            if cap.color_variants.is_empty() {
+                var_row_c.set_visible(false);
+                return;
+            }
+            let tag = Label::new(Some(t("RENK VARYANTI", "COLOR VARIANT")));
+            tag.add_css_class("v2-micro-label");
+            tag.set_valign(Align::Center);
+            tag.set_margin_end(4);
+            var_row_c.append(&tag);
+
+            let active_hex = sel_acc_c.borrow().to_ascii_lowercase();
+            let chip_btns: Rc<RefCell<Vec<(String, gtk4::glib::WeakRef<Button>)>>> =
+                Rc::new(RefCell::new(Vec::new()));
+            for (v_idx, var) in cap.color_variants.iter().enumerate() {
+                let lbl_txt = if is_en { &var.label_en } else { &var.label_tr };
+                let btn = Button::with_label(lbl_txt);
+                btn.add_css_class("v2-variant-chip");
+                let is_cur = if active_hex.is_empty() {
+                    v_idx == 0
+                } else {
+                    var.hex.eq_ignore_ascii_case(&active_hex)
+                };
+                if is_cur {
+                    btn.add_css_class("v2-variant-active");
+                }
+                chip_btns.borrow_mut().push((var.hex.clone(), btn.downgrade()));
+
+                let chips_ref = chip_btns.clone();
+                let hex_val = var.hex.clone();
+                let item_c = item.clone();
+                let is_light_cl = is_light_c.clone();
+                let sel_acc_cl = sel_acc_c.clone();
+                let sel_mode_cl = sel_mode_c.clone();
+                let rings_cl = rings_ref_outer.clone();
+                let hero_pb_cl = hero_pb_c.clone();
+                let hero_da_cl = hero_da_w.clone();
+                let st_cl = st_c.clone();
+                let cloud_cl = cloud_c.clone();
+                let lbl_owned = lbl_txt.to_string();
+                btn.connect_clicked(move |_| {
+                    *sel_acc_cl.borrow_mut() = hex_val.clone();
+                    for (h, bw) in chips_ref.borrow().iter() {
+                        if let Some(b) = bw.upgrade() {
+                            if h.eq_ignore_ascii_case(&hex_val) {
+                                b.add_css_class("v2-variant-active");
+                            } else {
+                                b.remove_css_class("v2-variant-active");
+                            }
+                        }
+                    }
+                    let _ = SolarConfig::update(|c| {
+                        c.solar_wallpaper.accent_override = hex_val.clone();
+                    });
+                    let mode = match sel_mode_cl.get() {
+                        SolarWallpaperMode::Static => SolarWallpaperMode::Loop,
+                        other => other,
+                    };
+                    if mode != sel_mode_cl.get() {
+                        sel_mode_cl.set(mode);
+                        for (m, cell, daw) in rings_cl.borrow().iter() {
+                            cell.set(*m == mode);
+                            if let Some(da) = daw.upgrade() {
+                                da.queue_draw();
+                            }
+                        }
+                    }
+                    let poster = resolve_solarwallpaper_preview_path(
+                        &item_c,
+                        !is_light_cl.get(),
+                        &hex_val,
+                    );
+                    *hero_pb_cl.borrow_mut() = load_scaled_pixbuf_opt(&poster, 920, 520);
+                    if let Some(da) = hero_da_cl.upgrade() {
+                        da.queue_draw();
+                    }
+                    let vp = item_c.video_path.clone();
+                    let st_done = st_cl.clone();
+                    let cloud_done = cloud_cl.clone();
+                    let vname = lbl_owned.clone();
+                    run_async(
+                        move || crate::solar_wallpaper::apply_solar_wallpaper_mode(mode, Some(&vp)),
+                        move |res| match res {
+                            Ok(_) => {
+                                set_status_pill(
+                                    &st_done,
+                                    &format!("{} {}", vname, t("uygulandı", "applied")),
+                                    "ok",
+                                );
+                                cloud_done.widget().set_visible(true);
+                                cloud_done.pulse(
+                                    &format!("{} {}", vname, t("rengi uygulandı", "variant applied")),
+                                    FluidCloudTone::Success,
+                                    false,
+                                );
+                            }
+                            Err(e) => set_status_pill(&st_done, &e.to_string(), "warn"),
+                        },
+                    );
+                });
+                var_row_c.append(&btn);
+            }
+            var_row_c.set_visible(true);
+        })
+    };
+    rebuild_variant_chips(initial_preview_idx);
+
+    col.append(&hero_card);
+
+    // ── 2. Visual Built-in SolarWallpaper Preview Gallery ─────────────────────
+    col.append(&section_label(t(
+        "Yerleşik canlı duvar kağıtları",
+        "Built-in live wallpapers",
+    )));
+
+    if builtins.is_empty() {
+        let mut empty_card = GroupedCard::new();
+        let (empty_row, _) = row_action(
+            None,
+            t("Yerleşik paket bulunamadı", "No built-in packs found"),
+            Some(&swp.video_path),
+            t("Durdur", "Stop"),
+            false,
+            {
+                let cloud = ctx.fluid_cloud.clone();
+                move |_| {
+                    crate::solar_wallpaper::stop_loop_daemon();
+                    cloud.widget().set_visible(true);
+                    cloud.pulse(
+                        t("Canlı duvar kağıdı durduruldu", "Live wallpaper stopped"),
+                        FluidCloudTone::Info,
+                        false,
+                    );
+                }
+            },
+        );
+        empty_card.add_row(&empty_row, false);
+        col.append(&empty_card.into_widget());
+    } else {
+        let gallery = Grid::new();
+        gallery.set_column_spacing(10);
+        gallery.set_row_spacing(10);
+        gallery.set_column_homogeneous(true);
+        gallery.set_hexpand(true);
+
+        let tile_btns: Rc<
+            RefCell<
+                Vec<(
+                    usize,
+                    gtk4::glib::WeakRef<Button>,
+                    Rc<Cell<bool>>,
+                    gtk4::glib::WeakRef<DrawingArea>,
+                )>,
+            >,
+        > = Rc::new(RefCell::new(Vec::new()));
+
+        for (idx, item) in builtins.iter().enumerate() {
+            let is_active = Some(idx) == initial_idx_opt;
+            let btn = Button::new();
+            btn.add_css_class("v2-preview-tile");
+            if is_active {
+                btn.add_css_class("v2-preview-tile-active");
+            }
+            btn.set_hexpand(true);
+
+            let inner = GtkBox::new(Orientation::Vertical, 6);
+            inner.set_hexpand(true);
+
+            let initial_acc = if is_active {
+                selected_accent_override.borrow().clone()
+            } else {
+                String::new()
+            };
+            let thumb_path = resolve_solarwallpaper_preview_path(
+                item,
+                !ctx.is_light.get(),
+                &initial_acc,
+            );
+            let thumb_pb = Rc::new(load_scaled_pixbuf_opt(&thumb_path, 360, 220));
+            let is_shader = matches!(
+                item.kind,
+                crate::solar_wallpaper::SolarWallpaperKind::Shader
+            );
+            let kind_tag = if is_shader { "SHADER" } else { "VIDEO" };
+
+            let ov = Overlay::new();
+            let da = DrawingArea::new();
+            da.set_hexpand(true);
+            da.set_content_height(98);
+            {
+                let pb_c = thumb_pb.clone();
+                let rad = match pack {
+                    BlazeDesignLanguage::BlazeKinetic => 10.0,
+                    BlazeDesignLanguage::SolarGlass => 14.0,
+                    BlazeDesignLanguage::LivingExpressive => 16.0,
+                };
+                da.set_draw_func(move |_, cr, w, h| {
+                    crate::clock_preview_ui::draw_rounded_cover_pixbuf(
+                        cr,
+                        w as f64,
+                        h as f64,
+                        rad,
+                        pb_c.as_ref().as_ref(),
+                        (0.08, 0.11, 0.18),
+                        (0.03, 0.05, 0.09),
+                    );
+                });
+            }
+            ov.set_child(Some(&da));
+
+            // Top-right corner active badge (pack-aware)
+            let act_cell = Rc::new(Cell::new(is_active));
+            let check = corner_check_badge(act_cell.clone(), ctx.accent_rgb.clone());
+            check.set_halign(Align::End);
+            check.set_valign(Align::Start);
+            check.set_margin_top(6);
+            check.set_margin_end(6);
+            ov.add_overlay(&check);
+
+            inner.append(&ov);
+
+            let meta_row = GtkBox::new(Orientation::Horizontal, 6);
+            let title_str = if is_en {
+                item.title_en.clone()
+            } else {
+                item.title_tr.clone()
+            };
+            let tl = Label::new(Some(&title_str));
+            tl.add_css_class("v2-row-title");
+            tl.set_halign(Align::Start);
+            tl.set_hexpand(true);
+            tl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            meta_row.append(&tl);
+
+            let kb = Label::new(Some(kind_tag));
+            kb.add_css_class("v2-micro-label");
+            kb.set_valign(Align::Center);
+            meta_row.append(&kb);
+            inner.append(&meta_row);
+
+            let sub_str = format!(
+                "{} · {} FPS",
+                if item.theme_adaptive {
+                    t("Tema uyumlu", "Theme adaptive")
+                } else if item.supports_transition {
+                    t("SDDM geçişli", "SDDM transition")
+                } else {
+                    t("Döngü", "Loop")
+                },
+                item.fps_hw
+            );
+            let sl = Label::new(Some(&sub_str));
+            sl.add_css_class("v2-row-sub");
+            sl.set_halign(Align::Start);
+            sl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            inner.append(&sl);
+
+            btn.set_child(Some(&inner));
+            tile_btns
+                .borrow_mut()
+                .push((idx, btn.downgrade(), act_cell, check.downgrade()));
+
+            let tiles_c = tile_btns.clone();
+            let sel_idx_c = selected_idx.clone();
+            let sel_mode_c = selected_mode.clone();
+            let rings_tile_c = mode_rings.clone();
+            let sel_acc_c = selected_accent_override.clone();
+            let hero_pb_c = hero_pixbuf.clone();
+            let hero_title_c = hero_title.clone();
+            let hero_badge_c = hero_badge.clone();
+            let hero_da_w = hero_da.downgrade();
+            let rebuild_vars = rebuild_variant_chips.clone();
+            let is_light_c = ctx.is_light.clone();
+            let st_c = status_lbl.clone();
+            let cloud = ctx.fluid_cloud.clone();
+            let item_c = item.clone();
+            let t_name = title_str;
+            btn.connect_clicked(move |_| {
+                sel_idx_c.set(Some(idx));
+                for (i, bw, cell, chw) in tiles_c.borrow().iter() {
+                    let on = *i == idx;
+                    cell.set(on);
+                    if let Some(b) = bw.upgrade() {
+                        if on {
+                            b.add_css_class("v2-preview-tile-active");
+                        } else {
+                            b.remove_css_class("v2-preview-tile-active");
+                        }
+                    }
+                    if let Some(ch) = chw.upgrade() {
+                        ch.queue_draw();
+                    }
+                }
+                let mode = match sel_mode_c.get() {
+                    SolarWallpaperMode::Static => SolarWallpaperMode::Loop,
+                    other => other,
+                };
+                if mode != sel_mode_c.get() {
+                    sel_mode_c.set(mode);
+                    for (m, cell, daw) in rings_tile_c.borrow().iter() {
+                        cell.set(*m == mode);
+                        if let Some(da) = daw.upgrade() {
+                            da.queue_draw();
+                        }
+                    }
+                }
+                let p_path = resolve_solarwallpaper_preview_path(
+                    &item_c,
+                    !is_light_c.get(),
+                    &sel_acc_c.borrow(),
+                );
+                *hero_pb_c.borrow_mut() = load_scaled_pixbuf_opt(&p_path, 920, 520);
+                *hero_title_c.borrow_mut() = t_name.clone();
+                let cap = crate::solar_wallpaper::ui_capabilities_for_asset(
+                    std::path::Path::new(&item_c.video_path),
+                    !is_light_c.get(),
+                );
+                *hero_badge_c.borrow_mut() = format!(
+                    "{}{}",
+                    if is_en { cap.badge_en } else { cap.badge_tr },
+                    if item_c.supports_transition {
+                        t(" · SDDM Geçişi", " · SDDM Transition")
+                    } else {
+                        ""
+                    }
+                );
+                rebuild_vars(idx);
+                if let Some(da) = hero_da_w.upgrade() {
+                    da.queue_draw();
+                }
+
+                let vp = item_c.video_path.clone();
+                let st_done = st_c.clone();
+                let cloud_done = cloud.clone();
+                let name_done = t_name.clone();
+                set_status_pill(
+                    &st_c,
+                    &format!("{}...", t("Sahne yükleniyor", "Loading scene")),
+                    "accent",
+                );
+                run_async(
+                    move || crate::solar_wallpaper::apply_solar_wallpaper_mode(mode, Some(&vp)),
+                    move |res| match res {
+                        Ok(_) => {
+                            set_status_pill(
+                                &st_done,
+                                &format!("{} {}", name_done, t("etkin", "active")),
+                                "ok",
+                            );
+                            cloud_done.widget().set_visible(true);
+                            cloud_done.pulse(
+                                &format!("{} {}", name_done, t("uygulandı", "applied")),
+                                FluidCloudTone::Success,
+                                false,
+                            );
+                        }
+                        Err(e) => set_status_pill(&st_done, &e.to_string(), "warn"),
+                    },
+                );
+            });
+
+            gallery.attach(&btn, (idx % 3) as i32, (idx / 3) as i32, 1, 1);
+        }
+        col.append(&gallery);
+    }
+
+    // ── 3. ColorOS 17 3-column playback mode selector ─────────────────────────
     col.append(&section_label(t("Çalışma modu", "Playback mode")));
 
     let mode_card = GtkBox::new(Orientation::Horizontal, 8);
@@ -1452,9 +2140,8 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
         ),
     ];
 
-    let selected_mode = Rc::new(Cell::new(swp.mode));
-    let mode_rings: Rc<RefCell<Vec<(SolarWallpaperMode, Rc<Cell<bool>>, gtk4::glib::WeakRef<DrawingArea>)>>> =
-        Rc::new(RefCell::new(Vec::new()));
+    let builtins_paths: Rc<Vec<String>> =
+        Rc::new(builtins.iter().map(|b| b.video_path.clone()).collect());
 
     for (mode, icon_name, top_hex, bot_hex, title, desc) in modes {
         let btn = Button::new();
@@ -1483,6 +2170,9 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
 
         let rings_c = mode_rings.clone();
         let sel_c = selected_mode.clone();
+        let sel_idx_c = selected_idx.clone();
+        let paths_c = builtins_paths.clone();
+        let hero_da_w = hero_da.downgrade();
         let cloud = ctx.fluid_cloud.clone();
         let st_c = status_lbl.clone();
         btn.connect_clicked(move |_| {
@@ -1493,15 +2183,34 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
                     da.queue_draw();
                 }
             }
+            if let Some(da) = hero_da_w.upgrade() {
+                da.queue_draw();
+            }
             set_status_pill(
                 &st_c,
                 t("SolarWallpaper uygulanıyor...", "Applying SolarWallpaper..."),
                 "accent",
             );
+            let chosen_path = sel_idx_c
+                .get()
+                .and_then(|idx| paths_c.get(idx).cloned())
+                .or_else(|| {
+                    let cur = SolarConfig::load().solar_wallpaper.video_path;
+                    if cur.trim().is_empty() {
+                        paths_c.first().cloned()
+                    } else {
+                        None
+                    }
+                });
             let cloud_done = cloud.clone();
             let st_done = st_c.clone();
             run_async(
-                move || crate::solar_wallpaper::apply_solar_wallpaper_mode(mode, None),
+                move || {
+                    crate::solar_wallpaper::apply_solar_wallpaper_mode(
+                        mode,
+                        chosen_path.as_deref(),
+                    )
+                },
                 move |res| match res {
                     Ok(_) => {
                         set_status_pill(&st_done, t("Mod uygulandı", "Mode applied"), "ok");
@@ -1522,111 +2231,9 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
     }
     col.append(&mode_card);
 
-    // Built-in SolarWallpaper Asset Catalog
-    col.append(&section_label(t("Yerleşik canlı duvar kağıtları", "Built-in live wallpapers")));
-
-    let builtins = crate::solar_wallpaper::list_builtin_solarwallpapers();
+    // ── 4. SolarWallpaper Behavior & Daemon Controls ──────────────────────────
+    col.append(&section_label(t("Davranış ve servis", "Behavior & service")));
     let mut asset_card = GroupedCard::new();
-    if builtins.is_empty() {
-        let (empty_row, _) = row_action(
-            None,
-            t("Yerleşik paket bulunamadı", "No built-in packs found"),
-            Some(&swp.video_path),
-            t("Durdur", "Stop"),
-            false,
-            {
-                let cloud = ctx.fluid_cloud.clone();
-                move |_| {
-                    crate::solar_wallpaper::stop_loop_daemon();
-                    cloud.widget().set_visible(true);
-                    cloud.pulse(
-                        t("Canlı duvar kağıdı durduruldu", "Live wallpaper stopped"),
-                        FluidCloudTone::Info,
-                        false,
-                    );
-                }
-            },
-        );
-        asset_card.add_row(&empty_row, false);
-    } else {
-        let is_en = ui_lang().is_en();
-        let names: Vec<String> = builtins
-            .iter()
-            .map(|b| {
-                if is_en {
-                    b.title_en.clone()
-                } else {
-                    b.title_tr.clone()
-                }
-            })
-            .collect();
-        let paths: Vec<String> = builtins.iter().map(|b| b.video_path.clone()).collect();
-        let cur_idx = paths
-            .iter()
-            .position(|p| p == &swp.video_path)
-            .unwrap_or(0);
-
-        let (pick_btn, _, _) = row_picker(
-            Some(RowIcon {
-                icon_name: "video-x-generic-symbolic",
-                top_hex: "#a855f7",
-                bottom_hex: "#6d28d9",
-            }),
-            t("Aktif sahne", "Active scene"),
-            Some(t(
-                "Shader veya video döngüsü seçin",
-                "Select a shader or video loop scene",
-            )),
-            names,
-            cur_idx,
-            ctx.accent_rgb.clone(),
-            ctx.is_light.clone(),
-            {
-                let paths_c = paths;
-                let sel_mode = selected_mode.clone();
-                let st_c = status_lbl.clone();
-                let cloud = ctx.fluid_cloud.clone();
-                move |idx, title| {
-                    if let Some(vp) = paths_c.get(idx).cloned() {
-                        let mode = sel_mode.get();
-                        let t_name = title.to_string();
-                        let st_done = st_c.clone();
-                        let cloud_done = cloud.clone();
-                        set_status_pill(
-                            &st_c,
-                            &format!("{}...", t("Sahne yükleniyor", "Loading scene")),
-                            "accent",
-                        );
-                        run_async(
-                            move || {
-                                crate::solar_wallpaper::apply_solar_wallpaper_mode(
-                                    mode,
-                                    Some(&vp),
-                                )
-                            },
-                            move |res| match res {
-                                Ok(_) => {
-                                    set_status_pill(
-                                        &st_done,
-                                        &format!("{} {}", t_name, t("etkin", "active")),
-                                        "ok",
-                                    );
-                                    cloud_done.widget().set_visible(true);
-                                    cloud_done.pulse(
-                                        &format!("{} {}", t_name, t("uygulandı", "applied")),
-                                        FluidCloudTone::Success,
-                                        false,
-                                    );
-                                }
-                                Err(e) => set_status_pill(&st_done, &e.to_string(), "warn"),
-                            },
-                        );
-                    }
-                }
-            },
-        );
-        asset_card.add_row(&pick_btn, true);
-    }
 
     let (pause_row, _) = row_switch(
         None,
@@ -1680,6 +2287,7 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
             let st_c = status_lbl.clone();
             let sel_c = selected_mode.clone();
             let rings_c = mode_rings.clone();
+            let hero_da_w = hero_da.downgrade();
             move |_| {
                 crate::solar_wallpaper::stop_loop_daemon();
                 let _ = SolarConfig::update(|c| {
@@ -1691,6 +2299,9 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
                     if let Some(da) = daw.upgrade() {
                         da.queue_draw();
                     }
+                }
+                if let Some(da) = hero_da_w.upgrade() {
+                    da.queue_draw();
                 }
                 set_status_pill(
                     &st_c,
@@ -1717,34 +2328,313 @@ pub fn build_solarwallpaper_page(ctx: &PageCtx) -> ScrolledWindow {
 // 3. SDDM CUSTOMIZATION (`sddm`)
 // ==============================================================================
 
+fn load_sddm_preview_pixbuf(sddm_bg: &str) -> Option<gtk4::gdk_pixbuf::Pixbuf> {
+    let desktop_wp = crate::wallpaper::current_effective_wallpaper();
+    for cand in [
+        sddm_bg,
+        "/var/lib/blaze/sddm/background.jpg",
+        desktop_wp.as_str(),
+        "/usr/share/backgrounds/blazeos/Wallpaperdefault.jpg",
+    ] {
+        if let Some(pb) = load_scaled_pixbuf_opt(cand, 920, 520) {
+            return Some(pb);
+        }
+    }
+    None
+}
+
 pub fn build_sddm_page(ctx: &PageCtx) -> ScrolledWindow {
+    let is_glass = ctx.is_solar_glass();
+    let is_expressive = ctx.is_living_expressive();
+    let pack = ctx.design_language;
+    let is_en = ui_lang().is_en();
+
     let (scroll, col) = page_canvas(
         ctx,
         t("SDDM Özelleştirme", "SDDM Customization"),
         t(
-            "Pixie giriş ekranı duvar kağıdı, saat biçimi, vurgu rengi ve imleç ayarları",
-            "Pixie login screen backdrop, clock format, accent color, and cursor settings",
+            "Pixie giriş ekranı canlı önizleme, 8 saat stili, duvar kağıdı ve imleç ayarları",
+            "Pixie login screen live preview, 8 clock styles, backdrop, and cursor settings",
         ),
     );
 
-    let username = std::env::var("USER").unwrap_or_else(|_| "liveuser".to_string());
+    let username = std::env::var("USER").unwrap_or_else(|_| "blazeuser".to_string());
     let state = Rc::new(RefCell::new(crate::settings_gui::load_current_sddm_state(
         &username,
     )));
     let st_lbl = status_pill("");
 
-    col.append(&section_label(t("Giriş ekranı görünümü", "Login screen appearance")));
+    let sddm_bg_pb = Rc::new(RefCell::new(load_sddm_preview_pixbuf(
+        &state.borrow().background,
+    )));
+
+    let style_display_name = move |id: &str| -> String {
+        let norm = solar_common::lock_clock::normalize_clock_style(id);
+        crate::clock_preview_ui::CLOCK_STYLE_OPTIONS
+            .iter()
+            .find(|o| o.id == norm)
+            .map(|o| if is_en { o.label_en } else { o.label_tr })
+            .unwrap_or("Klasik")
+            .to_string()
+    };
+
+    // ── 1. 3-Pack Live Pixie SDDM Stage Preview Card ──────────────────────────
+    let stage_card = GtkBox::new(Orientation::Vertical, 12);
+    stage_card.add_css_class("v2-preview-hero-card");
+    stage_card.set_hexpand(true);
+
+    let stage_hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let stage_kicker = Label::new(Some(if is_glass {
+        t("GİRİŞ EKRANI CANLI ÖNİZLEME", "LOGIN SCREEN LIVE PREVIEW")
+    } else if is_expressive {
+        t("PİXİE SDDM ÖNİZLEME", "PIXIE SDDM PREVIEW")
+    } else {
+        "PIXIE SDDM · LIVE STAGE"
+    }));
+    stage_kicker.add_css_class("v2-micro-label");
+    stage_kicker.set_halign(Align::Start);
+    stage_kicker.set_hexpand(true);
+    stage_hdr.append(&stage_kicker);
+
+    let stage_pill = GtkBox::new(Orientation::Horizontal, 5);
+    stage_pill.add_css_class("v2-status-live-pill");
+    if is_expressive {
+        stage_pill.append(&expressive_legend_dot(
+            0,
+            ctx.accent_rgb.clone(),
+            ctx.is_light.clone(),
+            ctx.expressive_scheme.clone(),
+            6,
+        ));
+    } else {
+        stage_pill.append(&ember_status_dot(
+            Rc::new(Cell::new(true)),
+            ctx.accent_rgb.clone(),
+            6,
+        ));
+    }
+    let stage_live_lbl = Label::new(Some(t("CANLI ÖNİZLEME", "LIVE PREVIEW")));
+    stage_live_lbl.add_css_class("v2-micro-label");
+    stage_pill.append(&stage_live_lbl);
+    stage_hdr.append(&stage_pill);
+    stage_card.append(&stage_hdr);
+
+    let stage_da = DrawingArea::new();
+    stage_da.set_hexpand(true);
+    stage_da.set_content_height(236);
+    {
+        let st_c = state.clone();
+        let pb_c = sddm_bg_pb.clone();
+        let user_c = username.clone();
+        let acc_c = ctx.accent_rgb.clone();
+        stage_da.set_draw_func(move |_, cr, w, h| {
+            let s = st_c.borrow();
+            let accent_rgb = if s.accent_color.trim().is_empty() {
+                rgb_u8_to_f64(acc_c.get())
+            } else {
+                crate::clock_preview_ui::parse_accent_rgb(&s.accent_color)
+            };
+            crate::clock_preview_ui::draw_sddm_stage_preview(
+                cr,
+                w,
+                h,
+                &s.clock_style,
+                s.use_24h_clock,
+                s.auto_color,
+                accent_rgb,
+                pb_c.borrow().as_ref(),
+                &user_c,
+                is_en,
+                pack,
+            );
+        });
+    }
+    stage_card.append(&stage_da);
+
+    let stage_footer = GtkBox::new(Orientation::Horizontal, 8);
+    let stage_meta_lbl = Label::new(Some(&format!(
+        "{} · {} · {}",
+        style_display_name(&state.borrow().clock_style),
+        if state.borrow().use_24h_clock {
+            t("24 Saat", "24-hour")
+        } else {
+            t("12 Saat", "12-hour")
+        },
+        state.borrow().cursor_theme,
+    )));
+    stage_meta_lbl.add_css_class("v2-micro-label");
+    stage_meta_lbl.set_halign(Align::Start);
+    stage_meta_lbl.set_hexpand(true);
+    stage_meta_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    stage_footer.append(&stage_meta_lbl);
+
+    let stage_hint = Label::new(Some(t(
+        "SDDM'e geçmeden anında önizleyin",
+        "Preview instantly without logging out",
+    )));
+    stage_hint.add_css_class("v2-row-sub");
+    stage_hint.set_halign(Align::End);
+    stage_footer.append(&stage_hint);
+    stage_card.append(&stage_footer);
+
+    col.append(&stage_card);
+
+    let refresh_stage = {
+        let st_c = state.clone();
+        let stage_da_w = stage_da.downgrade();
+        let meta_c = stage_meta_lbl.clone();
+        Rc::new(move || {
+            let s = st_c.borrow();
+            meta_c.set_text(&format!(
+                "{} · {} · {}",
+                style_display_name(&s.clock_style),
+                if s.use_24h_clock {
+                    t("24 Saat", "24-hour")
+                } else {
+                    t("12 Saat", "12-hour")
+                },
+                s.cursor_theme,
+            ));
+            if let Some(da) = stage_da_w.upgrade() {
+                da.queue_draw();
+            }
+        })
+    };
+
+    // ── 2. Visual 8-Style Cairo Clock Gallery (All 3 Packs) ───────────────────
+    col.append(&section_label(t(
+        "Saat stili önizleme galerisi",
+        "Clock style preview gallery",
+    )));
+
+    let clock_grid = Grid::new();
+    clock_grid.set_column_spacing(10);
+    clock_grid.set_row_spacing(10);
+    clock_grid.set_column_homogeneous(true);
+    clock_grid.set_hexpand(true);
+
+    let cur_norm_style =
+        solar_common::lock_clock::normalize_clock_style(&state.borrow().clock_style).to_string();
+
+    let clock_cards: Rc<
+        RefCell<
+            Vec<(
+                &'static str,
+                gtk4::glib::WeakRef<Button>,
+                Rc<Cell<bool>>,
+                gtk4::glib::WeakRef<DrawingArea>,
+            )>,
+        >,
+    > = Rc::new(RefCell::new(Vec::new()));
+
+    for (idx, opt) in crate::clock_preview_ui::CLOCK_STYLE_OPTIONS.iter().enumerate() {
+        let is_act = cur_norm_style == opt.id;
+        let btn = Button::new();
+        btn.add_css_class("v2-preview-tile");
+        if is_act {
+            btn.add_css_class("v2-preview-tile-active");
+        }
+        btn.set_hexpand(true);
+
+        let inner = GtkBox::new(Orientation::Vertical, 6);
+        inner.set_hexpand(true);
+
+        let ov = Overlay::new();
+        let da = DrawingArea::new();
+        da.set_hexpand(true);
+        da.set_content_height(78);
+        let style_id = opt.id;
+        {
+            let st_draw = state.clone();
+            let acc_draw = ctx.accent_rgb.clone();
+            da.set_draw_func(move |_, cr, w, h| {
+                let s = st_draw.borrow();
+                let accent = if s.accent_color.trim().is_empty() {
+                    rgb_u8_to_f64(acc_draw.get())
+                } else {
+                    crate::clock_preview_ui::parse_accent_rgb(&s.accent_color)
+                };
+                crate::clock_preview_ui::draw_clock_preview(cr, w, h, style_id, accent);
+            });
+        }
+        ov.set_child(Some(&da));
+
+        let act_cell = Rc::new(Cell::new(is_act));
+        let check = corner_check_badge(act_cell.clone(), ctx.accent_rgb.clone());
+        check.set_halign(Align::End);
+        check.set_valign(Align::Start);
+        check.set_margin_top(5);
+        check.set_margin_end(5);
+        ov.add_overlay(&check);
+        inner.append(&ov);
+
+        let title = Label::new(Some(if is_en { opt.label_en } else { opt.label_tr }));
+        title.add_css_class("v2-row-title");
+        title.set_halign(Align::Start);
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        inner.append(&title);
+
+        let sub = Label::new(Some(if is_en {
+            opt.subtitle_en
+        } else {
+            opt.subtitle_tr
+        }));
+        sub.add_css_class("v2-row-sub");
+        sub.set_halign(Align::Start);
+        sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        inner.append(&sub);
+
+        btn.set_child(Some(&inner));
+        clock_cards
+            .borrow_mut()
+            .push((opt.id, btn.downgrade(), act_cell, check.downgrade()));
+
+        let cards_c = clock_cards.clone();
+        let st_c = state.clone();
+        let refresh_c = refresh_stage.clone();
+        let chosen = opt.id;
+        btn.connect_clicked(move |_| {
+            st_c.borrow_mut().clock_style = chosen.to_string();
+            for (id, bw, cell, chw) in cards_c.borrow().iter() {
+                let on = *id == chosen;
+                cell.set(on);
+                if let Some(b) = bw.upgrade() {
+                    if on {
+                        b.add_css_class("v2-preview-tile-active");
+                    } else {
+                        b.remove_css_class("v2-preview-tile-active");
+                    }
+                }
+                if let Some(ch) = chw.upgrade() {
+                    ch.queue_draw();
+                }
+            }
+            refresh_c();
+        });
+
+        clock_grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
+    }
+    col.append(&clock_grid);
+
+    // ── 3. Login Screen Settings & Apply Controls ─────────────────────────────
+    col.append(&section_label(t(
+        "Giriş ekranı görünümü",
+        "Login screen appearance",
+    )));
 
     let mut card = GroupedCard::new();
 
-    // Sync active desktop wallpaper directly to SDDM
+    // Sync active desktop wallpaper directly to SDDM (and refresh live stage preview)
     let (sync_wp_row, _) = row_action(
         Some(RowIcon {
             icon_name: "preferences-desktop-wallpaper-symbolic",
             top_hex: "#38bdf8",
             bottom_hex: "#0284c7",
         }),
-        t("Masaüstü duvar kağıdını SDDM'e uygula", "Apply desktop wallpaper to SDDM"),
+        t(
+            "Masaüstü duvar kağıdını SDDM'e uygula",
+            "Apply desktop wallpaper to SDDM",
+        ),
         Some(t(
             "Yönetici onayıyla Pixie giriş arka planını günceller",
             "Updates Pixie login backdrop with administrator approval",
@@ -1754,6 +2644,9 @@ pub fn build_sddm_page(ctx: &PageCtx) -> ScrolledWindow {
         {
             let st_c = st_lbl.clone();
             let cloud = ctx.fluid_cloud.clone();
+            let bg_pb_c = sddm_bg_pb.clone();
+            let state_c = state.clone();
+            let refresh_c = refresh_stage.clone();
             move |_| {
                 let wp = crate::wallpaper::current_effective_wallpaper();
                 if wp.is_empty() {
@@ -1771,10 +2664,17 @@ pub fn build_sddm_page(ctx: &PageCtx) -> ScrolledWindow {
                 );
                 let st_done = st_c.clone();
                 let cloud_done = cloud.clone();
+                let bg_done = bg_pb_c.clone();
+                let state_done = state_c.clone();
+                let refresh_done = refresh_c.clone();
+                let wp_for_pb = wp.clone();
                 crate::settings_gui::run_sddm_customize_async(
                     vec!["--set-background".to_string(), wp],
                     move |res| match res {
                         Ok(()) => {
+                            state_done.borrow_mut().background = wp_for_pb.clone();
+                            *bg_done.borrow_mut() = load_sddm_preview_pixbuf(&wp_for_pb);
+                            refresh_done();
                             set_status_pill(
                                 &st_done,
                                 t("SDDM arka planı güncellendi", "SDDM backdrop updated"),
@@ -1808,50 +2708,14 @@ pub fn build_sddm_page(ctx: &PageCtx) -> ScrolledWindow {
         init_24h,
         {
             let st = state.clone();
+            let refresh_c = refresh_stage.clone();
             move |idx| {
                 st.borrow_mut().use_24h_clock = idx == 0;
+                refresh_c();
             }
         },
     );
     card.add_row(&clock_fmt_row, true);
-
-    let clock_styles = vec![
-        "classic".to_string(),
-        "dynamic".to_string(),
-        "small".to_string(),
-        "overlap".to_string(),
-    ];
-    let cur_cs = clock_styles
-        .iter()
-        .position(|s| s == &state.borrow().clock_style)
-        .unwrap_or(0);
-    let (style_btn, _, _) = row_picker(
-        None,
-        t("Saat stili", "Clock typography style"),
-        Some(t(
-            "Pixie SDDM büyük saat tasarımı",
-            "Pixie SDDM display clock style",
-        )),
-        vec![
-            t("Klasik", "Classic").to_string(),
-            t("Dinamik", "Dynamic").to_string(),
-            t("Minimal", "Minimal").to_string(),
-            t("Katmanlı", "Overlap").to_string(),
-        ],
-        cur_cs,
-        ctx.accent_rgb.clone(),
-        ctx.is_light.clone(),
-        {
-            let st = state.clone();
-            let raw = clock_styles;
-            move |idx, _| {
-                if let Some(s) = raw.get(idx) {
-                    st.borrow_mut().clock_style = s.clone();
-                }
-            }
-        },
-    );
-    card.add_row(&style_btn, false);
 
     let (auto_col_row, _) = row_switch(
         None,
@@ -1863,8 +2727,10 @@ pub fn build_sddm_page(ctx: &PageCtx) -> ScrolledWindow {
         state.borrow().auto_color,
         {
             let st = state.clone();
+            let refresh_c = refresh_stage.clone();
             move |on| {
                 st.borrow_mut().auto_color = on;
+                refresh_c();
             }
         },
     );
@@ -1887,8 +2753,10 @@ pub fn build_sddm_page(ctx: &PageCtx) -> ScrolledWindow {
             ctx.is_light.clone(),
             {
                 let st = state.clone();
+                let refresh_c = refresh_stage.clone();
                 move |_, val| {
                     st.borrow_mut().cursor_theme = val.to_string();
+                    refresh_c();
                 }
             },
         );
