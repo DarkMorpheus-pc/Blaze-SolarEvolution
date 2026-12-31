@@ -45,16 +45,15 @@ pub fn resolve_lock_plan_with_super_wp(
     style: &str,
     clock_style: &str,
     is_live_iso: bool,
-    super_wallpaper_active: bool,
+    _super_wallpaper_active: bool,
 ) -> Vec<LockStrategy> {
     if is_live_iso {
         return Vec::new();
     }
-    if super_wallpaper_active {
-        // Option 1A: route all shells to unified crisp unblurred blaze-lock on Frame 0
-        // so SuperWallpaper reverse -> lock -> forward dive has zero visual discontinuity.
-        return vec![LockStrategy::BlazeLock, LockStrategy::ExternalFallback];
-    }
+    // Every native shell (Noctalia, Caelestia, end4-pC, ii-p3drovfx) now integrates
+    // with `$XDG_RUNTIME_DIR/solar/superwallpaper-lock.json` (and Noctalia's native
+    // `[lockscreen]` Frame 0 override), so SuperWallpaper works seamlessly with each
+    // shell's own lockscreen instead of forcing `blaze-lock`.
     let normalized = style.trim().to_ascii_lowercase();
     let norm_clock = solar_common::lock_clock::normalize_clock_style(clock_style);
     let native = match engine {
@@ -84,6 +83,50 @@ pub fn resolve_lock_plan_with_super_wp(
                 None => vec![LockStrategy::BlazeLock, LockStrategy::ExternalFallback],
             }
         }
+    }
+}
+
+pub const SUPERWALLPAPER_LOCK_STATE_FILE: &str = "superwallpaper-lock.json";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct SuperWallpaperLockState {
+    pub active: bool,
+    pub frame_path: String,
+    pub disable_blur: bool,
+}
+
+pub fn super_wallpaper_lock_state_path() -> PathBuf {
+    solar_common::get_solar_runtime_dir().join(SUPERWALLPAPER_LOCK_STATE_FILE)
+}
+
+pub fn write_super_wallpaper_lock_state_at(
+    path: &Path,
+    active: bool,
+    frame_path: Option<&str>,
+) -> Result<()> {
+    let trimmed = frame_path.map(str::trim).unwrap_or("");
+    let effective_active = active && !trimmed.is_empty();
+    let payload = SuperWallpaperLockState {
+        active: effective_active,
+        frame_path: if effective_active {
+            trimmed.to_string()
+        } else {
+            String::new()
+        },
+        disable_blur: effective_active,
+    };
+    let bytes = serde_json::to_vec(&payload)?;
+    solar_common::persistence::atomic_write(path, &bytes)?;
+    Ok(())
+}
+
+pub fn write_super_wallpaper_lock_state(active: bool, frame_path: Option<&str>) {
+    let path = super_wallpaper_lock_state_path();
+    if let Err(err) = write_super_wallpaper_lock_state_at(&path, active, frame_path) {
+        warn!(
+            "Failed to write SuperWallpaper lock bridge state {}: {err}",
+            path.display()
+        );
     }
 }
 
@@ -242,15 +285,10 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
         None
     };
 
-    // Play bounded pre-lock SuperWallpaper reverse animation & hold Frame 0 cleanly until locked
-    let pre_lock_guard = if super_wp_active {
-        let cfg_clone = cfg.clone();
-        tokio::task::block_in_place(move || {
-            crate::solar_wallpaper::prepare_pre_lock_transition(&cfg_clone)
-        })
-    } else {
-        None
-    };
+    // Publish shared Frame 0 bridge state for all native QML shells (Caelestia, end4-pC,
+    // ii-p3drovfx) BEFORE the pre-lock rewind so FileView already holds Frame 0 when the
+    // native WlSessionLockSurface maps.
+    write_super_wallpaper_lock_state(super_wp_active, lock_wp_override.as_deref());
 
     let style = if fallback_only {
         "blaze-lock"
@@ -265,6 +303,30 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
         super_wp_active,
     );
 
+    // If Noctalia native lock is in the plan and SuperWallpaper is active, stage Frame 0
+    // into Noctalia's `[lockscreen]` config BEFORE playing the ~800ms rewind so Noctalia
+    // finishes reloading with zero extra delay.
+    let mut noctalia_override_applied = false;
+    if super_wp_active && plan.contains(&LockStrategy::NoctaliaNative) {
+        if let Some(frame_path) = lock_wp_override.as_deref() {
+            if let Err(err) = crate::noctalia_config::apply_super_wallpaper_lock_override(frame_path) {
+                warn!("Failed to stage Noctalia SuperWallpaper lock override: {err}");
+            } else {
+                noctalia_override_applied = true;
+            }
+        }
+    }
+
+    // Play bounded pre-lock SuperWallpaper reverse animation & hold Frame 0 cleanly until locked
+    let pre_lock_guard = if super_wp_active {
+        let cfg_clone = cfg.clone();
+        tokio::task::block_in_place(move || {
+            crate::solar_wallpaper::prepare_pre_lock_transition(&cfg_clone)
+        })
+    } else {
+        None
+    };
+
     for step in plan {
         match step {
             LockStrategy::NoctaliaNative => {
@@ -272,17 +334,23 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 if p.lock_session().await.is_ok() {
                     info!("Screen locked via Noctalia native session lock");
                     if let Some(g) = pre_lock_guard {
+                        wait_for_compositor_lock_confirmed(Duration::from_millis(1200)).await;
                         g.release_after_lock();
                     }
                     return Ok(());
                 }
                 warn!("Noctalia native lock failed; falling back to blaze-lock");
+                if noctalia_override_applied {
+                    let _ = crate::noctalia_config::restore_super_wallpaper_lock_override();
+                    noctalia_override_applied = false;
+                }
             }
             LockStrategy::CaelestiaNative => {
                 let p = CaelestiaProvider::new();
                 if p.lock_session().await.is_ok() && poll_locked(|| p.is_locked()).await {
                     info!("Screen locked via Caelestia native WlSessionLock");
                     if let Some(g) = pre_lock_guard {
+                        wait_for_compositor_lock_confirmed(Duration::from_millis(1200)).await;
                         g.release_after_lock();
                     }
                     return Ok(());
@@ -294,6 +362,7 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 if p.lock_session().await.is_ok() && poll_locked(|| p.is_locked()).await {
                     info!("Screen locked via end4-pC native WlSessionLock");
                     if let Some(g) = pre_lock_guard {
+                        wait_for_compositor_lock_confirmed(Duration::from_millis(1200)).await;
                         g.release_after_lock();
                     }
                     return Ok(());
@@ -305,6 +374,7 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
                 if p.lock_session().await.is_ok() && poll_locked(|| p.is_locked()).await {
                     info!("Screen locked via ii-p3drovfx native WlSessionLock");
                     if let Some(g) = pre_lock_guard {
+                        wait_for_compositor_lock_confirmed(Duration::from_millis(1200)).await;
                         g.release_after_lock();
                     }
                     return Ok(());
@@ -352,6 +422,10 @@ pub async fn execute_lock(fallback_only: bool) -> Result<()> {
             }
         }
     }
+    if noctalia_override_applied {
+        let _ = crate::noctalia_config::restore_super_wallpaper_lock_override();
+    }
+    write_super_wallpaper_lock_state(false, None);
     if let Some(g) = pre_lock_guard {
         g.release_after_lock();
     }
@@ -462,21 +536,43 @@ mod tests {
     }
 
     #[test]
-    fn resolve_lock_plan_delegates_to_blaze_lock_when_super_wallpaper_active() {
-        for engine in [
-            ShellEngine::Noctalia,
-            ShellEngine::Caelestia,
-            ShellEngine::End4Pc,
-            ShellEngine::IiP3drovfx,
-            ShellEngine::We10x,
-        ] {
-            assert_eq!(
-                resolve_lock_plan_with_super_wp(engine, "native", "classic", false, true),
-                vec![LockStrategy::BlazeLock, LockStrategy::ExternalFallback],
-                "Option 1A must route {:?} to crisp blaze-lock when SuperWallpaper is active",
-                engine
-            );
-        }
+    fn resolve_lock_plan_preserves_native_shells_when_super_wallpaper_active() {
+        assert_eq!(
+            resolve_lock_plan_with_super_wp(ShellEngine::Noctalia, "auto", "classic", false, true),
+            vec![
+                LockStrategy::NoctaliaNative,
+                LockStrategy::BlazeLock,
+                LockStrategy::ExternalFallback,
+            ]
+        );
+        assert_eq!(
+            resolve_lock_plan_with_super_wp(ShellEngine::Caelestia, "auto", "classic", false, true),
+            vec![
+                LockStrategy::CaelestiaNative,
+                LockStrategy::BlazeLock,
+                LockStrategy::ExternalFallback,
+            ]
+        );
+        assert_eq!(
+            resolve_lock_plan_with_super_wp(ShellEngine::End4Pc, "auto", "classic", false, true),
+            vec![
+                LockStrategy::End4PcNative,
+                LockStrategy::BlazeLock,
+                LockStrategy::ExternalFallback,
+            ]
+        );
+        assert_eq!(
+            resolve_lock_plan_with_super_wp(ShellEngine::IiP3drovfx, "auto", "classic", false, true),
+            vec![
+                LockStrategy::IiP3drovfxNative,
+                LockStrategy::BlazeLock,
+                LockStrategy::ExternalFallback,
+            ]
+        );
+        assert_eq!(
+            resolve_lock_plan_with_super_wp(ShellEngine::We10x, "auto", "classic", false, true),
+            vec![LockStrategy::BlazeLock, LockStrategy::ExternalFallback]
+        );
         assert!(resolve_lock_plan_with_super_wp(
             ShellEngine::Noctalia,
             "auto",
@@ -485,14 +581,43 @@ mod tests {
             true
         )
         .is_empty());
+    }
+
+    #[test]
+    fn write_super_wallpaper_lock_state_round_trips_active_and_cleared() {
+        let dir = std::env::temp_dir().join(format!(
+            "blaze-swp-lock-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(SUPERWALLPAPER_LOCK_STATE_FILE);
+
+        write_super_wallpaper_lock_state_at(&path, true, Some("/tmp/frame0.jpg")).unwrap();
+        let active: SuperWallpaperLockState =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
-            resolve_lock_plan_with_super_wp(ShellEngine::End4Pc, "auto", "classic", false, false),
-            vec![
-                LockStrategy::End4PcNative,
-                LockStrategy::BlazeLock,
-                LockStrategy::ExternalFallback,
-            ]
+            active,
+            SuperWallpaperLockState {
+                active: true,
+                frame_path: "/tmp/frame0.jpg".to_string(),
+                disable_blur: true,
+            }
         );
+
+        // Missing frame path forces active=false even if active=true requested
+        write_super_wallpaper_lock_state_at(&path, true, Some("   ")).unwrap();
+        let cleared: SuperWallpaperLockState =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            cleared,
+            SuperWallpaperLockState {
+                active: false,
+                frame_path: String::new(),
+                disable_blur: false,
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

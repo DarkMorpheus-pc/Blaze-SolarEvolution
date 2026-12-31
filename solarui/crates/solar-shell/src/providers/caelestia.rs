@@ -85,13 +85,14 @@ impl CaelestiaProvider {
         Self::discover_config_dir()
     }
 
-    const SYNC_STAMP: &str = ".blaze-sync-5142-r2";
-    const SYNC_STAMP_CONTENT: &[u8] = b"5.14.2-v2.6.0-r2\n";
+    const SYNC_STAMP: &str = ".blaze-sync-5152-r4";
+    const SYNC_STAMP_CONTENT: &[u8] = b"5.15.2.1-v2.6.0-r4\n";
     const OBSOLETE_LEGACY_FILES: &[&str] = &[
         ".blaze-sync-5094-r2",
         ".blaze-sync-5101-r1",
         ".blaze-sync-5128-r1",
         ".blaze-sync-5142-r1",
+        ".blaze-sync-5142-r2",
         "components/StyledClippingRect.qml",
         "components/images/CachingIconImage.qml",
         "components/images/CachingImage.qml",
@@ -782,13 +783,15 @@ mod tests {
         std::fs::write(user.join("modules/ServiceLoader.qml"), "// stale pre-2.6\n").unwrap();
         std::fs::write(user.join("services/GameMode.qml"), "// stale pre-2.6\n").unwrap();
         std::fs::write(user.join(".blaze-sync-5101-r1"), "old\n").unwrap();
+        std::fs::write(user.join(".blaze-sync-5142-r2"), "old\n").unwrap();
         std::fs::write(user.join("custom-user-note.txt"), "keep me\n").unwrap();
 
         CaelestiaProvider::sync_updated_user_files(&skel, &user);
-        assert!(user.join(".blaze-sync-5142-r2").is_file());
+        assert!(user.join(CaelestiaProvider::SYNC_STAMP).is_file());
         assert!(!user.join("modules/ServiceLoader.qml").exists());
         assert!(!user.join("services/GameMode.qml").exists());
         assert!(!user.join(".blaze-sync-5101-r1").exists());
+        assert!(!user.join(".blaze-sync-5142-r2").exists());
         assert_eq!(
             std::fs::read_to_string(user.join("custom-user-note.txt")).unwrap(),
             "keep me\n"

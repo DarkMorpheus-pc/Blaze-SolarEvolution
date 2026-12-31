@@ -122,6 +122,9 @@ MouseArea {
             anchors.fill: parent
             property string pixelClockStyle: "classic"
             property string pixelClockCustomFont: ""
+            property bool superWpActive: false
+            property string superWpFramePath: ""
+            property bool superWpDisableBlur: true
 
             function normalizePixelClockStyle(raw) {
                 const s = (raw || "classic").toString().trim().toLowerCase();
@@ -135,6 +138,43 @@ MouseArea {
                 if (xdg.length > 0)
                     return xdg + "/solar";
                 return (Quickshell.env("HOME") || "") + "/.local/state/solar";
+            }
+
+            readonly property string solarRuntimeDir: {
+                const xdg = (Quickshell.env("XDG_RUNTIME_DIR") || "").trim();
+                return (xdg.length > 0 ? xdg : "/run/user/1000") + "/solar";
+            }
+
+            FileView {
+                id: end4SuperWpLockView
+                path: end4NiriBackdrop.solarRuntimeDir + "/superwallpaper-lock.json"
+                watchChanges: true
+                blockLoading: true
+                printErrors: false
+                onFileChanged: reload()
+                onLoaded: {
+                    try {
+                        const parsed = JSON.parse(text());
+                        if (parsed && typeof parsed === "object" && parsed.active === true && typeof parsed.frame_path === "string" && parsed.frame_path.trim().length > 0) {
+                            end4NiriBackdrop.superWpActive = true;
+                            end4NiriBackdrop.superWpFramePath = parsed.frame_path.trim();
+                            end4NiriBackdrop.superWpDisableBlur = parsed.disable_blur !== false;
+                        } else {
+                            end4NiriBackdrop.superWpActive = false;
+                            end4NiriBackdrop.superWpFramePath = "";
+                            end4NiriBackdrop.superWpDisableBlur = false;
+                        }
+                    } catch (e) {
+                        end4NiriBackdrop.superWpActive = false;
+                        end4NiriBackdrop.superWpFramePath = "";
+                        end4NiriBackdrop.superWpDisableBlur = false;
+                    }
+                }
+                onLoadFailed: {
+                    end4NiriBackdrop.superWpActive = false;
+                    end4NiriBackdrop.superWpFramePath = "";
+                    end4NiriBackdrop.superWpDisableBlur = false;
+                }
             }
 
             FileView {
@@ -160,10 +200,12 @@ MouseArea {
             Image {
                 id: lockBgSource
                 anchors.fill: parent
-                source: Config.options.background.wallpaperPath
+                source: (end4NiriBackdrop.superWpActive && end4NiriBackdrop.superWpFramePath.length > 0)
+                    ? ("file://" + end4NiriBackdrop.superWpFramePath)
+                    : Config.options.background.wallpaperPath
                 fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
+                asynchronous: !end4NiriBackdrop.superWpActive
+                cache: !end4NiriBackdrop.superWpActive
                 smooth: true
                 visible: true
             }
@@ -171,10 +213,11 @@ MouseArea {
                 anchors.fill: parent
                 source: lockBgSource
                 radius: 0 // fixme
+                visible: !(end4NiriBackdrop.superWpActive && end4NiriBackdrop.superWpDisableBlur)
             }
             Rectangle {
                 anchors.fill: parent
-                color: Qt.rgba(0, 0, 0, 0.24)
+                color: end4NiriBackdrop.superWpActive ? Qt.rgba(0, 0, 0, 0.08) : Qt.rgba(0, 0, 0, 0.24)
             }
 
             Column {

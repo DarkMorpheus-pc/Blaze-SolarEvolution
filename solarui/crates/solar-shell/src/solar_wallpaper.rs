@@ -1114,7 +1114,7 @@ pub fn stop_loop_daemon() {
     // Sweep any orphaned solarwallpaper-bg Quickshell surface owned by this user
     // without touching unrelated shells, editors, or transition overlays.
     let uid = solar_common::current_uid().to_string();
-    let pat = format!("quickshell.*--path {}", SOLARWALLPAPER_BG_QML);
+    let pat = format!("(quickshell|qs).*--path {}", SOLARWALLPAPER_BG_QML);
     let _ = Command::new("pkill")
         .args(["-u", &uid, "-f", &pat])
         .stdin(Stdio::null())
@@ -1140,7 +1140,11 @@ fn spawn_detached_appearance_sync() {
             Ok(())
         });
     }
-    let _ = cmd.spawn();
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 /// Syncs Frame 0 of the active SolarWallpaper pack to Pixie SDDM via Polkit helper.
@@ -2044,6 +2048,13 @@ fn inotify_batch_mentions_target(buf: &[u8], target_name: &str) -> bool {
 }
 
 pub fn handle_session_unlock() {
+    // Always clear the shared SuperWallpaper lock bridge and restore any staged
+    // Noctalia `[lockscreen]` override on unlock so static locks never see stale Frame 0.
+    crate::lock_manager::write_super_wallpaper_lock_state(false, None);
+    if let Err(err) = crate::noctalia_config::restore_super_wallpaper_lock_override() {
+        tracing::warn!("Failed to restore Noctalia lockscreen config on unlock: {err}");
+    }
+
     let cfg = SolarConfig::load();
     if !is_super_wallpaper_lock_active(&cfg) {
         return;

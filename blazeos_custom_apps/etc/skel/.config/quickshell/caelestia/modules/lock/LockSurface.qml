@@ -2,6 +2,8 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Effects
+import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import Caelestia.Config
 import Caelestia.Multimedia
@@ -18,6 +20,47 @@ WlSessionLockSurface {
     readonly property alias unlocking: unlockAnim.running
     readonly property alias backdropItem: backgroundLoader
     readonly property real safeScreenHeight: (root.screen?.height && root.screen.height > 200) ? root.screen.height : 1080
+
+    property bool superWpActive: false
+    property string superWpFramePath: ""
+    property bool superWpDisableBlur: true
+
+    readonly property string solarRuntimeDir: {
+        const xdg = (Quickshell.env("XDG_RUNTIME_DIR") || "").trim();
+        return (xdg.length > 0 ? xdg : "/run/user/1000") + "/solar";
+    }
+
+    FileView {
+        id: superWpLockStateView
+        path: root.solarRuntimeDir + "/superwallpaper-lock.json"
+        watchChanges: true
+        blockLoading: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(text());
+                if (parsed && typeof parsed === "object" && parsed.active === true && typeof parsed.frame_path === "string" && parsed.frame_path.trim().length > 0) {
+                    root.superWpActive = true;
+                    root.superWpFramePath = parsed.frame_path.trim();
+                    root.superWpDisableBlur = parsed.disable_blur !== false;
+                } else {
+                    root.superWpActive = false;
+                    root.superWpFramePath = "";
+                    root.superWpDisableBlur = false;
+                }
+            } catch (e) {
+                root.superWpActive = false;
+                root.superWpFramePath = "";
+                root.superWpDisableBlur = false;
+            }
+        }
+        onLoadFailed: {
+            root.superWpActive = false;
+            root.superWpFramePath = "";
+            root.superWpDisableBlur = false;
+        }
+    }
 
     contentItem.Config.screen: screen.name
     contentItem.Tokens.screen: screen.name
@@ -66,7 +109,7 @@ WlSessionLockSurface {
             Anim {
                 target: background
                 property: "opacity"
-                to: 0
+                to: root.superWpActive ? 1 : 0
                 type: Anim.StandardLarge
             }
             SequentialAnimation {
@@ -162,9 +205,9 @@ WlSessionLockSurface {
         id: background
 
         anchors.fill: parent
-        opacity: 0
+        opacity: root.superWpActive ? 1 : 0
 
-        layer.enabled: true
+        layer.enabled: !(root.superWpActive && root.superWpDisableBlur)
         layer.effect: MultiEffect {
             autoPaddingEnabled: false
             blurEnabled: true
@@ -176,7 +219,22 @@ WlSessionLockSurface {
         Loader {
             id: backgroundLoader
             anchors.fill: parent
-            sourceComponent: Config.lock.useWallpaper ? wallpaperBackground : screencopyBackground
+            sourceComponent: (root.superWpActive && root.superWpFramePath.length > 0)
+                ? superWallpaperBackground
+                : (Config.lock.useWallpaper ? wallpaperBackground : screencopyBackground)
+        }
+    }
+
+    Component {
+        id: superWallpaperBackground
+
+        Image {
+            anchors.fill: parent
+            source: "file://" + root.superWpFramePath
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: false
+            cache: false
+            smooth: true
         }
     }
 
