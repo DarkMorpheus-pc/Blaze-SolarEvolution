@@ -7,7 +7,7 @@
 
 Name:           solarui-shells
 Version:        5.15.2.1
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -70,6 +70,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-2
+- Align lockstep release with solarui 5.15.2.1-2
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-1
 - Align lockstep shell assets package with SolarUI 5.15.2.1
 * Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1

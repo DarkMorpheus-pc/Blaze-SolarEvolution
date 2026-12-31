@@ -4,7 +4,7 @@
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
 Version:        5.15.2.1
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -105,6 +105,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-2
+- Align lockstep release with solarui-config 5.15.2.1-2
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-1
 - Silent stability and seasonal experience update for SolarUI 5.15.2.1
 * Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1

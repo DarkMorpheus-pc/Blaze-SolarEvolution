@@ -208,7 +208,7 @@
    "/etc/fastfetch/config.jsonc",
    "/etc/profile.d/blaze-fastfetch.sh",
    "/etc/profile.d/blaze-noctalia.sh",
-   "/etc/profile.d/blaze-new-year.sh",
+   "/etc/profile.d/zz-blaze-new-year.sh",
    "/etc/flatpak/remotes.d/flathub.flatpakrepo",
    "/etc/sddm/niri.kdl",
    "/etc/sddm/weston.ini",
