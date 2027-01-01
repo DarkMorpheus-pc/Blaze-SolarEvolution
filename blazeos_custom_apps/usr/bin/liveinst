@@ -109,7 +109,11 @@ if [ -n "${PKEXEC_UID:-}" ]; then
     fi
 
     for variable in "${user_environment[@]}"; do
-      [ -n "${variable}" ] && export "${variable?}"
+      case "${variable}" in
+        DISPLAY=*|WAYLAND_DISPLAY=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*|XAUTHORITY=*|LANG=*|LC_*=*|QT_QPA_PLATFORM=*|GDK_BACKEND=*|XCURSOR_THEME=*|XCURSOR_SIZE=*)
+          export "${variable?}"
+          ;;
+      esac
     done
 
     # Read and strictly validate allowlisted engine overrides from caller's private runtime dir
@@ -195,32 +199,20 @@ if (! sestatus | grep -q enabled) then
     ANACONDA="$ANACONDA --noselinux"
 fi
 
-# Process cmdline args
-for opt in $(cat /proc/cmdline) "$@"; do
+# Process kernel cmdline args (accept updates= ONLY from /proc/cmdline, never unprivileged argv)
+for opt in $(cat /proc/cmdline); do
     case $opt in
     updates=*)
         UPDATES="${opt#updates=}"
         ;;
-    --updates=*)
-        UPDATES="${opt#--updates=}"
-        ;;
     inst.updates=*)
         UPDATES="${opt#inst.updates=}"
         ;;
-    --inst.updates=*)
-        UPDATES="${opt#--inst.updates=}"
-        ;;
-    --updates)
-        title="updates error"
-        text="liveinst requires --updates=<url> instead of --updates <url>"
-        if which zenity &> /dev/null; then
-            zenity --error --no-markup --title="$title" --text="$text"
-        else
-            echo "$title" >&2
-            echo "$text" >&2
-        fi
-        exit 1
-        ;;
+    esac
+done
+
+for opt in $(cat /proc/cmdline) "$@"; do
+    case $opt in
     ks=*|kickstart=*|--ks=*|--kickstart=*|inst.ks=*|--inst.ks=*|inst.kickstart=*|--inst-kickstart=*)
         title="Configuration not supported"
         text="Kickstart is not supported on Live ISO installs, please use netinstall or standard ISO.  This installation will continue interactively."

@@ -30,7 +30,7 @@ and application icon), excluding local development caches and environment secret
 mkdir -p %{buildroot}
 cp -a . %{buildroot}/
 rm -f %{buildroot}/%{name}-%{version}.tar
-find %{buildroot}/opt/FireHub -name '.env*' -o -name '.git*' -o -name '*.log' -o -name '*.map' -delete 2>/dev/null || :
+find %{buildroot}/opt/FireHub -depth \( -name '.env*' -o -name '.git*' -o -name '*.log' -o -name '*.map' \) -exec rm -rf {} + 2>/dev/null || :
 chmod 0755 %{buildroot}/usr/bin/firehub %{buildroot}/opt/FireHub/firehub 2>/dev/null || :
 chmod 4755 %{buildroot}/opt/FireHub/chrome-sandbox 2>/dev/null || :
 

@@ -9,12 +9,16 @@ if [ -f "${ROOT}/etc/blazeos-setup-completed" ]; then
     rm -f "${ROOT}/usr/share/wayland-sessions/blaze-oobe.desktop"
     rm -f "${ROOT}/var/lib/AccountsService/users/blaze-setup"
     rm -f "${ROOT}/etc/sudoers.d/99-blaze-setup"
+    rm -f "${ROOT}/usr/share/polkit-1/rules.d/20-livesys-solarui.rules"
 
     if [ -z "${ROOT}" ] && id -u blaze-setup >/dev/null 2>&1; then
         passwd -l blaze-setup >/dev/null 2>&1 || true
         usermod -s /sbin/nologin blaze-setup >/dev/null 2>&1 || true
         gpasswd -d blaze-setup wheel >/dev/null 2>&1 || true
         gpasswd -d blaze-setup input >/dev/null 2>&1 || true
+        gpasswd -d blaze-setup video >/dev/null 2>&1 || true
+        gpasswd -d blaze-setup audio >/dev/null 2>&1 || true
+        gpasswd -d blaze-setup render >/dev/null 2>&1 || true
     fi
 
     if [ -f "${ROOT}/etc/sddm.conf.d/autologin.conf" ] &&

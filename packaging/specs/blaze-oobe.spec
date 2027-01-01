@@ -25,6 +25,11 @@ mkdir -p %{buildroot}
 cp -a . %{buildroot}/
 rm -f %{buildroot}/%{name}-%{version}.tar
 
+%posttrans
+if [ -f /etc/blazeos-setup-completed ] && [ -x /usr/libexec/blazeos-oobe-hygiene ]; then
+    /usr/libexec/blazeos-oobe-hygiene || :
+fi
+
 %files
 /usr/bin/blaze-setup
 /usr/share/blaze-setup
