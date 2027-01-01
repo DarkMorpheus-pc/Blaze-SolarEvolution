@@ -2299,13 +2299,13 @@ def get_target_admin_hashes(auto_mount=True):
     """
     target_root, _, _, _, _, is_live_ram_only = resolve_target_context(auto_mount=auto_mount)
     if is_live_ram_only:
-        return [], False, []
+        return [], True, []
 
     shadow_path = target_join(target_root, "/etc/shadow")
     group_path = target_join(target_root, "/etc/group")
     passwd_path = target_join(target_root, "/etc/passwd")
     if not os.path.isfile(shadow_path):
-        return [], False, []
+        return [], True, []
 
     admin_users = {"root"}
     wheel_gid = None
@@ -2348,7 +2348,7 @@ def get_target_admin_hashes(auto_mount=True):
     except Exception:
         pass
 
-    return entries, bool(entries), seen_users
+    return entries, True, seen_users
 
 
 def verify_target_admin_password(password, entries=None):
@@ -2366,6 +2366,14 @@ def _require_action_password(data):
     entries, auth_required, _ = get_target_admin_hashes(auto_mount=True)
     if not auth_required:
         return True, None
+    if not entries:
+        return False, {
+            "status": "error",
+            "message": tr_en(
+                "Kurulu sistem kimlik doğrulaması (/etc/shadow) okunamadı (LUKS kilitli veya bağlı değil); işlem güvenlik gereği reddedildi.",
+                "Installed system credentials (/etc/shadow) could not be read (LUKS locked or unmounted); action denied (fail-closed).",
+            ),
+        }
     pw = data.get("password") if isinstance(data, dict) else ""
     if not isinstance(pw, str) or not pw:
         return False, {
@@ -3185,6 +3193,17 @@ class RecoveryAPIHandler(SimpleHTTPRequestHandler):
                     "unlocked": True,
                     "unlocked_user": "live",
                     "admin_users": admin_users,
+                }
+            if not entries:
+                return {
+                    "status": "error",
+                    "auth_required": True,
+                    "unlocked": False,
+                    "message": tr_en(
+                        "Doğrulanabilir yönetici (/etc/shadow) bulunamadı (LUKS kilitli veya kök bağlı değil); BERE kilitli kalır.",
+                        "No verifiable administrator credentials (/etc/shadow) found (LUKS locked or root unmounted); BERE remains locked.",
+                    ),
+                    "_http_status": 403,
                 }
             pw = data.get("password") if isinstance(data, dict) else ""
             matched_user = verify_target_admin_password(pw, entries)

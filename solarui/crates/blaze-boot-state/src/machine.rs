@@ -919,7 +919,11 @@ fn execute_rollback_to_target(
             record_leftover_subvol(&opts.resolve_blaze_state_dir(), entry.clone())?;
             leftover = Some(entry);
         }
-        "root".to_owned()
+        btrfs_info
+            .as_ref()
+            .map(|i| i.root_subvol.clone())
+            .filter(|s| !s.is_empty() && !s.contains('/'))
+            .unwrap_or_else(|| "root".to_owned())
     } else {
         btrfs_info
             .as_ref()
@@ -1900,6 +1904,7 @@ pub fn reconcile_boot(
             1,
         )?;
         remove_active_txn(&state_dir);
+        let swapped = leftover.is_some();
         return Ok(ReconcileReport {
             outcome: ReconcileOutcome::RolledBackPowerCut,
             active_generation_id: Some(fallback_id),
@@ -1907,7 +1912,7 @@ pub fn reconcile_boot(
             leftover_subvolume: leftover.map(|l| l.subvol_name),
             restored_kernel: restored_kver,
             booted_from_snapshot,
-            reboot_recommended: params.perform_root_swap && booted_from_snapshot,
+            reboot_recommended: params.perform_root_swap && swapped,
             adapter_state: next_state,
         });
     }
@@ -1936,7 +1941,7 @@ pub fn reconcile_boot(
                 format!("post-rollback boot loop detected on '{guarded_id}' (boot_counter >= 3)"),
             ));
         }
-        if params.consume_try {
+        if params.consume_try && state.boot_counter == 0 {
             state.boot_counter = state.boot_counter.saturating_add(1);
             adapter.save_state(&state)?;
             state = adapter.load_state()?;
@@ -2037,6 +2042,7 @@ pub fn reconcile_boot(
                 true,
                 1,
             )?;
+            let swapped = leftover.is_some();
             return Ok(ReconcileReport {
                 outcome,
                 active_generation_id: Some(fallback_id),
@@ -2044,7 +2050,7 @@ pub fn reconcile_boot(
                 leftover_subvolume: leftover.map(|l| l.subvol_name),
                 restored_kernel: restored_kver,
                 booted_from_snapshot,
-                reboot_recommended: params.perform_root_swap && booted_from_snapshot,
+                reboot_recommended: params.perform_root_swap && swapped,
                 adapter_state: next_state,
             });
         }

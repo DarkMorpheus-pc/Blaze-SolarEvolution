@@ -515,6 +515,20 @@ fi
 
 # Temporarily unlock kernel RO / GPT RO bit before writing updated vault assets
 blockdev --setrw "$VAULT_DEV" >/dev/null 2>&1 || true
+_PROV_RELOCK_NEEDED=1
+
+_cleanup_prov_vault() {
+    if [[ "${_PROV_RELOCK_NEEDED:-0}" -eq 1 && -n "${VAULT_DEV:-}" && -b "${VAULT_DEV:-}" ]]; then
+        for active_mp in $(lsblk -no MOUNTPOINTS "$VAULT_DEV" 2>/dev/null || true); do
+            [[ -n "$active_mp" ]] && umount "$active_mp" 2>/dev/null || umount -l "$active_mp" 2>/dev/null || true
+        done
+        if [[ "${CREATED_TEMP_MP:-0}" -eq 1 && -n "${VAULT_MP:-}" && -d "${VAULT_MP:-}" ]]; then
+            rmdir "$VAULT_MP" 2>/dev/null || true
+        fi
+        blockdev --setro "$VAULT_DEV" >/dev/null 2>&1 || true
+    fi
+}
+trap _cleanup_prov_vault EXIT INT TERM
 
 # Ensure mounted RW at a working mountpoint during provisioning
 if [[ ! -d "$VAULT_MP" ]] || ! mountpoint -q "$VAULT_MP" 2>/dev/null; then
@@ -549,13 +563,6 @@ fi
 
 log "BLAZE_REC bölümü hazırlanıyor: $VAULT_DEV -> $VAULT_MP (Mod: $VAULT_MODE, Kaynak: $SRC_ROOT)"
 tune2fs -m 0 "$VAULT_DEV" >/dev/null 2>&1 || true
-if [[ "$REFRESH_KERNEL_ONLY" -eq 1 && -f "$VAULT_MP/LiveOS/squashfs.img" ]]; then
-    rm -rf "${VAULT_MP:?}/boot"
-    mkdir -p "$VAULT_MP/boot"
-else
-    rm -rf "${VAULT_MP:?}/LiveOS" "${VAULT_MP:?}/boot" "${VAULT_MP:?}/BLAZE_RECOVERY_VAULT.json"
-    mkdir -p "$VAULT_MP/LiveOS" "$VAULT_MP/boot"
-fi
 
 cleanup_undersized_vault() {
     local reason="$1"
@@ -582,15 +589,14 @@ if [[ "$REFRESH_KERNEL_ONLY" -eq 0 && "${AVAIL_MB:-0}" -lt 1750 ]]; then
     cleanup_undersized_vault "BLAZE_REC bölümü (${AVAIL_MB} MiB boş) tam grafiksel BERE imajı için çok küçük (en az 1750 MiB gerekir)"
 fi
 
-# 3. Copy kernel, dmsquash-live initramfs, and standalone BERP binary FIRST so boot assets never hit ENOSPC
+# 3. Resolve matching newest kernel & initrd BEFORE wiping existing vault boot assets
 LIVE_KERNEL=""
 LIVE_INITRD=""
+KVER=""
 for kc in \
     /run/initramfs/live/boot/x86_64/loader/linux \
-    /run/initramfs/live/images/pxeboot/vmlinuz \
-    "${SYSROOT}/boot"/vmlinuz-* \
-    /boot/vmlinuz-*; do
-    if [[ -f "$kc" && "$kc" != *rescue* ]]; then
+    /run/initramfs/live/images/pxeboot/vmlinuz; do
+    if [[ -f "$kc" ]]; then
         LIVE_KERNEL="$kc"
         break
     fi
@@ -605,27 +611,53 @@ for ic in \
     fi
 done
 
+if [[ -z "$LIVE_KERNEL" || -z "$LIVE_INITRD" ]]; then
+    KVER="$(ls -1 "${SRC_ROOT}/usr/lib/modules" 2>/dev/null | grep -v rescue | sort -V | tail -n1 || true)"
+    if [[ -z "$LIVE_KERNEL" && -n "$KVER" ]]; then
+        for kc in "${SYSROOT}/boot/vmlinuz-${KVER}" "/boot/vmlinuz-${KVER}"; do
+            if [[ -f "$kc" ]]; then
+                LIVE_KERNEL="$kc"
+                break
+            fi
+        done
+    fi
+    if [[ -z "$LIVE_KERNEL" ]]; then
+        LIVE_KERNEL="$(ls -1 "${SYSROOT}/boot"/vmlinuz-* /boot/vmlinuz-* 2>/dev/null | grep -v rescue | sort -V | tail -n1 || true)"
+        if [[ -n "$LIVE_KERNEL" && -z "$KVER" ]]; then
+            KVER="$(basename "$LIVE_KERNEL" | sed 's/^vmlinuz-//')"
+        fi
+    fi
+fi
+
+STAGE_BOOT_DIR="$(mktemp -d /run/bere-boot-stage.XXXXXX)"
 # If provisioning from an installed system without ISO mounted, generate a dmsquash-live initrd via dracut
 if [[ -z "$LIVE_INITRD" ]]; then
-    KVER="$(ls -1 "${SRC_ROOT}/usr/lib/modules" 2>/dev/null | grep -v rescue | sort -V | tail -n1 || true)"
     if [[ -n "$KVER" ]] && command -v dracut >/dev/null 2>&1; then
         dracut --force --hostonly --no-hostonly-cmdline --zstd \
             --omit "network network-manager network-legacy iscsi nfs nbd fcoe fcoe-uefi cifs multipath livenet drm plymouth bluetooth qemu-net kernel-network-modules" \
             --force-add "dmsquash-live overlayfs pollcdrom simpledrm blaze-bere" \
-            "$VAULT_MP/boot/initrd-bere.img" "$KVER"
-        LIVE_INITRD="$VAULT_MP/boot/initrd-bere.img"
+            "$STAGE_BOOT_DIR/initrd-bere.img" "$KVER"
+        LIVE_INITRD="$STAGE_BOOT_DIR/initrd-bere.img"
     fi
 fi
 
-if [[ -z "$LIVE_KERNEL" || -z "$LIVE_INITRD" ]]; then
-    log "HATA: BLAZE_REC için çekirdek veya initrd bulunamadı!"
+if [[ -z "$LIVE_KERNEL" || ! -s "$LIVE_KERNEL" || -z "$LIVE_INITRD" || ! -s "$LIVE_INITRD" ]]; then
+    rm -rf "$STAGE_BOOT_DIR" 2>/dev/null || true
+    log "HATA: BLAZE_REC için çekirdek veya initrd bulunamadı; mevcut kasa korunuyor!"
     exit 1
 fi
 
-cp -f "$LIVE_KERNEL" "$VAULT_MP/boot/vmlinuz-bere"
-if [[ "$LIVE_INITRD" != "$VAULT_MP/boot/initrd-bere.img" ]]; then
-    cp -f "$LIVE_INITRD" "$VAULT_MP/boot/initrd-bere.img"
+if [[ "$REFRESH_KERNEL_ONLY" -eq 1 && -f "$VAULT_MP/LiveOS/squashfs.img" ]]; then
+    rm -rf "${VAULT_MP:?}/boot"
+    mkdir -p "$VAULT_MP/boot"
+else
+    rm -rf "${VAULT_MP:?}/LiveOS" "${VAULT_MP:?}/boot" "${VAULT_MP:?}/BLAZE_RECOVERY_VAULT.json"
+    mkdir -p "$VAULT_MP/LiveOS" "$VAULT_MP/boot"
 fi
+
+cp -f "$LIVE_KERNEL" "$VAULT_MP/boot/vmlinuz-bere"
+cp -f "$LIVE_INITRD" "$VAULT_MP/boot/initrd-bere.img"
+rm -rf "$STAGE_BOOT_DIR" 2>/dev/null || true
 
 # Also embed standalone BERP binary directly on the vault partition for emergency direct execution
 for bbin in /usr/bin/blaze-recovery "${SYSROOT}/usr/bin/blaze-recovery"; do
@@ -757,6 +789,7 @@ if [[ -n "$PKNAME" && -b "/dev/$PKNAME" && "$PARTN" =~ ^[0-9]+$ ]]; then
     fi
 fi
 blockdev --setro "$VAULT_DEV" >/dev/null 2>&1 || true
+_PROV_RELOCK_NEEDED=0
 sync_efi_grub_fallback_stub "$SYSROOT"
 
 log "BLAZE_REC zırhlı kurtarma bölümü ($VAULT_DEV, mode=$ACTUAL_MODE, full_os_embedded=$FULL_OS_EMBEDDED) başarıyla oluşturuldu ve salt-okunur kilitlendi."

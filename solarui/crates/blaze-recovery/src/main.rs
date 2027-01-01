@@ -961,13 +961,13 @@ fn read_masked_password(prompt: &str) -> Result<Option<String>> {
 
 pub fn prompt_and_verify_admin_auth(preferred_root: Option<&Path>, banner: &str) -> Result<bool> {
     let Some(auth_root) = resolve_auth_target_root(preferred_root) else {
-        println!("  [BİLGİ] Kurulu sistem hesabı (/etc/shadow) bulunamadı; kurtarma erişimi açık.");
-        return Ok(true);
+        println!("  [GÜVENLİK] Kurulu sistem hesabı (/etc/shadow) okunamadı (LUKS/bağlı değil); erişim reddedildi.");
+        return Ok(false);
     };
     let entries = collect_admin_hashes_at(&auth_root);
     if entries.is_empty() {
-        println!("  [BİLGİ] Kurulu sistemde aktif root/wheel şifresi bulunamadı; erişim açık.");
-        return Ok(true);
+        println!("  [GÜVENLİK] Kurulu sistemde doğrulanabilir root/wheel parolası bulunamadı; erişim reddedildi.");
+        return Ok(false);
     }
 
     println!("\n=======================================================");

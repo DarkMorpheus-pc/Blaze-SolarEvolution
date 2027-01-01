@@ -184,6 +184,14 @@ preserve_nested_snapshots() {
             rmdir "$new_root/$nested" 2>/dev/null || true
             if [ ! -e "$new_root/$nested" ]; then
                 mv "$old_root/$nested" "$new_root/$nested"
+            elif [ -d "$new_root/$nested" ]; then
+                for child in "$old_root/$nested"/* "$old_root/$nested"/.[!.]* "$old_root/$nested"/..?*; do
+                    [ -e "$child" ] || continue
+                    local base
+                    base="$(basename "$child")"
+                    [ -e "$new_root/$nested/$base" ] || mv "$child" "$new_root/$nested/$base"
+                done
+                rmdir "$old_root/$nested" 2>/dev/null || true
             fi
         fi
     done

@@ -47,9 +47,18 @@ elif [ "${blaze_txn}" = "done" -a "${boot_success}" != "1" ]; then
       set boot_tries=3
     elif [ "${boot_tries}" = "5" ]; then
       set boot_tries=4
+    elif [ "${boot_tries}" = "6" ]; then
+      set boot_tries=5
+    elif [ "${boot_tries}" = "7" ]; then
+      set boot_tries=6
+    elif [ "${boot_tries}" = "8" ]; then
+      set boot_tries=7
+    elif [ "${boot_tries}" = "9" ]; then
+      set boot_tries=8
+    elif [ "${boot_tries}" = "10" ]; then
+      set boot_tries=9
     else
-      insmod increment
-      decrement boot_tries
+      set boot_tries=0
     fi
     set blaze_boot_mode=trial
     if [ "${env_block}" ]; then
