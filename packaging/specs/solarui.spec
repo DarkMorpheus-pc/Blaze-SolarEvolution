@@ -3,8 +3,8 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.14.4
-Release:        1%{?dist}
+Version:        5.15.2.1
+Release:        5%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -105,6 +105,19 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-5
+- Restore ii-p3drovfx desktop shell choice card and surface provider entry in SolarUI Settings v2
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-4
+- Native per-shell SuperWallpaper lockscreen integration (Noctalia, Caelestia, end4-pC, ii-p3drovfx) via shared superwallpaper-lock.json bridge and Noctalia [lockscreen] Frame 0 staging
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-3
+- Add SolarWallpaper visual preview hero & thumbnail gallery and auto-promote Static mode to Live Loop on scene selection
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-2
+- Align lockstep release with solarui-config 5.15.2.1-2
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-1
+- Silent stability and seasonal experience update for SolarUI 5.15.2.1
+* Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
+- Ship redesigned SolarUI Settings v2 with 3 modular design language packs (Blaze Kinetic stock, Solar Glass Part 2, Living Expressive Part 3 calibrated to official Material 3 Expressive specs)
+- Include 60fps blaze_prime 3D SuperWallpaper and align runtime OS version fallback to 5.15.0
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
 - Bump BlazeOS runtime crate branding fallback and binaries to 5.14.4
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1

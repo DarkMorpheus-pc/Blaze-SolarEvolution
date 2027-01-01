@@ -56,6 +56,35 @@ detect_fault_reason() {
     fi
 }
 
+collect_emergency_details() {
+    if [ -f /etc/initrd-release ]; then
+        return 0
+    fi
+    _run_bounded() {
+        if command -v timeout >/dev/null 2>&1; then
+            SYSTEMD_PAGER=cat timeout 2 "$@" 2>/dev/null || :
+        else
+            SYSTEMD_PAGER=cat "$@" 2>/dev/null || :
+        fi
+    }
+    _failed=""
+    if command -v systemctl >/dev/null 2>&1; then
+        _failed="$(_run_bounded systemctl --failed --plain --no-legend --no-pager | tr -d '\000-\011\013-\037\177' | sed -n '1,4p' | cut -c1-72)"
+    fi
+    _jerr=""
+    if command -v journalctl >/dev/null 2>&1; then
+        _jerr="$(_run_bounded journalctl -b -p err --no-pager -n 3 -o cat | tr '\r' ' ' | tr -d '\000-\011\013-\037\177' | sed -n '1,3p' | cut -c1-72)"
+    fi
+    if [ -n "$_failed" ]; then
+        printf '  Basarisiz birimler:\n'
+        printf '%s\n' "$_failed" | sed 's/^/    - /'
+    fi
+    if [ -n "$_jerr" ]; then
+        printf '  Son kritik hata kayitlari:\n'
+        printf '%s\n' "$_jerr" | sed 's/^/    * /'
+    fi
+}
+
 read_single_key() {
     old_tty="$(stty -g 2>/dev/null || true)"
     stty -echo -icanon min 1 time 0 2>/dev/null || true
@@ -227,6 +256,11 @@ ${RED_BG}                     CRITICAL SYSTEM FAULT / EMERGENCY RECOVERY        
 ${RED_BG}                                                                                ${RESET}
 
 ${YELLOW}  Hata Kodu / Durum : ${FAULT_REASON}${RESET}
+EOF
+    if [ -n "$FAULT_DETAILS" ]; then
+        printf '\n%s%s%s\n' "$YELLOW" "$FAULT_DETAILS" "$RESET"
+    fi
+    cat <<EOF
 
 ${WHITE}  [TR] Isletim sistemi baslatilamadi veya kritik bir sistem hatasi olustu.
   Donaniminiz saglamdir; BERE / BERP Kurtarma Ortami ile sistemi onarabilir,
@@ -246,6 +280,8 @@ ${DIM}  ------------------------------------------------------------------------
   Lutfen bir secim yapin [ENTER / B / R / S]: 
 EOF
 }
+
+FAULT_DETAILS="$(collect_emergency_details)"
 
 while :; do
     render_screen

@@ -4,8 +4,8 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.14.4
-Release:        1%{?dist}
+Version:        5.15.2.1
+Release:        5%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -72,6 +72,7 @@ PY
 %config(noreplace) /etc/fastfetch/config.jsonc
 /etc/profile.d/blaze-fastfetch.sh
 /etc/profile.d/blaze-noctalia.sh
+/etc/profile.d/zz-blaze-new-year.sh
 /etc/flatpak/remotes.d/flathub.flatpakrepo
 %config(noreplace) /etc/sddm/niri.kdl
 %config(noreplace) /etc/sddm/weston.ini
@@ -202,6 +203,18 @@ PY
 /usr/share/xdg-desktop-portal/portals/blazeos.portal
 /usr/share/xdg-desktop-portal/solarui-portals.conf
 
+%post
+# On package upgrades of already-configured systems (after postinstall purged liveuser),
+# prevent blazeos-postinstall from re-running (and re-running grub2-mkconfig/os-prober) on the next boot.
+if [ "${1:-0}" -ge 2 ] && [ -f /etc/blazeos-setup-completed ] && ! id -u liveuser >/dev/null 2>&1; then
+    touch /etc/blazeos-postinstall-done 2>/dev/null || :
+    rm -f /etc/systemd/system/multi-user.target.wants/blazeos-postinstall.service 2>/dev/null || :
+fi
+# Remove legacy mismatched wants symlink created by older blazeos-postinstall versions.
+if [ "$(readlink /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || true)" = "/usr/lib/systemd/system/sddm.service" ]; then
+    rm -f /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || :
+fi
+
 %posttrans
 # Refresh font cache and GSettings schemas for bundled OFL typography and Moga-Cursor defaults
 if command -v fc-cache >/dev/null 2>&1; then
@@ -299,6 +312,19 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-5
+- Align lockstep release with solarui 5.15.2.1-5
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-4
+- Ship Caelestia LockSurface.qml SuperWallpaper Frame 0 backdrop hook and align lockstep release with solarui 5.15.2.1-4
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-3
+- Align lockstep release with solarui 5.15.2.1-3
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-2
+- Rename profile.d hook to zz-blaze-new-year.sh so it loads after PackageKit.sh in tr_TR.UTF-8 locale
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-1
+- Align lockstep SolarUI configuration and profile scripts with 5.15.2.1
+* Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
+- Harden post-update boot reconciliation and postinstall upgrade guard (%post) to prevent re-running postinstall/grub2-mkconfig on upgraded systems
+- Align lockstep configuration and release metadata with Blaze SolarEvolution 5.15.0
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
 - Align lockstep configuration and release metadata with Blaze SolarEvolution 5.14.4
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1

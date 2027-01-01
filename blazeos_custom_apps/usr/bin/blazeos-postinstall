@@ -123,10 +123,11 @@ OOBESDDM
 
     mkdir -p /etc/systemd/system
     mkdir -p /etc/systemd/system/graphical.target.wants
-    mkdir -p /etc/systemd/system/multi-user.target.wants
     ln -sf /usr/lib/systemd/system/sddm.service /etc/systemd/system/display-manager.service 2>/dev/null || true
     ln -sf /usr/lib/systemd/system/sddm.service /etc/systemd/system/graphical.target.wants/sddm.service 2>/dev/null || true
-    ln -sf /usr/lib/systemd/system/sddm.service /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || true
+    if [ "$(readlink /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || true)" = "/usr/lib/systemd/system/sddm.service" ]; then
+        rm -f /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || true
+    fi
     ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target 2>/dev/null || true
     systemctl set-default graphical.target 2>/dev/null || true
     systemctl enable sddm.service 2>/dev/null || true
@@ -226,6 +227,9 @@ fi
 
 mkdir -p /etc/systemd/system
 ln -sf /usr/lib/systemd/system/sddm.service /etc/systemd/system/display-manager.service 2>/dev/null || true
+if [ "$(readlink /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || true)" = "/usr/lib/systemd/system/sddm.service" ]; then
+    rm -f /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || true
+fi
 systemctl set-default graphical.target 2>/dev/null || true
 systemctl enable sddm.service 2>/dev/null || true
 
@@ -362,8 +366,9 @@ if [ -d /sys/firmware/efi ] && [ -d /boot/efi ]; then
     /usr/bin/gen_grub_cfgstub /boot/grub2 /boot/efi/EFI/fedora || true
 fi
 
-# 7. Self disable this service so it never runs again
-echo "Disabling blazeos-postinstall.service..."
+# 7. Self disable this service so it never runs again (including after RPM upgrades)
+echo "Marking post-install complete and disabling blazeos-postinstall.service..."
+touch /etc/blazeos-postinstall-done 2>/dev/null || true
 systemctl disable blazeos-postinstall.service 2>/dev/null || true
 echo "=== BlazeOS Post-Install Complete at $(date) ==="
 exit 0

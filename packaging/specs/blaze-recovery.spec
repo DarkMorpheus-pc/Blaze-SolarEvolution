@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.14.4
+Version:        5.15.0
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,9 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
+- Harden blaze-bootctl Btrfs rollback state machine with boot-state.lock, pending-reboot-after-swap mutation guard, nested snapshot safety, and blaze-death-screen diagnostics
+- Bump BERP_VERSION to 5.15.0
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
 - Bump BERP_VERSION to 5.14.4 for stability and verification release
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1

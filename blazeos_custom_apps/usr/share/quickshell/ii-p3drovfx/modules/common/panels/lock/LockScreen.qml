@@ -52,6 +52,9 @@ Scope {
                 readonly property string wallpaperUrl: rawWallpaperPath.length > 0 ? ("file://" + rawWallpaperPath) : ""
                 property string pixelClockStyle: "classic"
                 property string pixelClockCustomFont: ""
+                property bool superWpActive: false
+                property string superWpFramePath: ""
+                property bool superWpDisableBlur: true
 
                 function normalizePixelClockStyle(raw) {
                     const s = (raw || "classic").toString().trim().toLowerCase();
@@ -65,6 +68,53 @@ Scope {
                     if (xdg.length > 0)
                         return xdg + "/solar";
                     return (Quickshell.env("HOME") || "") + "/.local/state/solar";
+                }
+
+                readonly property string solarRuntimeDir: {
+                    const xdg = (Quickshell.env("XDG_RUNTIME_DIR") || "").trim();
+                    return (xdg.length > 0 ? xdg : "/run/user/1000") + "/solar";
+                }
+
+                FileView {
+                    id: superWpLockStateView
+                    path: niriLockBackdrop.solarRuntimeDir + "/superwallpaper-lock.json"
+                    watchChanges: true
+                    blockLoading: true
+                    printErrors: false
+                    onFileChanged: reload()
+                    onLoaded: {
+                        try {
+                            const parsed = JSON.parse(text());
+                            if (parsed && typeof parsed === "object" && parsed.active === true && typeof parsed.frame_path === "string" && parsed.frame_path.trim().length > 0) {
+                                niriLockBackdrop.superWpActive = true;
+                                niriLockBackdrop.superWpFramePath = parsed.frame_path.trim();
+                                niriLockBackdrop.superWpDisableBlur = parsed.disable_blur !== false;
+                            } else {
+                                niriLockBackdrop.superWpActive = false;
+                                niriLockBackdrop.superWpFramePath = "";
+                                niriLockBackdrop.superWpDisableBlur = false;
+                            }
+                        } catch (e) {
+                            niriLockBackdrop.superWpActive = false;
+                            niriLockBackdrop.superWpFramePath = "";
+                            niriLockBackdrop.superWpDisableBlur = false;
+                        }
+                    }
+                    onLoadFailed: {
+                        niriLockBackdrop.superWpActive = false;
+                        niriLockBackdrop.superWpFramePath = "";
+                        niriLockBackdrop.superWpDisableBlur = false;
+                    }
+                }
+
+                // niriLockBackdropLoader stays alive after the first lock; force a fresh read
+                // on every subsequent lock because atomic_write replaces the inode.
+                Connections {
+                    target: GlobalStates
+                    function onScreenLockedChanged() {
+                        if (GlobalStates.screenLocked)
+                            superWpLockStateView.reload();
+                    }
                 }
 
                 FileView {
@@ -95,10 +145,12 @@ Scope {
                 Image {
                     id: niriLockBgImage
                     anchors.fill: parent
-                    source: niriLockBackdrop.wallpaperUrl
+                    source: (niriLockBackdrop.superWpActive && niriLockBackdrop.superWpFramePath.length > 0)
+                        ? ("file://" + niriLockBackdrop.superWpFramePath)
+                        : niriLockBackdrop.wallpaperUrl
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: false
-                    cache: true
+                    cache: !niriLockBackdrop.superWpActive
                     smooth: true
                     visible: status === Image.Ready && !niriLockBackdrop.isAod
                 }
@@ -110,11 +162,14 @@ Scope {
                     visible: niriLockBgImage.status === Image.Ready
                         && (Config.options?.lock?.blur?.enable ?? false)
                         && !niriLockBackdrop.isAod
+                        && !(niriLockBackdrop.superWpActive && niriLockBackdrop.superWpDisableBlur)
                 }
 
                 Rectangle {
                     anchors.fill: parent
-                    color: niriLockBackdrop.isAod ? "#000000" : Qt.rgba(0, 0, 0, 0.28)
+                    color: niriLockBackdrop.isAod
+                        ? "#000000"
+                        : (niriLockBackdrop.superWpActive ? Qt.rgba(0, 0, 0, 0.08) : Qt.rgba(0, 0, 0, 0.28))
                 }
 
                 Column {

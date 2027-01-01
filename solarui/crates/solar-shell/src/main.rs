@@ -37,6 +37,7 @@ pub mod mcp_client;
 pub mod mcp_oauth;
 pub mod mcp_vault;
 pub mod noctalia_config;
+pub mod new_year;
 pub mod pixel_clock;
 pub mod shortcuts_center;
 pub mod bsm_compositor;
@@ -50,7 +51,9 @@ pub mod prompt_enhancer;
 pub mod providers;
 pub mod router;
 pub mod session_recovery_gui;
+pub mod settings_design;
 pub mod settings_gui;
+pub mod settings_v2;
 pub mod shelf;
 pub mod shell_settings_sync;
 pub mod shell_transition;
@@ -524,6 +527,10 @@ async fn main() -> Result<()> {
                 });
             }
 
+            if !live_installer_present {
+                new_year::spawn_new_year_watcher();
+            }
+
             if !live_installer_present
                 && solar_common::session_health::has_pending_recovery_notice()
             {
@@ -649,7 +656,7 @@ async fn main() -> Result<()> {
                 initial_tab = args.get(2).cloned();
             }
             tokio::task::block_in_place(move || {
-                settings_gui::launch_settings_window_with_tab(initial_tab.as_deref());
+                settings_v2::launch_settings_window_with_tab(initial_tab.as_deref());
             });
             Ok(())
         }
@@ -1146,6 +1153,10 @@ async fn main() -> Result<()> {
         "play-startup-chime" => {
             let force = args.iter().skip(2).any(|a| a == "--force");
             let _ = delight::play_startup_chime(force)?;
+            Ok(())
+        }
+        "new-year" => {
+            new_year::handle_cli(&args[2..])?;
             Ok(())
         }
         "magic-pointer" => {

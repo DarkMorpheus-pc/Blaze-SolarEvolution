@@ -6,8 +6,8 @@
 %global __provides_exclude_from ^/usr/share/(quickshell|ii-icon-pack|icons)/.*$
 
 Name:           solarui-shells
-Version:        5.14.4
-Release:        1%{?dist}
+Version:        5.15.2.1
+Release:        5%{?dist}
 Summary:        SolarUI Quickshell desktop environments (end4-pC, ii-p3drovfx) and ii-icon-pack
 License:        GPL-3.0-or-later
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -70,6 +70,18 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-5
+- Align lockstep release with solarui 5.15.2.1-5
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-4
+- Add SuperWallpaper Frame 0 lockscreen backdrop hooks to end4-pC and ii-p3drovfx and route end4-pC UserCard lock button via solar-lock
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-3
+- Align lockstep release with solarui 5.15.2.1-3
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-2
+- Align lockstep release with solarui 5.15.2.1-2
+* Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-1
+- Align lockstep shell assets package with SolarUI 5.15.2.1
+* Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
+- Align shell assets package with Blaze SolarEvolution 5.15.0
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1
 - Align shell assets package with Blaze SolarEvolution 5.14.4
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.3-1

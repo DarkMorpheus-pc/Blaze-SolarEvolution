@@ -237,6 +237,37 @@ fn preserve_nested_snapshots(old_root: &Path, new_root: &Path) -> Result<(), Boo
     Ok(())
 }
 
+/// Resolves the snapshot source relative path and whether it resides inside `cur_subvol`
+/// (which is renamed to `*_old_*` before `btrfs subvolume snapshot` executes).
+pub fn resolve_snapshot_source_rel(
+    mnt: &Path,
+    cur_subvol: &str,
+    root_subvol: &str,
+    short: &str,
+) -> Option<(bool, String)> {
+    let root_clean = root_subvol.trim_end_matches('/');
+    let cur_clean = cur_subvol.trim_end_matches('/');
+    if mnt.join(cur_clean).join(".blaze-snapshots").join(short).is_dir() {
+        Some((true, format!(".blaze-snapshots/{short}")))
+    } else if mnt.join(".blaze-snapshots").join(short).is_dir() {
+        Some((false, format!(".blaze-snapshots/{short}")))
+    } else if mnt.join(cur_clean).join(".snapshots").join(short).is_dir() {
+        Some((true, format!(".snapshots/{short}")))
+    } else if mnt.join(root_clean).is_dir()
+        && (root_clean.contains(".blaze-snapshots/") || root_clean.contains(".snapshots/"))
+        && root_clean.rsplit('/').next() == Some(short)
+    {
+        let cur_prefix = format!("{cur_clean}/");
+        if let Some(stripped) = root_clean.strip_prefix(&cur_prefix) {
+            Some((true, stripped.to_owned()))
+        } else {
+            Some((false, root_clean.to_owned()))
+        }
+    } else {
+        None
+    }
+}
+
 /// Atomically swaps the Btrfs root subvolume to a writable clone of `snap_ref`, returning the
 /// recorded leftover old subvolume entry for deferred post-`GOOD` cleanup.
 pub fn swap_root_subvolume(
@@ -287,18 +318,8 @@ pub fn swap_root_subvolume(
     };
 
     // Locate snapshot source prior to moving `cur_subvol`.
-    let candidate_rel = if mnt.join(&cur_subvol).join(".blaze-snapshots").join(short).is_dir() {
-        Some((true, format!(".blaze-snapshots/{short}")))
-    } else if mnt.join(".blaze-snapshots").join(short).is_dir() {
-        Some((false, format!(".blaze-snapshots/{short}")))
-    } else if mnt.join(&cur_subvol).join(".snapshots").join(short).is_dir() {
-        Some((true, format!(".snapshots/{short}")))
-    } else if mnt.join(&info.root_subvol).is_dir() && info.root_subvol.contains(".blaze-snapshots/")
-    {
-        Some((false, info.root_subvol.clone()))
-    } else {
-        None
-    };
+    let candidate_rel =
+        resolve_snapshot_source_rel(mnt, &cur_subvol, &info.root_subvol, short);
 
     let (inside_cur, rel_snap) = candidate_rel.ok_or_else(|| {
         BootStateError::Validation(format!(
@@ -884,4 +905,89 @@ pub fn sync_snapshot_bls_entries_with_options(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_snapshot_source_rel;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolve_snapshot_source_prefers_cur_subvol_and_strips_prefix_on_fallback() {
+        let tmp = TempDir::new().unwrap();
+        let mnt = tmp.path();
+
+        // 1. Snapshot directly inside cur_subvol/.blaze-snapshots/<short>
+        let direct = mnt.join("root/.blaze-snapshots/gen-a");
+        fs::create_dir_all(&direct).unwrap();
+        assert_eq!(
+            resolve_snapshot_source_rel(mnt, "root", "root", "gen-a"),
+            Some((true, ".blaze-snapshots/gen-a".to_owned()))
+        );
+
+        // 2. Top-level .blaze-snapshots/<short>
+        let top = mnt.join(".blaze-snapshots/gen-top");
+        fs::create_dir_all(&top).unwrap();
+        assert_eq!(
+            resolve_snapshot_source_rel(mnt, "root", "root", "gen-top"),
+            Some((false, ".blaze-snapshots/gen-top".to_owned()))
+        );
+
+        // 3. Nested .snapshots/<short>
+        let legacy = mnt.join("root/.snapshots/gen-leg");
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(
+            resolve_snapshot_source_rel(mnt, "root", "root", "gen-leg"),
+            Some((true, ".snapshots/gen-leg".to_owned()))
+        );
+
+        // 4. Fallback when root_subvol itself is a deeper nested snapshot under cur_subvol/
+        //    (so branch 1 misses!) AND matches `short`: MUST set inside_cur=true and strip
+        //    "alt_root/" so renaming `mnt/alt_root` -> `mnt/alt_root_old_*` stays valid.
+        let nested_booted = mnt.join("alt_root/sub/.blaze-snapshots/gen-nested");
+        fs::create_dir_all(&nested_booted).unwrap();
+        assert_eq!(
+            resolve_snapshot_source_rel(
+                mnt,
+                "alt_root",
+                "alt_root/sub/.blaze-snapshots/gen-nested/",
+                "gen-nested",
+            ),
+            Some((true, "sub/.blaze-snapshots/gen-nested".to_owned()))
+        );
+        // Legacy .snapshots/ nested fallback also strips cur_subvol prefix.
+        let legacy_nested = mnt.join("alt_root/sub/.snapshots/gen-leg2");
+        fs::create_dir_all(&legacy_nested).unwrap();
+        assert_eq!(
+            resolve_snapshot_source_rel(
+                mnt,
+                "alt_root",
+                "alt_root/sub/.snapshots/gen-leg2",
+                "gen-leg2",
+            ),
+            Some((true, "sub/.snapshots/gen-leg2".to_owned()))
+        );
+        // If cur_subvol differs from prefix in root_subvol, keep inside_cur=false.
+        assert_eq!(
+            resolve_snapshot_source_rel(
+                mnt,
+                "root",
+                "alt_root/sub/.blaze-snapshots/gen-nested",
+                "gen-nested",
+            ),
+            Some((false, "alt_root/sub/.blaze-snapshots/gen-nested".to_owned()))
+        );
+
+        // 5. Booted snapshot must NOT satisfy a lookup for a different missing target.
+        assert_eq!(
+            resolve_snapshot_source_rel(
+                mnt,
+                "root",
+                "root/.blaze-snapshots/gen-a",
+                "gen-missing-stranded",
+            ),
+            None
+        );
+    }
 }

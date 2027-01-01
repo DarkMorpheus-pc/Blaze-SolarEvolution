@@ -802,7 +802,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
         self.assertEqual((OVERLAY / 'etc/os-release').read_text(), (id_dir / 'os-release').read_text())
         self.assertEqual((OVERLAY / 'usr/lib/os-release').read_text(), (id_dir / 'os-release').read_text())
-        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.14.4 (SolarEvolution)')
+        self.assertEqual((OVERLAY / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.15.0 (SolarEvolution)')
         self.assertIn('GRUB_DISTRIBUTOR="Blaze SolarEvolution"', (OVERLAY / 'etc/default/grub').read_text())
         self.assertEqual((OVERLAY / 'etc/dnf/vars/releasever').read_text().strip(), '45')
         self.assertIn('excludepkgs=fedora-release*', (OVERLAY / 'etc/dnf/libdnf5.conf.d/10-blaze-identity.conf').read_text())
@@ -854,8 +854,8 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
 
             res = subprocess.run([str(sync_bin), f'--sysroot={root}'], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.4"', (root / 'usr/lib/os-release').read_text())
-            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.14.4 (SolarEvolution)')
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.15.0"', (root / 'usr/lib/os-release').read_text())
+            self.assertEqual((root / 'usr/lib/fedora-release').read_text().strip(), 'Blaze SolarEvolution release 5.15.0 (SolarEvolution)')
             self.assertIn('BLAZE_BASE_ID=fedora', (root / 'usr/lib/os-release').read_text())
             self.assertIn('BLAZE_BASE_VERSION_ID=45', (root / 'usr/lib/os-release').read_text())
             self.assertNotIn('PLATFORM_ID=', (root / 'usr/lib/os-release').read_text())
@@ -863,10 +863,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertEqual((root / 'etc/dnf/vars/releasever').read_text().strip(), '45')
 
             bls1 = (root / 'boot/loader/entries/abc-7.3.4-300.fc45.x86_64.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.14.4', bls1)
+            self.assertIn('title Blaze SolarEvolution (7.3.4-300.fc45.x86_64) 5.15.0', bls1)
             self.assertIn('grub_class blazeos', bls1)
             bls2 = (root / 'boot/loader/entries/abc-7.2.11-300.fc45.x86_64~debug.conf').read_text()
-            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.14.4 with debugging', bls2)
+            self.assertIn('title Blaze SolarEvolution (7.2.11-300.fc45.x86_64) 5.15.0 with debugging', bls2)
             snap_bls = (root / 'boot/loader/entries/abc-snapshot.conf').read_text()
             self.assertIn('title Blaze snapshot 20261123 (kernel 7.2.11-300.fc45.x86_64)', snap_bls)
 
@@ -1374,7 +1374,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertIn('ID_LIKE=fedora', osr)
             self.assertIn('BLAZE_BASE_ID=fedora', osr)
             self.assertIn('BLAZE_BASE_VERSION_ID=45', osr)
-            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.4"', osr)
+            self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.15.0"', osr)
             self.assertNotIn('PLATFORM_ID=', osr)
 
         # 3. Verify CI .grype.yaml exists cleanly scoped
@@ -2868,10 +2868,10 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             self.assertNotIn('unimplemented!(', mod_src)
             self.assertNotIn('todo!(', mod_src)
 
-        # 5. Version 5.14.4 alignment across core specs, os-release, and publish-repo.sh
-        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.14.4"', (OVERLAY / 'etc/os-release').read_text(encoding='utf-8'))
+        # 5. Version 5.15.0 alignment across core specs, os-release, and publish-repo.sh
+        self.assertIn('PRETTY_NAME="Blaze SolarEvolution 5.15.0"', (OVERLAY / 'etc/os-release').read_text(encoding='utf-8'))
         pub_sh = (ROOT / 'packaging/publish-repo.sh').read_text(encoding='utf-8')
-        self.assertIn('"series": "5.14.4"', pub_sh)
+        self.assertIn('"series": "5.15.0"', pub_sh)
         self.assertIn('"solarui-shells"', pub_sh)
         for spec_name in (
             'blaze-release.spec',
@@ -2883,7 +2883,7 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
             'blaze-scap-compat.spec',
         ):
             spec_txt = (ROOT / 'packaging/specs' / spec_name).read_text(encoding='utf-8')
-            self.assertRegex(spec_txt, r'(?m)^Version:\s+5\.14\.4$')
+            self.assertRegex(spec_txt, r'(?m)^Version:\s+5\.15\.0$')
 
     def test_5092_qt6_abi_quickshell_watchdog_and_shells_requires(self):
         # 1. solarui-config must pull solarui-shells in lockstep on every upgrade
@@ -3079,6 +3079,79 @@ class BerpBereSolarUISecurityAuditTests(unittest.TestCase):
         self.assertIn('has_quickshell_ipc_socket', (ROOT / 'solarui/crates/solar-shell/src/providers/mod.rs').read_text(encoding='utf-8'))
         self.assertIn('sync_external_shell_languages', (ROOT / 'solarui/crates/solar-shell/src/providers/mod.rs').read_text(encoding='utf-8'))
         self.assertIn('quickshell-abi.cache', (ROOT / 'solarui/crates/solar-common/src/quickshell.rs').read_text(encoding='utf-8'))
+
+    def test_update_rollback_live_swap_reboot_and_system_fixes(self):
+        # 1. blaze-boot-reconcile.service must run strictly before offline-update units.
+        rec_svc = (OVERLAY / 'etc/systemd/system/blaze-boot-reconcile.service').read_text(encoding='utf-8')
+        for unit in ('dnf5-offline-transaction.service', 'dnf-system-upgrade.service', 'system-update.target'):
+            self.assertIn(unit, rec_svc)
+
+        # 2. blazeos-offline-update must abort and reboot if pending-reboot-after-swap is active.
+        off_sh = (OVERLAY / 'usr/libexec/blazeos-offline-update').read_text(encoding='utf-8')
+        self.assertIn('SWAP_REBOOT_MARKER="/run/blaze/pending-reboot-after-swap"', off_sh)
+        self.assertLess(
+            off_sh.index('SWAP_REBOOT_MARKER'),
+            off_sh.index('run_txn_begin'),
+        )
+
+        # 3. blaze-boot-state must recommend reboot on live root swap, lock /run/blaze on live systemd,
+        #    guard bless_boot/gc_all/manual_rollback/txn_abort, and resolve nested snapshots safely.
+        machine_rs = (ROOT / 'solarui/crates/blaze-boot-state/src/machine.rs').read_text(encoding='utf-8')
+        btrfs_rs = (ROOT / 'solarui/crates/blaze-boot-state/src/btrfs_ops.rs').read_text(encoding='utf-8')
+        self.assertIn('pending-reboot-after-swap', machine_rs)
+        self.assertIn('reboot_recommended: params.perform_root_swap && (booted_from_snapshot || swapped)', machine_rs)
+        self.assertIn('custom_flags(libc::O_NOFOLLOW)', machine_rs)
+        self.assertIn('write_pending_reboot_after_swap(opts);', machine_rs)
+        self.assertIn('pub fn resolve_snapshot_source_rel(', btrfs_rs)
+        self.assertIn('root_clean.rsplit(\'/\').next() == Some(short)', btrfs_rs)
+
+        # 4. udev I/O scheduler rules must match whole block disks only (no partition or mmcblk0boot errors).
+        udev = (OVERLAY / 'etc/udev/rules.d/60-blaze-io-schedulers.rules').read_text(encoding='utf-8')
+        for line in udev.splitlines():
+            if 'ATTR{queue/scheduler}' in line:
+                self.assertIn('SUBSYSTEM=="block"', line)
+                self.assertIn('ENV{DEVTYPE}=="disk"', line)
+
+        # 5. blazeos-postinstall must mark completion and never re-create mismatched display-manager wants symlink.
+        pi_svc = (OVERLAY / 'etc/systemd/system/blazeos-postinstall.service').read_text(encoding='utf-8')
+        pi_sh = (OVERLAY / 'usr/bin/blazeos-postinstall').read_text(encoding='utf-8')
+        pi_spec = (ROOT / 'packaging/specs/solarui-config.spec').read_text(encoding='utf-8')
+        self.assertIn('ConditionPathExists=!/etc/blazeos-postinstall-done', pi_svc)
+        self.assertIn('touch /etc/blazeos-postinstall-done', pi_sh)
+        self.assertNotIn('ln -sf /usr/lib/systemd/system/sddm.service /etc/systemd/system/multi-user.target.wants/display-manager.service', pi_sh)
+        self.assertIn('%post\n', pi_spec)
+        self.assertIn('! id -u liveuser', pi_spec)
+        self.assertIn('touch /etc/blazeos-postinstall-done', pi_spec)
+
+        # 6. blaze-death-screen must print bounded failed unit and critical journal diagnostics on real rootfs
+        #    and actually strip ESC control bytes at runtime.
+        death_sh = (OVERLAY / 'usr/bin/blaze-death-screen').read_text(encoding='utf-8')
+        self.assertIn('collect_emergency_details()', death_sh)
+        self.assertIn('systemctl --failed --plain --no-legend --no-pager', death_sh)
+        self.assertIn('journalctl -b -p err --no-pager -n 3 -o cat', death_sh)
+        func_body = death_sh.split('collect_emergency_details()', 1)[1].split('\nread_single_key()', 1)[0]
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = Path(td)
+            (fake_bin / 'systemctl').write_text(
+                "#!/bin/sh\nprintf 'boot-efi.mount loaded failed failed /boot/efi\\033[31m!\\033[0m\\n'\n",
+                encoding='utf-8',
+            )
+            (fake_bin / 'journalctl').write_text(
+                "#!/bin/sh\nprintf 'mount: /boot/efi: unknown filesystem type vfat %s\\n' '0123456789012345678901234567890123456789'\n",
+                encoding='utf-8',
+            )
+            for tool in ('systemctl', 'journalctl'):
+                os.chmod(fake_bin / tool, 0o755)
+            probe = subprocess.run(
+                ['sh', '-c', f'PATH="{fake_bin}:$PATH"\ncollect_emergency_details(){func_body}\ncollect_emergency_details'],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn('boot-efi.mount', probe.stdout)
+            self.assertNotIn('\x1b', probe.stdout)
+            for out_line in probe.stdout.splitlines():
+                self.assertLessEqual(len(out_line), 80, out_line)
 
 
 if __name__ == '__main__':

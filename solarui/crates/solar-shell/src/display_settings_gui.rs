@@ -229,7 +229,7 @@ pub fn build_output_niri_commands(target: &OutputLiveSnapshot) -> Vec<Vec<String
     cmds
 }
 
-fn execute_temporary_output_snapshot(
+pub(crate) fn execute_temporary_output_snapshot(
     target: &OutputLiveSnapshot,
     vrr_supported: bool,
 ) -> anyhow::Result<bool> {
@@ -273,7 +273,7 @@ fn execute_temporary_output_snapshot(
 /// Best-effort full revert: executes EVERY restore command (`on`, `mode`, `scale`, `transform`,
 /// `position`, `vrr`) even if one command fails so a single driver quirk can never leave the
 /// display half-restored or black.
-fn revert_output_snapshot_best_effort(target: &OutputLiveSnapshot, vrr_supported: bool) {
+pub(crate) fn revert_output_snapshot_best_effort(target: &OutputLiveSnapshot, vrr_supported: bool) {
     for args in build_output_niri_commands(target) {
         if args.get(3).map(|s| s.as_str()) == Some("vrr") && !vrr_supported {
             continue;
@@ -576,7 +576,7 @@ fn write_niri_kdl_all_paths(transform: impl Fn(&str) -> String) {
     }
 }
 
-fn persist_confirmed_output(snap: &OutputLiveSnapshot) {
+pub(crate) fn persist_confirmed_output(snap: &OutputLiveSnapshot) {
     let out_cfg = snap.to_config();
     let need_vrr_rules = normalize_vrr_mode(&out_cfg.vrr) == "on-demand";
 
@@ -818,7 +818,7 @@ fn draw_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64
 /// Launches the Windows-style keyboard-focused confirmation dialog after temporary live apply.
 /// Default focus is on "Revert (Esc)" so pressing Esc, Enter blindly on a black screen, closing
 /// the dialog, or letting the 15s timer expire automatically restores `previous`.
-fn show_revert_confirmation_dialog(
+pub(crate) fn show_revert_confirmation_dialog(
     anchor_widget: &impl IsA<gtk4::Widget>,
     previous: OutputLiveSnapshot,
     proposed: OutputLiveSnapshot,
@@ -1016,21 +1016,16 @@ pub fn build_display_tab() -> GtkBox {
     let tab = GtkBox::new(Orientation::Vertical, 10);
 
     let header_row = GtkBox::new(Orientation::Horizontal, 12);
-    let hdr_left = GtkBox::new(Orientation::Vertical, 2);
+    header_row.set_valign(Align::Center);
+    let hdr_left = crate::settings_design::build_page_hero_header(
+        "display",
+        t("Ekran", "Display"),
+        t(
+            "Her monitör için bağımsız çözünürlük, yenileme hızı, ölçek, döndürme, VRR ve konum ayarlayın",
+            "Configure independent resolution, refresh rate, scale, rotation, VRR, and layout per monitor",
+        ),
+    );
     hdr_left.set_hexpand(true);
-    let page_title = Label::new(Some(t("Ekran", "Display")));
-    page_title.add_css_class("page-title");
-    page_title.set_halign(Align::Start);
-    let page_sub = Label::new(Some(t(
-        "Her monitör için bağımsız çözünürlük, yenileme hızı, ölçek, döndürme, VRR ve konum ayarlayın",
-        "Configure independent resolution, refresh rate, scale, rotation, VRR, and layout per monitor",
-    )));
-    page_sub.add_css_class("page-subtitle");
-    page_sub.set_wrap(true);
-    page_sub.set_xalign(0.0);
-    page_sub.set_halign(Align::Start);
-    hdr_left.append(&page_title);
-    hdr_left.append(&page_sub);
     header_row.append(&hdr_left);
 
     let refresh_btn = Button::with_label(t("Ekranları yenile", "Refresh displays"));

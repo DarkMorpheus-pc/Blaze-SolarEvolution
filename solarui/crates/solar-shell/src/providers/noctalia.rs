@@ -132,6 +132,7 @@ impl ShellProvider for NoctaliaProvider {
     }
 
     async fn start(&self) -> Result<()> {
+        let _ = crate::noctalia_config::restore_super_wallpaper_lock_override();
         let sanitized = crate::noctalia_config::sanitize_noctalia_settings_toml();
         if self.health_check().await.unwrap_or(false) {
             if sanitized {

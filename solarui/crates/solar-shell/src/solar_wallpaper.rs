@@ -1111,8 +1111,40 @@ pub fn cleanup_loop_daemon_if_owner(rt: &Path, my_pid: u32, my_qs_pid: Option<u3
 pub fn stop_loop_daemon() {
     kill_pid_file(&loop_daemon_pid_path());
     kill_pid_file(&loop_bg_pid_path());
+    // Sweep any orphaned solarwallpaper-bg Quickshell surface owned by this user
+    // without touching unrelated shells, editors, or transition overlays.
+    let uid = solar_common::current_uid().to_string();
+    let pat = format!("(quickshell|qs).*--path {}", SOLARWALLPAPER_BG_QML);
+    let _ = Command::new("pkill")
+        .args(["-u", &uid, "-f", &pat])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
     let rt = solar_common::get_solar_runtime_dir();
     remove_loop_runtime_files(&rt);
+}
+
+/// Spawns `solar-shell sync-appearance` in its own detached session (`setsid`)
+/// so scene switching returns quickly without blocking UI AND survives short-lived CLI callers.
+fn spawn_detached_appearance_sync() {
+    let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/solar-shell"));
+    let mut cmd = Command::new(bin);
+    cmd.arg("sync-appearance")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 /// Syncs Frame 0 of the active SolarWallpaper pack to Pixie SDDM via Polkit helper.
@@ -1351,7 +1383,7 @@ pub fn apply_solar_wallpaper_mode(
                 }
                 cfg.solar_wallpaper.cache_dir.clear();
                 cfg.save()?;
-                crate::appearance_sync::sync_system_appearance_headless(&cfg);
+                spawn_detached_appearance_sync();
                 let is_dark = !cfg.effective_appearance().preset.is_light();
                 if let Some(poster) = resolve_effective_poster_with_accent(
                     &asset_path,
@@ -1363,7 +1395,9 @@ pub fn apply_solar_wallpaper_mode(
                         true,
                     );
                 }
-                spawn_detached_loop_daemon(0);
+                // Brief 320ms settle so Noctalia/Caelestia finishes mapping its static fallback
+                // before solarwallpaper-bg maps cleanly on top (eliminates z-order race).
+                spawn_detached_loop_daemon(320);
                 return Ok(cfg.solar_wallpaper);
             }
             let pack = prepare_video_pack_for_purpose(&asset_path, true, PackPurpose::Transition)?;
@@ -1382,7 +1416,7 @@ pub fn apply_solar_wallpaper_mode(
                 }
                 cfg.solar_wallpaper.cache_dir.clear();
                 cfg.save()?;
-                crate::appearance_sync::sync_system_appearance_headless(&cfg);
+                spawn_detached_appearance_sync();
                 let is_dark = !cfg.effective_appearance().preset.is_light();
                 if let Some(poster) = resolve_effective_poster_with_accent(
                     &asset_path,
@@ -1394,7 +1428,9 @@ pub fn apply_solar_wallpaper_mode(
                         true,
                     );
                 }
-                spawn_detached_loop_daemon(0);
+                // Brief 320ms settle so Noctalia/Caelestia finishes mapping its static fallback
+                // before solarwallpaper-bg maps cleanly on top (eliminates z-order race).
+                spawn_detached_loop_daemon(320);
                 return Ok(cfg.solar_wallpaper);
             }
 
@@ -1403,15 +1439,16 @@ pub fn apply_solar_wallpaper_mode(
                 cfg.solar_wallpaper.cache_dir = parent.to_string_lossy().into_owned();
             }
             cfg.save()?;
-            // Ensure Niri backdrop layer-rules cover all desktop shells (Noctalia/Caelestia/end4-pC/We10X)
-            crate::appearance_sync::sync_system_appearance_headless(&cfg);
+            // Sync Niri backdrop layer-rules in a detached setsid process so scene switching stays snappy
+            spawn_detached_appearance_sync();
             // Prefer open-bloom poster if available, otherwise frame 0 as static fallback underneath the live layer
             let is_dark = !cfg.effective_appearance().preset.is_light();
             let fallback_still = resolve_effective_poster(&asset_path, is_dark)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| pack.first_frame.clone());
             let _ = crate::wallpaper::apply_wallpaper_preserve_video_mode(&fallback_still, true);
-            spawn_detached_loop_daemon(0);
+            // Brief 320ms settle so active shell's static fallback maps underneath solarwallpaper-bg
+            spawn_detached_loop_daemon(320);
             spawn_detached_reverse_pack_warmup(&asset_path);
             Ok(cfg.solar_wallpaper)
         }
@@ -1562,13 +1599,8 @@ pub fn is_super_wallpaper_lock_active(cfg: &SolarConfig) -> bool {
     let vp = Path::new(&sw.video_path);
     match sw.mode {
         SolarWallpaperMode::Static => false,
-        SolarWallpaperMode::Transition => is_shader_path(vp) || is_supported_video_path(vp),
-        SolarWallpaperMode::Loop => {
-            !is_shader_path(vp)
-                && is_supported_video_path(vp)
-                && load_meta_for_asset(vp)
-                    .and_then(|m| m.transition_video)
-                    .is_some()
+        SolarWallpaperMode::Transition | SolarWallpaperMode::Loop => {
+            is_shader_path(vp) || is_supported_video_path(vp)
         }
     }
 }
@@ -2016,6 +2048,13 @@ fn inotify_batch_mentions_target(buf: &[u8], target_name: &str) -> bool {
 }
 
 pub fn handle_session_unlock() {
+    // Always clear the shared SuperWallpaper lock bridge and restore any staged
+    // Noctalia `[lockscreen]` override on unlock so static locks never see stale Frame 0.
+    crate::lock_manager::write_super_wallpaper_lock_state(false, None);
+    if let Err(err) = crate::noctalia_config::restore_super_wallpaper_lock_override() {
+        tracing::warn!("Failed to restore Noctalia lockscreen config on unlock: {err}");
+    }
+
     let cfg = SolarConfig::load();
     if !is_super_wallpaper_lock_active(&cfg) {
         return;
