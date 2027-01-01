@@ -181,9 +181,8 @@ pub fn is_classified_game_process_with_exe(
         || c_lower == "gamescope"
         || argv0_base == "gamescope"
         || exe_base == "gamescope"
-        || c_lower == "reaper"
-        || argv0_base == "reaper"
-        || exe_base == "reaper"
+        || ((c_lower == "reaper" || argv0_base == "reaper" || exe_base == "reaper")
+            && (cmd_lower.contains("steamlaunch") || cmd_lower.contains("steam")))
     {
         return true;
     }
@@ -315,6 +314,15 @@ pub fn find_user_niri_pid() -> Option<u32> {
         }
         if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
             if comm.trim() == "niri" {
+                let raw_cmd = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+                let args: Vec<String> = raw_cmd
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).to_string())
+                    .collect();
+                if args.get(1).is_some_and(|a| matches!(a.as_str(), "msg" | "validate" | "migrate")) {
+                    continue;
+                }
                 return Some(pid);
             }
         }

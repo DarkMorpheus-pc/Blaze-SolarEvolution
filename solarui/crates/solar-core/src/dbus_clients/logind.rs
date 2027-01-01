@@ -38,6 +38,11 @@ pub async fn execute_suspend(conn: &Connection) -> Result<()> {
 pub async fn execute_lock(conn: &Connection) -> Result<()> {
     info!("Requesting Session Lock via logind");
     let proxy = LogindManagerProxy::new(conn).await?;
-    proxy.lock_session("").await?;
+    let session_id = std::env::var("XDG_SESSION_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+    proxy.lock_session(&session_id).await?;
     Ok(())
 }

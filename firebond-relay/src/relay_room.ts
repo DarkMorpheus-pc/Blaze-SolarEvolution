@@ -231,6 +231,10 @@ export class FireBondRelayRoom extends DurableObject<Env> {
       if (!isValidHex(mailboxId, 16)) {
         return new Response("Invalid mailbox_id", { status: 400 });
       }
+      const existing = this.ctx.getWebSockets();
+      if (existing.length >= 16) {
+        return new Response("Too many concurrent relay WebSocket connections", { status: 429 });
+      }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);

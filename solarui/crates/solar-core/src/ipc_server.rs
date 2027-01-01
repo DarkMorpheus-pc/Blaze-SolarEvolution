@@ -41,11 +41,24 @@ impl SolarIpcServer {
         let runtime_dir = get_solar_runtime_dir();
         std::fs::create_dir_all(&runtime_dir)
             .with_context(|| format!("Failed to create runtime dir {:?}", runtime_dir))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&runtime_dir, std::fs::Permissions::from_mode(0o700));
+        }
 
         let socket_path = get_solar_core_socket_path();
         let (_instance_lock, listener) = bind_exclusive(&socket_path).await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
+        }
         info!("SolarCore IPC server listening on {:?}", socket_path);
 
+        let expected_uid = std::os::unix::fs::MetadataExt::uid(
+            &std::fs::metadata("/proc/self").context("Failed to stat /proc/self")?,
+        );
         let server_state = self.state.clone();
         let event_tx = self.event_tx.clone();
         let system_conn = self.system_conn.clone();
@@ -54,6 +67,21 @@ impl SolarIpcServer {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    match stream.peer_cred() {
+                        Ok(cred) if cred.uid() == expected_uid => {}
+                        Ok(cred) => {
+                            tracing::warn!(
+                                "Rejected unauthorized SolarCore IPC client uid={} (expected {})",
+                                cred.uid(),
+                                expected_uid
+                            );
+                            continue;
+                        }
+                        Err(err) => {
+                            tracing::warn!("Rejected SolarCore IPC client without peer_cred: {}", err);
+                            continue;
+                        }
+                    }
                     let Ok(permit) = clients.clone().try_acquire_owned() else {
                         continue;
                     };
