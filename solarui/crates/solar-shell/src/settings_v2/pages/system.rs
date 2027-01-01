@@ -11,8 +11,8 @@
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, DrawingArea, Entry, Grid, Image, Label, Orientation, Popover,
-    PositionType, ScrolledWindow,
+    Align, Box as GtkBox, Button, ContentFit, DrawingArea, Entry, Grid, Image, Label, MediaFile,
+    Orientation, Overflow, Overlay, Picture, Popover, PositionType, ScrolledWindow, Switch,
 };
 use solar_common::hardware::{HardwareTuningProfile, PerformanceTier};
 use solar_common::i18n::ui_lang;
@@ -20,6 +20,7 @@ use solar_common::{
     t, BlazeAiProvider, CompanionShape, HardwareDetector, PerformanceProfile, SolarConfig,
 };
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
@@ -1410,12 +1411,319 @@ pub fn build_omnibar_page(ctx: &PageCtx) -> ScrolledWindow {
     ai_card.add_row(&voice_row, false);
 
     col.append(&ai_card.into_widget());
+
+    // Blaze Kinetic Privacy & KVKK Card
+    col.append(&section_label(t("Gizlilik & KVKK", "Privacy & KVKK")));
+    let priv_card = GtkBox::new(Orientation::Vertical, 12);
+    priv_card.add_css_class("v2-card");
+    priv_card.set_margin_bottom(4);
+    let priv_inner = GtkBox::new(Orientation::Vertical, 10);
+    priv_inner.set_margin_top(14);
+    priv_inner.set_margin_bottom(14);
+    priv_inner.set_margin_start(16);
+    priv_inner.set_margin_end(16);
+
+    let p_hdr = GtkBox::new(Orientation::Horizontal, 10);
+    p_hdr.set_valign(Align::Center);
+    let p_title = Label::new(Some(t(
+        "Blaze AI Gizlilik ve KVKK Onayı",
+        "Blaze AI Privacy & KVKK Consent",
+    )));
+    p_title.add_css_class("v2-row-title");
+    p_title.set_hexpand(true);
+    p_title.set_halign(Align::Start);
+    let (p_badge_btn, p_badge_lbl) = crate::ai_privacy::build_route_badge_button(&om);
+    p_hdr.append(&p_title);
+    p_hdr.append(&p_badge_btn);
+    priv_inner.append(&p_hdr);
+
+    let p_status = Label::new(Some(&crate::ai_privacy::format_consent_status_line(&om)));
+    p_status.add_css_class("v2-row-sub");
+    p_status.set_halign(Align::Start);
+    p_status.set_xalign(0.0);
+    p_status.set_wrap(true);
+    priv_inner.append(&p_status);
+
+    let p_btns = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_manage_kvkk = Button::with_label(t(
+        "KVKK Aydınlatmasını Gör / Yönet",
+        "View / Manage KVKK Notice",
+    ));
+    btn_manage_kvkk.add_css_class("v2-pill-primary");
+    let btn_revoke_kvkk = Button::with_label(t("Onayı Geri Çek", "Revoke Consent"));
+    btn_revoke_kvkk.add_css_class("v2-pill-danger");
+    let btn_wipe_kvkk = Button::with_label(t("Yerel Verileri Sil", "Erase Local Data"));
+    btn_wipe_kvkk.add_css_class("v2-pill-btn");
+    p_btns.append(&btn_manage_kvkk);
+    p_btns.append(&btn_revoke_kvkk);
+    p_btns.append(&btn_wipe_kvkk);
+    priv_inner.append(&p_btns);
+    priv_card.append(&priv_inner);
+    col.append(&priv_card);
+
+    let sync_v2_priv: Rc<dyn Fn()> = {
+        let pb = p_badge_btn.clone();
+        let pl = p_badge_lbl.clone();
+        let ps = p_status.clone();
+        let br = btn_revoke_kvkk.clone();
+        Rc::new(move || {
+            let latest = SolarConfig::load().omnibar;
+            crate::ai_privacy::update_route_badge(&pb, &pl, &latest);
+            ps.set_text(&crate::ai_privacy::format_consent_status_line(&latest));
+            br.set_sensitive(latest.has_valid_ai_consent());
+        })
+    };
+    sync_v2_priv();
+
+    {
+        let sp = sync_v2_priv.clone();
+        let open_kvkk = Rc::new(move |parent: Option<gtk4::Window>| {
+            let c = SolarConfig::load().omnibar;
+            let mode = if !c.has_valid_ai_consent() {
+                crate::ai_privacy::ConsentGateMode::FullCard
+            } else {
+                crate::ai_privacy::ConsentGateMode::ReadOnlyViewer
+            };
+            crate::ai_privacy::open_ai_privacy_notice_modal(parent.as_ref(), mode, Some(sp.clone()));
+        });
+        let o1 = open_kvkk.clone();
+        btn_manage_kvkk.connect_clicked(move |b| {
+            let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            o1(parent);
+        });
+        p_badge_btn.connect_clicked(move |b| {
+            let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            open_kvkk(parent);
+        });
+    }
+    {
+        let sp = sync_v2_priv.clone();
+        let cloud = ctx.fluid_cloud.clone();
+        btn_revoke_kvkk.connect_clicked(move |_| {
+            if crate::ai_privacy::revoke_ai_privacy_consent().is_ok() {
+                sp();
+                cloud.widget().set_visible(true);
+                cloud.pulse(
+                    t("Blaze AI gizlilik onayı geri çekildi", "Blaze AI consent revoked"),
+                    FluidCloudTone::Warning,
+                    false,
+                );
+            }
+        });
+    }
+    {
+        let sp = sync_v2_priv.clone();
+        let cloud = ctx.fluid_cloud.clone();
+        btn_wipe_kvkk.connect_clicked(move |_| {
+            match crate::ai_privacy::purge_all_local_ai_data(None, false) {
+                Ok(_) => {
+                    sp();
+                    cloud.widget().set_visible(true);
+                    cloud.pulse(
+                        t("Yerel AI verileri temizlendi", "Local AI data cleared"),
+                        FluidCloudTone::Success,
+                        false,
+                    );
+                }
+                Err(err) => {
+                    cloud.widget().set_visible(true);
+                    cloud.pulse(&err, FluidCloudTone::Danger, false);
+                }
+            }
+        });
+    }
+
     scroll
 }
 
 // ==============================================================================
 // 5. CIRCLE TO SEARCH / MAGIC POINTER (`magic_pointer`)
 // ==============================================================================
+
+pub const CIRCLE_TUTORIAL_VIDEO_PATH: &str =
+    "/usr/share/solarui/tutorials/circle-to-search-shake.webm";
+pub const CIRCLE_TUTORIAL_POSTER_PATH: &str =
+    "/usr/share/solarui/tutorials/circle-to-search-shake.jpg";
+
+/// Resolves the installed (or workspace dev fallback) Circle to Search shake tutorial asset.
+pub fn resolve_circle_tutorial_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+    let find_first = |candidates: &[PathBuf]| -> Option<PathBuf> {
+        candidates.iter().find(|p| p.is_file()).cloned()
+    };
+    let mut video_cands = vec![PathBuf::from(CIRCLE_TUTORIAL_VIDEO_PATH)];
+    let mut poster_cands = vec![PathBuf::from(CIRCLE_TUTORIAL_POSTER_PATH)];
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().take(5) {
+            let base = anc.join("blazeos_custom_apps/usr/share/solarui/tutorials");
+            video_cands.push(base.join("circle-to-search-shake.webm"));
+            poster_cands.push(base.join("circle-to-search-shake.jpg"));
+        }
+    }
+    (find_first(&video_cands), find_first(&poster_cands))
+}
+
+/// Builds the native GTK4 looping shake-to-open tutorial video widget placed right beside the
+/// Circle to Search enable toggle. Auto-pauses when off-screen (0% idle CPU) and falls back
+/// gracefully to the bundled poster frame if GStreamer decoding is unavailable.
+pub fn build_circle_to_search_tutorial_widget(width: i32, height: i32) -> GtkBox {
+    let outer = GtkBox::new(Orientation::Vertical, 6);
+    outer.set_halign(Align::Center);
+    outer.set_valign(Align::Center);
+
+    let frame = Overlay::new();
+    frame.add_css_class("v2-tutorial-frame");
+    frame.set_overflow(Overflow::Hidden);
+    frame.set_size_request(width, height);
+    frame.set_hexpand(false);
+    frame.set_vexpand(false);
+
+    let (video_path, poster_path) = resolve_circle_tutorial_paths();
+    let reduced_motion = crate::settings_design::is_legacy_animations_disabled();
+
+    let mut media_opt: Option<MediaFile> = None;
+    let pic = if let Some(ref vp) = video_path {
+        let mf = MediaFile::for_filename(vp);
+        mf.set_muted(true);
+        mf.set_loop(true);
+        // Under reduced_motion (Legacy/Live ISO), show the crisp poster frame immediately instead
+        // of an unprepared 0x0 MediaFile black box; clicking Play swaps cleanly to the video stream.
+        let p = if reduced_motion {
+            if let Some(ref pp) = poster_path {
+                Picture::for_filename(pp)
+            } else {
+                Picture::for_paintable(&mf)
+            }
+        } else {
+            Picture::for_paintable(&mf)
+        };
+        p.set_content_fit(ContentFit::Cover);
+        p.set_can_shrink(true);
+        p.set_size_request(width, height);
+        media_opt = Some(mf);
+        p
+    } else if let Some(ref pp) = poster_path {
+        let p = Picture::for_filename(pp);
+        p.set_content_fit(ContentFit::Cover);
+        p.set_can_shrink(true);
+        p.set_size_request(width, height);
+        p
+    } else {
+        let p = Picture::new();
+        p.set_size_request(width, height);
+        p
+    };
+    frame.set_child(Some(&pic));
+
+    // Top-left Blaze Kinetic telemetry badge
+    let badge = Label::new(Some(t("DEMO · FARE SALLA", "DEMO · SHAKE MOUSE")));
+    badge.add_css_class("v2-tutorial-badge");
+    badge.set_halign(Align::Start);
+    badge.set_valign(Align::Start);
+    badge.set_margin_top(8);
+    badge.set_margin_start(8);
+    frame.add_overlay(&badge);
+
+    // Bottom-right Play / Pause tactile control button
+    if let Some(mf) = media_opt {
+        let playing = Rc::new(Cell::new(!reduced_motion));
+        let bound_to_video = Rc::new(Cell::new(!reduced_motion));
+        let ctrl_btn = Button::new();
+        ctrl_btn.add_css_class("v2-tutorial-ctrl-btn");
+        ctrl_btn.set_halign(Align::End);
+        ctrl_btn.set_valign(Align::End);
+        ctrl_btn.set_margin_bottom(8);
+        ctrl_btn.set_margin_end(8);
+        let ctrl_icon = Image::from_icon_name(if reduced_motion {
+            "media-playback-start-symbolic"
+        } else {
+            "media-playback-pause-symbolic"
+        });
+        ctrl_icon.set_pixel_size(13);
+        ctrl_btn.set_child(Some(&ctrl_icon));
+        ctrl_btn.set_tooltip_text(Some(t("Eğitim videosunu oynat / duraklat", "Play / pause tutorial video")));
+
+        // On codec/GStreamer error (async OR synchronous during MediaFile::for_filename),
+        // swap to poster JPEG and hide the playback control cleanly.
+        {
+            let p_weak = pic.downgrade();
+            let btn_weak = ctrl_btn.downgrade();
+            let pl_err = playing.clone();
+            let pp_opt = poster_path.clone();
+            mf.connect_error_notify(move |m| {
+                if m.error().is_some() {
+                    pl_err.set(false);
+                    if let (Some(pic_live), Some(ref pp)) = (p_weak.upgrade(), &pp_opt) {
+                        pic_live.set_filename(Some(pp));
+                    }
+                    if let Some(btn_live) = btn_weak.upgrade() {
+                        btn_live.set_visible(false);
+                    }
+                }
+            });
+            if mf.error().is_some() {
+                playing.set(false);
+                if let Some(ref pp) = poster_path {
+                    pic.set_filename(Some(pp));
+                }
+                ctrl_btn.set_visible(false);
+            }
+        }
+
+        {
+            let mf_c = mf.clone();
+            let p_weak = pic.downgrade();
+            let pl = playing.clone();
+            let bv = bound_to_video.clone();
+            let ic = ctrl_icon.clone();
+            ctrl_btn.connect_clicked(move |_| {
+                let next = !pl.get();
+                pl.set(next);
+                if next {
+                    if !bv.get() {
+                        if let Some(pic_live) = p_weak.upgrade() {
+                            pic_live.set_paintable(Some(&mf_c));
+                            bv.set(true);
+                        }
+                    }
+                    mf_c.play();
+                    ic.set_icon_name(Some("media-playback-pause-symbolic"));
+                } else {
+                    mf_c.pause();
+                    ic.set_icon_name(Some("media-playback-start-symbolic"));
+                }
+            });
+        }
+        frame.add_overlay(&ctrl_btn);
+
+        // Auto-play on map and auto-pause on unmap for 0% background CPU on other settings pages
+        {
+            let mf_m = mf.clone();
+            let pl_m = playing.clone();
+            frame.connect_map(move |_| {
+                if pl_m.get() && mf_m.error().is_none() {
+                    mf_m.play();
+                }
+            });
+        }
+        {
+            let mf_u = mf.clone();
+            frame.connect_unmap(move |_| {
+                mf_u.pause();
+            });
+        }
+    }
+
+    outer.append(&frame);
+
+    let cap = Label::new(Some(t(
+        "İmleci sağa-sola salla → Daire çizip sor",
+        "Shake cursor left-right → Circle to ask",
+    )));
+    cap.add_css_class("v2-tutorial-caption");
+    cap.set_halign(Align::Center);
+    outer.append(&cap);
+    outer
+}
 
 pub fn build_magic_pointer_page(ctx: &PageCtx) -> ScrolledWindow {
     let (scroll, col) = page_canvas(
@@ -1431,26 +1739,119 @@ pub fn build_magic_pointer_page(ctx: &PageCtx) -> ScrolledWindow {
     let mp = cfg.magic_pointer.clone();
     let st_lbl = status_pill("");
 
+    // Hero Split Card: Enable toggle on the left + live shake tutorial video right beside it
+    let hero_card = GtkBox::new(Orientation::Vertical, 0);
+    hero_card.add_css_class("v2-card");
+    let hero_split = GtkBox::new(Orientation::Horizontal, 18);
+    hero_split.set_margin_top(16);
+    hero_split.set_margin_bottom(16);
+    hero_split.set_margin_start(18);
+    hero_split.set_margin_end(18);
+    hero_split.set_valign(Align::Center);
+
+    let left_col = GtkBox::new(Orientation::Vertical, 10);
+    left_col.set_hexpand(true);
+    left_col.set_valign(Align::Center);
+
+    let hero_hdr = GtkBox::new(Orientation::Horizontal, 10);
+    hero_hdr.set_valign(Align::Center);
+    hero_hdr.append(&pack_mode_tile_icon(
+        "find-location-symbolic",
+        "#e02626",
+        "#b91c1c",
+        38,
+    ));
+    let hdr_txt = GtkBox::new(Orientation::Vertical, 2);
+    hdr_txt.set_hexpand(true);
+    let h_title = Label::new(Some("Circle to Search"));
+    h_title.add_css_class("v2-row-title");
+    h_title.set_halign(Align::Start);
+    let mp_status_chip = Label::new(Some(if mp.enabled {
+        t("ETKİN · SALLAMA HAZIR", "ACTIVE · SHAKE READY")
+    } else {
+        t("KAPALI · İSTEĞE BAĞLI", "OFF · OPT-IN")
+    }));
+    mp_status_chip.add_css_class(if mp.enabled { "v2-chip-ok" } else { "v2-chip" });
+    mp_status_chip.set_halign(Align::Start);
+    hdr_txt.append(&h_title);
+    hdr_txt.append(&mp_status_chip);
+    hero_hdr.append(&hdr_txt);
+    left_col.append(&hero_hdr);
+
+    let hero_desc = Label::new(Some(t(
+        "İlk kurulumda yanlışlıkla açılmaması için stok olarak kapalı gelir. Buradan etkinleştirdiğinizde imleci hızlıca sağa-sola sallayarak veya kısayolla ekranı daire içine alabilirsiniz.",
+        "Disabled by default so new users never trigger it accidentally. Enable it here, then quickly shake your cursor left-right or use the shortcut to circle anything on screen.",
+    )));
+    hero_desc.add_css_class("v2-row-sub");
+    hero_desc.set_halign(Align::Start);
+    hero_desc.set_xalign(0.0);
+    hero_desc.set_wrap(true);
+    hero_desc.set_max_width_chars(44);
+    left_col.append(&hero_desc);
+
+    // Master Enable Toggle box right beside the tutorial video
+    let toggle_box = GtkBox::new(Orientation::Horizontal, 12);
+    toggle_box.add_css_class("v2-mp-toggle-box");
+    toggle_box.set_valign(Align::Center);
+    let t_lbl = Label::new(Some(t("Circle to Search etkin", "Enable Circle to Search")));
+    t_lbl.add_css_class("v2-row-title");
+    t_lbl.set_hexpand(true);
+    t_lbl.set_halign(Align::Start);
+    let sw_master = Switch::new();
+    sw_master.add_css_class("v2-switch");
+    sw_master.add_css_class("v2-switch-ember");
+    sw_master.set_valign(Align::Center);
+    sw_master.set_active(mp.enabled);
+    {
+        let chip = mp_status_chip.clone();
+        let cloud = ctx.fluid_cloud.clone();
+        sw_master.connect_active_notify(move |s| {
+            let on = s.is_active();
+            let _ = SolarConfig::update(|c| c.magic_pointer.enabled = on);
+            crate::magic_pointer_evdev::sync_magic_pointer_daemon_state();
+            chip.remove_css_class("v2-chip-ok");
+            chip.remove_css_class("v2-chip");
+            if on {
+                chip.set_text(t("ETKİN · SALLAMA HAZIR", "ACTIVE · SHAKE READY"));
+                chip.add_css_class("v2-chip-ok");
+            } else {
+                chip.set_text(t("KAPALI · İSTEĞE BAĞLI", "OFF · OPT-IN"));
+                chip.add_css_class("v2-chip");
+            }
+            cloud.widget().set_visible(true);
+            cloud.pulse(
+                if on {
+                    t("Circle to Search etkinleştirildi", "Circle to Search enabled")
+                } else {
+                    t("Circle to Search kapatıldı", "Circle to Search disabled")
+                },
+                FluidCloudTone::Success,
+                false,
+            );
+        });
+    }
+    toggle_box.append(&t_lbl);
+    toggle_box.append(&sw_master);
+    left_col.append(&toggle_box);
+
+    let act_row = GtkBox::new(Orientation::Horizontal, 8);
+    let try_btn = Button::with_label(t("Şimdi Dene", "Try Now"));
+    try_btn.add_css_class("v2-pill-btn");
+    try_btn.connect_clicked(|_| {
+        let _ = Command::new("solar-shell")
+            .args(["magic-pointer", "--force"])
+            .spawn();
+    });
+    act_row.append(&try_btn);
+    left_col.append(&act_row);
+
+    hero_split.append(&left_col);
+    hero_split.append(&build_circle_to_search_tutorial_widget(296, 185));
+    hero_card.append(&hero_split);
+    col.append(&hero_card);
+
     col.append(&section_label(t("Tetikleme ve oyun güvenliği", "Triggers & gaming safety")));
     let mut card = GroupedCard::new();
-
-    let (en_row, _) = row_switch(
-        Some(RowIcon {
-            icon_name: "find-location-symbolic",
-            top_hex: "#f472b6",
-            bottom_hex: "#db2777",
-        }),
-        t("Circle to Search etkin", "Enable Circle to Search"),
-        Some(t(
-            "Kısayol veya fare sallama hareketiyle anlık ekran seçimi başlatır",
-            "Launches instant screen selection via hotkey or cursor shake",
-        )),
-        mp.enabled,
-        |on| {
-            let _ = SolarConfig::update(|c| c.magic_pointer.enabled = on);
-        },
-    );
-    card.add_row(&en_row, true);
 
     let (shk_row, _) = row_switch(
         None,
@@ -1462,9 +1863,10 @@ pub fn build_magic_pointer_page(ctx: &PageCtx) -> ScrolledWindow {
         mp.shake_trigger_enabled,
         |on| {
             let _ = SolarConfig::update(|c| c.magic_pointer.shake_trigger_enabled = on);
+            crate::magic_pointer_evdev::sync_magic_pointer_daemon_state();
         },
     );
-    card.add_row(&shk_row, false);
+    card.add_row(&shk_row, true);
 
     let (sens_row, _, _) = row_slider(
         None,
@@ -1506,6 +1908,18 @@ pub fn build_magic_pointer_page(ctx: &PageCtx) -> ScrolledWindow {
         },
     );
     card.add_row(&gw_row, false);
+
+    let (gn_row, _) = row_switch(
+        None,
+        t("Oyuna girişte durum bildirimi göster", "Show status notice on game launch"),
+        None,
+        mp.notify_on_game_launch,
+        |on| {
+            let _ = SolarConfig::update(|c| c.magic_pointer.notify_on_game_launch = on);
+            crate::magic_pointer_evdev::sync_magic_pointer_daemon_state();
+        },
+    );
+    card.add_row(&gn_row, false);
 
     let (sc_row, _) = row_text_input(
         t("Klavye kısayolu", "Keyboard shortcut"),

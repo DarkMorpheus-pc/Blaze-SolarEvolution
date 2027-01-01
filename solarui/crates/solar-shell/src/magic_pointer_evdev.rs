@@ -623,7 +623,7 @@ pub fn format_magic_pointer_status_json() -> String {
     let daemon_running = fs::read_to_string(magic_pointer_daemon_pid_path())
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
-        .is_some_and(|pid| pid > 1 && Path::new(&format!("/proc/{pid}")).exists());
+        .is_some_and(is_live_magic_pointer_daemon_pid);
     let gamezone_active = solar_common::get_solar_runtime_dir()
         .join("gamezone-active.lock")
         .exists();
@@ -692,14 +692,36 @@ fn drain_inotify_fd(fd: RawFd) {
     }
 }
 
+/// Returns `true` strictly when `pid` is a live (non-zombie) `magic-pointer-daemon` process.
+fn is_live_magic_pointer_daemon_pid(pid: u32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let args = String::from_utf8_lossy(&cmdline);
+    if !args.contains("magic-pointer-daemon") {
+        return false;
+    }
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+        if let Some(after_comm) = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start()) {
+            if after_comm.starts_with('Z') || after_comm.starts_with('X') {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Cleanly terminates any running `magic-pointer-daemon` instance (0% background CPU).
 pub fn stop_magic_pointer_daemon() {
     let pid_file = magic_pointer_daemon_pid_path();
     if let Ok(raw) = fs::read_to_string(&pid_file) {
-        if let Ok(pid) = raw.trim().parse::<i32>() {
-            if pid > 1 && pid != std::process::id() as i32 {
+        if let Ok(pid) = raw.trim().parse::<u32>() {
+            if pid != std::process::id() && is_live_magic_pointer_daemon_pid(pid) {
                 unsafe {
-                    libc::kill(pid, libc::SIGTERM);
+                    libc::kill(pid as i32, libc::SIGTERM);
                 }
             }
         }
@@ -715,11 +737,11 @@ pub fn sync_magic_pointer_daemon_state() {
         return;
     }
 
-    // Spawn detached daemon if not already alive
+    // Spawn detached daemon if not already alive (cmdline + non-zombie verified)
     let pid_file = magic_pointer_daemon_pid_path();
     if let Ok(raw) = fs::read_to_string(&pid_file) {
         if let Ok(pid) = raw.trim().parse::<u32>() {
-            if Path::new(&format!("/proc/{pid}")).exists() {
+            if is_live_magic_pointer_daemon_pid(pid) {
                 return;
             }
         }
@@ -737,7 +759,12 @@ pub fn sync_magic_pointer_daemon_state() {
             Ok(())
         });
     }
-    let _ = cmd.spawn();
+    if let Ok(mut child) = cmd.spawn() {
+        // Reap child asynchronously so repeated ON->OFF toggles in Settings never leave zombies
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 // ==============================================================================
@@ -1298,13 +1325,19 @@ fn spawn_niri_game_watcher(game_or_fs_flag: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut notified_sessions: HashSet<String> = HashSet::new();
         loop {
-            let mut child = match Command::new("niri")
+            let mut niri_cmd = Command::new("niri");
+            niri_cmd
                 .args(["msg", "--json", "event-stream"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            {
+                .stderr(Stdio::null());
+            unsafe {
+                niri_cmd.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                });
+            }
+            let mut child = match niri_cmd.spawn() {
                 Ok(c) => c,
                 Err(_) => {
                     std::thread::sleep(Duration::from_secs(5));
@@ -1371,14 +1404,21 @@ fn trigger_magic_pointer_overlay() {
 /// Runs the lightweight blocking-`poll(2)` pointer-shake daemon (0.0% idle CPU)
 /// paired with the zero-idle-CPU Niri `event-stream` game & fullscreen watcher.
 pub fn run_magic_pointer_daemon() -> anyhow::Result<()> {
+    let mut cfg = SolarConfig::load();
+    if !cfg.magic_pointer.enabled
+        || (!cfg.magic_pointer.shake_trigger_enabled && !cfg.magic_pointer.notify_on_game_launch)
+    {
+        return Ok(());
+    }
+
     let runtime_dir = solar_common::get_solar_runtime_dir();
     let _ = fs::create_dir_all(&runtime_dir);
     let pid_file = magic_pointer_daemon_pid_path();
 
-    // Prevent duplicate daemon instances
+    // Prevent duplicate daemon instances (cmdline + non-zombie verified)
     if let Ok(existing) = fs::read_to_string(&pid_file) {
         if let Ok(pid) = existing.trim().parse::<u32>() {
-            if pid != std::process::id() && Path::new(&format!("/proc/{}", pid)).exists() {
+            if pid != std::process::id() && is_live_magic_pointer_daemon_pid(pid) {
                 return Ok(());
             }
         }
@@ -1389,7 +1429,6 @@ pub fn run_magic_pointer_daemon() -> anyhow::Result<()> {
     spawn_niri_game_watcher(game_or_fs_flag.clone());
 
     let started = Instant::now();
-    let mut cfg = SolarConfig::load();
     let mut detector = ShakeDetector::new(cfg.magic_pointer.shake_sensitivity);
     let inotify = open_runtime_dir_inotify(&runtime_dir);
     let mut last_comp_state = read_compositor_pointer_state();

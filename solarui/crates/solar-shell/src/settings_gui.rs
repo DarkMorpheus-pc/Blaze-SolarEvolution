@@ -8490,6 +8490,12 @@ fn build_magic_pointer_tab(fluid_cloud: FluidCloud) -> GtkBox {
     comp_badge.set_halign(gtk4::Align::Start);
     main_sec.append(&comp_badge);
 
+    let toggle_and_demo = GtkBox::new(Orientation::Horizontal, 16);
+    toggle_and_demo.set_valign(gtk4::Align::Center);
+    let toggle_col = GtkBox::new(Orientation::Vertical, 8);
+    toggle_col.set_hexpand(true);
+    toggle_col.set_valign(gtk4::Align::Center);
+
     let chk_enabled = CheckButton::with_label(t(
         "Circle to Search (Blaze Magic Pointer) etkin",
         "Enable Circle to Search (Blaze Magic Pointer)",
@@ -8527,7 +8533,7 @@ fn build_magic_pointer_tab(fluid_cloud: FluidCloud) -> GtkBox {
             );
         });
     }
-    main_sec.append(&chk_enabled);
+    toggle_col.append(&chk_enabled);
 
     let chk_shake = CheckButton::with_label(t(
         "İmleci hızlıca sallayınca otomatik başlat",
@@ -8540,7 +8546,12 @@ fn build_magic_pointer_tab(fluid_cloud: FluidCloud) -> GtkBox {
         let _ = c.save();
         crate::magic_pointer_evdev::sync_magic_pointer_daemon_state();
     });
-    main_sec.append(&chk_shake);
+    toggle_col.append(&chk_shake);
+    toggle_and_demo.append(&toggle_col);
+    toggle_and_demo.append(
+        &crate::settings_v2::pages::system::build_circle_to_search_tutorial_widget(264, 165),
+    );
+    main_sec.append(&toggle_and_demo);
 
     let chk_game_guard = CheckButton::with_label(t(
         "Ek kalkan: İmleç serbest olsa bile oyun pencerelerinde duraklat (strateji, MOBA, pencereli oyunlar)",

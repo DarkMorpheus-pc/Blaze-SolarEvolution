@@ -1341,6 +1341,50 @@ image.v2-badge-icon {{
     -gtk-icon-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }}
 
+/* ── Circle to Search Inline Tutorial Video Card ─────────────────────────── */
+.v2-tutorial-frame {{
+    background-color: #09090b;
+    border: 1px solid {hairline_color};
+    border-radius: 15px;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}}
+.v2-tutorial-badge {{
+    font-family: 'JetBrains Mono', 'Adwaita Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.65px;
+    color: #f5f5f5;
+    background-color: rgba(8, 8, 10, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    padding: 3px 9px;
+}}
+button.v2-tutorial-ctrl-btn {{
+    background-image: none;
+    background-color: rgba(8, 8, 10, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    color: #f5f5f5;
+}}
+button.v2-tutorial-ctrl-btn:hover {{
+    background-color: {accent_hex};
+    border-color: {accent_hex};
+    color: {accent_fg};
+}}
+.v2-tutorial-caption {{
+    font-family: 'JetBrains Mono', 'Adwaita Mono', monospace;
+    font-size: 10.5px;
+    color: {text_secondary};
+}}
+.v2-mp-toggle-box {{
+    background-color: {recessed_bg};
+    border-radius: 14px;
+    padding: 10px 13px;
+}}
+
 /* ── PerformanceProfile::Legacy Complete Reduced-Motion Gate ─────────────── */
 window.v2-reduced-motion *,
 window.v2-reduced-motion *:hover,
@@ -1446,6 +1490,7 @@ pub fn install_v2_css(appearance: &BlazeAppearanceConfig) -> CssProvider {
 
 pub fn refresh_v2_css(provider: &CssProvider, appearance: &BlazeAppearanceConfig) {
     provider.load_from_string(&generate_v2_css(appearance));
+    crate::ai_privacy::attach_shared_privacy_css();
 }
 
 #[cfg(test)]
@@ -1692,6 +1737,26 @@ mod tests {
             assert!(
                 css.contains("window.v2-reduced-motion button.v2-variant-chip"),
                 "missing reduced-motion variant chip rule for {pack:?}"
+            );
+            assert!(
+                css.contains(".v2-tutorial-frame"),
+                "missing .v2-tutorial-frame rule for {pack:?}"
+            );
+            assert!(
+                css.contains("button.v2-tutorial-ctrl-btn"),
+                "missing button.v2-tutorial-ctrl-btn rule for {pack:?}"
+            );
+            // Verify tutorial CSS is NOT spliced inside window.v2-reduced-motion selector list
+            let tut_pos = css.find(".v2-tutorial-frame").unwrap();
+            let rm_pos = css.find("window.v2-reduced-motion *,").unwrap();
+            assert!(
+                tut_pos < rm_pos,
+                ".v2-tutorial-frame must precede window.v2-reduced-motion selector block for {pack:?}"
+            );
+            assert_eq!(
+                css.matches('{').count(),
+                css.matches('}').count(),
+                "unbalanced CSS braces for {pack:?}"
             );
         }
         let mut glass_cfg = BlazeAppearanceConfig::default();

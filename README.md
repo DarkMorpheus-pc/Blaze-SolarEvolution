@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.15.3
+# Blaze SolarEvolution 5.15.4
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.15.3`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.15.4`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -43,7 +43,14 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.15.3
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.15.4
+
+Bu gizlilik deneyimi ve kullanilabilirlik guncellemesi (`5.15.4`, `+0.00.1`, Fedora 45 tabanli), **Blaze AI Gizlilik ve KVKK Aydinlatmasi** penceresini sifirdan **Blaze Kinetic** tasarim diliyle yeniler ve **Circle to Search** ozelligini ilk kurulumda yanlislikla acilmayacak sekilde istege bagli duruma alir:
+
+- **Blaze Kinetic KVKK & Gizlilik Deneyimi (`solarui-5.15.4-1`):** Eski lacivert pencere yerine sifir-mavi monokrom Blaze Kinetic tasarimi (Dark Carbon, Pure OLED, Matte Porcelain Light, Frosted Glass uyumu), 5x7 dot-matrix amblem, 3 sutunlu canli telemetri / yerel kasa (`0600`) / Circle to Search durum seridi, etkilesimli 2 sutunlu kapsam secici (`Yalnizca Yerel 127.0.0.1` vs `Bulut + Yerel AI`), satir ici `Yerel sohbet bellegi` ve `AI web arastirmasi` anahtarlari, KVKK md. 9/11 acik riza yukseltme kapisi, tek tikla onay geri cekme / yerel veri temizleme ve SolarUI Ayarlari Omnibar KVKK yonetim karti eklendi.
+- **Circle to Search Stok Kapali & Canli Egitim Videosu (`solarui-5.15.4-1`, `solarui-config-5.15.4-1`):** `MagicPointerConfig::enabled` stok olarak `false` yapildi; kapaliyken arka planda `magic-pointer-daemon` veya `niri msg` izleyici baslatilmaz (`PR_SET_PDEATHSIG` + zombi toplayici sertlestirmesi). SolarUI Ayarlari -> Circle to Search ekraninda etkinlestirme anahtarinin hemen yanina canli QEMU oturumundan kaydedilmis yerel GTK4 `MediaFile` fare sallama egitim videosu (`/usr/share/solarui/tutorials/circle-to-search-shake.{webm,jpg}`) eklendi.
+
+## Onceki Surum — Blaze SolarEvolution 5.15.3
 
 Bu guvenlik denetimi, OOBE/kurulum deneyimi ve performans surumu (`5.15.3`, Fedora 45 tabanli), `5.15.2.1` SolarUI guncellemelerinin tamamini icerir ve statik test raporundaki tum `B-01..B-10` bulgularini, yeni OOBE/Anaconda kurulum deneyimini ve kurulum sonlandirma hizlandirmalarini sunar:
 

@@ -3222,7 +3222,9 @@ impl Default for AcousticConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MagicPointerConfig {
-    #[serde(default = "default_true")]
+    /// Disabled by default out-of-the-box so first-time users never trigger Circle to Search
+    /// accidentally by shaking the cursor; users opt in from SolarUI Settings -> Circle to Search.
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub shake_trigger_enabled: bool,
@@ -3255,7 +3257,7 @@ fn default_magic_pointer_shortcut() -> String {
 impl Default for MagicPointerConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             shake_trigger_enabled: true,
             shake_sensitivity: 3,
             ignore_fullscreen: true,
@@ -3751,6 +3753,10 @@ enable_web_search = false
 
         // TOML round-trip
         let mut sc = SolarConfig::default();
+        assert!(!sc.magic_pointer.enabled, "Circle to Search must default to OFF out-of-the-box");
+        assert!(sc.magic_pointer.shake_trigger_enabled);
+        let parsed_empty: SolarConfig = toml::from_str("").unwrap();
+        assert!(!parsed_empty.magic_pointer.enabled, "Missing [magic_pointer] section must default to OFF");
         sc.omnibar.grant_ai_privacy_consent(AiPrivacyConsentScope::LocalOnly, "2026-12-05T17:10:00Z");
         let serialized = toml::to_string(&sc).unwrap();
         let parsed: SolarConfig = toml::from_str(&serialized).unwrap();

@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use crate::living_flow::{FluidCloud, FluidCloudTone, LiveLivingFlowTheme};
 
-pub const DEFAULT_BLAZE_OS_VERSION: &str = "5.15.3";
+pub const DEFAULT_BLAZE_OS_VERSION: &str = "5.15.4";
 
 // ==============================================================================
 // Pure System Parsers & Theme/Motion Helpers (Unit-Testable)
@@ -41,7 +41,7 @@ pub fn parse_os_release_version(raw: &str) -> Option<String> {
     })
 }
 
-/// Reads the live BlazeOS version from `/etc/os-release`, falling back to `5.15.3`.
+/// Reads the live BlazeOS version from `/etc/os-release`, falling back to `5.15.4`.
 pub fn read_blaze_os_version() -> String {
     std::fs::read_to_string("/etc/os-release")
         .ok()
@@ -1941,6 +1941,45 @@ pub fn generate_settings_design_css(cfg: &BlazeAppearanceConfig) -> String {
             padding: 2px;
             box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
         }}
+
+        /* Circle to Search Tutorial Video Card (shared with legacy Settings) */
+        .v2-tutorial-frame {{
+            background-color: #09090b;
+            border: 1px solid {card_border};
+            border-radius: 15px;
+            box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+        }}
+        .v2-tutorial-badge {{
+            font-family: "JetBrains Mono", monospace;
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.6px;
+            color: #f5f5f5;
+            background-color: rgba(8, 8, 10, 0.78);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 999px;
+            padding: 3px 9px;
+        }}
+        button.v2-tutorial-ctrl-btn {{
+            background-image: none;
+            background-color: rgba(8, 8, 10, 0.76);
+            border: 1px solid rgba(255, 255, 255, 0.20);
+            border-radius: 999px;
+            min-width: 28px;
+            min-height: 28px;
+            padding: 0;
+            color: #f5f5f5;
+        }}
+        button.v2-tutorial-ctrl-btn:hover {{
+            background-color: {accent};
+            border-color: {accent};
+            color: {accent_fg};
+        }}
+        .v2-tutorial-caption {{
+            font-family: "JetBrains Mono", monospace;
+            font-size: 10.5px;
+            color: {ts};
+        }}
         "#,
         search_bg = search_bg,
         pill_bg = pill_bg,
@@ -1980,11 +2019,11 @@ mod tests {
 
     #[test]
     fn parse_os_release_extracts_version_id_and_falls_back() {
-        let sample = "NAME=\"BlazeOS\"\nVERSION_ID=\"5.15.3\"\nID=blazeos\n";
-        assert_eq!(parse_os_release_version(sample).as_deref(), Some("5.15.3"));
-        assert_eq!(parse_os_release_version("VERSION_ID=5.15.3\n").as_deref(), Some("5.15.3"));
+        let sample = "NAME=\"BlazeOS\"\nVERSION_ID=\"5.15.4\"\nID=blazeos\n";
+        assert_eq!(parse_os_release_version(sample).as_deref(), Some("5.15.4"));
+        assert_eq!(parse_os_release_version("VERSION_ID=5.15.4\n").as_deref(), Some("5.15.4"));
         assert_eq!(parse_os_release_version("NAME=\"BlazeOS\"\n"), None);
-        assert_eq!(DEFAULT_BLAZE_OS_VERSION, "5.15.3");
+        assert_eq!(DEFAULT_BLAZE_OS_VERSION, "5.15.4");
     }
 
     #[test]

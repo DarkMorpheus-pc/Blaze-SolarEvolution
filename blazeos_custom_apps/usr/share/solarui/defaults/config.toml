@@ -21,3 +21,7 @@ show_at_startup = true
 scale = 1.0
 text_scale = 1.0
 auto_sync_sddm_wallpaper = true
+
+[magic_pointer]
+# Opt-in via SolarUI Settings -> Circle to Search so first-time users never trigger accidentally
+enabled = false

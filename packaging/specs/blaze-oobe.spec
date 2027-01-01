@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-oobe
-Version:        5.15.3
+Version:        5.15.4
 Release:        1%{?dist}
 Summary:        BlazeOS Out-Of-Box Experience first-boot wizard
 License:        GPL-3.0-or-later
@@ -35,6 +35,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %config(missingok) %attr(0440,root,root) /etc/sudoers.d/99-blaze-setup
 
 %changelog
+* Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.4-1
+- Align blaze-oobe package version to Blaze SolarEvolution 5.15.4
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1
 - Add OOBE keybinding presets (BlazeOS, Windows lone-Super tap, Hyprland, macOS, GNOME/KDE), real shell preview gallery, warmer copy, and SDDM Niri/Weston keymap sync (B-05)
 * Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1

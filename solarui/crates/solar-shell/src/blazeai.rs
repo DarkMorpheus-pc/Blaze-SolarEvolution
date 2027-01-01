@@ -2177,7 +2177,7 @@ pub fn detect_blaze_os_pretty_name() -> String {
             }
         }
     }
-    "BlazeOS SolarEvolution 5.15.3".to_string()
+    "BlazeOS SolarEvolution 5.15.4".to_string()
 }
 
 pub fn build_system_prompt(cfg: &OmnibarConfig, memory_facts: &[MemoryFact]) -> String {

@@ -1319,6 +1319,50 @@ window.v2-reduced-motion .v2-win-capsule {{
     background-image: none;
 }}
 
+/* ── Circle to Search Inline Tutorial Video Card ─────────────────────────── */
+.v2-tutorial-frame {{
+    background-color: #09090b;
+    border: 1px solid {card_border};
+    border-radius: 15px;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+}}
+.v2-tutorial-badge {{
+    font-family: 'JetBrains Mono', 'Adwaita Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: #f5f5f5;
+    background-color: rgba(8, 8, 12, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 999px;
+    padding: 3px 9px;
+}}
+button.v2-tutorial-ctrl-btn {{
+    background-image: none;
+    background-color: rgba(8, 8, 12, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    color: #f5f5f5;
+}}
+button.v2-tutorial-ctrl-btn:hover {{
+    background-color: {accent_hex};
+    border-color: {accent_hex};
+    color: {accent_fg};
+}}
+.v2-tutorial-caption {{
+    font-size: 11px;
+    color: {text_secondary};
+}}
+.v2-mp-toggle-box {{
+    background-color: {recessed_bg};
+    border: 1px solid {recessed_border};
+    border-radius: 14px;
+    padding: 10px 13px;
+}}
+
 window.v2-reduced-motion button.v2-nav-btn.v2-nav-active,
 window.v2-reduced-motion button.v2-pill-primary {{
     background-image: none;

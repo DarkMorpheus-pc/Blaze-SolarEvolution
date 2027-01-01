@@ -1202,6 +1202,29 @@ async fn main() -> Result<()> {
             println!("{}", ai_privacy::format_ai_privacy_status_json());
             Ok(())
         }
+        "ai-privacy-dialog" => {
+            let mut mode_arg = "full".to_string();
+            let mut idx = 2;
+            while idx < args.len() {
+                if args[idx] == "--mode" && idx + 1 < args.len() {
+                    mode_arg = args[idx + 1].clone();
+                    break;
+                } else if let Some(rest) = args[idx].strip_prefix("--mode=") {
+                    mode_arg = rest.to_string();
+                    break;
+                }
+                idx += 1;
+            }
+            let mode = match mode_arg.as_str() {
+                "upgrade" => ai_privacy::ConsentGateMode::UpgradeToCloud,
+                "manage" | "view" => ai_privacy::ConsentGateMode::ReadOnlyViewer,
+                _ => ai_privacy::ConsentGateMode::FullCard,
+            };
+            tokio::task::block_in_place(|| {
+                ai_privacy::launch_ai_privacy_dialog_standalone(mode);
+            });
+            Ok(())
+        }
         "magic-pointer-shortcut" => {
             let sub = args.get(2).map(|s| s.as_str()).unwrap_or("check");
             let combo = args.get(3).map(|s| s.as_str()).unwrap_or("");
@@ -1614,7 +1637,7 @@ async fn main() -> Result<()> {
             proactive_ai::run_proactive_startup_cli(&args).map_err(|e| anyhow::anyhow!(e))
         }
         other => {
-            anyhow::bail!("Unknown command: '{}'. Valid: omnibar, live, magic-pointer, magic-pointer-daemon, solar-wallpaper, gamezone, route, switch, sync-noctalia, sync-appearance, play-startup-chime, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
+            anyhow::bail!("Unknown command: '{}'. Valid: omnibar, live, magic-pointer, magic-pointer-daemon, magic-pointer-status, ai-privacy-status, ai-privacy-dialog, solar-wallpaper, gamezone, route, switch, sync-noctalia, sync-appearance, play-startup-chime, supervisor, run, autostart, settings, welcome, snap, minimize, restore, show-desktop, aero-snap, we10x-ipc, we10x-config, toggle-taskbar, apps, status, bar, easter-egg, sound, atmosphere, recovery, oobe", other);
         }
     }
 }

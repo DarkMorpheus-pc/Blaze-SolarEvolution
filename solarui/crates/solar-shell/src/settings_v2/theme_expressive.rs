@@ -1292,6 +1292,49 @@ image.v2-exp-icon-glyph-t {{
 }}
 
 /* ── PerformanceProfile::Legacy Complete Reduced-Motion & Opaque Gate ────── */
+/* ── Circle to Search Inline Tutorial Video Card ─────────────────────────── */
+.v2-tutorial-frame {{
+    background-color: #09090b;
+    border: 1px solid {outline_variant};
+    border-radius: 16px;
+    box-shadow: {subtle_shadow};
+}}
+.v2-tutorial-badge {{
+    font-family: 'JetBrains Mono', 'Adwaita Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: #f5f5f5;
+    background-color: rgba(12, 12, 16, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+    padding: 3px 9px;
+}}
+button.v2-tutorial-ctrl-btn {{
+    background-image: none;
+    background-color: rgba(12, 12, 16, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    color: #f5f5f5;
+}}
+button.v2-tutorial-ctrl-btn:hover {{
+    background-color: {primary};
+    border-color: {primary};
+    color: {on_primary};
+}}
+.v2-tutorial-caption {{
+    font-size: 11px;
+    color: {text_secondary};
+}}
+.v2-mp-toggle-box {{
+    background-color: {recessed_bg};
+    border-radius: 16px;
+    padding: 10px 13px;
+}}
+
 window.v2-reduced-motion {{
     background-color: {win_opaque_bg};
     background-image: none;

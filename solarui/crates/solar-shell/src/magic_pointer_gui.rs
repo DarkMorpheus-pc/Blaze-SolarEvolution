@@ -1263,6 +1263,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                 let wrap_c = wrap.clone();
                 let st_c = st_g.clone();
                 let cv_c = cv_g.clone();
+                let sync_c = sync_g.clone();
                 let close_all_c = close_all_g.clone();
                 let pend_c = pend_g.clone();
                 let is_upgrade_or_view = matches!(
@@ -1275,6 +1276,7 @@ pub fn launch_magic_pointer_overlay(demo_select: bool) {
                     if is_upgrade_or_view {
                         wrap_c.set_visible(false);
                         st_c.borrow_mut().hovering_pill = false;
+                        sync_c();
                         cv_c.queue_draw();
                     } else {
                         close_all_c();
