@@ -231,6 +231,15 @@ fn preserve_nested_snapshots(old_root: &Path, new_root: &Path) -> Result<(), Boo
             }
             if !dst.exists() {
                 fs::rename(&src, &dst)?;
+            } else if dst.is_dir() {
+                for entry in fs::read_dir(&src)? {
+                    let entry = entry?;
+                    let child_dst = dst.join(entry.file_name());
+                    if !child_dst.exists() {
+                        fs::rename(entry.path(), &child_dst)?;
+                    }
+                }
+                let _ = fs::remove_dir(&src);
             }
         }
     }
@@ -277,12 +286,16 @@ pub fn swap_root_subvolume(
             (cur.clone(), cur)
         }
         SwapMode::Promote => {
-            if !mnt.join("root").is_dir() {
+            let promote_sub = if mnt.join("root").is_dir() {
+                "root"
+            } else if mnt.join("@").is_dir() {
+                "@"
+            } else {
                 return Err(BootStateError::Validation(
-                    "top-level subvolume 'root' not found for promote".into(),
+                    "top-level subvolume 'root' or '@' not found for promote".into(),
                 ));
-            }
-            ("root".into(), "root".into())
+            };
+            (promote_sub.into(), promote_sub.into())
         }
     };
 
@@ -463,11 +476,15 @@ pub fn cleanup_approved_leftovers(
     let mut removed = Vec::new();
 
     for entry in entries {
-        let target_is_good = index
-            .generations
-            .iter()
-            .any(|g| g.id == entry.target_gen_id && g.status == GenerationStatus::Good);
-        let safe_to_delete = target_is_good || active_is_good;
+        let target_is_active_good = index.active_good_id.as_deref()
+            == Some(entry.target_gen_id.as_str())
+            && index
+                .generations
+                .iter()
+                .any(|g| g.id == entry.target_gen_id && g.status == GenerationStatus::Good);
+        let booted_on_snapshot = info.root_subvol.contains(".blaze-snapshots/")
+            || info.root_subvol.contains(".snapshots/");
+        let safe_to_delete = target_is_active_good && !booted_on_snapshot && active_is_good;
         if !safe_to_delete {
             remaining.push(entry);
             continue;

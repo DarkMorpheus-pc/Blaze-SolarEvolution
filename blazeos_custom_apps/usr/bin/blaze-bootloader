@@ -349,6 +349,10 @@ LIMEOF
                 cp -f "$bios_sys" "$target_loc/limine-bios.sys" 2>/dev/null || true
             fi
         done
+        if [[ -d "$esp/blazeos/kernels" && -d "$boot_dir" ]]; then
+            mkdir -p "$boot_dir/blazeos/kernels"
+            cp -a "$esp/blazeos/kernels/." "$boot_dir/blazeos/kernels/" 2>/dev/null || true
+        fi
         if [[ -f "$esp/blazeos/vmlinuz" && -d "$boot_dir" ]]; then
             mkdir -p "$boot_dir/blazeos"
             cp -f "$esp/blazeos/vmlinuz" "$boot_dir/blazeos/vmlinuz" 2>/dev/null || true
@@ -384,8 +388,8 @@ LIMEOF
                     disk_name=$(lsblk -no PKNAME $(lsblk -no KNAME "$target_dev" 2>/dev/null | head -1) 2>/dev/null | head -1 || true)
                 fi
                 if [[ -z "$disk_name" ]]; then
-                    # Fallback detection for disk
-                    disk_name=$(echo "$target_dev" | sed -E 's/[0-9]+$//' | sed 's#/dev/##')
+                    # Fallback detection for disk (supports both sdX1 and nvme0n1p1 / mmcblk0p1)
+                    disk_name=$(echo "$target_dev" | sed -E 's/p?[0-9]+$//' | sed 's#/dev/##')
                 fi
                 if [[ -n "$disk_name" && -b "/dev/$disk_name" ]]; then
                     log_info "Limine BIOS önyükleyicisi diske yazılıyor: /dev/$disk_name..."

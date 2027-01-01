@@ -196,13 +196,12 @@ launch_emergency_shell() {
         fi
         if [ -r /sysroot/etc/shadow ] && grep -Eq '^[^:]+:[^!*]' /sysroot/etc/shadow 2>/dev/null; then
             if command -v sulogin >/dev/null 2>&1; then
-                sulogin || return 1
-            else
-                printf '\033[31;1m[GUVENLIK] Kimlik dogrulama araci bulunamadi; root konsolu reddedildi.\033[0m\n'
-                sleep 2
-                return 1
+                sulogin && return 0 || return 1
             fi
         fi
+        printf '\033[31;1m[GUVENLIK] Kimlik dogrulamasi yapilamadi (kilitli/eksik shadow); root konsolu reddedildi.\033[0m\n'
+        sleep 2
+        return 1
     fi
 
     PS1='[BLAZE-EMERGENCY \w]# ' /bin/sh -i
