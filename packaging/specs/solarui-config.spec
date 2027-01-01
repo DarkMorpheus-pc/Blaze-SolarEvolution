@@ -4,8 +4,8 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.15.2.1
-Release:        5%{?dist}
+Version:        5.15.3
+Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -318,6 +318,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1
+- Mark solarui.desktop %config(noreplace) and preserve user opt-out on upgrades (B-08); align lockstep release with Blaze SolarEvolution 5.15.3
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-5
 - Align lockstep release with solarui 5.15.2.1-5
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-4

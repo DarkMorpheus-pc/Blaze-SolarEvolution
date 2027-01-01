@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.15.0
+# Blaze SolarEvolution 5.15.3
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.15.0`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.15.3`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -43,7 +43,15 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.15.0
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.15.3
+
+Bu guvenlik denetimi, OOBE/kurulum deneyimi ve performans surumu (`5.15.3`, Fedora 45 tabanli), `5.15.2.1` SolarUI guncellemelerinin tamamini icerir ve statik test raporundaki tum `B-01..B-10` bulgularini, yeni OOBE/Anaconda kurulum deneyimini ve kurulum sonlandirma hizlandirmalarini sunar:
+
+- **Statik Test Raporu Duzeltmeleri (`B-01..B-10`):** `blaze-bsm` WebDAV sunucusunda kesik `PUT` (`400`/`411`/`501`) ve ayni-dosya/hardlink `COPY` (`403` + atomik gecici dosya) korumalari eklendi; `bsmd` WebDAV dinleyicisi `set_config` / `webdav_reload` ile canli olarak baslatilip durdurulur; WebUI-daemon `readonly`/`disabled` semasi ve `reims-ctl/vms/<vm>` snapshot geri yukleme yolu esitlendi; OOBE klavye secimi `/etc/sddm/niri.kdl` ve `/etc/sddm/weston.ini` dosyalarina yansitildi; FireBond Android `RelayClient` `?limit=3` sayfalamali ve kesilmeye karsi `IOException` korumali okuma kullanir; Anaconda secimleri root-sahipli `0700` `/run/anaconda/choices` altina tasindi (`O_NOFOLLOW` + `fstat`); `blazeos-remove-solarui` RPM/kurtarma dosyalarina dokunmadan `rpm -V` uyumlu oturum maskelemesine gecirildi; `blazeos-control` AccountsService `RealName`/`Icon`/`Language` alanlarini sinirli `--apply-session` ile korur; `solar-common` yedek yapilandirma yolu `/run/user/<uid>/solarui-config` olarak degistirildi ve CI `target_releasever` `choice` izin listesine alindi.
+- **OOBE & Anaconda WebUI Kurulum Deneyimi (`blaze-oobe-5.15.3-1`, `solarui-5.15.3-1`):** OOBE'ye 5 hazir klavye kisayolu profili (**BlazeOS**, tek `Super` tusu ile arama acan **Windows**, **Hyprland**, **macOS**, **GNOME/KDE**) ve canli kisayol rehberi eklendi; OOBE kabuk secimi ile Anaconda masaustu secimine gercek ekran goruntulu on izleme paneli, tum kurulum seceneklerinin yanina `(i)` bilgi baloncuklari ve daha sicak bir karsilama dili eklendi.
+- **Anaconda Sonlandirma Hizlandirmasi & Canli Ilerleme (`blaze-recovery-5.15.3-1`, `blaze-tools-5.15.3-1`):** 4 GiB VM'lerde bellek darbogazina yol acan sabit `440M` cgroup kisiti kademeli `1600M` politikasina alindi (`<= 2.5 GiB` icin `440M` korunur); kullanilmayan 260 MiB `0-rescue` dracut imaji kapatildi (`dracut_rescue_image="no"`); `BLAZE_REC` kurtarma kasasi kopyalamasi `posix_fallocate` + 4 MiB tek-gecis akisli SHA-256 + `POSIX_FADV_DONTNEED` ve gercek zamanli yuzde bildirimiyle (`BERE_PROGRESS`) Anaconda WebUI "Sonlandirma" ekranina canli olarak baglandi.
+
+## Onceki Surum — Blaze SolarEvolution 5.15.0
 
 Bu ozellik ve guncelleme guvenilirligi surumu (`5.15.0`, `+0.01`, Fedora 45 tabanli), bastan tasarlanan **SolarUI Ayarlari v2 (3 Moduler Tasarim Dili Paketi)** motorunu, **`blaze_prime` 60fps 3B SuperWallpaper** paketini ve **guncelleme sonrasi Btrfs geri donus / cokme korumasi** sertlestirmelerini tek atomik DNF5 yukseltmesinde sunar:
 

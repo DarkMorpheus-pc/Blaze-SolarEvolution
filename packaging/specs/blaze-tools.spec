@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
-Version:        5.15.0
+Version:        5.15.3
 Release:        1%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
@@ -65,6 +65,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1
+- Preserve AccountsService metadata via confined --apply-session in blazeos-control (B-09), switch blazeos-remove-solarui to non-destructive rpm-V-clean session masking (B-08), migrate livesys-solarui choices to 0700 /run/anaconda/choices (B-07), and tier liveinst MemoryHigh for 4 GiB VMs
 * Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
 - Add pending-reboot-after-swap guard to blazeos-offline-update, harden blazeos-postinstall and 60-blaze-io-schedulers.rules, and align with Blaze SolarEvolution 5.15.0
 * Tue Dec 29 2026 Blaze Release <release@blazeos.com.tr> - 5.14.4-1

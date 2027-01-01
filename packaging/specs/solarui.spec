@@ -3,8 +3,8 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.15.2.1
-Release:        5%{?dist}
+Version:        5.15.3
+Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
 URL:            https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution
@@ -105,6 +105,9 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1
+- Fix BSM WebDAV truncated PUT (400/411/501), COPY self/hardlink guard, live daemon WebDAV toggle/reload, and WebUI schema/snapshot restore parity (B-01..B-04)
+- Move solar-common config fallback to UID-owned /run/user/<uid>/solarui-config (B-10) and preserve OOBE keybind presets across shell switches
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-5
 - Restore ii-p3drovfx desktop shell choice card and surface provider entry in SolarUI Settings v2
 * Thu Dec 31 2026 Blaze Release <release@blazeos.com.tr> - 5.15.2.1-4

@@ -435,7 +435,7 @@ chmod 0600 /run/anaconda/choices/*
 cat > /tmp/run_ks_bench.sh <<'SH'
 #!/bin/bash
 export ANACONDA_PRODUCTNAME="Blaze SolarEvolution"
-export ANACONDA_PRODUCTVERSION="$(sed -n 's/^VERSION_ID="\\?\\([^"]*\\)"\\?/\\1/p' /etc/os-release | head -n1 || echo 5.15.0)"
+export ANACONDA_PRODUCTVERSION="$(sed -n 's/^VERSION_ID="\\?\\([^"]*\\)"\\?/\\1/p' /etc/os-release | head -n1 || echo 5.15.3)"
 export ANACONDA_ISFINAL="true"
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 for i in dm-mod vfat btrfs ext4 xfs loop squashfs overlay; do modprobe "$i" 2>/dev/null || true; done

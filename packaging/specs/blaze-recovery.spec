@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.15.0
+Version:        5.15.3
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1
+- Disable redundant 0-rescue dracut image (dracut_rescue_image=no), harden /run/anaconda/choices (B-07), and optimize BLAZE_REC vault copy to single-pass posix_fallocate + streaming SHA-256 with live progress
 * Wed Dec 30 2026 Blaze Release <release@blazeos.com.tr> - 5.15.0-1
 - Harden blaze-bootctl Btrfs rollback state machine with boot-state.lock, pending-reboot-after-swap mutation guard, nested snapshot safety, and blaze-death-screen diagnostics
 - Bump BERP_VERSION to 5.15.0
