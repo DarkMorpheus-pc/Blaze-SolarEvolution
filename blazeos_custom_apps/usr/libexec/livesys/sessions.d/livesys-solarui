@@ -4,6 +4,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 
+# Guard: never mutate an installed system if accidentally invoked outside Live ISO
+if ! grep -qE '(^|[[:space:]])(rd\.live\.image|root=live:)' /proc/cmdline 2>/dev/null \
+   && [ ! -d /run/initramfs/live ]; then
+    exit 0
+fi
+
 # Remove OOBE autologin if running in live mode (OOBE runs only on installed systems)
 rm -f /etc/sddm.conf.d/00-blaze-oobe.conf
 
@@ -49,7 +55,7 @@ FOE
 chmod 0600 /var/lib/AccountsService/users/liveuser
 restorecon -F /var/lib/AccountsService/users/liveuser 2>/dev/null || :
 systemctl try-restart accounts-daemon.service 2>/dev/null || :
-usermod -aG wheel,video,audio,render,input liveuser 2>/dev/null || :
+usermod -aG wheel,video,audio,render liveuser 2>/dev/null || :
 
 # Pre-configure liveuser home directory for SolarUI
 mkdir -p ~liveuser/.config/solarui ~liveuser/.config/xdg-desktop-portal ~liveuser/Desktop ~liveuser/.local/state/noctalia ~liveuser/.config/noctalia
@@ -116,19 +122,19 @@ volume = 0.6
 FOE
 chown -R liveuser:liveuser ~liveuser/.config ~liveuser/Desktop ~liveuser/.local 2>/dev/null || :
 
-# Don't require authentication for starting the installer
-cat > /usr/share/polkit-1/rules.d/20-livesys-solarui.rules << FOE
+# Don't require authentication for starting the installer (volatile /run rule, active local session only)
+mkdir -p /run/polkit-1/rules.d
+cat > /run/polkit-1/rules.d/20-livesys-solarui.rules << FOE
 polkit.addRule(function(action, subject) {
-    if (!subject.local)
+    if (!subject.local || !subject.active)
         return undefined;
     // The live profile is named liveuser on Fedora images and blaze on
     // BlazeOS branding images.  Both are non-persistent live accounts.
     if (subject.user !== 'liveuser' && subject.user !== 'blaze')
         return undefined;
     // Fedora changed the live installer action id between Anaconda releases
-    // (pkexec.liveinst vs AnacondaInstaller).  Match both forms so the live
-    // session does not reject a valid user password with a misleading error.
-    if (!(/org\.fedoraproject\.(pkexec\.liveinst|AnacondaInstaller)/.test(action.id)))
+    // (pkexec.liveinst vs AnacondaInstaller).  Match both forms strictly.
+    if (!(/^org\.fedoraproject\.(pkexec\.liveinst|AnacondaInstaller)$/.test(action.id)))
         return undefined;
     return 'yes';
 });

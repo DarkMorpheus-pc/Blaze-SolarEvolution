@@ -631,9 +631,22 @@ chown -R 961:961 "$ROOTFS/var/lib/blaze-setup" 2>/dev/null || true
 chmod 0755 "$ROOTFS/var/lib/blaze-setup"
 chmod 0440 "$ROOTFS/etc/sudoers.d/99-blaze-setup" 2>/dev/null || true
 if [ ! -f "$ROOTFS/usr/lib/kitty/bin/kitty" ]; then
-    echo "  -> Fetching Kitty standalone bundle..."
+    echo "  -> Fetching Kitty standalone bundle (verified)..."
+    KITTY_VER="0.49.1"
+    KITTY_URL="https://github.com/kovidgoyal/kitty/releases/download/v${KITTY_VER}/kitty-${KITTY_VER}-x86_64.txz"
+    KITTY_TMP="$(mktemp /tmp/kitty-XXXXXX.txz)"
+    trap 'rm -f "$KITTY_TMP"' EXIT
+    curl -fsSL --proto "=https" "$KITTY_URL" -o "$KITTY_TMP"
+    if [ -n "${KITTY_TXZ_SHA256:-}" ]; then
+        printf '%s  %s\n' "$KITTY_TXZ_SHA256" "$KITTY_TMP" | sha256sum --check --status
+    else
+        echo "FATAL: KITTY_TXZ_SHA256 must be pinned before extracting remote Kitty archive (or install Fedora kitty RPM)." >&2
+        rm -f "$KITTY_TMP"
+        exit 1
+    fi
     mkdir -p "$ROOTFS/usr/lib/kitty"
-    curl -sL https://github.com/kovidgoyal/kitty/releases/download/v0.49.1/kitty-0.49.1-x86_64.txz | tar -xJ -C "$ROOTFS/usr/lib/kitty"
+    tar --no-same-owner -xJf "$KITTY_TMP" -C "$ROOTFS/usr/lib/kitty"
+    rm -f "$KITTY_TMP"
 fi
 if [ -f "$ROOTFS/usr/lib/kitty/bin/kitty" ]; then
     ln -sf ../lib/kitty/bin/kitty "$ROOTFS/usr/bin/kitty"
@@ -654,7 +667,7 @@ chmod 755 "$ROOTFS/usr/bin/protonup-qt" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/solar-session" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/kitty" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/kitten" 2>/dev/null || true
-chmod -R 755 "$ROOTFS/usr/lib/kitty" 2>/dev/null || true
+chmod 755 "$ROOTFS/usr/lib/kitty/bin/kitty" "$ROOTFS/usr/lib/kitty/bin/kitten" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/blazeos-control" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/blazeos-apply-install-choices" 2>/dev/null || true
 chmod 755 "$ROOTFS/usr/bin/blazeos-desktop-provision" 2>/dev/null || true

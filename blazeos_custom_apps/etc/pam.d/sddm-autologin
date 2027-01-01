@@ -3,7 +3,6 @@ auth       required    pam_env.so
 auth       required    pam_permit.so
 auth       include     postlogin
 
-account    [success=done new_authtok_reqd=done default=ignore] pam_succeed_if.so user in blaze-setup:liveuser
 account    required    pam_nologin.so
 account    include     system-auth
 
