@@ -228,16 +228,18 @@ pub fn desktop_probe_command() -> &'static str {
 
 /// Shell command opening a macOS app by path, bundle identifier, or display name.
 pub fn gui_open_command(app: &str) -> String {
-    let opt = if app.contains('/') {
-        ""
-    } else if app.contains('.') {
+    let trimmed = app.trim_start_matches('-');
+    let safe_app = if trimmed.is_empty() { app } else { trimmed };
+    let opt = if safe_app.contains('/') {
+        "-- "
+    } else if safe_app.contains('.') {
         "-b "
     } else {
         "-a "
     };
     format!(
         "sudo -n /bin/launchctl asuser $(id -u) /usr/bin/sudo -n -u \"$(id -un)\" /usr/bin/open {opt}{}",
-        guest_shell_quote(app)
+        guest_shell_quote(safe_app)
     )
 }
 

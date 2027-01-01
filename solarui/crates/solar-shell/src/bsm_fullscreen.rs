@@ -257,8 +257,22 @@ pub async fn run_bsm_fullscreen_session(dry_run: bool) -> Result<()> {
 
     // Ensure macOS VM is running (attaches cleanly without interrupting an already live VM).
     if host.verified_pid().is_none() {
-        host.ensure_running(&mut cfg)
-            .context("Tam macOS Modu için macOS VM başlatılamadı")?;
+        if let Err(err) = host
+            .ensure_running(&mut cfg)
+            .context("Tam macOS Modu için macOS VM başlatılamadı")
+        {
+            let _ = fs::remove_file(&bsm_lock);
+            if wrote_compat_lock {
+                if fs::read_to_string(&compat_gz_lock)
+                    .ok()
+                    .is_some_and(|s| s.trim() == my_pid.to_string())
+                {
+                    let _ = fs::remove_file(&compat_gz_lock);
+                }
+            }
+            let _ = crate::switcher::switch_to_engine(prev_engine).await;
+            return Err(err);
+        }
     }
 
     if !focus_and_fullscreen_reims_window(Duration::from_secs(25)) {

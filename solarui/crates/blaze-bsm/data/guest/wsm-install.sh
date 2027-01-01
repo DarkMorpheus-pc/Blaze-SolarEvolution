@@ -204,5 +204,5 @@ JXA
     kill "$icon_watchdog" 2>/dev/null || true
     wait "$icon_watchdog" 2>/dev/null || true
     fi
-    printf 'APP %s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$ver" "$a" "$png"
+    printf 'APP\t%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$ver" "$a" "$png"
 done

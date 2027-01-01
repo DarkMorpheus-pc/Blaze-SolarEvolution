@@ -26,7 +26,7 @@ const STATIC_RULES: &[StaticRule] = &[
         code: "EXEC_CURL_PIPE_SHELL",
         severity: Severity::Critical,
         category: "remote_code_execution",
-        pattern: r"(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da|a)?sh\b",
+        pattern: r"(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:(?:/[^\s]+/)?sudo\s+)?(?:/[^\s]+/)?(?:ba|z|da|a)?sh\b",
         message: "Remote download piped directly into shell execution (curl/wget | sh)",
     },
     StaticRule {
@@ -61,21 +61,21 @@ const STATIC_RULES: &[StaticRule] = &[
         code: "EXEC_BASH_HERESTRING",
         severity: Severity::Critical,
         category: "obfuscated_payload",
-        pattern: r"(?i)\b(?:ba|z|da)?sh\s*<<<",
+        pattern: r"(?i)(?:/[^\s]+/)?\b(?:ba|z|da)?sh(?:\s+[^\n<]*)?\s*<<<",
         message: "Shell execution via here-string (sh <<<) detected",
     },
     StaticRule {
         code: "EXEC_INLINE_INTERPRETER_NET",
         severity: Severity::Critical,
         category: "remote_code_execution",
-        pattern: r"(?i)\b(?:nc|ncat|netcat|socat)\b|\b(?:python3?|perl|ruby)\s+(?:-[ce]\s*[^\n]*(?:urllib|requests|socket|http|exec|eval|base64|os\.system|subprocess)|<<)",
+        pattern: r"(?i)\b(?:nc|ncat|netcat|socat)\b|(?:/[^\s]+/)?\b(?:python3?|perl|ruby)\s+(?:-[A-Za-z]+\s+)*(?:-[ce]\s*[^\n]*(?:urllib|requests|socket|http|exec|eval|base64|os\.system|subprocess)|<<)",
         message: "Suspicious inline interpreter/netcat network, heredoc, or obfuscated execution",
     },
     StaticRule {
         code: "PRIV_ESCALATION",
         severity: Severity::Critical,
         category: "privilege_escalation",
-        pattern: r"(?:^|[;&|(\s])(?:sudo|pkexec|doas)\s+|\bsu\s+-?c\b",
+        pattern: r"(?:^|[;&|(\s])(?:/[^\s]+/)?(?:sudo|pkexec|doas)\s+|(?:/[^\s]+/)?\bsu\s+-?c\b",
         message: "Privilege escalation command (sudo/su/pkexec/doas) inside build/install recipe",
     },
     StaticRule {
@@ -89,7 +89,7 @@ const STATIC_RULES: &[StaticRule] = &[
         code: "HOST_SYSTEM_MUTATION",
         severity: Severity::Critical,
         category: "host_tampering",
-        pattern: r"(?:(?:>|>>)\s*/(?:etc|boot|usr|opt|var|home)/|\b(?:cp|mv|rm|chmod|chown|tee|install)\b[^\n]*\s+/(?:etc|boot|usr/lib/systemd|var/lib/blaze)/)",
+        pattern: r"(?:(?:>|>>)\s*(?:/(?:etc|boot|usr|opt|var|home)/|~/|\$HOME/)|\b(?:cp|mv|rm|chmod|chown|tee|install)\b[^\n]*\s+(?:/(?:etc|boot|usr/lib/systemd|var/lib/blaze)/|~/|\$HOME/))",
         message: "Direct write/mutation targeting host /etc, /boot, /usr, /opt, /var, or /home outside $pkgdir",
     },
     StaticRule {

@@ -315,6 +315,7 @@ pub fn install_package_file(
     let scp_status = Command::new("scp")
         .args(["-q", "-P", &port_str])
         .args(ssh_opts)
+        .arg("--")
         .arg(local_file)
         .arg(format!("wsm@127.0.0.1:{remote_dest}"))
         .status()
