@@ -201,11 +201,16 @@ impl SentinelEngine {
         let preload = Path::new("/etc/ld.so.preload");
         if preload.exists() {
             if let Ok(content) = fs::read_to_string(preload) {
-                let trimmed = content.trim();
-                if !trimmed.is_empty() && !trimmed.contains("libsolar_brand.so") {
+                let unexpected: Vec<&str> = content
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .filter(|l| *l != "/usr/lib64/libsolar_brand.so")
+                    .collect();
+                if !unexpected.is_empty() {
                     alerts.push(format!(
                         "KRİTİK GÜVENLİK TEHDİDİ: Yetkisiz /etc/ld.so.preload tespiti: '{}'",
-                        trimmed
+                        unexpected.join(", ")
                     ));
                 }
             }

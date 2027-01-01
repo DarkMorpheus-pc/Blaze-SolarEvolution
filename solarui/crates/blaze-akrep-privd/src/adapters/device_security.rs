@@ -237,7 +237,7 @@ pub fn inspect_ld_so_preload_file(preload_path: &Path) -> (bool, String) {
     }
     let all_allowed = entries
         .iter()
-        .all(|e| *e == "/usr/lib64/libsolar_brand.so" || e.ends_with("/libsolar_brand.so"));
+        .all(|e| *e == "/usr/lib64/libsolar_brand.so");
     if all_allowed {
         (
             true,

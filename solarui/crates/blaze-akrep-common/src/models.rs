@@ -526,15 +526,23 @@ pub fn is_forbidden_blanket_filesystem_grant(token: &str) -> bool {
             | "host-os"
             | "host-etc"
             | "home"
+            | "~"
+            | "~/"
             | "/home"
+            | "/var/home"
             | "/etc"
             | "/usr"
             | "/var"
+            | "/var/lib"
+            | "/run"
             | "/root"
             | "/boot"
             | "/proc"
             | "/sys"
             | "/dev"
+            | "xdg-data"
+            | "xdg-run"
+            | "xdg-config"
             | "/var/lib/akrep"
             | "/var/lib/flatpak"
             | "xdg-run/flatpak"
@@ -548,7 +556,10 @@ pub fn is_forbidden_blanket_filesystem_grant(token: &str) -> bool {
         return true;
     }
 
-    if base.strip_prefix("/root").is_some_and(|s| s.starts_with('/')) {
+    if base.strip_prefix("/root").is_some_and(|s| s.starts_with('/'))
+        || base.strip_prefix("/home/").is_some_and(|s| !s.is_empty() && !s.contains('/'))
+        || base.strip_prefix("/var/home/").is_some_and(|s| !s.is_empty() && !s.contains('/'))
+    {
         return true;
     }
 

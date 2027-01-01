@@ -455,12 +455,24 @@ pub fn evaluate_permission(
 
 pub fn command_requires_sudo(cmd: &str) -> bool {
     let lower = cmd.trim().to_ascii_lowercase();
-    lower.starts_with("sudo ")
-        || lower.contains(" sudo ")
-        || lower.contains("&& sudo ")
-        || lower.contains("; sudo ")
-        || lower.starts_with("pkexec ")
-        || lower.contains(" pkexec ")
+    for seg in lower.split(|c: char| matches!(c, ';' | '&' | '|' | '\n' | '(' | ')' | '`')) {
+        let mut tokens = seg.split_whitespace();
+        while let Some(tok) = tokens.next() {
+            // Skip leading env assignments (FOO=bar)
+            if tok.contains('=') && !tok.starts_with('/') && !tok.starts_with('.') {
+                continue;
+            }
+            let base = tok.rsplit('/').next().unwrap_or(tok);
+            if matches!(base, "sudo" | "pkexec" | "doas" | "su") {
+                return true;
+            }
+            if matches!(base, "env" | "command" | "nohup" | "nice" | "ionice" | "timeout") {
+                continue;
+            }
+            break;
+        }
+    }
+    false
 }
 
 fn is_destructive_or_elevated_command(cmd: &str) -> bool {
