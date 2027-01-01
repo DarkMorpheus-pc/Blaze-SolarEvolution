@@ -664,6 +664,106 @@ pub fn enter_we10x_profile_in_paths(
     )
 }
 
+/// Extract a top-level `binds { ... }` block (including braces) from KDL content.
+fn extract_top_level_binds_block(kdl: &str) -> Option<(usize, usize)> {
+    let bytes = kdl.as_bytes();
+    let mut line_start = 0usize;
+    let mut binds_start = None;
+    while line_start < bytes.len() {
+        let line_end = kdl[line_start..]
+            .find('\n')
+            .map(|rel| line_start + rel)
+            .unwrap_or(bytes.len());
+        let line = &kdl[line_start..line_end];
+        if let Some(rest) = line.strip_prefix("binds") {
+            let trimmed = rest.trim_start_matches([' ', '\t']);
+            if trimmed.starts_with('{') {
+                binds_start = Some(line_start);
+                break;
+            }
+        }
+        line_start = (line_end + 1).min(bytes.len());
+    }
+    let start = binds_start?;
+    let brace_pos = start + kdl[start..].find('{')?;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = brace_pos;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == b'\\' {
+                escaped = true;
+            } else if ch == b'"' {
+                in_str = false;
+            }
+        } else if ch == b'"' {
+            in_str = true;
+        } else if ch == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if ch == b'{' {
+            depth += 1;
+        } else if ch == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some((start, i + 1));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// If a user explicitly selected a non-Windows OOBE keybinding preset (`blazeos`, `hyprland`,
+/// `macos`, `gnome_kde`), preserve its tagged `binds { ... }` block and `super-tap-spawn` mode
+/// when entering We10X so first-login `solar-shell autostart` never wipes their chosen shortcuts.
+fn preserve_custom_oobe_keybind_preset(we10x_kdl: String, source_kdl: &str) -> String {
+    let Some(marker_pos) = source_kdl.find("// BLAZE-OOBE-KEYBIND-PRESET:") else {
+        return we10x_kdl;
+    };
+    let line_end = source_kdl[marker_pos..]
+        .find('\n')
+        .map(|rel| marker_pos + rel)
+        .unwrap_or(source_kdl.len());
+    let preset = source_kdl[marker_pos + "// BLAZE-OOBE-KEYBIND-PRESET:".len()..line_end].trim();
+    if preset.is_empty() || preset.eq_ignore_ascii_case("windows") {
+        return we10x_kdl;
+    }
+    let Some((src_s, src_e)) = extract_top_level_binds_block(source_kdl) else {
+        return we10x_kdl;
+    };
+    let custom_binds = &source_kdl[src_s..src_e];
+    let has_super_tap = source_kdl.lines().any(|ln| {
+        let t = ln.trim_start();
+        !t.starts_with("//") && t.starts_with("super-tap-spawn")
+    });
+
+    let mut out = if has_super_tap {
+        we10x_kdl
+    } else {
+        we10x_kdl
+            .lines()
+            .filter(|ln| !ln.trim_start().starts_with("super-tap-spawn"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+
+    if let Some((dst_s, dst_e)) = extract_top_level_binds_block(&out) {
+        let mut replaced = String::with_capacity(out.len() + custom_binds.len());
+        replaced.push_str(&out[..dst_s]);
+        replaced.push_str(custom_binds);
+        replaced.push_str(&out[dst_e..]);
+        out = replaced;
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn enter_we10x_profile_in_paths_with_options(
     home: &Path,
@@ -681,6 +781,9 @@ pub fn enter_we10x_profile_in_paths_with_options(
         .unwrap_or_default();
 
     let is_already_we10x = existing_niri.contains(WE10X_PROFILE_MARKER);
+    let existing_oobe_preset = existing_niri
+        .contains("// BLAZE-OOBE-KEYBIND-PRESET:")
+        .then(|| existing_niri.clone());
 
     let baseline_niri = if !is_already_we10x {
         let gtk3_path = home.join(".config/gtk-3.0/settings.ini");
@@ -792,6 +895,8 @@ pub fn enter_we10x_profile_in_paths_with_options(
         accent_color,
         colorize_surfaces,
     );
+    let preset_source = existing_oobe_preset.as_deref().unwrap_or(baseline_niri.as_str());
+    let we10x_kdl = preserve_custom_oobe_keybind_preset(we10x_kdl, preset_source);
     if let Some(parent) = niri_cfg_path.parent() {
         std::fs::create_dir_all(parent)?;
     }

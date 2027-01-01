@@ -35,6 +35,7 @@ GPL/LGPL bileşenler için kaynak kodu teklifi: upstream bağlantısı ve sürü
 | `protonup-qt` | https://github.com/DavidoTek/ProtonUp-Qt | GPL-3.0 | Doğrulanacak |
 | Kitty | https://github.com/kovidgoyal/kitty | GPL-3.0 | Fedora paketinden |
 | `blaze-bsm` (`bsm`, `bsmd`, `bsmlaunch`, `bsm-compositor`) — WSM portu | https://github.com/mxhm11cr/WSM (Apache-2.0); harici `reims-vgpu`/`metal2vulkan` (https://github.com/steelbrain/reims-vgpu, GPL-2.0-or-later OR LGPL-3.0-or-later) ve yamalar `solarui/crates/blaze-bsm/data/` | Apache-2.0 AND GPL-3.0-or-later (harici toolchain: GPL-2.0-or-later OR LGPL-3.0-or-later) | Kaynak `solarui/crates/blaze-bsm` içinde; Apple macOS / OpenCore dağıtıma dahil değildir |
+| Anaconda WebUI masaüstü ön izleme görselleri (`usr/share/cockpit/anaconda-webui/previews/{gnome,kde,cosmic,cinnamon,xfce,sway}.jpg`) | Wikimedia Commons resmi/topluluk ekran görüntüleri (`GNOME 48.0 on GNOME OS (2).png`, `KDE Plasma 6.4.5 Light.png`, `COSMIC Epoch 1.0.0 alpha with apps.png`, `Fedora Linux 38 Cinnamon default desktop - English.png`, `XFCE 4.20.png`, `Sway 1.4 Window Manager.png`) | GPL / GPLv3 / CC BY-SA 4.0 | Çevrimdışı kurulum ön izlemeleri için 800px JPEG olarak sıkıştırılmıştır (`solarui.jpg`, `niri.jpg` ve OOBE kabuk ön izlemeleri 1. taraf BlazeOS yakalamalarıdır) |
 
 ## Bilinen risk / Known risk
 

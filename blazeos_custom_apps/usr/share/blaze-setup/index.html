@@ -18,7 +18,7 @@
 
         <div class="start-prompt-container" id="start-prompt">
             <div class="start-pill">
-                <span>Başlamak için bir tuşa basın veya tıklayın</span>
+                <span data-i18n="hello_prompt">Hazırsan başlayalım — bir tuşa bas veya tıkla</span>
                 <svg class="chevron-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="9 18 15 12 9 6"></polyline>
                 </svg>
@@ -29,7 +29,7 @@
     <!-- 3. macOS Setup Assistant Card -->
     <div id="wizard-screen">
         <div class="card-inner">
-            <!-- Slide 0: Dil ve Ülke/Bölge (Language & Country) -->
+            <!-- Slide 0: Dil ve Klavye (Language & Keymap) -->
             <div class="wizard-slide active" id="slide-0">
                 <div class="header-icon-container">
                     <svg class="macos-icon" viewBox="0 0 64 64" fill="none">
@@ -41,8 +41,8 @@
                         <line x1="8" y1="44" x2="56" y2="44" stroke="#0071e3" stroke-width="1.8"/>
                     </svg>
                 </div>
-                <h1 class="slide-title" data-i18n="slide0_title">Dil</h1>
-                <p class="slide-subtitle" data-i18n="slide0_subtitle">Ana dili seçin. Bu ayarı daha sonra Sistem Ayarları'ndan değiştirebilirsiniz.</p>
+                <h1 class="slide-title" data-i18n="slide0_title">Hoş geldin! Hangi dilde devam edelim?</h1>
+                <p class="slide-subtitle" data-i18n="slide0_subtitle">BlazeOS'u senin dilin ve klavye düzeninle hazırlayalım. Merak etme, istediğin zaman Sistem Ayarları'ndan değiştirebilirsin.</p>
 
                 <div class="list-container">
                     <div class="list-item selected" data-keymap="tr" data-name="tr_TR">
@@ -68,8 +68,8 @@
                 </div>
 
                 <div class="keymap-test-row">
-                    <label class="input-label-sm" data-i18n="kb_test_label">Klavye Sınaması:</label>
-                    <input type="text" class="macos-input test-input" data-i18n-ph="kb_test_ph" placeholder="Tuşlarınızı burada deneyin: ğüşıöç 123 !?@" />
+                    <label class="input-label-sm" data-i18n="kb_test_label">Klavyeni hemen deneyebilirsin:</label>
+                    <input type="text" class="macos-input test-input" data-i18n-ph="kb_test_ph" placeholder="Bir şeyler yazıp tuşları test et: ğüşıöç 123 !?@" />
                 </div>
             </div>
 
@@ -84,14 +84,14 @@
                         <circle cx="32" cy="47" r="3" fill="#0071e3"/>
                     </svg>
                 </div>
-                <h1 class="slide-title" data-i18n="slide1_title">Ağ Bağlantısı</h1>
-                <p class="slide-subtitle" data-i18n="slide1_subtitle">Sistem paket güncellemelerini ve donanım sürücülerini doğrulamak için ağınızı kontrol edin.</p>
+                <h1 class="slide-title" data-i18n="slide1_title">Hadi internete bağlanalım</h1>
+                <p class="slide-subtitle" data-i18n="slide1_subtitle">Güncellemeleri ve sürücüleri kolayca alabilmen için bir ağ seçebilir ya da şimdilik çevrimdışı devam edebilirsin.</p>
 
                 <div class="network-container">
                     <div class="network-status-box" id="network-status-box">
                         <div class="net-row loading-row">
                             <span class="net-spinner"></span>
-                            <span data-i18n="net_scanning">Ağ arabirimleri taranıyor...</span>
+                            <span data-i18n="net_scanning">Etraftaki ağlara bakıyoruz...</span>
                         </div>
                     </div>
 
@@ -105,18 +105,18 @@
 
                     <div class="offline-choice-card selected" id="offline-option">
                         <div class="radio-details">
-                            <span class="option-title" data-i18n="net_offline_title">İnternet bağlantısı olmadan sürdür</span>
-                            <span class="option-desc" data-i18n="net_offline_desc">Kurulumu tamamen yerel ve çevrimdışı olarak tamamlayın. Ağ yapılandırmasını masaüstünden de yapabilirsiniz.</span>
+                            <span class="option-title" data-i18n="net_offline_title">Şimdilik internet olmadan devam et</span>
+                            <span class="option-desc" data-i18n="net_offline_desc">Kurulumu tamamen yerel ve çevrimdışı tamamlayabilirsin. Masaüstüne geçince tek tıkla bağlanırsın.</span>
                         </div>
                     </div>
                 </div>
 
                 <div class="network-action-bar">
-                    <button class="macos-btn btn-sm" id="btn-refresh-network" data-i18n="btn_refresh_network">Ağ Durumunu Yenile</button>
+                    <button class="macos-btn btn-sm" id="btn-refresh-network" data-i18n="btn_refresh_network">Ağları Yenile</button>
                 </div>
             </div>
 
-            <!-- Slide 2: Bilgisayar Hesabı Yaratın (Account Creation) -->
+            <!-- Slide 2: Seni Biraz Tanıyalım (Account Creation) -->
             <div class="wizard-slide" id="slide-2">
                 <div class="header-icon-container">
                     <svg class="macos-icon" viewBox="0 0 64 64" fill="none">
@@ -125,27 +125,27 @@
                         <path d="M16 50 C16 40 23 38 32 38 C41 38 48 40 48 50" stroke="#0071e3" stroke-width="2.5" stroke-linecap="round"/>
                     </svg>
                 </div>
-                <h1 class="slide-title" data-i18n="slide2_title">Bilgisayar Hesabı Yaratın</h1>
-                <p class="slide-subtitle" data-i18n="slide2_subtitle">Bilgisayar hesabınızı yaratmak için aşağıdaki bilgileri doldurun.</p>
+                <h1 class="slide-title" data-i18n="slide2_title">Seni biraz tanıyalım</h1>
+                <p class="slide-subtitle" data-i18n="slide2_subtitle">Bilgisayarın seni adınla karşılasın ve dosyaların sana özel kalsın diye hesabını oluşturalım.</p>
 
                 <div class="account-form-grid">
                     <div class="form-fields">
                         <div class="form-row">
-                            <label class="field-label" data-i18n="field_fullname">Tam ad:</label>
+                            <label class="field-label" data-i18n="field_fullname">Adın soyadın:</label>
                             <input type="text" class="macos-input" id="input-fullname" value="Blaze" data-i18n-ph="ph_fullname" placeholder="Ad ve Soyad" />
                         </div>
                         <div class="form-row">
-                            <label class="field-label" data-i18n="field_username">Hesap adı:</label>
+                            <label class="field-label" data-i18n="field_username">Kullanıcı adı:</label>
                             <div class="field-group">
                                 <input type="text" class="macos-input" id="input-username" value="blaze" data-i18n-ph="ph_username" placeholder="kullanıcı adı" />
-                                <span class="field-hint" data-i18n="hint_username">Bu, ana klasörünüzün adı olacaktır.</span>
+                                <span class="field-hint" data-i18n="hint_username">Kişisel klasörün bu adla oluşturulacak.</span>
                             </div>
                         </div>
                         <div class="form-row">
                             <label class="field-label" data-i18n="field_hostname">Bilgisayar adı:</label>
                             <div class="field-group">
                                 <input type="text" class="macos-input" id="input-hostname" value="blazeos" placeholder="blazeos" />
-                                <span class="field-hint" data-i18n="hint_hostname">Ağda ve terminalde görünecek aygıt adı.</span>
+                                <span class="field-hint" data-i18n="hint_hostname">Yerel ağda ve terminalde bu isimle görünürsün.</span>
                             </div>
                         </div>
                         <div class="form-row">
@@ -153,9 +153,9 @@
                             <div class="field-group">
                                 <div class="password-pair">
                                     <input type="password" class="macos-input" id="input-password" data-i18n-ph="ph_password" placeholder="yeni parola" autocomplete="new-password" />
-                                    <input type="password" class="macos-input" id="input-password-confirm" data-i18n-ph="ph_password_confirm" placeholder="doğrula" autocomplete="new-password" />
+                                    <input type="password" class="macos-input" id="input-password-confirm" data-i18n-ph="ph_password_confirm" placeholder="tekrar yaz" autocomplete="new-password" />
                                 </div>
-                                <span class="field-hint" id="password-match-hint" data-i18n="hint_pass_set">Parola belirleyin.</span>
+                                <span class="field-hint" id="password-match-hint" data-i18n="hint_pass_set">Akılda kalıcı ama güçlü bir parola seç.</span>
                             </div>
                         </div>
                         <div class="form-row">
@@ -165,7 +165,7 @@
                                     <input type="password" class="macos-input" id="input-root-password" data-i18n-ph="ph_root_password" placeholder="isteğe bağlı" autocomplete="new-password" />
                                     <input type="password" class="macos-input" id="input-root-password-confirm" data-i18n-ph="ph_root_password_confirm" placeholder="doğrula" autocomplete="new-password" />
                                 </div>
-                                <span class="field-hint" data-i18n="hint_root_password">Boş bırakırsanız root hesabı güvenlik için kilitli kalır (sudo yetkiniz çalışır).</span>
+                                <span class="field-hint" data-i18n="hint_root_password">Boş bırakırsan root hesabı güvende kalmak için kilitli durur (sudo yetkin çalışmaya devam eder).</span>
                             </div>
                         </div>
                         <div class="form-row">
@@ -181,233 +181,247 @@
                                 <path d="M12 56 C12 44 21 40 32 40 C43 40 52 44 52 56" fill="currentColor" fill-opacity="0.8"/>
                             </svg>
                         </div>
-                        <span class="avatar-label" data-i18n="avatar_label">Profil Resmi</span>
+                        <span class="avatar-label" data-i18n="avatar_label">Profil Simgesi</span>
                     </div>
                 </div>
 
                 <div class="account-toggles">
                     <label class="macos-checkbox-label">
                         <input type="checkbox" id="chk-admin" checked />
-                        <span data-i18n="chk_admin_label">Bu kullanıcının bu bilgisayarı yönetmesine izin ver (sudo yetkisi)</span>
+                        <span data-i18n="chk_admin_label">Bu hesabın bilgisayarı yönetmesine izin ver (sudo yetkisi)</span>
                     </label>
                     <label class="macos-checkbox-label">
                         <input type="checkbox" id="chk-autologin" />
-                        <span data-i18n="chk_autologin_label">Açılışta otomatik giriş yap</span>
+                        <span data-i18n="chk_autologin_label">Açılışta parola sormadan doğrudan oturum aç</span>
                     </label>
                 </div>
             </div>
 
-            <!-- Slide 3: Masaüstü Kabuğu ve Görünüş -->
+            <!-- Slide 3: Masaüstün Nasıl Görünsün? (Shell Engine + Live Preview & Appearance) -->
             <div class="wizard-slide" id="slide-3">
-                <div class="header-icon-container">
-                    <svg class="macos-icon" viewBox="0 0 64 64" fill="none">
-                        <rect x="6" y="10" width="52" height="36" rx="6" stroke="#0071e3" stroke-width="2.5" fill="#0071e3" fill-opacity="0.12"/>
-                        <line x1="6" y1="38" x2="58" y2="38" stroke="#0071e3" stroke-width="1.8"/>
-                        <path d="M22 54 L42 54 M32 46 L32 54" stroke="#0071e3" stroke-width="2.5" stroke-linecap="round"/>
-                    </svg>
-                </div>
-                <h1 class="slide-title" data-i18n="slide3_title">Masaüstü Kabuğu ve Görünüş</h1>
-                <p class="slide-subtitle" data-i18n="slide3_subtitle">BlazeOS masaüstü deneyiminizi ve sistem renk temasını seçin.</p>
-
-                <!-- Shell Engine Choice: 5-Shell Grid (Noctalia, Caelestia, end4-pC, ii-p3drovfx, We10X) -->
-                <div class="section-label" data-i18n="shell_section_label">Masaüstü Kabuğu:</div>
-                <div class="shell-grid">
-                    <div class="shell-card selected" data-engine="noctalia">
-                        <div class="shell-badge" data-i18n="badge_recommended">ÖNERİLEN</div>
-                        <div class="shell-icon-row">
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
-                                <circle cx="12" cy="12" r="9" stroke="#0071e3"/>
-                                <path d="M12 3a9 9 0 0 1 9 9 9 9 0 0 1-9 9" fill="#0071e3" fill-opacity="0.3"/>
-                            </svg>
-                            <span class="shell-title">Noctalia (Stok)</span>
-                        </div>
-                        <p class="shell-desc" data-i18n="shell_noctalia_desc">Hafif, ultra akıcı ve modern stok Wayland masaüstü deneyimi. Kararlı performans ve düşük bellek tüketimi.</p>
-                        <input type="radio" name="shell-opt" value="noctalia" checked style="display:none;" />
-                    </div>
-
-                    <div class="shell-card" data-engine="caelestia">
-                        <div class="shell-icon-row">
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
-                                <rect x="3" y="3" width="18" height="18" rx="4" stroke="#d946ef"/>
-                                <circle cx="8.5" cy="8.5" r="1.5" fill="#d946ef"/>
-                                <path d="M21 15l-5-5L5 21" stroke="#d946ef"/>
-                            </svg>
-                            <span class="shell-title">Caelestia</span>
-                        </div>
-                        <p class="shell-desc" data-i18n="shell_caelestia_desc">Zengin animasyonlar, widget'lar ve derin özelleştirilebilir QML arayüz bileşenleri.</p>
-                        <input type="radio" name="shell-opt" value="caelestia" style="display:none;" />
-                    </div>
-
-                    <div class="shell-card" data-engine="end4-pc">
-                        <div class="shell-icon-row">
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M4 7.5A3.5 3.5 0 0 1 7.5 4h9A3.5 3.5 0 0 1 20 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-9A3.5 3.5 0 0 1 4 16.5z" stroke="#22c55e"/>
-                                <path d="M8 9h8M8 12h5M8 15h7" stroke="#22c55e" stroke-linecap="round"/>
-                            </svg>
-                            <span class="shell-title">end4-pC</span>
-                        </div>
-                        <p class="shell-desc" data-i18n="shell_end4_desc">Material 3 Expressive tasarımı, güçlü kenar panelleri ve üretkenlik araçlarıyla kapsamlı bir Niri deneyimi.</p>
-                        <input type="radio" name="shell-opt" value="end4-pc" style="display:none;" />
-                    </div>
-
-                    <div class="shell-card" data-engine="ii-p3drovfx">
-                        <div class="shell-icon-row">
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#f59e0b" stroke-width="2">
-                                <rect x="3" y="4" width="18" height="4" rx="2"/>
-                                <rect x="3" y="11" width="18" height="9" rx="2"/>
-                            </svg>
-                            <span class="shell-title">ii-p3drovfx</span>
-                        </div>
-                        <p class="shell-desc" data-i18n="shell_ii_desc">Dinamik ada, Material 3 akıcı paneller ve özel ikon paketiyle modernize edilmiş Niri kabuğu.</p>
-                        <input type="radio" name="shell-opt" value="ii-p3drovfx" style="display:none;" />
-                    </div>
-
-                    <div class="shell-card" data-engine="we10x">
-                        <div class="shell-badge win-badge" data-i18n="badge_win_switchers">WINDOWS'TAN GEÇENLER İÇİN</div>
-                        <div class="shell-icon-row">
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                <rect x="2.5" y="3.5" width="19" height="17" rx="3" fill="#38bdf8" fill-opacity="0.14"/>
-                                <line x1="2.5" y1="16" x2="21.5" y2="16"/>
-                                <rect x="5" y="17.5" width="3" height="1.6" rx="0.6" fill="#38bdf8" stroke="none"/>
-                                <rect x="9.5" y="17.5" width="5" height="1.6" rx="0.6" fill="#38bdf8" fill-opacity="0.6" stroke="none"/>
-                                <rect x="5.5" y="6.5" width="5.5" height="6.5" rx="1.2"/>
-                                <rect x="13" y="6.5" width="5.5" height="6.5" rx="1.2"/>
-                            </svg>
-                            <span class="shell-title">We10X</span>
-                        </div>
-                        <p class="shell-desc" data-i18n="shell_we10x_desc">Görev çubuğu, Başlat menüsü, masaüstü simgeleri ve Aero Snap ile sıfır yabancılık sunan klasik düzen.</p>
-                        <input type="radio" name="shell-opt" value="we10x" style="display:none;" />
-                    </div>
+                <div class="slide-header-compact">
+                    <h1 class="slide-title" data-i18n="slide3_title">Masaüstün nasıl görünsün?</h1>
+                    <p class="slide-subtitle" data-i18n="slide3_subtitle">Beş farklı SolarUI kabuğundan sana en yakın geleni seç — tıkladıkça sol tarafta gerçek görünümünü inceleyebilirsin.</p>
                 </div>
 
-                <!-- Appearance Choice: Light / Dark / Auto -->
-                <div class="section-label" style="margin-top: 14px;" data-i18n="color_mode_label">Renk Modu:</div>
-                <div class="appearance-grid">
-                    <!-- Light Mode Card -->
-                    <div class="appearance-card" data-appearance="light">
-                        <div class="preview-mockup light-mockup">
-                            <div class="mockup-menubar">
-                                <div class="mockup-dots">
-                                    <span class="dot red"></span>
-                                    <span class="dot yellow"></span>
-                                    <span class="dot green"></span>
-                                </div>
-                                <div class="mockup-bar"></div>
+                <div class="shell-stage-layout">
+                    <!-- Left: Live Real Screenshot Preview Panel -->
+                    <div class="shell-preview-panel" id="shell-preview-panel">
+                        <div class="shell-preview-frame">
+                            <img id="shell-preview-img" src="assets/previews/noctalia.jpg" alt="SolarUI Shell Preview" />
+                            <div class="shell-preview-overlay-badge" id="shell-preview-badge" data-i18n="badge_recommended">ÖNERİLEN</div>
+                        </div>
+                        <div class="shell-preview-meta">
+                            <div class="shell-preview-heading-row">
+                                <span class="shell-preview-name" id="shell-preview-name" data-i18n="shell_noctalia_name">Noctalia (Stok)</span>
+                                <span class="shell-preview-live-pill" data-i18n="preview_live_label">Canlı Ön İzleme</span>
                             </div>
-                            <div class="mockup-content">
-                                <div class="mockup-sidebar"></div>
-                                <div class="mockup-main">
-                                    <div class="mockup-card-item"></div>
-                                    <div class="mockup-card-item short"></div>
+                            <p class="shell-preview-tagline" id="shell-preview-tagline" data-i18n="shell_noctalia_desc">Hafif, ultra akıcı ve modern stok Wayland masaüstü deneyimi. Kararlı performans ve düşük bellek tüketimi.</p>
+                            <div class="shell-preview-chips" id="shell-preview-chips"></div>
+                        </div>
+                    </div>
+
+                    <!-- Right: 5 Selectable Shell Engine Cards -->
+                    <div class="shell-picker-col">
+                        <div class="section-label" data-i18n="shell_section_label">SolarUI Kabuğu Seç:</div>
+                        <div class="shell-list">
+                            <div class="shell-card selected" data-engine="noctalia" tabindex="0">
+                                <div class="shell-badge" data-i18n="badge_recommended">ÖNERİLEN</div>
+                                <div class="shell-icon-row">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="9" stroke="#0071e3"/>
+                                        <path d="M12 3a9 9 0 0 1 9 9 9 9 0 0 1-9 9" fill="#0071e3" fill-opacity="0.3"/>
+                                    </svg>
+                                    <span class="shell-title" data-i18n="shell_noctalia_name">Noctalia (Stok)</span>
                                 </div>
+                                <p class="shell-desc" data-i18n="shell_noctalia_desc">Hafif, ultra akıcı ve modern stok Wayland masaüstü deneyimi. Kararlı performans ve düşük bellek tüketimi.</p>
+                                <input type="radio" name="shell-opt" value="noctalia" checked style="display:none;" />
+                            </div>
+
+                            <div class="shell-card" data-engine="caelestia" tabindex="0">
+                                <div class="shell-icon-row">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                                        <rect x="3" y="3" width="18" height="18" rx="4" stroke="#d946ef"/>
+                                        <circle cx="8.5" cy="8.5" r="1.5" fill="#d946ef"/>
+                                        <path d="M21 15l-5-5L5 21" stroke="#d946ef"/>
+                                    </svg>
+                                    <span class="shell-title">Caelestia</span>
+                                </div>
+                                <p class="shell-desc" data-i18n="shell_caelestia_desc">Sol kenar çubuğu, zengin animasyonlar ve derinlemesine özelleştirilebilen QML bileşenleri.</p>
+                                <input type="radio" name="shell-opt" value="caelestia" style="display:none;" />
+                            </div>
+
+                            <div class="shell-card" data-engine="end4-pc" tabindex="0">
+                                <div class="shell-icon-row">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M4 7.5A3.5 3.5 0 0 1 7.5 4h9A3.5 3.5 0 0 1 20 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-9A3.5 3.5 0 0 1 4 16.5z" stroke="#22c55e"/>
+                                        <path d="M8 9h8M8 12h5M8 15h7" stroke="#22c55e" stroke-linecap="round"/>
+                                    </svg>
+                                    <span class="shell-title">end4-pC</span>
+                                </div>
+                                <p class="shell-desc" data-i18n="shell_end4_desc">Material 3 Expressive tasarımı, şık saat widget'ı ve üretkenlik odaklı yan paneller.</p>
+                                <input type="radio" name="shell-opt" value="end4-pc" style="display:none;" />
+                            </div>
+
+                            <div class="shell-card" data-engine="ii-p3drovfx" tabindex="0">
+                                <div class="shell-icon-row">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#f59e0b" stroke-width="2">
+                                        <rect x="3" y="4" width="18" height="4" rx="2"/>
+                                        <rect x="3" y="11" width="18" height="9" rx="2"/>
+                                    </svg>
+                                    <span class="shell-title">ii-p3drovfx</span>
+                                </div>
+                                <p class="shell-desc" data-i18n="shell_ii_desc">Dinamik ada, Material 3 akıcı paneller ve özel ikon paketiyle modernize edilmiş Niri kabuğu.</p>
+                                <input type="radio" name="shell-opt" value="ii-p3drovfx" style="display:none;" />
+                            </div>
+
+                            <div class="shell-card" data-engine="we10x" tabindex="0">
+                                <div class="shell-badge win-badge" data-i18n="badge_win_switchers">WINDOWS'TAN GEÇENLER İÇİN</div>
+                                <div class="shell-icon-row">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="2.5" y="3.5" width="19" height="17" rx="3" fill="#38bdf8" fill-opacity="0.14"/>
+                                        <line x1="2.5" y1="16" x2="21.5" y2="16"/>
+                                        <rect x="5" y="17.5" width="3" height="1.6" rx="0.6" fill="#38bdf8" stroke="none"/>
+                                        <rect x="9.5" y="17.5" width="5" height="1.6" rx="0.6" fill="#38bdf8" fill-opacity="0.6" stroke="none"/>
+                                        <rect x="5.5" y="6.5" width="5.5" height="6.5" rx="1.2"/>
+                                        <rect x="13" y="6.5" width="5.5" height="6.5" rx="1.2"/>
+                                    </svg>
+                                    <span class="shell-title">We10X</span>
+                                </div>
+                                <p class="shell-desc" data-i18n="shell_we10x_desc">Alt görev çubuğu, Başlat menüsü, masaüstü simgeleri ve Aero Snap ile sıfır yabancılık sunan klasik düzen.</p>
+                                <input type="radio" name="shell-opt" value="we10x" style="display:none;" />
                             </div>
                         </div>
-                        <div class="appearance-label-row">
+                    </div>
+                </div>
+
+                <!-- Compact Appearance Strip: Light / Dark / Auto -->
+                <div class="appearance-strip">
+                    <span class="appearance-strip-label" data-i18n="color_mode_label">Renk Modu:</span>
+                    <div class="appearance-pills">
+                        <div class="appearance-card appearance-pill" data-appearance="light" tabindex="0">
+                            <span class="appearance-swatch swatch-light"></span>
                             <input type="radio" name="appearance-opt" value="light" id="opt-light" />
                             <label for="opt-light" class="appearance-name" data-i18n="mode_light">Açık</label>
                         </div>
-                    </div>
-
-                    <!-- Dark Mode Card -->
-                    <div class="appearance-card selected" data-appearance="dark">
-                        <div class="preview-mockup dark-mockup">
-                            <div class="mockup-menubar">
-                                <div class="mockup-dots">
-                                    <span class="dot red"></span>
-                                    <span class="dot yellow"></span>
-                                    <span class="dot green"></span>
-                                </div>
-                                <div class="mockup-bar"></div>
-                            </div>
-                            <div class="mockup-content">
-                                <div class="mockup-sidebar"></div>
-                                <div class="mockup-main">
-                                    <div class="mockup-card-item"></div>
-                                    <div class="mockup-card-item short"></div>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="appearance-label-row">
+                        <div class="appearance-card appearance-pill selected" data-appearance="dark" tabindex="0">
+                            <span class="appearance-swatch swatch-dark"></span>
                             <input type="radio" name="appearance-opt" value="dark" id="opt-dark" checked />
                             <label for="opt-dark" class="appearance-name" data-i18n="mode_dark">Koyu</label>
                         </div>
-                    </div>
-
-                    <!-- Auto Mode Card -->
-                    <div class="appearance-card" data-appearance="auto">
-                        <div class="preview-mockup auto-mockup">
-                            <div class="mockup-split-left">
-                                <div class="mockup-menubar">
-                                    <div class="mockup-dots">
-                                        <span class="dot red"></span>
-                                        <span class="dot yellow"></span>
-                                    </div>
-                                </div>
-                                <div class="mockup-content">
-                                    <div class="mockup-sidebar"></div>
-                                </div>
-                            </div>
-                            <div class="mockup-split-right">
-                                <div class="mockup-menubar">
-                                    <div class="mockup-bar"></div>
-                                </div>
-                                <div class="mockup-content">
-                                    <div class="mockup-main">
-                                        <div class="mockup-card-item"></div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="appearance-label-row">
+                        <div class="appearance-card appearance-pill" data-appearance="auto" tabindex="0">
+                            <span class="appearance-swatch swatch-auto"></span>
                             <input type="radio" name="appearance-opt" value="auto" id="opt-auto" />
                             <label for="opt-auto" class="appearance-name" data-i18n="mode_auto">Otomatik</label>
                         </div>
                     </div>
+                    <span class="appearance-strip-hint" data-i18n="appearance_info">SolarUI, GTK/Qt uygulamaları ve giriş ekranına anında uygulanır.</span>
+                </div>
+            </div>
+
+            <!-- Slide 4: Klavye Kısayolları Hazır Düzenleri (Keybinding Presets) -->
+            <div class="wizard-slide" id="slide-4">
+                <div class="slide-header-compact">
+                    <h1 class="slide-title" data-i18n="slide4_kb_title">Klavye kısayolların nasıl olsun?</h1>
+                    <p class="slide-subtitle" data-i18n="slide4_kb_subtitle">Alıştığın tuş kombinasyonlarından vazgeçmene gerek yok. Sana en doğal gelen düzeni seç, biz tüm Niri kısayollarını hazırlayalım.</p>
                 </div>
 
-                <div class="appearance-info-text" data-i18n="appearance_info">
-                    Seçtiğiniz kabuk ve renk modu SolarUI, GTK/Qt uygulamalarını ve SDDM giriş ekranını kapsayacak şekilde tüm sisteme uygulanır.
+                <div class="keybind-stage-layout">
+                    <!-- Left: 5 Keybind Preset Cards -->
+                    <div class="keybind-preset-list" id="keybind-preset-list">
+                        <div class="keybind-card selected" data-preset="blazeos" tabindex="0">
+                            <div class="keybind-card-top">
+                                <span class="keybind-card-title" data-i18n="kb_preset_blazeos_title">BlazeOS Varsayılan</span>
+                                <span class="keybind-badge" data-i18n="badge_recommended">ÖNERİLEN</span>
+                            </div>
+                            <p class="keybind-card-desc" data-i18n="kb_preset_blazeos_desc">Stok SolarUI & Niri deneyimi: Super+R başlatıcı, Super+Space Omnibar, Super+Oklar pencere gezintisi.</p>
+                        </div>
+
+                        <div class="keybind-card" data-preset="windows" tabindex="0">
+                            <div class="keybind-card-top">
+                                <span class="keybind-card-title" data-i18n="kb_preset_windows_title">Windows Alışkanlığı</span>
+                                <span class="keybind-badge badge-win" data-i18n="kb_badge_win_tap">TEK SUPER TUŞU</span>
+                            </div>
+                            <p class="keybind-card-desc" data-i18n="kb_preset_windows_desc">Yalnızca Super (Win) tuşu ile arama/başlatıcı, Alt+F4 kapat, Win+E dosyalar, Win+Oklar Aero Snap, Win+Shift+S ekran alıntısı.</p>
+                        </div>
+
+                        <div class="keybind-card" data-preset="hyprland" tabindex="0">
+                            <div class="keybind-card-top">
+                                <span class="keybind-card-title" data-i18n="kb_preset_hyprland_title">Hyprland / CachyOS / End-4</span>
+                                <span class="keybind-badge badge-hypr" data-i18n="kb_badge_hypr">TILING + VIM</span>
+                            </div>
+                            <p class="keybind-card-desc" data-i18n="kb_preset_hyprland_desc">Super+Q/C kapat, Super+H/J/K/L odaklan, Super+V yüzer mod, Super+F tam ekran, Super+1..9 ve Shift+1..9 masaüstü taşıma.</p>
+                        </div>
+
+                        <div class="keybind-card" data-preset="macos" tabindex="0">
+                            <div class="keybind-card-top">
+                                <span class="keybind-card-title" data-i18n="kb_preset_macos_title">macOS Alışkanlığı</span>
+                                <span class="keybind-badge badge-mac" data-i18n="kb_badge_mac">SPOTLIGHT</span>
+                            </div>
+                            <p class="keybind-card-desc" data-i18n="kb_preset_macos_desc">Super+Space Spotlight/Omnibar, Super+Q/W kapat, Ctrl+Yukarı Mission Control, Super+Shift+3/4 ekran görüntüsü.</p>
+                        </div>
+
+                        <div class="keybind-card" data-preset="gnome_kde" tabindex="0">
+                            <div class="keybind-card-top">
+                                <span class="keybind-card-title" data-i18n="kb_preset_gnome_title">Klasik Linux (GNOME / KDE)</span>
+                                <span class="keybind-badge badge-linux" data-i18n="kb_badge_linux">KLASİK</span>
+                            </div>
+                            <p class="keybind-card-desc" data-i18n="kb_preset_gnome_desc">Tek Super tuşu ile menü, Ctrl+Alt+T terminal, Alt+F4 kapat, Super+Sol/Sağ yasla, Super+PageUp/Down masaüstleri.</p>
+                        </div>
+                    </div>
+
+                    <!-- Right: Live Cheatsheet Preview -->
+                    <div class="keybind-cheatsheet" id="keybind-cheatsheet">
+                        <div class="cheatsheet-header">
+                            <span class="cheatsheet-title" id="cheatsheet-preset-name">BlazeOS Varsayılan</span>
+                            <span class="cheatsheet-sub" data-i18n="kb_cheatsheet_sub">Öne çıkan kısayollar</span>
+                        </div>
+                        <div class="cheatsheet-rows" id="keybind-preview-list"></div>
+                        <div class="cheatsheet-footer" id="keybind-auto-note" data-i18n="kb_customize_hint">
+                            İstediğin herhangi bir kısayolu daha sonra SolarUI Kısayol Merkezi'nden tek tıkla özelleştirebilirsin.
+                        </div>
+                    </div>
                 </div>
 
-                <div class="account-toggles" style="margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03);">
+                <div class="legal-consent-box">
                     <label class="macos-checkbox-label" style="align-items: flex-start;">
-                        <input type="checkbox" id="chk-oobe-legal" style="margin-top: 3px;" />
-                        <span data-i18n="chk_legal_label" style="font-size: 12px; line-height: 1.45;">BlazeOS'un bağımsız açık kaynak yazılım olarak GNU GPL-3.0 ("OLDUĞU GİBİ / AS IS") koşullarıyla sunulduğunu, varsayılan olarak sistem telemetrisi toplamadığını ve isteğe bağlı bulut yapay zeka özelliklerinin ayrı KVKK onayına tabi olduğunu okudum (blazeos.com.tr/privacy · /terms).</span>
+                        <input type="checkbox" id="chk-oobe-legal" style="margin-top: 2px;" />
+                        <span data-i18n="chk_legal_label" style="font-size: 11.5px; line-height: 1.45;">BlazeOS'un bağımsız açık kaynak yazılım olarak GNU GPL-3.0 ("OLDUĞU GİBİ / AS IS") koşullarıyla sunulduğunu, varsayılan olarak sistem telemetrisi toplamadığını ve isteğe bağlı bulut yapay zeka özelliklerinin ayrı KVKK onayına tabi olduğunu okudum (blazeos.com.tr/privacy · /terms).</span>
                     </label>
                 </div>
             </div>
 
-            <!-- Slide 4: Kurulum Tamamlanıyor (Finalizing Setup) -->
-            <div class="wizard-slide" id="slide-4">
+            <!-- Slide 5: Kurulum Tamamlanıyor (Finalizing Setup) -->
+            <div class="wizard-slide" id="slide-5">
                 <div class="header-icon-container">
                     <svg class="macos-icon spinner-icon" viewBox="0 0 64 64" fill="none">
                         <circle cx="32" cy="32" r="28" stroke="currentColor" stroke-width="3" stroke-opacity="0.2"/>
                         <path d="M32 4 A28 28 0 0 1 60 32" stroke="#0071e3" stroke-width="3.5" stroke-linecap="round"/>
                     </svg>
                 </div>
-                <h1 class="slide-title" data-i18n="slide4_title">BlazeOS Hazırlanıyor</h1>
-                <p class="slide-subtitle" data-i18n="slide4_subtitle">Ayarlarınız kaydediliyor ve masaüstü ortamınız hazırlanıyor. Lütfen bekleyin...</p>
+                <h1 class="slide-title" data-i18n="slide5_title">BlazeOS senin için hazırlanıyor</h1>
+                <p class="slide-subtitle" data-i18n="slide5_subtitle">Son dokunuşları yapıyoruz — birkaç saniye içinde yepyeni masaüstünle buluşacaksın.</p>
 
                 <div class="macos-progress-list" id="status-list">
                     <div class="progress-row" id="task-keymap">
                         <span class="progress-badge pending">[BEKLİYOR]</span>
-                        <span class="progress-title" data-i18n="task_keymap">Dil ve klavye düzeni işleniyor</span>
+                        <span class="progress-title" data-i18n="task_keymap">Dil ve klavye düzenin ayarlanıyor</span>
                     </div>
                     <div class="progress-row" id="task-network">
                         <span class="progress-badge pending">[BEKLİYOR]</span>
-                        <span class="progress-title" data-i18n="task_network">Ağ ve sistem zamanı yapılandırılıyor</span>
+                        <span class="progress-title" data-i18n="task_network">Ağ bağlantın ve sistem saati kontrol ediliyor</span>
                     </div>
                     <div class="progress-row" id="task-user">
                         <span class="progress-badge pending">[BEKLİYOR]</span>
-                        <span class="progress-title" data-i18n="task_user">Kullanıcı hesabı ve parola şifrelemesi kaydediliyor</span>
+                        <span class="progress-title" data-i18n="task_user">Kişisel hesabın ve şifrelemen oluşturuluyor</span>
                     </div>
                     <div class="progress-row" id="task-appearance">
                         <span class="progress-badge pending">[BEKLİYOR]</span>
-                        <span class="progress-title" data-i18n="task_appearance">Masaüstü kabuğu ve sistem teması yapılandırılıyor</span>
+                        <span class="progress-title" data-i18n="task_appearance">Masaüstü kabuğun, teman ve kısayolların kaydediliyor</span>
                     </div>
                     <div class="progress-row" id="task-finalize">
                         <span class="progress-badge pending">[BEKLİYOR]</span>
-                        <span class="progress-title" data-i18n="task_finalize">OOBE tamamlanıyor ve oturum hazır hale getiriliyor</span>
+                        <span class="progress-title" data-i18n="task_finalize">Her şey son kez doğrulanıyor ve oturumun açılıyor</span>
                     </div>
                 </div>
             </div>
@@ -416,8 +430,15 @@
         <!-- macOS Style Bottom Bar -->
         <div class="card-footer">
             <button class="macos-btn btn-secondary" id="btn-back" disabled data-i18n="btn_back">Geri</button>
+            <div class="step-dots" id="step-dots" aria-hidden="true">
+                <span class="step-dot active"></span>
+                <span class="step-dot"></span>
+                <span class="step-dot"></span>
+                <span class="step-dot"></span>
+                <span class="step-dot"></span>
+            </div>
             <div class="footer-spacer"></div>
-            <button class="macos-btn btn-primary" id="btn-next" data-i18n="btn_next">Sürdür</button>
+            <button class="macos-btn btn-primary" id="btn-next" data-i18n="btn_next">Devam Et</button>
         </div>
     </div>
 

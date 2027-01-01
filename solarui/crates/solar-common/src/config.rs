@@ -952,6 +952,9 @@ pub struct SolarShellConfig {
     /// Opt-in flag unlocking experimental beta shells (such as `solar-native` Rust/wgpu shell) in SolarUI Settings
     #[serde(default)]
     pub experimental_features: bool,
+    /// Optional OOBE / user keybinding preset name (`blazeos`, `windows`, `hyprland`, `macos`, `gnome_kde`)
+    #[serde(default)]
+    pub keybind_preset: Option<String>,
 }
 
 fn default_surface_noctalia() -> SurfaceProvider {
@@ -1000,6 +1003,7 @@ impl Default for SolarShellConfig {
             we10x_pinned_apps: default_we10x_pinned_apps(),
             transition_sound: false,
             experimental_features: false,
+            keybind_preset: None,
         }
     }
 }

@@ -42,6 +42,436 @@ BOOT_NONCE = secrets.token_urlsafe(32)
 _BOOT_NONCE_LOCK = threading.Lock()
 _BOOT_NONCE_CONSUMED = False
 
+KEYBIND_PRESETS = ("blazeos", "windows", "hyprland", "macos", "gnome_kde")
+
+_COMMON_MEDIA_BINDS = """    // ── Audio & Media Keys ─────────────────────────────────────────
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%+"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%-"; }
+    XF86AudioMute        allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
+    XF86AudioMicMute     allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
+
+    // ── Brightness Keys ────────────────────────────────────────────
+    XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "set" "+5%"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "set" "5%-"; }"""
+
+KEYBIND_PRESET_CONFIGS = {
+    "blazeos": {
+        "super_tap": False,
+        "binds": f"""binds {{
+    // BLAZE-OOBE-KEYBIND-PRESET: blazeos
+    // ── Workspace & Window Navigation ──────────────────────────────
+    Mod+Left  {{ focus-column-left; }}
+    Mod+Down  {{ focus-window-down; }}
+    Mod+Up    {{ focus-window-up; }}
+    Mod+Right {{ focus-column-right; }}
+
+    Mod+Ctrl+Left  {{ move-column-left; }}
+    Mod+Ctrl+Right {{ move-column-right; }}
+
+    // ── Window Actions (KDE & Console GameZone Habits) ────────────
+    Mod+Q             allow-inhibiting=false {{ close-window; }}
+    Mod+Ctrl+Q        allow-inhibiting=false {{ kill-window; }}
+    Ctrl+Shift+X      allow-inhibiting=false {{ close-window; }}
+    Alt+F4            allow-inhibiting=false {{ close-window; }}
+    Mod+Y             {{ spawn-sh "solar-shell minimize"; }}
+    Mod+Ctrl+Down     {{ spawn-sh "solar-shell minimize"; }}
+    Mod+T             {{ toggle-window-floating; }}
+    Mod+F             {{ toggle-window-floating; }}
+    Mod+M             {{ maximize-column; }}
+    Mod+Shift+F       {{ fullscreen-window; }}
+    Mod+Z             {{ spawn-sh "solar-shell snap"; }}
+    Mod+Shift+Z       {{ spawn "solar-shell" "time-scrubber"; }}
+    Mod+Shift+T       {{ spawn "solar-shell" "subtitle" "toggle"; }}
+    Mod+Shift+V       {{ switch-focus-between-floating-and-tiling; }}
+    Mod+Tab           allow-inhibiting=false {{ toggle-overview; }}
+    Mod+D             {{ spawn "solar-shell" "route" "dashboard"; }}
+
+    // ── Console & Desktop Workspace Switching ─────────────────────
+    Ctrl+Shift+1      {{ focus-workspace 1; }}
+    Ctrl+Shift+2      {{ focus-workspace 2; }}
+    Ctrl+Shift+3      {{ focus-workspace 3; }}
+    Ctrl+Shift+4      {{ focus-workspace 4; }}
+    Mod+1             {{ focus-workspace 1; }}
+    Mod+2             {{ focus-workspace 2; }}
+    Mod+3             {{ focus-workspace 3; }}
+    Mod+4             {{ focus-workspace 4; }}
+
+    // ── SolarUI Panels & Settings ─────────────────────────────────
+    Mod+Space           {{ spawn "solar-shell" "omnibar"; }}
+    Mod+Shift+Space     {{ spawn "solar-shell" "omnibar" "--force"; }}
+    Mod+Shift+M         {{ spawn "solar-shell" "magic-pointer"; }}
+    Mod+Shift+L         {{ spawn "solar-shell" "solar-wallpaper" "transition-out" "--action" "logout"; }}
+    Mod+R               {{ spawn "solar-shell" "route" "launcher"; }}
+    Mod+Alt+Space allow-inhibiting=false {{ spawn "solar-shell" "live" "--stop"; }}
+    Mod+G               {{ spawn "solar-shell" "gamezone"; }}
+    Mod+Alt+K           {{ spawn "solar-shell" "easter-egg" "konami"; }}
+    Mod+S               {{ spawn "solar-shell" "route" "control-center"; }}
+    Mod+I               {{ spawn "solar-shell" "settings"; }}
+    Mod+Comma           {{ spawn "solar-shell" "route" "settings"; }}
+    Mod+Shift+S         {{ spawn "solar-shell" "settings"; }}
+    Mod+Shift+Q allow-inhibiting=false {{ spawn "solar-shell" "route" "session"; }}
+    Mod+Alt+R           {{ spawn "solar-shell" "supervisor"; }}
+    Mod+Alt+S           {{ spawn "solar-shell" "settings"; }}
+    Mod+F1              {{ spawn "solar-shell" "welcome"; }}
+    Mod+Shift+Escape    {{ spawn "solar-shell" "welcome"; }}
+
+    // ── Quick App Launchers ────────────────────────────────────────
+    Mod+Return {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Ctrl+Alt+T {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Mod+H      {{ spawn "firehub"; }}
+    Mod+E      {{ spawn "nautilus"; }}
+    Mod+B      {{ spawn "sh" "-c" "command -v google-chrome-stable >/dev/null && exec google-chrome-stable || command -v firefox >/dev/null && exec firefox || exec xdg-open https://www.google.com"; }}
+
+{_COMMON_MEDIA_BINDS}
+
+    // ── Screenshots & Session ─────────────────────────────────────
+    Print     {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Alt+Print {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Mod+Shift+E     allow-inhibiting=false {{ quit; }}
+    Ctrl+Alt+Delete {{ spawn "blaze-system-monitor"; }}
+    Mod+L           {{ spawn "solar-lock"; }}
+}}""",
+    },
+    "windows": {
+        "super_tap": True,
+        "binds": f"""binds {{
+    // BLAZE-OOBE-KEYBIND-PRESET: windows
+    // ── BlazeOS OOBE Preset: Windows ───────────────────────────────
+    Mod+D             allow-inhibiting=false {{ toggle-overview; }}
+    Mod+Left          {{ spawn "solar-shell" "aero-snap" "left"; }}
+    Mod+Right         {{ spawn "solar-shell" "aero-snap" "right"; }}
+    Mod+Up            {{ spawn "solar-shell" "aero-snap" "up"; }}
+    Mod+Down          {{ spawn "solar-shell" "aero-snap" "down"; }}
+    Alt+Tab           {{ spawn "solar-shell" "route" "window-switcher"; }}
+    Mod+Tab           allow-inhibiting=false {{ toggle-overview; }}
+    Alt+F4            allow-inhibiting=false {{ close-window; }}
+    Mod+Q             allow-inhibiting=false {{ close-window; }}
+    Mod+Ctrl+Q        allow-inhibiting=false {{ kill-window; }}
+    Ctrl+Shift+Escape {{ spawn "blaze-system-monitor"; }}
+    Ctrl+Alt+Delete   {{ spawn "solar-shell" "route" "session"; }}
+
+    // ── Hızlı Başlatıcılar ve SolarUI Merkezleri ───────────────────
+    Mod+R             {{ spawn "solar-shell" "route" "launcher"; }}
+    Mod+S             {{ spawn "solar-shell" "omnibar"; }}
+    Mod+Space         {{ spawn "solar-shell" "omnibar"; }}
+    Mod+Shift+Space   {{ spawn "solar-shell" "omnibar" "--force"; }}
+    Mod+Alt+Space     allow-inhibiting=false {{ spawn "solar-shell" "live" "--stop"; }}
+    Mod+A             {{ spawn "solar-shell" "route" "control-center"; }}
+    Mod+I             {{ spawn "solar-shell" "settings"; }}
+    Mod+Comma         {{ spawn "solar-shell" "route" "settings"; }}
+    Mod+E             {{ spawn "nautilus"; }}
+    Mod+H             {{ spawn "firehub"; }}
+    Mod+G             {{ spawn "solar-shell" "gamezone"; }}
+    Mod+Shift+M       {{ spawn "solar-shell" "magic-pointer"; }}
+    Mod+Shift+Z       {{ spawn "solar-shell" "time-scrubber"; }}
+    Mod+Shift+T       {{ spawn "solar-shell" "subtitle" "toggle"; }}
+    Mod+F1            {{ spawn "solar-shell" "welcome"; }}
+    Mod+Alt+R         {{ spawn "solar-shell" "supervisor"; }}
+    Mod+Return        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Ctrl+Alt+T        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Mod+B             {{ spawn "sh" "-c" "command -v google-chrome-stable >/dev/null && exec google-chrome-stable || command -v firefox >/dev/null && exec firefox || exec xdg-open https://www.google.com"; }}
+
+    // ── Sanal Masaüstleri ──────────────────────────────────────────
+    Mod+1             {{ focus-workspace 1; }}
+    Mod+2             {{ focus-workspace 2; }}
+    Mod+3             {{ focus-workspace 3; }}
+    Mod+4             {{ focus-workspace 4; }}
+    Mod+Ctrl+Left     {{ focus-workspace-up; }}
+    Mod+Ctrl+Right    {{ focus-workspace-down; }}
+    Mod+Shift+F       {{ fullscreen-window; }}
+    Mod+T             {{ toggle-window-floating; }}
+
+{_COMMON_MEDIA_BINDS}
+
+    // ── Ekran Alıntısı & Oturum ────────────────────────────────────
+    Mod+Shift+S       {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Print             {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Alt+Print         {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Mod+L             {{ spawn "solar-lock"; }}
+    Mod+Shift+E       allow-inhibiting=false {{ quit; }}
+}}""",
+    },
+    "hyprland": {
+        "super_tap": False,
+        "binds": f"""binds {{
+    // BLAZE-OOBE-KEYBIND-PRESET: hyprland
+    // ── BlazeOS OOBE Preset: Hyprland / CachyOS / End-4 ────────────
+    Mod+Left          {{ focus-column-left; }}
+    Mod+Down          {{ focus-window-down; }}
+    Mod+Up            {{ focus-window-up; }}
+    Mod+Right         {{ focus-column-right; }}
+    Mod+H             {{ focus-column-left; }}
+    Mod+J             {{ focus-window-down; }}
+    Mod+K             {{ focus-window-up; }}
+    Mod+L             {{ focus-column-right; }}
+
+    Mod+Shift+Left    {{ move-column-left; }}
+    Mod+Shift+Down    {{ move-window-down; }}
+    Mod+Shift+Up      {{ move-window-up; }}
+    Mod+Shift+Right   {{ move-column-right; }}
+    Mod+Shift+H       {{ move-column-left; }}
+    Mod+Shift+J       {{ move-window-down; }}
+    Mod+Shift+K       {{ move-window-up; }}
+    Mod+Shift+L       {{ move-column-right; }}
+
+    // ── Pencere & Tiling Kontrolü ──────────────────────────────────
+    Mod+Q             allow-inhibiting=false {{ close-window; }}
+    Mod+C             allow-inhibiting=false {{ close-window; }}
+    Alt+F4            allow-inhibiting=false {{ close-window; }}
+    Mod+Ctrl+Q        allow-inhibiting=false {{ kill-window; }}
+    Mod+V             {{ toggle-window-floating; }}
+    Mod+F             {{ fullscreen-window; }}
+    Mod+M             {{ maximize-column; }}
+    Mod+Shift+V       {{ switch-focus-between-floating-and-tiling; }}
+    Mod+Tab           allow-inhibiting=false {{ toggle-overview; }}
+    Mod+Minus         {{ set-column-width "-10%"; }}
+    Mod+Equal         {{ set-column-width "+10%"; }}
+
+    // ── Çalışma Alanları (1..9 + Shift+1..9 Taşıma) ────────────────
+    Mod+1             {{ focus-workspace 1; }}
+    Mod+2             {{ focus-workspace 2; }}
+    Mod+3             {{ focus-workspace 3; }}
+    Mod+4             {{ focus-workspace 4; }}
+    Mod+5             {{ focus-workspace 5; }}
+    Mod+6             {{ focus-workspace 6; }}
+    Mod+7             {{ focus-workspace 7; }}
+    Mod+8             {{ focus-workspace 8; }}
+    Mod+9             {{ focus-workspace 9; }}
+    Mod+Shift+1       {{ move-column-to-workspace 1; }}
+    Mod+Shift+2       {{ move-column-to-workspace 2; }}
+    Mod+Shift+3       {{ move-column-to-workspace 3; }}
+    Mod+Shift+4       {{ move-column-to-workspace 4; }}
+    Mod+Shift+5       {{ move-column-to-workspace 5; }}
+    Mod+Shift+6       {{ move-column-to-workspace 6; }}
+    Mod+Shift+7       {{ move-column-to-workspace 7; }}
+    Mod+Shift+8       {{ move-column-to-workspace 8; }}
+    Mod+Shift+9       {{ move-column-to-workspace 9; }}
+
+    // ── Başlatıcılar & SolarUI ─────────────────────────────────────
+    Mod+Space         {{ spawn "solar-shell" "omnibar"; }}
+    Mod+Shift+Space   {{ spawn "solar-shell" "omnibar" "--force"; }}
+    Mod+Alt+Space     allow-inhibiting=false {{ spawn "solar-shell" "live" "--stop"; }}
+    Mod+R             {{ spawn "solar-shell" "route" "launcher"; }}
+    Mod+D             {{ spawn "solar-shell" "route" "launcher"; }}
+    Mod+Return        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Mod+T             {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Ctrl+Alt+T        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Mod+E             {{ spawn "nautilus"; }}
+    Mod+B             {{ spawn "sh" "-c" "command -v google-chrome-stable >/dev/null && exec google-chrome-stable || command -v firefox >/dev/null && exec firefox || exec xdg-open https://www.google.com"; }}
+    Mod+S             {{ spawn "solar-shell" "route" "control-center"; }}
+    Mod+I             {{ spawn "solar-shell" "settings"; }}
+    Mod+Comma         {{ spawn "solar-shell" "route" "settings"; }}
+    Mod+G             {{ spawn "solar-shell" "gamezone"; }}
+    Mod+Shift+M       {{ spawn "solar-shell" "magic-pointer"; }}
+    Mod+Shift+Z       {{ spawn "solar-shell" "time-scrubber"; }}
+    Mod+Shift+T       {{ spawn "solar-shell" "subtitle" "toggle"; }}
+    Mod+Alt+H         {{ spawn "firehub"; }}
+    Mod+F1            {{ spawn "solar-shell" "welcome"; }}
+    Mod+Alt+R         {{ spawn "solar-shell" "supervisor"; }}
+    Mod+Shift+Q       allow-inhibiting=false {{ spawn "solar-shell" "route" "session"; }}
+
+{_COMMON_MEDIA_BINDS}
+
+    // ── Ekran Görüntüsü & Kilit ────────────────────────────────────
+    Print             {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Mod+Shift+S       {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Alt+Print         {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Ctrl+Alt+L        {{ spawn "solar-lock"; }}
+    Mod+Escape        {{ spawn "solar-lock"; }}
+    Ctrl+Alt+Delete   {{ spawn "blaze-system-monitor"; }}
+    Mod+Shift+E       allow-inhibiting=false {{ quit; }}
+}}""",
+    },
+    "macos": {
+        "super_tap": False,
+        "binds": f"""binds {{
+    // BLAZE-OOBE-KEYBIND-PRESET: macos
+    // ── BlazeOS OOBE Preset: macOS ─────────────────────────────────
+    Mod+Space         {{ spawn "solar-shell" "omnibar"; }}
+    Mod+Shift+Space   {{ spawn "solar-shell" "omnibar" "--force"; }}
+    Mod+Alt+Space     allow-inhibiting=false {{ spawn "solar-shell" "live" "--stop"; }}
+    Mod+R             {{ spawn "solar-shell" "route" "launcher"; }}
+    Mod+Q             allow-inhibiting=false {{ close-window; }}
+    Mod+W             allow-inhibiting=false {{ close-window; }}
+    Alt+F4            allow-inhibiting=false {{ close-window; }}
+    Mod+Ctrl+Q        {{ spawn "solar-lock"; }}
+    Mod+L             {{ spawn "solar-lock"; }}
+    Mod+M             {{ maximize-column; }}
+    Mod+H             {{ toggle-window-floating; }}
+    Mod+Ctrl+F        {{ fullscreen-window; }}
+    Mod+F             {{ toggle-window-floating; }}
+    Mod+Comma         {{ spawn "solar-shell" "settings"; }}
+    Mod+I             {{ spawn "solar-shell" "settings"; }}
+
+    // ── Mission Control & Masaüstleri ──────────────────────────────
+    Ctrl+Up           allow-inhibiting=false {{ toggle-overview; }}
+    Mod+Tab           {{ spawn "solar-shell" "route" "window-switcher"; }}
+    Alt+Tab           {{ spawn "solar-shell" "route" "window-switcher"; }}
+    Ctrl+Left         {{ focus-workspace-up; }}
+    Ctrl+Right        {{ focus-workspace-down; }}
+    Mod+Left          {{ focus-column-left; }}
+    Mod+Right         {{ focus-column-right; }}
+    Mod+Up            {{ focus-window-up; }}
+    Mod+Down          {{ focus-window-down; }}
+    Mod+1             {{ focus-workspace 1; }}
+    Mod+2             {{ focus-workspace 2; }}
+    Mod+3             {{ focus-workspace 3; }}
+    Mod+4             {{ focus-workspace 4; }}
+
+    // ── Uygulamalar & SolarUI ──────────────────────────────────────
+    Mod+Return        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Ctrl+Alt+T        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Mod+E             {{ spawn "nautilus"; }}
+    Mod+B             {{ spawn "sh" "-c" "command -v google-chrome-stable >/dev/null && exec google-chrome-stable || command -v firefox >/dev/null && exec firefox || exec xdg-open https://www.google.com"; }}
+    Mod+S             {{ spawn "solar-shell" "route" "control-center"; }}
+    Mod+D             {{ spawn "solar-shell" "route" "dashboard"; }}
+    Mod+G             {{ spawn "solar-shell" "gamezone"; }}
+    Mod+Shift+M       {{ spawn "solar-shell" "magic-pointer"; }}
+    Mod+Shift+Z       {{ spawn "solar-shell" "time-scrubber"; }}
+    Mod+Shift+T       {{ spawn "solar-shell" "subtitle" "toggle"; }}
+    Mod+Alt+H         {{ spawn "firehub"; }}
+    Mod+F1            {{ spawn "solar-shell" "welcome"; }}
+    Mod+Alt+R         {{ spawn "solar-shell" "supervisor"; }}
+    Mod+Shift+Q       allow-inhibiting=false {{ spawn "solar-shell" "route" "session"; }}
+
+{_COMMON_MEDIA_BINDS}
+
+    // ── macOS Ekran Görüntüsü (Cmd+Shift+3 / Cmd+Shift+4) ──────────
+    Mod+Shift+3       {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Mod+Shift+4       {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Print             {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Alt+Print         {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Ctrl+Alt+Delete   {{ spawn "blaze-system-monitor"; }}
+    Mod+Shift+E       allow-inhibiting=false {{ quit; }}
+}}""",
+    },
+    "gnome_kde": {
+        "super_tap": True,
+        "binds": f"""binds {{
+    // BLAZE-OOBE-KEYBIND-PRESET: gnome_kde
+    // ── BlazeOS OOBE Preset: Klasik Linux (GNOME / KDE) ────────────
+    Mod+Left          {{ spawn "solar-shell" "aero-snap" "left"; }}
+    Mod+Right         {{ spawn "solar-shell" "aero-snap" "right"; }}
+    Mod+Up            {{ maximize-column; }}
+    Mod+Down          {{ spawn "solar-shell" "aero-snap" "down"; }}
+    Mod+D             allow-inhibiting=false {{ toggle-overview; }}
+    Alt+F4            allow-inhibiting=false {{ close-window; }}
+    Mod+Q             allow-inhibiting=false {{ close-window; }}
+    Mod+Ctrl+Q        allow-inhibiting=false {{ kill-window; }}
+    Alt+Tab           {{ spawn "solar-shell" "route" "window-switcher"; }}
+    Mod+Tab           allow-inhibiting=false {{ toggle-overview; }}
+    Alt+F2            {{ spawn "solar-shell" "omnibar"; }}
+    Mod+R             {{ spawn "solar-shell" "route" "launcher"; }}
+    Mod+Space         {{ spawn "solar-shell" "omnibar"; }}
+    Mod+Shift+Space   {{ spawn "solar-shell" "omnibar" "--force"; }}
+    Mod+Alt+Space     allow-inhibiting=false {{ spawn "solar-shell" "live" "--stop"; }}
+
+    // ── Çalışma Alanları ───────────────────────────────────────────
+    Mod+Page_Up       {{ focus-workspace-up; }}
+    Mod+Page_Down     {{ focus-workspace-down; }}
+    Ctrl+Alt+Left     {{ focus-workspace-up; }}
+    Ctrl+Alt+Right    {{ focus-workspace-down; }}
+    Mod+1             {{ focus-workspace 1; }}
+    Mod+2             {{ focus-workspace 2; }}
+    Mod+3             {{ focus-workspace 3; }}
+    Mod+4             {{ focus-workspace 4; }}
+    Mod+Shift+F       {{ fullscreen-window; }}
+    Mod+T             {{ toggle-window-floating; }}
+
+    // ── Uygulamalar & SolarUI ──────────────────────────────────────
+    Ctrl+Alt+T        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Mod+Return        {{ spawn "sh" "-c" "command -v kitty >/dev/null && exec kitty || exec alacritty"; }}
+    Mod+E             {{ spawn "nautilus"; }}
+    Mod+H             {{ spawn "firehub"; }}
+    Mod+B             {{ spawn "sh" "-c" "command -v google-chrome-stable >/dev/null && exec google-chrome-stable || command -v firefox >/dev/null && exec firefox || exec xdg-open https://www.google.com"; }}
+    Mod+S             {{ spawn "solar-shell" "route" "control-center"; }}
+    Mod+I             {{ spawn "solar-shell" "settings"; }}
+    Mod+Comma         {{ spawn "solar-shell" "route" "settings"; }}
+    Mod+G             {{ spawn "solar-shell" "gamezone"; }}
+    Mod+Shift+M       {{ spawn "solar-shell" "magic-pointer"; }}
+    Mod+Shift+Z       {{ spawn "solar-shell" "time-scrubber"; }}
+    Mod+Shift+T       {{ spawn "solar-shell" "subtitle" "toggle"; }}
+    Mod+F1            {{ spawn "solar-shell" "welcome"; }}
+    Mod+Alt+R         {{ spawn "solar-shell" "supervisor"; }}
+    Mod+Shift+Q       allow-inhibiting=false {{ spawn "solar-shell" "route" "session"; }}
+
+{_COMMON_MEDIA_BINDS}
+
+    // ── Ekran Görüntüsü & Kilit ────────────────────────────────────
+    Print             {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Shift+Print       {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim -g \\"$(slurp)\\" \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Alt+Print         {{ spawn "sh" "-c" "IMG=$(mktemp --suffix=.png) && grim \\"$IMG\\" && wl-copy < \\"$IMG\\" && swappy -f \\"$IMG\\"; rm -f \\"$IMG\\""; }}
+    Mod+L             {{ spawn "solar-lock"; }}
+    Ctrl+Alt+L        {{ spawn "solar-lock"; }}
+    Ctrl+Alt+Delete   {{ spawn "blaze-system-monitor"; }}
+    Mod+Shift+E       allow-inhibiting=false {{ quit; }}
+}}""",
+    },
+}
+
+
+def _replace_kdl_binds_block(kdl_content, new_binds_block):
+    """Replace the top-level `binds { ... }` block cleanly using brace counting."""
+    m = re.search(r"(?m)^binds[ \t]*\{", kdl_content)
+    if not m:
+        return kdl_content.rstrip() + "\n\n" + new_binds_block + "\n"
+    start = m.start()
+    i = m.end() - 1  # pointing at '{'
+    depth = 0
+    in_str = False
+    escaped = False
+    n = len(kdl_content)
+    while i < n:
+        ch = kdl_content[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "/" and i + 1 < n and kdl_content[i + 1] == "/":
+                nl = kdl_content.find("\n", i + 2)
+                if nl == -1:
+                    break
+                i = nl
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return kdl_content[:start] + new_binds_block + kdl_content[i + 1:]
+        i += 1
+    return kdl_content
+
+
+def apply_keybind_preset_to_niri_kdl(kdl_content, preset):
+    """Apply an OOBE keybinding preset cleanly to a Niri KDL configuration string."""
+    preset = str(preset or "blazeos").strip().lower()
+    if preset not in KEYBIND_PRESET_CONFIGS:
+        preset = "blazeos"
+    spec = KEYBIND_PRESET_CONFIGS[preset]
+
+    # Normalize existing super-tap-spawn directives so there are never duplicates.
+    out = re.sub(r"(?m)^[ \t]*super-tap-spawn[^\n]*\n?", "", kdl_content)
+
+    if spec["super_tap"]:
+        tap_line = 'super-tap-spawn "solar-shell" "route" "launcher"\n'
+        if re.search(r"(?m)^[ \t]*mod-space-tap-spawn", out):
+            out = re.sub(r"(?m)^([ \t]*mod-space-tap-spawn)", tap_line + r"\1", out, count=1)
+        elif re.search(r"(?m)^[ \t]*spawn-at-startup", out):
+            out = re.sub(r"(?m)^([ \t]*spawn-at-startup[^\n]*\n)", r"\1" + tap_line, out, count=1)
+        else:
+            out = tap_line + out
+
+    if spec["binds"]:
+        out = _replace_kdl_binds_block(out, spec["binds"])
+
+    return out
+
 
 def _parse_loopback_peer_uid_from_proc_tcp(lines, want_local, want_rem):
     """Parse /proc/net/tcp lines for an active, non-orphaned loopback client socket UID.
@@ -669,9 +1099,14 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
             appearance = str(data.get("appearance", "dark")).strip().lower()  # "light", "dark", "auto"
             if appearance not in ["light", "dark", "auto"]:
                 appearance = "dark"
+            raw_preset = str(data.get("keybind_preset", "")).strip().lower()
+            if raw_preset in KEYBIND_PRESETS:
+                keybind_preset = raw_preset
+            else:
+                keybind_preset = "windows" if layout == "we10x" else "blazeos"
             acoustic = bool(data.get("acoustic", True))
 
-            print(f"[BLAZE-SETUP] Saving desktop config: user={username}, engine={layout}, appearance={appearance}, theme={theme}")
+            print(f"[BLAZE-SETUP] Saving desktop config: user={username}, engine={layout}, appearance={appearance}, theme={theme}, keybind_preset={keybind_preset}")
 
             theme_mode = "auto" if appearance == "auto" else ("light" if appearance == "light" else "dark")
             we10x_mode = "light" if appearance == "light" else "dark"
@@ -700,6 +1135,7 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
 [shell]
 engine = "{layout}"
 we10x_theme_mode = "{we10x_mode}"
+keybind_preset = "{keybind_preset}"
 
 [appearance]
 preset = "{appearance_preset}"
@@ -777,8 +1213,9 @@ volume = 0.6
                                 niri_content,
                                 count=1
                             )
+                        niri_content = apply_keybind_preset_to_niri_kdl(niri_content, keybind_preset)
                         privileged_write(user_niri, niri_content)
-                        print(f"[BLAZE-SETUP] Updated niri.kdl keyboard: layout={niri_km['layout']}, variant={niri_km['variant']}")
+                        print(f"[BLAZE-SETUP] Updated niri.kdl keyboard: layout={niri_km['layout']}, variant={niri_km['variant']}, keybind_preset={keybind_preset}")
                     except Exception as e:
                         print(f"[BLAZE-SETUP-WARN] Failed to update niri.kdl keyboard: {e}")
 
@@ -809,6 +1246,12 @@ volume = 0.6
                     # Provision clean stock PreWe10xSnapshot + We10X niri.kdl + sharp GTK CSS + We10X settings.ini
                     # so first login boots straight into We10X AND switching later restores stock icon theme/SolarUI!
                     privileged_run(["/usr/bin/solar-shell", "we10x-config", "provision-user", user_home, we10x_mode])
+                    # If the user explicitly chose a non-Windows keybinding preset alongside We10X,
+                    # apply its binds cleanly on top of the provisioned We10X niri.kdl as well.
+                    if keybind_preset != "windows":
+                        we10x_niri = privileged_read(user_niri)
+                        if we10x_niri:
+                            privileged_write(user_niri, apply_keybind_preset_to_niri_kdl(we10x_niri, keybind_preset))
                 else:
                     prefer_dark_val = "0" if appearance == "light" else "1"
                     for gtk_ver in ["gtk-3.0", "gtk-4.0"]:
@@ -869,6 +1312,11 @@ font-name='DM Sans 10'
             layout = str(data.get("layout", "noctalia")).strip().lower()
             if layout not in ["noctalia", "caelestia", "end4-pc", "ii-p3drovfx", "we10x"]:
                 layout = "noctalia"
+            raw_finish_preset = str(data.get("keybind_preset", "")).strip().lower()
+            if raw_finish_preset in KEYBIND_PRESETS:
+                keybind_preset = raw_finish_preset
+            else:
+                keybind_preset = "windows" if layout == "we10x" else "blazeos"
 
             selected_desktop = "solarui.desktop"
             try:
@@ -887,7 +1335,7 @@ font-name='DM Sans 10'
 
             # Write the completion marker only after every required setting
             # succeeds. Otherwise a partial failure permanently skips OOBE.
-            setup_info = f"setup_completed_at={time.ctime()}\nusername={username}\nfullname={fullname}\nhostname={hostname}\nlayout={layout}\n"
+            setup_info = f"setup_completed_at={time.ctime()}\nusername={username}\nfullname={fullname}\nhostname={hostname}\nlayout={layout}\nkeybind_preset={keybind_preset}\n"
 
             # 2. Hostname check & ensure
             if hostname:
