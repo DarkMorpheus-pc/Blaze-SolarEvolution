@@ -173,6 +173,7 @@ pub fn write_pending_recovery(
 ) -> Result<()> {
     paths.ensure_dirs()?;
     let _lock = open_lock(&paths.lock_path)?;
+    _lock.lock()?;
     reject_if_symlink(&paths.pending_path)?;
     let payload = serde_json::to_vec_pretty(pending).map_err(to_io_err)?;
     atomic_write(&paths.pending_path, &payload)?;
@@ -202,6 +203,7 @@ pub fn consume_pending_revival_if_valid(
     }
     paths.ensure_dirs()?;
     let _lock = open_lock(&paths.lock_path)?;
+    _lock.lock()?;
     reject_if_symlink(&paths.pending_path)?;
 
     let raw = fs::read_to_string(&paths.pending_path)?;
@@ -261,6 +263,7 @@ pub fn dismiss_pending_notice(paths: &FreezeGuardPaths) -> Result<bool> {
     }
     paths.ensure_dirs()?;
     let _lock = open_lock(&paths.lock_path)?;
+    _lock.lock()?;
     reject_if_symlink(&paths.pending_path)?;
     let raw = fs::read_to_string(&paths.pending_path)?;
     let mut marker: FreezeRecoveryPending = serde_json::from_str(&raw).map_err(to_io_err)?;

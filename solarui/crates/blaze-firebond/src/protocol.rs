@@ -389,6 +389,20 @@ pub fn complete_pairing(
     if offer.device_id == store.local_device_id {
         return Err("Refused self-pairing with local device_id".to_string());
     }
+    if let Some(existing) = store.peers.get(&offer.device_id) {
+        if existing.revoked {
+            return Err(format!(
+                "Refused re-pairing previously revoked peer_id '{}'; remove explicitly first",
+                offer.device_id
+            ));
+        }
+        if existing.static_pub_hex != offer.static_pub_hex {
+            return Err(format!(
+                "Refused silently overwriting existing peer_id '{}' with a different public key",
+                offer.device_id
+            ));
+        }
+    }
     let mut local_sec = store.local_static_secret()?;
     let local_pub = store.local_static_pub()?;
     let peer_pub: [u8; 32] = hex_decode(&offer.static_pub_hex)?

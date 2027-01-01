@@ -11,7 +11,9 @@ fi
 # Primary unified dispatcher: tries active native shell lock (with 1.5s confirmation)
 # and guarantees unified /usr/share/quickshell/blaze-lock fallback.
 if command -v solar-shell >/dev/null 2>&1; then
-    exec solar-shell lock "$@"
+    if solar-shell lock "$@"; then
+        exit 0
+    fi
 fi
 
 if [ -f /usr/share/quickshell/blaze-lock/shell.qml ]; then
@@ -42,7 +44,8 @@ if [ -f /usr/share/quickshell/blaze-lock/shell.qml ]; then
     fi
 fi
 
-if command -v noctalia >/dev/null 2>&1 && pgrep -u "$USER" -x noctalia >/dev/null 2>&1; then
+LOCK_USER="${USER:-$(id -un 2>/dev/null || echo "")}"
+if command -v noctalia >/dev/null 2>&1 && [ -n "$LOCK_USER" ] && pgrep -u "$LOCK_USER" -x noctalia >/dev/null 2>&1; then
     exec noctalia msg session lock
 elif command -v swaylock >/dev/null 2>&1; then
     exec swaylock -f

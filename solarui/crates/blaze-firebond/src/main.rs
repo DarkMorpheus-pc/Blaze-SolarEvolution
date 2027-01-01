@@ -291,13 +291,26 @@ async fn main() -> anyhow::Result<()> {
                 bind
             );
 
+            let conn_sem = Arc::new(tokio::sync::Semaphore::new(64));
             loop {
-                let (sock, peer_addr) = listener.accept().await?;
+                let (sock, peer_addr) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        tracing::warn!("FireBond accept error (retrying): {}", err);
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                    tracing::warn!("FireBond connection limit reached; rejecting {}", peer_addr);
+                    continue;
+                };
                 let sp = store_path.clone();
                 let hn = host_name.clone();
                 let dd = dest_dir.clone();
                 let ss = sync_state.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let Ok(store) = TrustStore::load_or_create_at(&sp, &hn) else {
                         return;
                     };
