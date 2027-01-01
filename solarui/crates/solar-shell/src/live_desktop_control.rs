@@ -405,10 +405,13 @@ pub fn is_blocked_key_combo(raw: &str) -> bool {
     if has_super && has_alt && key == "space" {
         return true;
     }
+    if has_super && matches!(key, "enter" | "d" | "space" | "t") {
+        return true;
+    }
     if has_super && has_shift && matches!(key, "e" | "q") {
         return true;
     }
-    if has_alt && !has_ctrl && key == "f4" {
+    if has_alt && !has_ctrl && matches!(key, "f2" | "f4") {
         return true;
     }
     // Disallow unmapped keys

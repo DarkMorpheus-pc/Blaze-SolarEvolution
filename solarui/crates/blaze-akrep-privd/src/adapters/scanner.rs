@@ -377,7 +377,7 @@ impl ClamdUnixSocketScanner {
             let canon = resolve_and_validate_scan_path(&target_owned.to_string_lossy(), None)?;
             let f = OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
                 .open(&canon)
                 .map_err(|e| {
                     if e.raw_os_error() == Some(libc::ELOOP) {

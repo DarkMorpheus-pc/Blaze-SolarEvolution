@@ -900,9 +900,16 @@ pub fn extract_urls_from_prompt(prompt: &str) -> Vec<String> {
 }
 
 fn curl_get_text(url: &str, accept: Option<&str>, max_secs: &str) -> Result<String, String> {
+    if !is_safe_web_url(url) {
+        return Err(format!("Güvenli olmayan URL reddedildi: {}", url));
+    }
     let mut cmd = Command::new("/usr/bin/curl");
     cmd.args([
-        "-fsSL",
+        "-fsS",
+        "--proto",
+        "=https,http",
+        "--max-redirs",
+        "0",
         "--connect-timeout",
         "6",
         "--max-time",
@@ -915,7 +922,7 @@ fn curl_get_text(url: &str, accept: Option<&str>, max_secs: &str) -> Result<Stri
     if let Some(acc) = accept {
         cmd.args(["-H", &format!("Accept: {}", acc)]);
     }
-    cmd.arg(url);
+    cmd.arg("--").arg(url);
     let out = cmd
         .output()
         .map_err(|e| format!("URL isteği başlatılamadı: {}", e))?;

@@ -6543,7 +6543,21 @@ Even if page content was fetched below, open and inspect it with [BROWSER: open 
                     }
                     AgentToolCall::DelegateExternalAgent { backend, prompt } => {
                         let label = t("Harici Ajan", "External Agent");
-                        if let Some(kind) = crate::coding_bridge::ExternalAgentKind::parse_backend(&backend) {
+                        if cfg.ai_privacy_consent_scope == solar_common::AiPrivacyConsentScope::LocalOnly
+                            || crate::ai_privacy::ensure_cyber_web_intel_allowed(cfg).is_err()
+                        {
+                            let msg = t(
+                                "KVKK LocalOnly / Siber Mod gizlilik kalkanı aktif: harici bulut ajan delegasyonu engellendi.",
+                                "KVKK LocalOnly / Cyber Mode privacy shield active: external cloud agent delegation blocked.",
+                            );
+                            tool_steps.push(AgentToolStepLog {
+                                tool: label.to_string(),
+                                target: backend.clone(),
+                                status: t("Engellendi", "Blocked").to_string(),
+                                preview: msg.to_string(),
+                            });
+                            tool_feedback = format!("[AJAN_DELEGE ENGELLENDI]: {}", msg);
+                        } else if let Some(kind) = crate::coding_bridge::ExternalAgentKind::parse_backend(&backend) {
                         // Writes only when /plan is off, Cyber Mode is off, AND permission tier is Auto/Turbo.
                         let write_allowed = external_agent_write_allowed(cfg, is_plan_mode);
                         let cwd = active_project_path
@@ -6974,16 +6988,24 @@ write a complete, thorough, helpful final response to the user."
     let no_chat_tag_text = strip_chat_search_tags(&raw_reply);
     let (no_grill_text, grill_cards) = extract_grill_cards_from_reply(&no_chat_tag_text);
     let (no_plan_text, plan_cards) = extract_plan_cards_from_reply(&no_grill_text, &brain);
-    let (no_learn_text, learned_facts) = extract_learned_tags_from_reply(&no_plan_text, &brain);
+    let (no_learn_text, learned_facts) = if !is_plan_mode {
+        extract_learned_tags_from_reply(&no_plan_text, &brain)
+    } else {
+        (no_plan_text, Vec::new())
+    };
     let char_slug = CharacterBrainStore::character_slug(cfg);
     let char_display = cfg.effective_companion_name();
-    let (no_char_learn_text, character_learnings) = extract_and_store_character_learnings(
-        &no_learn_text,
-        &char_brain,
-        &char_slug,
-        &char_display,
-        cfg.ai_local_memory_enabled,
-    );
+    let (no_char_learn_text, character_learnings) = if !is_plan_mode {
+        extract_and_store_character_learnings(
+            &no_learn_text,
+            &char_brain,
+            &char_slug,
+            &char_display,
+            cfg.ai_local_memory_enabled,
+        )
+    } else {
+        (no_learn_text, Vec::new())
+    };
     let (no_mem_text, mut extracted_facts) = extract_memory_tags_from_reply(&no_char_learn_text);
     for lf in learned_facts {
         if !extracted_facts.iter().any(|e| e == &lf) {

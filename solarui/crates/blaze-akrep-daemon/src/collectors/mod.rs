@@ -85,8 +85,13 @@ pub async fn collect_snapshot(dbus_conn: Option<&Connection>) -> AkrepSnapshot {
 
     let preload_state = if Path::new("/etc/ld.so.preload").exists() {
         let raw = fs::read_to_string("/etc/ld.so.preload").unwrap_or_default();
-        if raw.trim().is_empty() || raw.contains("libsolar_brand.so") {
-            "Doğrulandı (yalnızca libsolar_brand.so)".to_string()
+        let entries: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        if entries.is_empty() || entries.iter().all(|e| *e == "/usr/lib64/libsolar_brand.so") {
+            "Doğrulandı (yalnızca /usr/lib64/libsolar_brand.so)".to_string()
         } else {
             "UYARI: Beklenmeyen ld.so.preload kaydı!".to_string()
         }

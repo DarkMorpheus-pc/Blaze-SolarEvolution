@@ -159,6 +159,20 @@ pub fn validate_outbound_feed_url(raw: &str) -> Result<String, String> {
         if authority.is_empty() || authority.contains('@') {
             return Err("HTTPS URL missing valid authority".to_string());
         }
+        let host = authority
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim_matches(['[', ']'])
+            .to_ascii_lowercase();
+        if matches!(host.as_str(), "localhost" | "0.0.0.0" | "::1")
+            || host.starts_with("127.")
+            || host.starts_with("169.254.")
+            || host.starts_with("10.")
+            || host.starts_with("192.168.")
+        {
+            return Err("HTTPS feed URL must not target loopback or link-local/private hosts".to_string());
+        }
         return Ok(trimmed.to_string());
     }
     if lower.starts_with("http://") && solar_common::config::is_loopback_http_url(trimmed) {
