@@ -95,9 +95,10 @@ class AuditRegressions(unittest.TestCase):
         self.assertIn('Yalnızca masaüstü ortamı', webui)
         self.assertIn('Tüm masaüstü uygulamaları', webui)
         self.assertIn('SolarUI kaldırılsın mı?', webui)
-        self.assertIn('/tmp/anaconda_desktop_profile', webui)
-        self.assertIn('/tmp/anaconda_remove_solarui', webui)
-        self.assertIn('/tmp/anaconda_usage_profile', webui)
+        self.assertIn('/run/anaconda/choices/desktop_profile', webui)
+        self.assertIn('/run/anaconda/choices/remove_solarui', webui)
+        self.assertIn('/run/anaconda/choices/usage_profile', webui)
+        self.assertNotIn('/tmp/anaconda_', webui)
         for profile in ('light', 'daily', 'office', 'gaming', 'standard', 'developer'):
             self.assertIn(f'"{profile}"', webui)
         self.assertNotIn('{id:"hyprland",name:"Hyprland"', webui)

@@ -14,6 +14,148 @@ import re
 import queue
 import pwd
 import shlex
+import shutil
+import tempfile
+
+
+def merge_accountsservice_user(
+    existing_text,
+    session_name,
+    session_type,
+    default_icon="/usr/share/icons/hicolor/256x256/apps/solarui.png",
+):
+    """Update only Session/SessionType/XSession inside [User], preserving RealName, Icon, Language, etc."""
+    lines = (existing_text or "").splitlines()
+    out = []
+    in_user = False
+    saw_user = False
+    updated = {"Session": False, "SessionType": False, "XSession": False}
+    has_icon = False
+
+    def flush_missing_user_keys():
+        if not updated["Session"]:
+            out.append(f"Session={session_name}")
+        if not updated["SessionType"]:
+            out.append(f"SessionType={session_type}")
+        if not updated["XSession"]:
+            out.append(f"XSession={session_name}")
+        if not has_icon and default_icon:
+            out.append(f"Icon={default_icon}")
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_user:
+                flush_missing_user_keys()
+            in_user = stripped == "[User]"
+            if in_user:
+                saw_user = True
+            out.append(line)
+            continue
+        if in_user and "=" in line and not stripped.startswith("#"):
+            key = line.split("=", 1)[0].strip()
+            if key == "Session":
+                out.append(f"Session={session_name}")
+                updated["Session"] = True
+                continue
+            if key == "SessionType":
+                out.append(f"SessionType={session_type}")
+                updated["SessionType"] = True
+                continue
+            if key == "XSession":
+                out.append(f"XSession={session_name}")
+                updated["XSession"] = True
+                continue
+            if key == "Icon":
+                has_icon = True
+        out.append(line)
+
+    if in_user:
+        flush_missing_user_keys()
+    elif not saw_user:
+        if out and out[-1].strip():
+            out.append("")
+        out.append("[User]")
+        flush_missing_user_keys()
+
+    return "\n".join(out) + "\n"
+
+
+def apply_desktop_session_privileged(
+    username,
+    session_name,
+    session_type,
+    session_desktop,
+    accounts_dir="/var/lib/AccountsService/users",
+    selected_session_path="/etc/blazeos-selected-session",
+    gdm_conf_path="/etc/gdm/custom.conf",
+    verify_passwd=True,
+):
+    """Confined AccountsService & session updater invoked via pkexec --apply-session (before GTK imports)."""
+    username = str(username).strip()
+    session_name = str(session_name).strip()
+    session_type = str(session_type).strip()
+    session_desktop = str(session_desktop).strip()
+    if (
+        not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}\$?", username)
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", session_name)
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", session_desktop)
+        or session_type not in ("wayland", "x11")
+    ):
+        raise ValueError("Invalid username or session identifier")
+    if verify_passwd:
+        pwd.getpwnam(username)
+
+    os.makedirs(accounts_dir, exist_ok=True)
+    acc_path = os.path.join(accounts_dir, username)
+    if os.path.islink(acc_path):
+        raise ValueError("Refusing to follow symlink for AccountsService user file")
+
+    existing = ""
+    if os.path.exists(acc_path):
+        fd_in = os.open(acc_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd_in, "r", encoding="utf-8", errors="replace") as f:
+            existing = f.read()
+
+    merged = merge_accountsservice_user(existing, session_name, session_type)
+    fd, tmp = tempfile.mkstemp(prefix=".acc-", dir=accounts_dir)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as tf:
+            tf.write(merged)
+        if os.path.islink(acc_path):
+            raise ValueError("Refusing to replace symlink for AccountsService user file")
+        os.replace(tmp, acc_path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+    if shutil.which("restorecon"):
+        subprocess.run(
+            ["restorecon", "-F", acc_path],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    if selected_session_path:
+        with open(selected_session_path, "w", encoding="utf-8") as sf:
+            sf.write(session_desktop + "\n")
+
+    if gdm_conf_path and os.path.isfile(gdm_conf_path) and not os.path.islink(gdm_conf_path):
+        with open(gdm_conf_path, "r", encoding="utf-8", errors="replace") as gf:
+            gtxt = gf.read()
+        new_gtxt = re.sub(r"(?m)^DefaultSession=.*$", f"DefaultSession={session_desktop}", gtxt)
+        if new_gtxt != gtxt:
+            with open(gdm_conf_path, "w", encoding="utf-8") as gf:
+                gf.write(new_gtxt)
+
+
+# Handle privileged --apply-session BEFORE importing GTK4/Adwaita so root never loads GUI libraries.
+if __name__ == "__main__" and len(sys.argv) == 6 and sys.argv[1] == "--apply-session":
+    apply_desktop_session_privileged(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+    sys.exit(0)
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -766,30 +908,36 @@ class BlazeControlWindow(Adw.PreferencesWindow):
     def get_current_session(self):
         return self.detect_current_session()
 
+    merge_accountsservice_user = staticmethod(merge_accountsservice_user)
+
     def set_desktop_session(self, de):
         user = pwd.getpwuid(os.getuid()).pw_name
-        session_name = de["session"]
-        session_desktop = de["session_desktop"]
-        session_type = de["session_type"]
-        acc_file = f"/var/lib/AccountsService/users/{user}"
-        content = f"[User]\nSession={session_name}\nSessionType={session_type}\nXSession={session_name}\nIcon=/usr/share/icons/hicolor/256x256/apps/solarui.png\n"
-
-        # Quote the path before constructing the privileged shell command.
-        acc_file = shlex.quote(acc_file)
-        session_desktop_q = shlex.quote(session_desktop)
+        session_name = str(de["session"]).strip()
+        session_desktop = str(de["session_desktop"]).strip()
+        session_type = str(de["session_type"]).strip()
+        if (
+            not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}\$?", user)
+            or not re.fullmatch(r"[A-Za-z0-9._-]+", session_name)
+            or not re.fullmatch(r"[A-Za-z0-9._-]+", session_desktop)
+            or session_type not in ("wayland", "x11")
+        ):
+            self.show_toast("Geçersiz oturum tanımı." if self.is_tr else "Invalid session identifier.")
+            return
 
         def do_write():
-            script = (
-                f"mkdir -p /var/lib/AccountsService/users && "
-                f"cat > {acc_file} << 'EOF'\n{content}EOF\n"
-                f"chmod 0600 {acc_file}\n"
-                f"restorecon -F {acc_file} 2>/dev/null || true\n"
-                f"printf '%s\\n' {session_desktop_q} > /etc/blazeos-selected-session\n"
-                f"if [ -f /etc/gdm/custom.conf ]; then "
-                f"  sed -i 's/^DefaultSession=.*/DefaultSession={session_desktop}/' /etc/gdm/custom.conf 2>/dev/null || true; "
-                f"fi\n"
+            res = subprocess.run(
+                [
+                    "pkexec",
+                    os.path.abspath(__file__),
+                    "--apply-session",
+                    user,
+                    session_name,
+                    session_type,
+                    session_desktop,
+                ],
+                capture_output=True,
+                text=True,
             )
-            res = subprocess.run(["pkexec", "sh", "-c", script], capture_output=True, text=True)
             if res.returncode == 0:
                 msg = (f"Varsayılan masaüstü {de['name']} olarak ayarlandı. Oturumu kapattığınızda geçerli olur."
                        if self.is_tr else f"Default session set to {de['name']}. Active on next login.")

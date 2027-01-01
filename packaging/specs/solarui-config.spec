@@ -199,7 +199,7 @@ PY
 /usr/share/polkit-1/actions/tr.com.blazeos.SddmSyncWallpaper.policy
 /usr/share/polkit-1/rules.d/50-blazeos-power-control.rules
 /usr/share/polkit-1/rules.d/50-blazeos-sddm-wallpaper.rules
-/usr/share/wayland-sessions/solarui.desktop
+%config(noreplace) /usr/share/wayland-sessions/solarui.desktop
 /usr/share/xdg-desktop-portal/portals/blazeos.portal
 /usr/share/xdg-desktop-portal/solarui-portals.conf
 
@@ -213,6 +213,12 @@ fi
 # Remove legacy mismatched wants symlink created by older blazeos-postinstall versions.
 if [ "$(readlink /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || true)" = "/usr/lib/systemd/system/sddm.service" ]; then
     rm -f /etc/systemd/system/multi-user.target.wants/display-manager.service 2>/dev/null || :
+fi
+# Preserve user opt-out of SolarUI desktop session across package upgrades.
+if [ -f /etc/blazeos-solarui-removed ] && [ -f /usr/share/wayland-sessions/solarui.desktop ]; then
+    if ! grep -qx 'Hidden=true' /usr/share/wayland-sessions/solarui.desktop 2>/dev/null; then
+        sed -i '/^NoDisplay=/d;/^Hidden=/d;/^\[Desktop Entry\]$/a NoDisplay=true\nHidden=true' /usr/share/wayland-sessions/solarui.desktop 2>/dev/null || :
+    fi
 fi
 
 %posttrans

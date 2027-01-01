@@ -23,7 +23,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{mpsc as tokio_mpsc, watch};
+
+enum WebDavCmd {
+    Sync(BsmConfig, std::sync::mpsc::Sender<Result<Option<u16>>>),
+    Stop(std::sync::mpsc::Sender<()>),
+}
 
 const MAX_DAEMON_REQ_BYTES: u64 = 256 * 1024;
 const MAX_DAEMON_CLIENTS: usize = 32;
@@ -78,9 +83,10 @@ pub struct DaemonState {
     pub paths: BsmPaths,
     pub cfg: Mutex<BsmConfig>,
     pub streamer: WindowStreamer,
-    pub webdav_port: Mutex<Option<u16>>,
+    pub webdav_port: Arc<Mutex<Option<u16>>>,
     pub webdav_token: String,
     pub shutdown_tx: watch::Sender<bool>,
+    webdav_cmd_tx: Option<tokio_mpsc::UnboundedSender<WebDavCmd>>,
 }
 
 fn ensure_webdav_token(paths: &BsmPaths) -> Result<String> {
@@ -115,6 +121,13 @@ fn ensure_webdav_token(paths: &BsmPaths) -> Result<String> {
 
 impl DaemonState {
     pub fn new(paths: BsmPaths) -> Result<(Arc<Self>, watch::Receiver<bool>)> {
+        Self::new_with_webdav_ctrl(paths, None)
+    }
+
+    fn new_with_webdav_ctrl(
+        paths: BsmPaths,
+        webdav_cmd_tx: Option<tokio_mpsc::UnboundedSender<WebDavCmd>>,
+    ) -> Result<(Arc<Self>, watch::Receiver<bool>)> {
         paths.ensure_dirs()?;
         let cfg = BsmConfig::load(&paths);
         let webdav_token = ensure_webdav_token(&paths)?;
@@ -125,12 +138,34 @@ impl DaemonState {
                 paths,
                 cfg: Mutex::new(cfg),
                 streamer,
-                webdav_port: Mutex::new(None),
+                webdav_port: Arc::new(Mutex::new(None)),
                 webdav_token,
                 shutdown_tx: tx,
+                webdav_cmd_tx,
             }),
             rx,
         ))
+    }
+
+    fn sync_webdav(&self, cfg: &BsmConfig) -> Result<Option<u16>> {
+        let Some(ref tx) = self.webdav_cmd_tx else {
+            return Ok(*self.webdav_port.lock().unwrap());
+        };
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        tx.send(WebDavCmd::Sync(cfg.clone(), reply_tx))
+            .map_err(|_| anyhow::anyhow!("WebDAV supervisor channel closed"))?;
+        reply_rx
+            .recv_timeout(Duration::from_secs(10))
+            .context("timed out waiting for WebDAV server state sync")?
+    }
+
+    fn stop_webdav(&self) {
+        if let Some(ref tx) = self.webdav_cmd_tx {
+            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+            if tx.send(WebDavCmd::Stop(reply_tx)).is_ok() {
+                let _ = reply_rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
     }
 
     pub fn dispatch(&self, req: &DaemonRequest) -> DaemonResponse {
@@ -236,8 +271,28 @@ impl DaemonState {
                 if let Some(cc) = req.args["ctrl_as_command"].as_bool() {
                     cfg.ctrl_as_command = cc;
                 }
+                let mut webdav_changed = false;
                 if let Some(wd) = req.args["webdav_enabled"].as_bool() {
+                    if cfg.webdav_enabled != wd {
+                        webdav_changed = true;
+                    }
                     cfg.webdav_enabled = wd;
+                }
+                if !req.args["webdav_port"].is_null() {
+                    let raw_port = req.args["webdav_port"]
+                        .as_u64()
+                        .context("invalid webdav_port (must be an integer 0..=65535)")?;
+                    let p = u16::try_from(raw_port)
+                        .map_err(|_| anyhow::anyhow!("webdav_port {raw_port} out of valid range 0..=65535"))?;
+                    if cfg.webdav_port != p {
+                        webdav_changed = true;
+                    }
+                    cfg.webdav_port = p;
+                }
+                if webdav_changed {
+                    // Apply runtime bind/stop BEFORE persisting so a failed bind (e.g. EADDRINUSE)
+                    // never leaves broken config on disk or kills an already-working listener.
+                    self.sync_webdav(&cfg)?;
                 }
                 cfg.save(&self.paths)?;
                 *self.cfg.lock().unwrap() = cfg.clone();
@@ -312,8 +367,23 @@ impl DaemonState {
                     "shared_folders": cfg.shared_folders,
                 }))
             }
+            "webdav_reload" => {
+                let reloaded = BsmConfig::load(&self.paths);
+                *self.cfg.lock().unwrap() = reloaded.clone();
+                self.streamer.update_config(reloaded.clone());
+                let port = self.sync_webdav(&reloaded)?;
+                Ok(json!({
+                    "enabled": reloaded.webdav_enabled,
+                    "port": port,
+                    "auth_user": "bsm",
+                    "auth_token": self.webdav_token,
+                    "guest_url": port.map(|p| format!("http://bsm:{}@10.0.2.2:{p}/", self.webdav_token)),
+                    "shared_folders": reloaded.shared_folders,
+                }))
+            }
             "shutdown_daemon" => {
                 self.streamer.stop();
+                self.stop_webdav();
                 let _ = self.shutdown_tx.send(true);
                 Ok(json!({ "shutting_down": true }))
             }
@@ -339,22 +409,91 @@ async fn run_daemon_server(paths: BsmPaths) -> Result<()> {
         let _ = fs::remove_file(&paths.control_socket);
     }
 
-    let (state, shutdown_rx) = DaemonState::new(paths.clone())?;
+    let (wd_cmd_tx, mut wd_cmd_rx) = tokio_mpsc::unbounded_channel::<WebDavCmd>();
+    let (state, shutdown_rx) = DaemonState::new_with_webdav_ctrl(paths.clone(), Some(wd_cmd_tx))?;
 
-    // Start WebDAV server if enabled.
-    let cfg_snap = state.cfg.lock().unwrap().clone();
-    let mut webdav_handle = None;
-    if cfg_snap.webdav_enabled && !cfg_snap.shared_folders.is_empty() {
-        if let Ok((port, handle)) = WebDavServer::start(
-            cfg_snap.webdav_port,
-            cfg_snap.shared_folders.clone(),
-            Some(state.webdav_token.clone()),
-            shutdown_rx.clone(),
-        )
-        .await
-        {
-            *state.webdav_port.lock().unwrap() = Some(port);
-            webdav_handle = Some(handle);
+    let wd_port_arc = state.webdav_port.clone();
+    let wd_token = state.webdav_token.clone();
+    let webdav_supervisor = tokio::spawn(async move {
+        let mut active: Option<(u16, watch::Sender<bool>, tokio::task::JoinHandle<()>)> = None;
+        while let Some(cmd) = wd_cmd_rx.recv().await {
+            match cmd {
+                WebDavCmd::Stop(reply) => {
+                    if let Some((_, tx, h)) = active.take() {
+                        let _ = tx.send(true);
+                        let _ = h.await;
+                    }
+                    *wd_port_arc.lock().unwrap() = None;
+                    let _ = reply.send(());
+                }
+                WebDavCmd::Sync(cfg, reply) => {
+                    let active_folders: Vec<_> = cfg
+                        .shared_folders
+                        .iter()
+                        .filter(|f| !f.disabled)
+                        .cloned()
+                        .collect();
+                    if !cfg.webdav_enabled || active_folders.is_empty() {
+                        if let Some((_, tx, h)) = active.take() {
+                            let _ = tx.send(true);
+                            let _ = h.await;
+                        }
+                        *wd_port_arc.lock().unwrap() = None;
+                        let _ = reply.send(Ok(None));
+                        continue;
+                    }
+
+                    // If we are re-binding to the exact same fixed port currently held by us,
+                    // we must stop our own listener first; otherwise bind the new listener FIRST
+                    // so a bind error (EADDRINUSE) leaves the existing working listener alive.
+                    let same_fixed_port = active
+                        .as_ref()
+                        .is_some_and(|(p, _, _)| cfg.webdav_port != 0 && *p == cfg.webdav_port);
+                    if same_fixed_port {
+                        if let Some((_, tx, h)) = active.take() {
+                            let _ = tx.send(true);
+                            let _ = h.await;
+                        }
+                        *wd_port_arc.lock().unwrap() = None;
+                    }
+
+                    let (tx, rx) = watch::channel(false);
+                    let res = match WebDavServer::start(
+                        cfg.webdav_port,
+                        active_folders,
+                        Some(wd_token.clone()),
+                        rx,
+                    )
+                    .await
+                    {
+                        Ok((port, handle)) => {
+                            if let Some((_, old_tx, old_h)) = active.take() {
+                                let _ = old_tx.send(true);
+                                let _ = old_h.await;
+                            }
+                            *wd_port_arc.lock().unwrap() = Some(port);
+                            active = Some((port, tx, handle));
+                            Ok(Some(port))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    let _ = reply.send(res);
+                }
+            }
+        }
+        if let Some((_, tx, h)) = active.take() {
+            let _ = tx.send(true);
+            let _ = h.await;
+        }
+        *wd_port_arc.lock().unwrap() = None;
+    });
+
+    // Start WebDAV server if enabled at boot.
+    {
+        let cfg_snap = state.cfg.lock().unwrap().clone();
+        if let Some(ref tx) = state.webdav_cmd_tx {
+            let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+            let _ = tx.send(WebDavCmd::Sync(cfg_snap, reply_tx));
         }
     }
 
@@ -434,9 +573,12 @@ async fn run_daemon_server(paths: BsmPaths) -> Result<()> {
     }
 
     state.streamer.stop();
-    if let Some(h) = webdav_handle {
-        let _ = h.await;
+    if let Some(ref tx) = state.webdav_cmd_tx {
+        let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+        let _ = tx.send(WebDavCmd::Stop(reply_tx));
     }
+    drop(state);
+    let _ = webdav_supervisor.await;
     let _ = fs::remove_file(&paths.control_socket);
     let _ = fs::remove_file(&paths.daemon_pid_file);
     Ok(())
@@ -533,5 +675,129 @@ mod tests {
 
         handle.await.unwrap().unwrap();
         assert!(!paths.control_socket.exists());
+    }
+
+    #[tokio::test]
+    async fn daemon_webdav_toggle_starts_and_stops_listener() {
+        let tmp = tempfile::tempdir().unwrap();
+        let share_dir = tmp.path().join("share");
+        std::fs::create_dir_all(&share_dir).unwrap();
+        let paths = BsmPaths::from_roots(
+            tmp.path().join("data"),
+            tmp.path().join("cache"),
+            tmp.path().join("config"),
+            tmp.path().join("run"),
+        );
+        paths.ensure_dirs().unwrap();
+        let cfg = BsmConfig {
+            webdav_enabled: true,
+            webdav_port: 0,
+            shared_folders: vec![crate::SharedFolderEntry {
+                alias: "Share".into(),
+                host_path: share_dir,
+                readonly: false,
+                disabled: false,
+            }],
+            ..Default::default()
+        };
+        cfg.save(&paths).unwrap();
+
+        let p_srv = paths.clone();
+        let handle = tokio::spawn(async move { run_daemon_server(p_srv).await });
+
+        for _ in 0..40 {
+            if paths.control_socket.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        // Wait briefly for initial async WebDAV startup.
+        let mut initial_port = None;
+        for _ in 0..20 {
+            let p_cli = paths.clone();
+            let wd = tokio::task::spawn_blocking(move || {
+                daemon_call(&p_cli, "webdav_status", json!({}))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            if let Some(p) = wd.data["port"].as_u64() {
+                initial_port = Some(p as u16);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let port1 = initial_port.expect("WebDAV server did not bind on daemon startup");
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", port1))
+                .await
+                .is_ok(),
+            "expected WebDAV listener to accept TCP on port {port1}"
+        );
+
+        // Disable WebDAV via set_config -> listener MUST actually shut down.
+        let p_cli = paths.clone();
+        let off = tokio::task::spawn_blocking(move || {
+            daemon_call(&p_cli, "set_config", json!({ "webdav_enabled": false }))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(off.ok, "set_config disable failed: {:?}", off.error);
+
+        let p_cli = paths.clone();
+        let wd_off = tokio::task::spawn_blocking(move || {
+            daemon_call(&p_cli, "webdav_status", json!({}))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(wd_off.data["enabled"], false);
+        assert!(wd_off.data["port"].is_null());
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", port1))
+                .await
+                .is_err(),
+            "WebDAV listener STILL accepted connections on port {port1} after disable!"
+        );
+
+        // Re-enable WebDAV via set_config -> listener MUST restart and accept connections.
+        let p_cli = paths.clone();
+        let on = tokio::task::spawn_blocking(move || {
+            daemon_call(&p_cli, "set_config", json!({ "webdav_enabled": true }))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(on.ok, "set_config enable failed: {:?}", on.error);
+
+        let p_cli = paths.clone();
+        let wd_on = tokio::task::spawn_blocking(move || {
+            daemon_call(&p_cli, "webdav_status", json!({}))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(wd_on.data["enabled"], true);
+        let port2 = wd_on.data["port"]
+            .as_u64()
+            .expect("WebDAV port missing after re-enable") as u16;
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", port2))
+                .await
+                .is_ok(),
+            "expected restarted WebDAV listener on port {port2}"
+        );
+
+        let p_cli = paths.clone();
+        let stop = tokio::task::spawn_blocking(move || {
+            daemon_call(&p_cli, "shutdown_daemon", json!({}))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(stop.ok);
+        handle.await.unwrap().unwrap();
     }
 }

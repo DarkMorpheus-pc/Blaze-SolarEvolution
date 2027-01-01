@@ -375,12 +375,14 @@ shutdown
 cat > /tmp/akrep_gate.ks <<'KS'
 {ks_content}KS
 rm -f /tmp/akrep_ks.rc /tmp/akrep_ks.log
-printf 'solarui' > /tmp/anaconda_desktop_choice
-printf 'grub2' > /tmp/anaconda_bootloader_choice
-printf 'minimal' > /tmp/anaconda_bere_vault_mode
-printf 'minimal' > /tmp/anaconda_desktop_profile
-printf 'standard' > /tmp/anaconda_usage_profile
-printf 'no' > /tmp/anaconda_remove_solarui
+install -d -m 0700 -o root -g root /run/anaconda/choices
+printf 'solarui' > /run/anaconda/choices/desktop_choice
+printf 'grub2' > /run/anaconda/choices/bootloader_choice
+printf 'minimal' > /run/anaconda/choices/bere_vault_mode
+printf 'minimal' > /run/anaconda/choices/desktop_profile
+printf 'standard' > /run/anaconda/choices/usage_profile
+printf 'no' > /run/anaconda/choices/remove_solarui
+chmod 0600 /run/anaconda/choices/*
 cat > /tmp/run_akrep_ks.sh <<'SH'
 #!/bin/bash
 export ANACONDA_PRODUCTNAME="Blaze SolarEvolution"

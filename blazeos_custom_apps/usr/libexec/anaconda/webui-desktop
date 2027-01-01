@@ -86,7 +86,7 @@ if [[ "$WEBUI_REMOTE" != "1" ]] \
         install -d -m 0700 -o "${INSTALLER_USER}" "${INSTALLER_XDG_RUNTIME_DIR}"
     fi
 
-    install -d -m 0750 -o "${INSTALLER_USER}" /run/anaconda/choices
+    install -d -m 0750 -o "${INSTALLER_USER}" -g root /run/anaconda/choices
 
     if user_env_output=$(runuser -u "${INSTALLER_USER}" -- env XDG_RUNTIME_DIR="${INSTALLER_XDG_RUNTIME_DIR}" systemctl --user show-environment 2>/dev/null); then
         readarray -t user_environment <<< "$user_env_output"
@@ -247,7 +247,7 @@ INSTALLER_XDG_RUNTIME_DIR="/run/user/${INSTALLER_UID}"
 if [ ! -d "${INSTALLER_XDG_RUNTIME_DIR}" ]; then
     install -d -m 0700 -o "${INSTALLER_USER}" "${INSTALLER_XDG_RUNTIME_DIR}"
 fi
-install -d -m 0750 -o "${INSTALLER_USER}" /run/anaconda/choices
+install -d -m 0700 -o root -g root /run/anaconda/choices
 
 wait_for_cockpit_ws
 wait_for_anaconda_conf

@@ -57,6 +57,14 @@ CREATED_TEMP_MP=0
 _BERE_STAGE_DIR=""
 _BERE_UPD_MP=""
 _BERE_VAULT_UNLOCKED=0
+_BERE_SQ_SHA_FILE=""
+
+cleanup_bere_tmp() {
+    if [[ -n "${_BERE_SQ_SHA_FILE:-}" && -f "${_BERE_SQ_SHA_FILE}" ]]; then
+        rm -f "${_BERE_SQ_SHA_FILE}" 2>/dev/null || true
+    fi
+}
+trap cleanup_bere_tmp EXIT
 
 log() {
     echo "[BLAZE-VAULT] $*"
@@ -459,8 +467,8 @@ if [[ "$UPDATE_BERE" -eq 1 ]]; then
 fi
 
 VAULT_MODE="full"
-for mf in /run/anaconda/choices/bere_vault_mode /tmp/anaconda_bere_vault_mode "${SYSROOT}/etc/blazeos-bere-vault-mode"; do
-    if [[ -f "$mf" ]]; then
+for mf in /run/anaconda/choices/bere_vault_mode "${SYSROOT}/etc/blazeos-bere-vault-mode"; do
+    if [[ -f "$mf" && ! -L "$mf" ]]; then
         m_val="$(tr -d '[:space:]' < "$mf" | tr '[:upper:]' '[:lower:]')"
         if [[ "$m_val" == "full" || "$m_val" == "minimal" || "$m_val" == "none" ]]; then
             VAULT_MODE="$m_val"
@@ -644,6 +652,7 @@ LIVE_SQ="/run/initramfs/live/LiveOS/squashfs.img"
 AVAIL_AFTER_BOOT_MB="$(df -BM --output=avail "$VAULT_MP" 2>/dev/null | tail -n1 | tr -dc '0-9' || echo 0)"
 FULL_OS_EMBEDDED=false
 ACTUAL_MODE="$VAULT_MODE"
+SQ_SHA=""
 
 if [[ "$REFRESH_KERNEL_ONLY" -eq 1 && -f "$VAULT_MP/LiveOS/squashfs.img" ]]; then
     SQ_SIZE_MB="$(du -BM "$VAULT_MP/LiveOS/squashfs.img" 2>/dev/null | awk '{print $1}' | tr -dc '0-9' || echo 0)"
@@ -656,8 +665,91 @@ if [[ "$REFRESH_KERNEL_ONLY" -eq 1 && -f "$VAULT_MP/LiveOS/squashfs.img" ]]; the
 elif [[ "$VAULT_MODE" == "full" && -f "$LIVE_SQ" ]]; then
     NEED_SQ_MB="$(du -BM "$LIVE_SQ" 2>/dev/null | awk '{print $1}' | tr -dc '0-9' || echo 3200)"
     if [[ "${AVAIL_AFTER_BOOT_MB:-0}" -ge $((NEED_SQ_MB + 120)) ]]; then
-        log "Tam Zırhlı Kasa: $LIVE_SQ (${NEED_SQ_MB} MiB) doğrudan BLAZE_REC üzerine kopyalanıyor..."
-        cp -f "$LIVE_SQ" "$VAULT_MP/LiveOS/squashfs.img"
+        log "Tam Zırhlı Kasa: $LIVE_SQ (${NEED_SQ_MB} MiB) tek geçişte BLAZE_REC üzerine kopyalanıyor ve doğrulanıyor..."
+        SQ_SHA_FILE="$(mktemp /run/bere-sq-sha.XXXXXX)"
+        _BERE_SQ_SHA_FILE="$SQ_SHA_FILE"
+        if command -v python3 >/dev/null 2>&1; then
+            if ! python3 - "$LIVE_SQ" "$VAULT_MP/LiveOS/squashfs.img" "$SQ_SHA_FILE" <<'PYCOPY'
+import hashlib, os, sys
+
+src_path, dst_path, sha_out = sys.argv[1:4]
+CHUNK = 4 * 1024 * 1024
+EVICT_STEP = 64 * 1024 * 1024
+
+total = os.path.getsize(src_path)
+total_mib = max(1, total // (1024 * 1024))
+h = hashlib.sha256()
+
+src_fd = os.open(src_path, os.O_RDONLY)
+dst_fd = os.open(dst_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+try:
+    if hasattr(os, "posix_fallocate") and total > 0:
+        try:
+            os.posix_fallocate(dst_fd, 0, total)
+        except OSError:
+            pass
+    if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_SEQUENTIAL"):
+        try:
+            os.posix_fadvise(src_fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        except OSError:
+            pass
+
+    copied = 0
+    last_evict = 0
+    last_pct = -5
+    buf = bytearray(CHUNK)
+    mv = memoryview(buf)
+    while True:
+        n = os.readv(src_fd, [mv])
+        if n <= 0:
+            break
+        slice_mv = mv[:n]
+        h.update(slice_mv)
+        written = 0
+        while written < n:
+            w = os.write(dst_fd, slice_mv[written:])
+            if w <= 0:
+                raise OSError("short write while copying squashfs")
+            written += w
+        copied += n
+        if copied - last_evict >= EVICT_STEP:
+            if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+                try:
+                    os.posix_fadvise(src_fd, last_evict, copied - last_evict, os.POSIX_FADV_DONTNEED)
+                    os.fdatasync(dst_fd)
+                    os.posix_fadvise(dst_fd, last_evict, copied - last_evict, os.POSIX_FADV_DONTNEED)
+                except OSError:
+                    pass
+            last_evict = copied
+        pct = int((copied * 100) // total) if total > 0 else 100
+        if pct >= last_pct + 5 or copied >= total:
+            last_pct = pct
+            print(f"BERE_PROGRESS:{pct}:{copied // (1024 * 1024)}:{total_mib}", flush=True)
+
+    os.fsync(dst_fd)
+    if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+        try:
+            os.posix_fadvise(src_fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            os.posix_fadvise(dst_fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+finally:
+    os.close(src_fd)
+    os.close(dst_fd)
+
+with open(sha_out, "w", encoding="utf-8") as sf:
+    sf.write(h.hexdigest() + "\n")
+PYCOPY
+            then
+                rm -f "$SQ_SHA_FILE"
+                cleanup_undersized_vault "BLAZE_REC tam imaj kopyalanırken disk alanı tükendi veya I/O hatası oluştu"
+            fi
+            SQ_SHA="$(tr -d '[:space:]' < "$SQ_SHA_FILE" 2>/dev/null || true)"
+            rm -f "$SQ_SHA_FILE"
+        else
+            rm -f "$SQ_SHA_FILE"
+            cp -f "$LIVE_SQ" "$VAULT_MP/LiveOS/squashfs.img"
+        fi
         FULL_OS_EMBEDDED=true
         ACTUAL_MODE="full"
     else
@@ -696,7 +788,9 @@ if [[ "$FULL_OS_EMBEDDED" != "true" && ! -f "$VAULT_MP/LiveOS/squashfs.img" ]]; 
     fi
 fi
 
-SQ_SHA="$(sha256sum "$VAULT_MP/LiveOS/squashfs.img" | awk '{print $1}')"
+if [[ -z "$SQ_SHA" ]]; then
+    SQ_SHA="$(sha256sum "$VAULT_MP/LiveOS/squashfs.img" | awk '{print $1}')"
+fi
 VM_SHA="$(sha256sum "$VAULT_MP/boot/vmlinuz-bere" | awk '{print $1}')"
 IN_SHA="$(sha256sum "$VAULT_MP/boot/initrd-bere.img" | awk '{print $1}')"
 BERE_RPM_VER="$(rpm -q --qf '%{VERSION}-%{RELEASE}' blaze-recovery 2>/dev/null || echo '5.05.1')"

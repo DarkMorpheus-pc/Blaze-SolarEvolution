@@ -27,7 +27,7 @@ pub fn get_solar_config_dir() -> PathBuf {
     } else if let Some(home) = non_empty_env("HOME") {
         PathBuf::from(home).join(".config/solarui")
     } else {
-        PathBuf::from("/tmp/solarui")
+        PathBuf::from(format!("/run/user/{}/solarui-config", current_uid()))
     }
 }
 
@@ -78,7 +78,10 @@ mod tests {
         std::env::set_var("XDG_STATE_HOME", "");
         std::env::set_var("HOME", "");
         assert!(get_solar_runtime_dir().is_absolute());
-        assert!(get_solar_config_dir().is_absolute());
+        assert_eq!(
+            get_solar_config_dir(),
+            PathBuf::from(format!("/run/user/{}/solarui-config", current_uid()))
+        );
         assert!(get_solar_core_socket_path().is_absolute());
         assert!(get_blaze_user_state_dir().is_absolute());
         assert!(get_last_good_config_dir().is_absolute());

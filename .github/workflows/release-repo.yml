@@ -10,13 +10,21 @@ on:
   workflow_dispatch:
     inputs:
       target_releasever:
-        description: "Target Fedora container releasever (e.g. 45 or 46)"
+        description: "Target Fedora container releasever (45 or 46)"
         required: false
+        type: choice
         default: "45"
+        options:
+          - "45"
+          - "46"
       publish_gh_pages:
         description: "Publish signed RPM repo to gh-pages (requires BLAZE_GPG_PRIVATE_KEY secret)"
         required: false
+        type: choice
         default: "true"
+        options:
+          - "true"
+          - "false"
 
 permissions:
   contents: write
@@ -26,7 +34,7 @@ jobs:
   build-rpms:
     runs-on: ubuntu-latest
     container:
-      image: registry.fedoraproject.org/fedora:${{ github.event.inputs.target_releasever || '45' }}
+      image: registry.fedoraproject.org/fedora:${{ github.event.inputs.target_releasever == '46' && '46' || '45' }}
       options: --privileged
     steps:
       - name: Checkout Code

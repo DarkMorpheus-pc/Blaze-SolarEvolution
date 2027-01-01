@@ -527,6 +527,54 @@ def _consume_boot_nonce(candidate):
             return True
     return False
 
+def _sync_sddm_niri_keymap(kdl_text, layout, variant=""):
+    """Update the xkb keyboard block inside /etc/sddm/niri.kdl while preserving all other settings."""
+    layout = re.sub(r"[^a-zA-Z0-9,_-]", "", str(layout or "tr")) or "tr"
+    variant = re.sub(r"[^a-zA-Z0-9,_-]", "", str(variant or ""))
+    layout_val = f"{layout},us" if layout != "us" and "," not in layout else layout
+    lines = [f'            layout "{layout_val}"']
+    if variant:
+        variant_val = f"{variant}," if "," in layout_val and "," not in variant else variant
+        lines.append(f'            variant "{variant_val}"')
+    lines.append('            options "grp:alt_shift_toggle"')
+    new_xkb = "xkb {\n" + "\n".join(lines) + "\n        }"
+    updated, count = re.subn(r"xkb\s*\{[^}]*\}", new_xkb, kdl_text, count=1, flags=re.S)
+    if count > 0:
+        return updated
+    return kdl_text.rstrip() + "\n\ninput {\n    keyboard {\n        " + new_xkb + "\n    }\n}\n"
+
+
+def _sync_sddm_weston_keymap(ini_text, layout, variant=""):
+    """Update/insert the [keyboard] section in /etc/sddm/weston.ini while preserving [core] and [shell]."""
+    layout = re.sub(r"[^a-zA-Z0-9,_-]", "", str(layout or "tr")) or "tr"
+    variant = re.sub(r"[^a-zA-Z0-9,_-]", "", str(variant or ""))
+    kept_lines = []
+    in_keyboard = False
+    for raw_line in (ini_text or "").splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_keyboard = stripped.lower() == "[keyboard]"
+            if in_keyboard:
+                continue
+        if not in_keyboard:
+            kept_lines.append(raw_line)
+    while kept_lines and not kept_lines[-1].strip():
+        kept_lines.pop()
+    if not kept_lines:
+        kept_lines = [
+            "[core]",
+            "shell=kiosk-shell.so",
+            "",
+            "[shell]",
+            "cursor-theme=Moga-Cursor",
+            "cursor-size=32",
+        ]
+    kb_lines = ["", "[keyboard]", f"keymap_layout={layout}"]
+    if variant:
+        kb_lines.append(f"keymap_variant={variant}")
+    return "\n".join(kept_lines + kb_lines) + "\n"
+
+
 def privileged_run(cmd, stdin_data=None):
     if os.getuid() != 0:
         cmd = ["sudo", "-n"] + cmd
@@ -818,13 +866,37 @@ class SetupAPIHandler(SimpleHTTPRequestHandler):
                 privileged_run(["localectl", "set-locale", f"LANG={locale}"])
                 privileged_write("/etc/locale.conf", f"LANG={locale}\n")
 
-            # Sync Weston kiosk keyboard so SDDM Wayland greeter matches OOBE password layout
+            # Sync Weston & Niri SDDM greeter configs so login screen matches OOBE password layout
             weston_kb = f"[keyboard]\nkeymap_layout={info['xkb_layout']}\n"
             if info["xkb_variant"]:
                 weston_kb += f"keymap_variant={info['xkb_variant']}\n"
             privileged_write("/etc/xdg/weston/weston.ini", weston_kb)
 
-            return {"status": "ok", "keymap": km, "index": idx}
+            sddm_synced = True
+            sddm_niri_cur = privileged_read("/etc/sddm/niri.kdl")
+            if sddm_niri_cur:
+                updated_sddm_niri = _sync_sddm_niri_keymap(
+                    sddm_niri_cur, info["xkb_layout"], info["xkb_variant"]
+                )
+                if not (
+                    privileged_write("/etc/sddm/niri.kdl", updated_sddm_niri)
+                    and privileged_run(["chmod", "0644", "/etc/sddm/niri.kdl"])
+                ):
+                    print("[BLAZE-SETUP-WARN] Failed syncing /etc/sddm/niri.kdl keymap")
+                    sddm_synced = False
+
+            sddm_weston_cur = privileged_read("/etc/sddm/weston.ini") or ""
+            updated_sddm_weston = _sync_sddm_weston_keymap(
+                sddm_weston_cur, info["xkb_layout"], info["xkb_variant"]
+            )
+            if not (
+                privileged_write("/etc/sddm/weston.ini", updated_sddm_weston)
+                and privileged_run(["chmod", "0644", "/etc/sddm/weston.ini"])
+            ):
+                print("[BLAZE-SETUP-WARN] Failed syncing /etc/sddm/weston.ini keymap")
+                sddm_synced = False
+
+            return {"status": "ok", "keymap": km, "index": idx, "sddm_synced": sddm_synced}
 
         elif action == "scan_wifi":
             networks = []

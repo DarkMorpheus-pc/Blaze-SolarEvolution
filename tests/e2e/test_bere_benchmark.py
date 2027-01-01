@@ -423,12 +423,14 @@ shutdown
 cat > /tmp/bere_bench.ks <<'KS'
 {ks_content}KS
 rm -f /tmp/bench_ks.rc /tmp/bench_ks_install.log
-printf 'solarui' > /tmp/anaconda_desktop_choice
-printf 'grub2' > /tmp/anaconda_bootloader_choice
-printf 'full' > /tmp/anaconda_bere_vault_mode
-printf 'minimal' > /tmp/anaconda_desktop_profile
-printf 'standard' > /tmp/anaconda_usage_profile
-printf 'no' > /tmp/anaconda_remove_solarui
+install -d -m 0700 -o root -g root /run/anaconda/choices
+printf 'solarui' > /run/anaconda/choices/desktop_choice
+printf 'grub2' > /run/anaconda/choices/bootloader_choice
+printf 'full' > /run/anaconda/choices/bere_vault_mode
+printf 'minimal' > /run/anaconda/choices/desktop_profile
+printf 'standard' > /run/anaconda/choices/usage_profile
+printf 'no' > /run/anaconda/choices/remove_solarui
+chmod 0600 /run/anaconda/choices/*
 
 cat > /tmp/run_ks_bench.sh <<'SH'
 #!/bin/bash

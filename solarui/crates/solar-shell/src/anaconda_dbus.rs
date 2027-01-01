@@ -416,10 +416,7 @@ fn write_atomic_choice(dir: &Path, name: &str, value: &str) -> Result<()> {
 }
 
 /// Persists BlazeOS installer selections atomically for `BlazeFinalizeInstallationTask`
-/// and `blazeos-provision-bere-vault`.
-///
-/// Writes into `choices_dir` (`/run/anaconda/choices` when launched from `liveinst`) and
-/// mirrors into `/tmp/anaconda_*` only when writable without following symlinks.
+/// and `blazeos-provision-bere-vault` inside `choices_dir` (`/run/anaconda/choices`).
 pub fn write_blazeos_install_choices(cfg: &InstallConfig, choices_dir: &Path) -> Result<()> {
     fs::create_dir_all(choices_dir)
         .with_context(|| format!("create {}", choices_dir.display()))?;
@@ -447,24 +444,6 @@ pub fn write_blazeos_install_choices(cfg: &InstallConfig, choices_dir: &Path) ->
 
     for (name, val) in entries {
         write_atomic_choice(choices_dir, name, val)?;
-    }
-
-    // Best-effort legacy /tmp sync (safe under fs.protected_regular=1 because failures are ignored,
-    // and O_NOFOLLOW prevents symlink following).
-    if choices_dir == Path::new(ANACONDA_CHOICES_DIR) {
-        for (name, val) in entries {
-            let legacy = PathBuf::from(format!("/tmp/anaconda_{}", name));
-            if let Ok(mut f) = fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .mode(0o666)
-                .open(&legacy)
-            {
-                let _ = f.write_all(format!("{}\n", val.trim()).as_bytes());
-            }
-        }
     }
     Ok(())
 }

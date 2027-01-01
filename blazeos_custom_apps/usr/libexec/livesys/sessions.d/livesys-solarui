@@ -150,19 +150,20 @@ visited=1
 visited=1
 FOE
 
-# Pre-seed default desktop environment & bootloader choices for Anaconda
-echo "solarui" > /tmp/anaconda_desktop_choice 2>/dev/null || :
-chmod 666 /tmp/anaconda_desktop_choice 2>/dev/null || :
-echo "grub2" > /tmp/anaconda_bootloader_choice 2>/dev/null || :
-chmod 666 /tmp/anaconda_bootloader_choice 2>/dev/null || :
-echo "minimal" > /tmp/anaconda_desktop_profile 2>/dev/null || :
-chmod 666 /tmp/anaconda_desktop_profile 2>/dev/null || :
-echo "standard" > /tmp/anaconda_usage_profile 2>/dev/null || :
-chmod 666 /tmp/anaconda_usage_profile 2>/dev/null || :
-echo "no" > /tmp/anaconda_remove_solarui 2>/dev/null || :
-chmod 666 /tmp/anaconda_remove_solarui 2>/dev/null || :
-echo "full" > /tmp/anaconda_bere_vault_mode 2>/dev/null || :
-chmod 666 /tmp/anaconda_bere_vault_mode 2>/dev/null || :
+# Pre-seed default desktop environment & bootloader choices for Anaconda (root-only 0700)
+install -d -m 0700 -o root -g root /run/anaconda/choices 2>/dev/null || :
+for _pair in \
+    "desktop_choice:solarui" \
+    "bootloader_choice:grub2" \
+    "desktop_profile:minimal" \
+    "usage_profile:standard" \
+    "remove_solarui:no" \
+    "bere_vault_mode:full"; do
+    _k="${_pair%%:*}"
+    _v="${_pair#*:}"
+    printf '%s\n' "$_v" > "/run/anaconda/choices/${_k}" 2>/dev/null || :
+    chmod 0600 "/run/anaconda/choices/${_k}" 2>/dev/null || :
+done
 # Ensure networking is active and auto-connect any available ethernet NIC in the background without blocking boot
 (
     systemctl start systemd-resolved.service 2>/dev/null || :
@@ -277,15 +278,17 @@ if liveinst.is_file():
         old_call = '    $ANACONDA "$@"'
         new_call = (
             '    _bunit="blaze-anaconda-backend-$$.scope"\n'
+            '    _ram_mib="$(awk \'/^MemTotal:/ { printf "%d", int($2/1024) }\' /proc/meminfo 2>/dev/null || echo 4096)"\n'
+            '    if [ "${_ram_mib:-4096}" -le 2560 ]; then _mem_high="440M"; _reclaim="140M"; else _mem_high="1600M"; _reclaim=""; fi\n'
             '    (\n'
             '        exec 9>&-\n'
             '        for _step in $(seq 1 90); do\n'
             '            sleep 1\n'
             '            [ -e /run/anaconda/backend_ready ] || continue\n'
             '            if [ ! -r /proc/pressure/cpu ] || LC_ALL=C awk -F= \'/^some / { split($2, a, " "); exit ((a[1] + 0) < 45.0 ? 0 : 1) }\' /proc/pressure/cpu 2>/dev/null; then\n'
-            '                systemctl set-property --runtime "$_bunit" MemoryHigh=440M >/dev/null 2>&1 || :\n'
-            '                if [ -w "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" ]; then\n'
-            '                    echo 140M > "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" 2>/dev/null || :\n'
+            '                systemctl set-property --runtime "$_bunit" "MemoryHigh=${_mem_high}" >/dev/null 2>&1 || :\n'
+            '                if [ -n "$_reclaim" ] && [ -w "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" ]; then\n'
+            '                    echo "$_reclaim" > "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" 2>/dev/null || :\n'
             '                fi\n'
             '                break\n'
             '            fi\n'

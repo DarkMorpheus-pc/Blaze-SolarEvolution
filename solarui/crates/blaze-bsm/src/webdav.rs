@@ -130,13 +130,26 @@ impl WebDavServer {
             }
         }
 
-        let content_len: usize = headers
+        let transfer_encoding = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
+            .map(|(_, v)| v.trim().to_ascii_lowercase());
+        let content_len_hdr = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, v)| v.trim().parse().ok())
-            .unwrap_or(0);
+            .map(|(_, v)| v.trim());
+        let content_len: Option<usize> = match content_len_hdr {
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(n) => Some(n),
+                Err(_) => {
+                    send_simple(&mut stream, 400, "Bad Request", "Invalid Content-Length").await?;
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
 
-        if content_len > MAX_UPLOAD_BYTES {
+        if content_len.is_some_and(|n| n > MAX_UPLOAD_BYTES) {
             send_simple(&mut stream, 413, "Payload Too Large", "Too large").await?;
             return Ok(());
         }
@@ -175,7 +188,30 @@ impl WebDavServer {
                     .await?;
             }
             "PUT" => {
-                self.handle_put(&mut stream, &decoded_path, initial_body, content_len)
+                if transfer_encoding
+                    .as_deref()
+                    .is_some_and(|te| te.contains("chunked"))
+                {
+                    send_simple(
+                        &mut stream,
+                        501,
+                        "Not Implemented",
+                        "Chunked Transfer-Encoding is not supported",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                let Some(clen) = content_len else {
+                    send_simple(
+                        &mut stream,
+                        411,
+                        "Length Required",
+                        "Content-Length header is required for PUT",
+                    )
+                    .await?;
+                    return Ok(());
+                };
+                self.handle_put(&mut stream, &decoded_path, initial_body, clen)
                     .await?;
             }
             "MKCOL" => self.handle_mkcol(&mut stream, &decoded_path).await?,
@@ -231,7 +267,7 @@ impl WebDavServer {
         let entry = self
             .roots
             .iter()
-            .find(|r| r.alias == alias)
+            .find(|r| r.alias == alias && !r.disabled)
             .ok_or(404u16)?;
         let root_canon = std::fs::canonicalize(&entry.host_path).map_err(|_| 404u16)?;
         let mut target = root_canon.clone();
@@ -296,7 +332,7 @@ impl WebDavServer {
             Ok(ResolvedPath::VirtualRoot) => {
                 xml.push_str(&prop_dir_xml("/", "BlazeOS", Utc::now()));
                 if depth != "0" {
-                    for r in self.roots.iter() {
+                    for r in self.roots.iter().filter(|r| !r.disabled) {
                         let href = format!("/{}/", percent_encode_seg(&r.alias));
                         xml.push_str(&prop_dir_xml(&href, &r.alias, Utc::now()));
                     }
@@ -472,8 +508,13 @@ impl WebDavServer {
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         let seq = UPLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_path = parent.join(format!(".bsm-upload-{}-{seq}", std::process::id()));
-        let write_res: Result<()> = async {
-            let mut f = fs::File::create(&tmp_path).await?;
+        let write_res: std::result::Result<usize, std::io::Error> = async {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp_path)
+                .await?;
             let mut written = 0usize;
             if !initial_body.is_empty() {
                 let take = initial_body.len().min(content_len);
@@ -491,16 +532,36 @@ impl WebDavServer {
                 written += n;
             }
             f.flush().await?;
-            Ok(())
+            Ok(written)
         }
         .await;
-        if let Err(e) = write_res {
-            let _ = fs::remove_file(&tmp_path).await;
-            return Err(e);
+        match write_res {
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path).await;
+                let (code, reason) = if e.raw_os_error() == Some(libc::ENOSPC) {
+                    (507, "Insufficient Storage")
+                } else {
+                    (500, "Internal Server Error")
+                };
+                let _ = send_simple(stream, code, reason, "Upload write failed").await;
+                return Ok(());
+            }
+            Ok(written) if written != content_len => {
+                let _ = fs::remove_file(&tmp_path).await;
+                let _ = send_simple(stream, 400, "Bad Request", "Incomplete upload").await;
+                return Ok(());
+            }
+            Ok(_) => {}
         }
         if let Err(e) = fs::rename(&tmp_path, &path).await {
             let _ = fs::remove_file(&tmp_path).await;
-            return Err(e.into());
+            let (code, reason) = if e.raw_os_error() == Some(libc::ENOSPC) {
+                (507, "Insufficient Storage")
+            } else {
+                (500, "Internal Server Error")
+            };
+            let _ = send_simple(stream, code, reason, "Upload commit failed").await;
+            return Ok(());
         }
         send_simple(stream, 201, "Created", "").await?;
         Ok(())
@@ -623,22 +684,50 @@ impl WebDavServer {
             send_simple(stream, 403, "Forbidden", "Denied").await?;
             return Ok(());
         }
+        if src == dst {
+            send_simple(stream, 403, "Forbidden", "Source and destination are identical").await?;
+            return Ok(());
+        }
+        let seq = UPLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
         let copy_res = tokio::task::spawn_blocking(move || -> Result<()> {
-            use std::io::copy;
+            use std::io::{copy, Write};
+            use std::os::unix::fs::MetadataExt;
             let mut in_f = std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(&src)?;
-            if !in_f.metadata()?.is_file() {
+            let in_meta = in_f.metadata()?;
+            if !in_meta.is_file() {
                 anyhow::bail!("source is not a regular file");
             }
-            let mut out_f = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&dst)?;
-            copy(&mut in_f, &mut out_f)?;
+            if let Ok(dst_meta) = std::fs::symlink_metadata(&dst) {
+                if dst_meta.file_type().is_symlink() {
+                    anyhow::bail!("destination is a symlink");
+                }
+                if dst_meta.dev() == in_meta.dev() && dst_meta.ino() == in_meta.ino() {
+                    anyhow::bail!("source and destination refer to the same file");
+                }
+            }
+            let parent = dst.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?;
+            let tmp_dst = parent.join(format!(".bsm-copy-{}-{seq}", std::process::id()));
+            let res: Result<()> = (|| {
+                let mut out_f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&tmp_dst)?;
+                copy(&mut in_f, &mut out_f)?;
+                out_f.flush()?;
+                Ok(())
+            })();
+            if let Err(e) = res {
+                let _ = std::fs::remove_file(&tmp_dst);
+                return Err(e);
+            }
+            if let Err(e) = std::fs::rename(&tmp_dst, &dst) {
+                let _ = std::fs::remove_file(&tmp_dst);
+                return Err(e.into());
+            }
             Ok(())
         })
         .await?;
@@ -905,6 +994,7 @@ mod tests {
                 alias: "Documents".into(),
                 host_path: root.clone(),
                 readonly: false,
+                disabled: false,
             }],
             Some(token),
             rx,
@@ -1008,6 +1098,202 @@ mod tests {
         .await;
         assert!(del.starts_with("HTTP/1.1 204"));
         assert!(!root.join("Hello.txt").exists());
+
+        let _ = tx.send(true);
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn webdav_truncated_put_does_not_overwrite_existing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("docs");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("important.txt");
+        std::fs::write(&target, "original-intact-content").unwrap();
+
+        let token = "tok-put".to_string();
+        let auth = format!("Basic {}", base64_encode(format!("bsm:{token}").as_bytes()));
+        let (tx, rx) = watch::channel(false);
+        let (port, handle) = WebDavServer::start(
+            0,
+            vec![SharedFolderEntry {
+                alias: "Documents".into(),
+                host_path: root.clone(),
+                readonly: false,
+                disabled: false,
+            }],
+            Some(token),
+            rx,
+        )
+        .await
+        .unwrap();
+
+        // Send a PUT declaring Content-Length: 100 but only transmit 7 bytes then half-close.
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req = format!(
+            "PUT /Documents/important.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nContent-Length: 100\r\n\r\npartial"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut resp = Vec::new();
+        let _ = s.read_to_end(&mut resp).await;
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(resp_str.starts_with("HTTP/1.1 400"), "expected 400, got: {resp_str}");
+
+        // Original file MUST remain completely untouched and no temp upload files left behind.
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original-intact-content");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".bsm-upload-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp upload file leaked: {leftovers:?}");
+
+        // PUT without Content-Length must return 411 and never truncate existing file.
+        let no_cl = raw_http(
+            port,
+            format!(
+                "PUT /Documents/important.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(no_cl.starts_with("HTTP/1.1 411"), "expected 411, got: {no_cl}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original-intact-content");
+
+        // Chunked PUT must return 501 and never truncate existing file.
+        let chunked = raw_http(
+            port,
+            format!(
+                "PUT /Documents/important.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(chunked.starts_with("HTTP/1.1 501"), "expected 501, got: {chunked}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original-intact-content");
+
+        let _ = tx.send(true);
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn webdav_copy_same_source_and_dest_or_hardlink_is_rejected_without_truncation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("docs");
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("keep.txt");
+        let hard = root.join("keep-hardlink.txt");
+        std::fs::write(&src, "do-not-zero-me").unwrap();
+        std::fs::hard_link(&src, &hard).unwrap();
+
+        let token = "tok-copy".to_string();
+        let auth = format!("Basic {}", base64_encode(format!("bsm:{token}").as_bytes()));
+        let (tx, rx) = watch::channel(false);
+        let (port, handle) = WebDavServer::start(
+            0,
+            vec![SharedFolderEntry {
+                alias: "Documents".into(),
+                host_path: root.clone(),
+                readonly: false,
+                disabled: false,
+            }],
+            Some(token),
+            rx,
+        )
+        .await
+        .unwrap();
+
+        // Exact same path COPY must return 403 and preserve content.
+        let same = raw_http(
+            port,
+            format!(
+                "COPY /Documents/keep.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nDestination: http://127.0.0.1/Documents/keep.txt\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(same.starts_with("HTTP/1.1 403"), "expected 403, got: {same}");
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "do-not-zero-me");
+
+        // Hardlink COPY to same inode must also return 403 and preserve content.
+        let hl = raw_http(
+            port,
+            format!(
+                "COPY /Documents/keep.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nDestination: http://127.0.0.1/Documents/keep-hardlink.txt\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(hl.starts_with("HTTP/1.1 403"), "expected 403, got: {hl}");
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "do-not-zero-me");
+
+        // Distinct destination COPY still works atomically.
+        let ok_copy = raw_http(
+            port,
+            format!(
+                "COPY /Documents/keep.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nDestination: http://127.0.0.1/Documents/copy.txt\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(ok_copy.starts_with("HTTP/1.1 201"), "expected 201, got: {ok_copy}");
+        assert_eq!(std::fs::read_to_string(root.join("copy.txt")).unwrap(), "do-not-zero-me");
+
+        let _ = tx.send(true);
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn webdav_disabled_share_is_hidden_and_inaccessible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let active_dir = tmp.path().join("active");
+        let disabled_dir = tmp.path().join("disabled");
+        std::fs::create_dir_all(&active_dir).unwrap();
+        std::fs::create_dir_all(&disabled_dir).unwrap();
+        std::fs::write(disabled_dir.join("secret.txt"), "hidden").unwrap();
+
+        let token = "tok-dis".to_string();
+        let auth = format!("Basic {}", base64_encode(format!("bsm:{token}").as_bytes()));
+        let (tx, rx) = watch::channel(false);
+        let (port, handle) = WebDavServer::start(
+            0,
+            vec![
+                SharedFolderEntry {
+                    alias: "Active".into(),
+                    host_path: active_dir,
+                    readonly: false,
+                    disabled: false,
+                },
+                SharedFolderEntry {
+                    alias: "DisabledShare".into(),
+                    host_path: disabled_dir,
+                    readonly: false,
+                    disabled: true,
+                },
+            ],
+            Some(token),
+            rx,
+        )
+        .await
+        .unwrap();
+
+        let pf = raw_http(
+            port,
+            format!("PROPFIND / HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nDepth: 1\r\n\r\n")
+                .as_bytes(),
+        )
+        .await;
+        assert!(pf.contains("/Active/"));
+        assert!(!pf.contains("DisabledShare"));
+
+        let get_dis = raw_http(
+            port,
+            format!("GET /DisabledShare/secret.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\n\r\n")
+                .as_bytes(),
+        )
+        .await;
+        assert!(get_dis.starts_with("HTTP/1.1 404"), "expected 404, got: {get_dis}");
 
         let _ = tx.send(true);
         let _ = handle.await;

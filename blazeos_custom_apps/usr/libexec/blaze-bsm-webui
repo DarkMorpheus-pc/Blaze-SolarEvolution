@@ -151,7 +151,7 @@ def _list_snapshots(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
     snap_root = _snapshots_root(cfg)
     if not snap_root.is_dir():
         return []
-    vm_name = str(cfg.get("vm_name") or "macOS-Tahoe")
+    vm_name = str(cfg.get("vm_name") or "bsm-default")
     items: List[Dict[str, Any]] = []
     try:
         entries = sorted(snap_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -293,7 +293,7 @@ def _write_bsm_toml(data: Dict[str, Any]) -> None:
     p = _config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     lines: List[str] = []
-    scalar_keys = [k for k, v in data.items() if not isinstance(v, (list, dict))]
+    scalar_keys = [k for k, v in data.items() if v is not None and not isinstance(v, (list, dict))]
     for k in scalar_keys:
         lines.append(f"{k} = {_format_toml_value(data[k])}")
     for k, v in data.items():
@@ -303,7 +303,8 @@ def _write_bsm_toml(data: Dict[str, Any]) -> None:
                     lines.append("")
                     lines.append(f"[[{k}]]")
                     for sk, sv in item.items():
-                        lines.append(f"{sk} = {_format_toml_value(sv)}")
+                        if sv is not None:
+                            lines.append(f"{sk} = {_format_toml_value(sv)}")
     tmp = p.with_suffix(".tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.replace(tmp, p)
@@ -316,6 +317,8 @@ def collect_state(status_message: Optional[str] = None) -> Dict[str, Any]:
     _, webdav_raw, _ = _run_bsm(["webdav", "status", "--json"], timeout=10.0)
 
     status_obj = status_raw if isinstance(status_raw, dict) else {}
+    if isinstance(status_obj.get("data"), dict):
+        status_obj = status_obj["data"]
     runtime = status_obj.get("runtime") if isinstance(status_obj.get("runtime"), dict) else {}
     toolchain = status_obj.get("toolchain") if isinstance(status_obj.get("toolchain"), dict) else {}
     setup = status_obj.get("setup") if isinstance(status_obj.get("setup"), dict) else {}
@@ -372,6 +375,8 @@ def collect_state(status_message: Optional[str] = None) -> Dict[str, Any]:
         doc_checks.append(item)
 
     wd_obj = webdav_raw if isinstance(webdav_raw, dict) else {}
+    if isinstance(wd_obj.get("data"), dict):
+        wd_obj = wd_obj["data"]
     shared_folders = wd_obj.get("shared_folders")
     if not isinstance(shared_folders, list):
         shared_folders = cfg.get("shared_folders") if isinstance(cfg.get("shared_folders"), list) else []
@@ -449,7 +454,7 @@ def collect_state(status_message: Optional[str] = None) -> Dict[str, Any]:
         },
     ]
 
-    wd_port = int(cfg.get("webdav_port") or 18080)
+    wd_port = int(wd_obj.get("port") or cfg.get("webdav_port") or 17429)
     data_root = _effective_data_root(cfg)
     setup_pct = int(setup.get("progress_percent") or setup.get("percent") or 0)
     setup_stage = str(setup.get("stage_label") or setup.get("stage") or "Kuruluma hazır")
@@ -457,7 +462,7 @@ def collect_state(status_message: Optional[str] = None) -> Dict[str, Any]:
 
     return {
         "activeSection": "general",
-        "vmName": str(cfg.get("vm_name") or "macOS-Tahoe"),
+        "vmName": str(cfg.get("vm_name") or "bsm-default"),
         "vmState": vm_state,
         "displayMode": "full_macos" if bool(cfg.get("dedicated_fullscreen", False)) else "seamless",
         "sshPort": int(cfg.get("ssh_port") or 10022),
@@ -611,6 +616,15 @@ def execute_action(action: str, payload: Dict[str, Any], gtk_picker_fn=None) -> 
         Path(sdir).mkdir(parents=True, exist_ok=True)
         cfg["storage_root"] = sdir
         _write_bsm_toml(cfg)
+        try:
+            state_dir = _xdg_data_home() / "bsm" / "config"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            marker = state_dir / "storage-path.txt"
+            tmp_m = marker.with_suffix(".tmp")
+            tmp_m.write_text(sdir + "\n", encoding="utf-8")
+            os.replace(tmp_m, marker)
+        except OSError:
+            pass
         msg = f"Depolama klasörü güncellendi: {sdir}"
     elif action == "eject_media":
         rc, parsed, err = _run_bsm(["eject", "--json"], timeout=15.0)
@@ -660,20 +674,40 @@ def execute_action(action: str, payload: Dict[str, Any], gtk_picker_fn=None) -> 
         host_path = str(payload.get("hostPath") or "").strip()
         if not guest_path.startswith("/") or not host_path.startswith("/"):
             return {"ok": False, "error": "Misafir ve Linux yolları '/' ile başlamalıdır."}
+        if not cfg:
+            rc_cfg, cfg_raw, _ = _run_bsm(["config", "get", "--json"], timeout=10.0)
+            if rc_cfg == 0 and isinstance(cfg_raw, dict):
+                cfg = cfg_raw
         alias = Path(guest_path).name or "Share"
         folders = list(cfg.get("shared_folders") or [])
         if any(str(f.get("alias", "")).lower() == alias.lower() for f in folders if isinstance(f, dict)):
             return {"ok": False, "error": f"{alias} paylaşım adı zaten mevcut."}
-        folders.append({"alias": alias, "host_path": host_path, "read_only": False})
+        folders.append(
+            {
+                "alias": alias,
+                "host_path": host_path,
+                "readonly": bool(payload.get("readonly", payload.get("readOnly", False))),
+                "disabled": False,
+            }
+        )
         cfg["shared_folders"] = folders
         _write_bsm_toml(cfg)
+        rc_rel, _, err_rel = _run_bsm(["webdav", "reload", "--json"], timeout=10.0)
+        if rc_rel != 0:
+            return {"ok": False, "error": err_rel or "WebDAV yapılandırması yenilenemedi."}
         msg = f"Yeni WebDAV dizini eklendi: {alias} -> {host_path}"
     elif action == "toggle_mapping":
         mapping_id = str(payload.get("mappingId") or "")
+        if not cfg:
+            rc_cfg, cfg_raw, _ = _run_bsm(["config", "get", "--json"], timeout=10.0)
+            if rc_cfg == 0 and isinstance(cfg_raw, dict):
+                cfg = cfg_raw
         folders = list(cfg.get("shared_folders") or [])
         updated = False
         for idx, sf in enumerate(folders):
             if isinstance(sf, dict) and f"map-{idx}-{sf.get('alias', '')}" == mapping_id:
+                if "read_only" in sf and "readonly" not in sf:
+                    sf["readonly"] = bool(sf.pop("read_only"))
                 sf["disabled"] = not bool(sf.get("disabled", False))
                 updated = True
                 break
@@ -681,6 +715,9 @@ def execute_action(action: str, payload: Dict[str, Any], gtk_picker_fn=None) -> 
             return {"ok": False, "error": "Paylaşım eşlemesi bulunamadı."}
         cfg["shared_folders"] = folders
         _write_bsm_toml(cfg)
+        rc_rel, _, err_rel = _run_bsm(["webdav", "reload", "--json"], timeout=10.0)
+        if rc_rel != 0:
+            return {"ok": False, "error": err_rel or "WebDAV yapılandırması yenilenemedi."}
         msg = "Paylaşım dizini durumu güncellendi."
     elif action == "create_snapshot":
         label = str(payload.get("label") or "").strip()
@@ -700,10 +737,23 @@ def execute_action(action: str, payload: Dict[str, Any], gtk_picker_fn=None) -> 
         msg = f"Anlık görüntü silindi: {snap_id}"
     elif action == "restore_snapshot":
         snap_id = str(payload.get("snapshotId") or "")
+        _, st_raw, _ = _run_bsm(["status", "--json"], timeout=10.0)
+        st_obj = st_raw if isinstance(st_raw, dict) else {}
+        if isinstance(st_obj.get("data"), dict):
+            st_obj = st_obj["data"]
+        rt_state = str((st_obj.get("runtime") or {}).get("state") or "").lower()
+        if "run" in rt_state or "paus" in rt_state:
+            return {
+                "ok": False,
+                "error": "Anlık görüntü geri yüklemeden önce macOS sanal makinesini durdurun.",
+            }
+        backup_dir: Optional[Path] = None
+        vm_dir: Optional[Path] = None
         try:
             target = _safe_snapshot_path(cfg, snap_id)
-            vm_name = str(cfg.get("vm_name") or "macOS-Tahoe")
-            vm_dir = (_effective_data_root(cfg) / "vms" / vm_name).resolve()
+            vm_name = str(cfg.get("vm_name") or "bsm-default")
+            vm_dir = (_effective_data_root(cfg) / "reims-ctl" / "vms" / vm_name).resolve()
+            vm_dir.parent.mkdir(parents=True, exist_ok=True)
             if vm_dir.exists():
                 backup_dir = vm_dir.with_name(f"{vm_name}.pre-restore-{int(time.time())}")
                 vm_dir.rename(backup_dir)
@@ -714,8 +764,19 @@ def execute_action(action: str, payload: Dict[str, Any], gtk_picker_fn=None) -> 
                 timeout=60.0,
             )
             if r.returncode != 0:
+                if vm_dir.exists():
+                    shutil.rmtree(vm_dir, ignore_errors=True)
+                if backup_dir and backup_dir.exists():
+                    backup_dir.rename(vm_dir)
                 return {"ok": False, "error": r.stderr.strip() or "cp --reflink geri yüklemesi başarısız."}
         except Exception as exc:
+            if vm_dir is not None and backup_dir is not None and backup_dir.exists():
+                if vm_dir.exists():
+                    shutil.rmtree(vm_dir, ignore_errors=True)
+                try:
+                    backup_dir.rename(vm_dir)
+                except OSError:
+                    pass
             return {"ok": False, "error": str(exc)}
         msg = f"Anlık görüntü geri yüklendi: {snap_id}"
     elif action == "doctor_rescan":

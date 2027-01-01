@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import tr.com.blazeos.firebond.crypto.FireBondCrypto
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -118,6 +119,10 @@ object RelayClient {
         return FireBondMessage.fromJson(JSONObject(String(pt, Charsets.UTF_8)))
     }
 
+    private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MiB hard cap (3x 560 KB page fits cleanly)
+    private const val POLL_PAGE_LIMIT = 3
+    private const val MAX_POLL_PAGES = 40
+
     private fun httpRequest(
         method: String,
         fullUrl: String,
@@ -147,8 +152,16 @@ object RelayClient {
             stream?.use { inp ->
                 val buf = ByteArray(8192)
                 var total = 0
-                while (total < 600_000) {
-                    val n = inp.read(buf)
+                while (true) {
+                    val remaining = MAX_RESPONSE_BYTES - total
+                    if (remaining <= 0) {
+                        if (inp.read() != -1) {
+                            throw IOException("Relay response exceeded maximum size ($MAX_RESPONSE_BYTES bytes)")
+                        }
+                        break
+                    }
+                    val toRead = minOf(buf.size, remaining)
+                    val n = inp.read(buf, 0, toRead)
                     if (n <= 0) break
                     out.write(buf, 0, n)
                     total += n
@@ -189,28 +202,37 @@ object RelayClient {
             val pairKey = peer.pairRootKey()
             try {
                 val (mailboxId, secret) = FireBondCrypto.deriveRelayMailbox(pairKey, store.localDeviceId)
-                val (code, body) = httpRequest(
-                    "GET",
-                    "$base/v1/mailbox/$mailboxId/poll",
-                    bearerSecret = secret,
-                )
-                if (code !in 200..299) continue
-                val arr = JSONObject(body).optJSONArray("envelopes") ?: JSONArray()
-                val ackIds = mutableListOf<String>()
-                for (i in 0 until arr.length()) {
-                    val env = RelayEnvelope.fromJson(arr.getJSONObject(i))
-                    ackIds.add(env.envelopeId)
-                    runCatching { openEnvelope(pairKey, store.localDeviceId, env) }
-                        .onSuccess { msg -> out.add(Triple(peer.peerId, peer.displayName, msg)) }
-                }
-                if (ackIds.isNotEmpty()) {
-                    val ackPayload = JSONObject().put("envelope_ids", JSONArray(ackIds)).toString()
-                    httpRequest(
-                        "POST",
-                        "$base/v1/mailbox/$mailboxId/ack",
+                for (page in 0 until MAX_POLL_PAGES) {
+                    val (code, body) = httpRequest(
+                        "GET",
+                        "$base/v1/mailbox/$mailboxId/poll?limit=$POLL_PAGE_LIMIT",
                         bearerSecret = secret,
-                        jsonBody = ackPayload,
                     )
+                    if (code !in 200..299) break
+                    val arr = runCatching { JSONObject(body).optJSONArray("envelopes") }
+                        .getOrNull() ?: break
+                    if (arr.length() == 0) break
+                    val ackIds = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val env = runCatching { RelayEnvelope.fromJson(arr.getJSONObject(i)) }
+                            .getOrNull() ?: continue
+                        ackIds.add(env.envelopeId)
+                        runCatching { openEnvelope(pairKey, store.localDeviceId, env) }
+                            .onSuccess { msg -> out.add(Triple(peer.peerId, peer.displayName, msg)) }
+                    }
+                    if (ackIds.isNotEmpty()) {
+                        val ackPayload = JSONObject().put("envelope_ids", JSONArray(ackIds)).toString()
+                        val (ackCode, _) = httpRequest(
+                            "POST",
+                            "$base/v1/mailbox/$mailboxId/ack",
+                            bearerSecret = secret,
+                            jsonBody = ackPayload,
+                        )
+                        if (ackCode !in 200..299) break
+                    } else {
+                        break
+                    }
+                    if (arr.length() < POLL_PAGE_LIMIT) break
                 }
             } finally {
                 FireBondCrypto.zeroize(pairKey)

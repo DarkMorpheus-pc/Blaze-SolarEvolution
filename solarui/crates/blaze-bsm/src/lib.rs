@@ -387,7 +387,10 @@ pub struct BsmConfig {
 pub struct SharedFolderEntry {
     pub alias: String,
     pub host_path: PathBuf,
+    #[serde(default, alias = "read_only")]
     pub readonly: bool,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 impl Default for BsmConfig {
@@ -438,6 +441,7 @@ fn default_shared_folders() -> Vec<SharedFolderEntry> {
             alias: alias.to_string(),
             host_path,
             readonly: false,
+            disabled: false,
         })
         .collect()
 }
@@ -531,5 +535,30 @@ mod tests {
         assert_eq!(loaded.display_resolution, "2560x1440");
         assert_eq!(loaded.graphics_mode, GraphicsMode::VmwareSvga);
         assert_eq!(loaded.vnc_port(), 5915);
+    }
+
+    #[test]
+    fn shared_folder_accepts_legacy_read_only_and_disabled() {
+        let raw = r#"
+vm_name = "bsm-default"
+webdav_enabled = true
+
+[[shared_folders]]
+alias = "Docs"
+host_path = "/tmp/docs"
+read_only = true
+disabled = true
+
+[[shared_folders]]
+alias = "Work"
+host_path = "/tmp/work"
+readonly = false
+"#;
+        let parsed: BsmConfig = toml::from_str(raw).unwrap();
+        assert_eq!(parsed.shared_folders.len(), 2);
+        assert!(parsed.shared_folders[0].readonly);
+        assert!(parsed.shared_folders[0].disabled);
+        assert!(!parsed.shared_folders[1].readonly);
+        assert!(!parsed.shared_folders[1].disabled);
     }
 }

@@ -43,7 +43,7 @@ fn print_usage() {
            bsm password show [--json]\n\
            bsm password set <new_password> [--json]\n\
            bsm snapshot <label> [--json]\n\
-           bsm webdav status [--json]\n\
+           bsm webdav [status|reload] [--json]\n\
            bsm daemon stop [--json]"
     );
 }
@@ -284,30 +284,54 @@ fn run() -> Result<()> {
             match sub {
                 "get" => emit(&serde_json::to_value(&cfg)?, json_mode),
                 "set" => {
+                    let mut rpc_args = serde_json::Map::new();
                     if let Some(v) = flag_val(&args, "--cpus") {
-                        cfg.cpus = v.parse::<u32>()?.clamp(1, 64);
+                        let cpus = v.parse::<u32>()?.clamp(1, 64);
+                        cfg.cpus = cpus;
+                        rpc_args.insert("cpus".into(), json!(cpus));
                     }
                     if let Some(v) = flag_val(&args, "--memory-mib") {
-                        cfg.memory_mib = v.parse::<u64>()?.max(2048);
+                        let mem = v.parse::<u64>()?.max(2048);
+                        cfg.memory_mib = mem;
+                        rpc_args.insert("memory_mib".into(), json!(mem));
                     }
                     if let Some(v) = flag_val(&args, "--resolution") {
                         blaze_bsm::validate_resolution(v)?;
                         cfg.display_resolution = v.to_string();
+                        rpc_args.insert("display_resolution".into(), json!(v));
                     }
+                    let mut pending_graphics: Option<GraphicsMode> = None;
                     if let Some(v) = flag_val(&args, "--graphics") {
                         let mode = GraphicsMode::parse(v)
                             .ok_or_else(|| anyhow::anyhow!("invalid graphics mode: {v}"))?;
-                        RuntimeHost::new(paths.clone(), &cfg.vm_name)
-                            .set_graphics(&mut cfg, mode)?;
+                        pending_graphics = Some(mode);
+                        rpc_args.insert("graphics_mode".into(), json!(v));
                     }
                     if let Some(v) = flag_val(&args, "--ctrl-as-command") {
-                        cfg.ctrl_as_command = v.parse()?;
+                        let val: bool = v.parse()?;
+                        cfg.ctrl_as_command = val;
+                        rpc_args.insert("ctrl_as_command".into(), json!(val));
                     }
                     if let Some(v) = flag_val(&args, "--webdav") {
-                        cfg.webdav_enabled = v.parse()?;
+                        let val: bool = v.parse()?;
+                        cfg.webdav_enabled = val;
+                        rpc_args.insert("webdav_enabled".into(), json!(val));
                     }
-                    cfg.save(&paths)?;
-                    emit(&serde_json::to_value(&cfg)?, json_mode);
+                    match daemon_call(&paths, "set_config", Value::Object(rpc_args)) {
+                        Ok(resp) if resp.ok => emit(&resp.data, json_mode),
+                        Ok(resp) => bail!(
+                            "{}",
+                            resp.error.unwrap_or_else(|| "daemon set_config failed".into())
+                        ),
+                        Err(_) => {
+                            if let Some(mode) = pending_graphics {
+                                RuntimeHost::new(paths.clone(), &cfg.vm_name)
+                                    .set_graphics(&mut cfg, mode)?;
+                            }
+                            cfg.save(&paths)?;
+                            emit(&serde_json::to_value(&cfg)?, json_mode);
+                        }
+                    }
                 }
                 other => bail!("unknown config subcommand: '{other}'"),
             }
@@ -342,17 +366,40 @@ fn run() -> Result<()> {
             );
         }
         "webdav" => {
-            if let Ok(resp) = daemon_call(&paths, "webdav_status", json!({})) {
-                emit(&serde_json::to_value(resp)?, json_mode);
-            } else {
-                emit(
-                    &json!({
-                        "enabled": cfg.webdav_enabled,
-                        "daemon_running": false,
-                        "shared_folders": cfg.shared_folders,
-                    }),
-                    json_mode,
-                );
+            let sub = args.get(2).map(String::as_str).unwrap_or("status");
+            match sub {
+                "reload" => match daemon_call(&paths, "webdav_reload", json!({})) {
+                    Ok(resp) if resp.ok => emit(&serde_json::to_value(resp)?, json_mode),
+                    Ok(resp) => bail!(
+                        "{}",
+                        resp.error.unwrap_or_else(|| "webdav_reload failed".into())
+                    ),
+                    Err(_) => {
+                        emit(
+                            &json!({
+                                "enabled": cfg.webdav_enabled,
+                                "daemon_running": false,
+                                "shared_folders": cfg.shared_folders,
+                            }),
+                            json_mode,
+                        );
+                    }
+                },
+                "status" | "--json" => {
+                    if let Ok(resp) = daemon_call(&paths, "webdav_status", json!({})) {
+                        emit(&serde_json::to_value(resp)?, json_mode);
+                    } else {
+                        emit(
+                            &json!({
+                                "enabled": cfg.webdav_enabled,
+                                "daemon_running": false,
+                                "shared_folders": cfg.shared_folders,
+                            }),
+                            json_mode,
+                        );
+                    }
+                }
+                other => bail!("unknown webdav subcommand: '{other}'"),
             }
         }
         "daemon" => {

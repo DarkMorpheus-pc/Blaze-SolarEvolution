@@ -1,5 +1,6 @@
 #!/bin/bash
-# Remove only the replaceable SolarUI desktop layer. Recovery stays intact.
+# Mask and hide only the replaceable SolarUI desktop session layer without deleting
+# RPM-owned files (preserving /usr/bin/niri for OOBE, SDDM, BERE/BERP recovery, and clean rpm -V).
 set -euo pipefail
 
 SELECTED=$(cat /etc/blazeos-selected-session 2>/dev/null || true)
@@ -12,22 +13,41 @@ if [ ! -f "/usr/share/wayland-sessions/$SELECTED" ] &&
     echo "Replacement session does not exist: $SELECTED" >&2
     exit 1
 fi
-for path in \
-    /usr/bin/solar-shell /usr/bin/solar-session /usr/bin/solar-session-wrapper \
-    /usr/bin/solar-settings /usr/bin/solar-omnibar /usr/bin/solar-core \
-    /usr/bin/solar-lock /usr/bin/blaze-gamezone \
-    /usr/share/applications/blaze-gamezone.desktop \
-    /usr/lib/systemd/user/solar-core.service \
-    /usr/lib/systemd/user/solar-shell.service \
-    /usr/lib/systemd/user/solarui-session.target \
-    /usr/share/wayland-sessions/solarui.desktop; do
-    [ ! -e "$path" ] && [ ! -L "$path" ] || rm -f -- "$path"
+
+# 1. Persist opt-out marker so future solarui-config upgrades keep SolarUI hidden cleanly.
+printf 'removed\n' > /etc/blazeos-solarui-removed
+chmod 0644 /etc/blazeos-solarui-removed
+
+# 2. Mask SolarUI user systemd services via /etc/systemd/user symlinks (never deletes RPM files).
+install -d -m 0755 /etc/systemd/user
+for unit in solar-core.service solar-shell.service solarui-session.target blaze-freeze-guard.service; do
+    ln -sfn /dev/null "/etc/systemd/user/${unit}"
 done
+
+# 3. Hide SolarUI Wayland session entry from SDDM/GDM (%config(noreplace) in solarui-config).
+SOLAR_DESKTOP="/usr/share/wayland-sessions/solarui.desktop"
+if [ -f "$SOLAR_DESKTOP" ]; then
+    TMP_DESK="$(mktemp "${SOLAR_DESKTOP}.XXXXXX")"
+    awk '
+        /^NoDisplay=/ { next }
+        /^Hidden=/ { next }
+        { print }
+        /^\[Desktop Entry\]$/ {
+            print "NoDisplay=true"
+            print "Hidden=true"
+        }
+    ' "$SOLAR_DESKTOP" > "$TMP_DESK"
+    chmod 0644 "$TMP_DESK"
+    mv -f "$TMP_DESK" "$SOLAR_DESKTOP"
+fi
+
+# 4. Clean only unowned residual skel config trees (never delete RPM-owned binaries or recovery units).
 for tree in \
-    /usr/share/quickshell/end4-pC /usr/share/quickshell/we10x /usr/share/caelestia \
-    /usr/share/icons/We10X /usr/share/backgrounds/blazeos/we10x \
-    /etc/solarui /etc/skel/.config/solarui /etc/skel/.config/noctalia \
+    /etc/skel/.config/solarui /etc/skel/.config/noctalia \
     /etc/skel/.config/caelestia /etc/skel/.config/quickshell/caelestia; do
-    [ ! -e "$tree" ] || find "$tree" -depth -delete
+    if [ -e "$tree" ] && ! rpm -qf "$tree" >/dev/null 2>&1; then
+        rm -rf -- "$tree"
+    fi
 done
-echo "SolarUI desktop layer removed; recovery components were retained."
+
+echo "SolarUI desktop session cleanly masked and hidden; Niri/OOBE, SDDM, and recovery components were retained."

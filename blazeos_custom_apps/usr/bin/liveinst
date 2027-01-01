@@ -295,19 +295,27 @@ start_anaconda() {
     if [ -e "/usr/share/cockpit/anaconda-webui" ]; then
         start_anaconda_web_ui
     fi
-    # BlazeOS: constrain backend RAM growth ONLY on <= 5 GiB low-RAM systems; >= 6 GiB runs unthrottled
+    # BlazeOS: tiered backend RAM guard — <=2.5 GiB uses tight 440M cap, 2.5..5 GiB (4 GiB VMs)
+    # uses 1600M so rsync/dracut/BERE page cache never stalls; >=6 GiB runs unthrottled.
     TOTAL_RAM_MIB="$(awk '/^MemTotal:/ { printf "%d", int($2/1024) }' /proc/meminfo 2>/dev/null || echo 8192)"
     if [ "${TOTAL_RAM_MIB:-8192}" -le 5120 ] && command -v systemd-run >/dev/null 2>&1; then
         _bunit="blaze-anaconda-backend-$$.scope"
+        if [ "${TOTAL_RAM_MIB:-8192}" -le 2560 ]; then
+            _mem_high_prop="MemoryHigh=440M"
+            _reclaim_mib="140M"
+        else
+            _mem_high_prop="MemoryHigh=1600M"
+            _reclaim_mib=""
+        fi
         (
             exec 9>&-
             for _step in $(seq 1 90); do
                 sleep 1
                 [ -e /run/anaconda/backend_ready ] || continue
                 if [ ! -r /proc/pressure/cpu ] || LC_ALL=C awk -F= '/^some / { split($2, a, " "); exit ((a[1] + 0) < 45.0 ? 0 : 1) }' /proc/pressure/cpu 2>/dev/null; then
-                    systemctl set-property --runtime "$_bunit" MemoryHigh=440M >/dev/null 2>&1 || :
-                    if [ -w "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" ]; then
-                        echo 140M > "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" 2>/dev/null || :
+                    systemctl set-property --runtime "$_bunit" "$_mem_high_prop" >/dev/null 2>&1 || :
+                    if [ -n "$_reclaim_mib" ] && [ -w "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" ]; then
+                        echo "$_reclaim_mib" > "/sys/fs/cgroup/system.slice/${_bunit}/memory.reclaim" 2>/dev/null || :
                     fi
                     break
                 fi
