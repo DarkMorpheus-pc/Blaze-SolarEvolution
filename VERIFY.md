@@ -12,9 +12,9 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 | Katman / Tier | Kapsam / Artifact | Durum ve Dogrulama Kaynagi / Status & Verification Source |
 | :--- | :--- | :--- |
-| **1. Yayimlanmis Taban Canli ISO** (Published Base Live ISO) | `Blaze-SolarEvolution-5.12.5-RC-x86_64.iso` (`3.59 GB`, Fedora Workstation 45 tabani) | Internet Archive kalici aynasinda kamuya aciktir: `https://archive.org/details/blaze-solar-evolution-5-test` — SHA-256: `e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e` |
-| **2. Yayimlanmis EdDSA Imzali DNF5 Guncelleme Kanali** (Published Signed RPM Channel) | **Blaze SolarEvolution `5.16.0`** (`17` kaynak `.spec` / `19` Ed25519 imzali RPM; `blaze-motion 0.1.0-7`, `universe-motion-studio 0.1.0-7`, `blaze-firehub 5.05.1-7`) | GitHub Pages uzerinde canli yayindadir: `https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo` — `5.05+`, `5.12.5`, `5.14.x` ve `5.15.0` sistemler format atmadan `sudo dnf5 upgrade --refresh` veya BlazeHouse ile `5.16.0` surumune yukselir. |
-| **3. Tarihli QEMU / Donanim Test Raporlari** (Dated First-Party Benchmarks) | [QA_BENCHMARK_REPORT.md](QA_BENCHMARK_REPORT.md) ve yerel RC ISO adaylari (`5.12.7-RC` .. `5.12.9-RC`) | Gelistirici tarafindan tarihli ve tekrarlanabilir QEMU/KVM (`4 vCPU`, `4096 MiB RAM`, `20 GiB` disk, BIOS + UEFI OVMF) kosularinda kaydedilmis birinci taraf olcumlerdir; evrensel donanim garantisi veya ucuncu taraf sertifikasi degildir. |
+| **1. Yayimlanmis Taban Canli ISO** (Published Base Live ISO) | `Blaze-SolarEvolution-5.12.9-RC(27-12-2026)-x86_64.iso` (`3.58 GB`, Fedora Workstation 45 tabani) | Internet Archive kalici aynasinda kamuya aciktir: `https://archive.org/details/blaze-solar-evolution-5-test` — SHA-256: `dca0fee821bf39d4f18310fd96dd76c6d5441d2ec78fc6193606755710d9ae66` |
+| **2. Yayimlanmis EdDSA Imzali DNF5 Guncelleme Kanali** (Published Signed RPM Channel) | **Blaze SolarEvolution `5.16.0`** (`17` kaynak `.spec` / `19` Ed25519 imzali RPM; `blaze-motion 0.1.0-7`, `universe-motion-studio 0.1.0-7`, `blaze-firehub 5.05.1-7`) | GitHub Pages uzerinde canli yayindadir: `https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo` — `5.05+`, `5.12.x`, `5.14.x` ve `5.15.x` sistemler format atmadan `sudo dnf5 upgrade --refresh` veya BlazeHouse ile `5.16.0` surumune yukselir. |
+| **3. Tarihli QEMU / 7-OS Arena Test Raporlari** (Dated First-Party Benchmarks) | [benchmarks/os-arena/blazeos-os-arena-benchmark-rehberi.txt](benchmarks/os-arena/blazeos-os-arena-benchmark-rehberi.txt), [benchmarks/os-arena/guest_bench.py](benchmarks/os-arena/guest_bench.py) ve [QA_BENCHMARK_REPORT.md](QA_BENCHMARK_REPORT.md) | Gelistirici tarafindan tarihli ve tekrarlanabilir QEMU/KVM (`4 GiB / 2 vCPU` ve `8 GiB / 4 vCPU / 64 GiB`, BIOS + UEFI OVMF) kosularinda kaydedilmis birinci taraf olcumlerdir; evrensel donanim garantisi veya ucuncu taraf sertifikasi degildir. |
 
 ---
 
@@ -38,9 +38,9 @@ uid                      Blaze Release (BlazeOS package and ISO signing key) <re
 
 ### 1.2 ISO SHA-256 ve Gomulu Medya Butunlugu
 ```bash
-# Internet Archive uzerinden indirilen 5.12.5 taban ISO icin:
-echo "e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e  Blaze-SolarEvolution-5.12.5-RC-x86_64.iso" | sha256sum -c -
-checkisomd5 --verbose Blaze-SolarEvolution-5.12.5-RC-x86_64.iso
+# Internet Archive uzerinden indirilen 5.12.9-RC taban ISO icin:
+echo "dca0fee821bf39d4f18310fd96dd76c6d5441d2ec78fc6193606755710d9ae66  Blaze-SolarEvolution-5.12.9-RC(27-12-2026)-x86_64.iso" | sha256sum -c -
+checkisomd5 --verbose "Blaze-SolarEvolution-5.12.9-RC(27-12-2026)-x86_64.iso"
 ```
 
 ### 1.3 Temiz Fedora 45 Konteynerinde Canli Imzali Depo Testi (`gpgcheck=1` & `repo_gpgcheck=1`)

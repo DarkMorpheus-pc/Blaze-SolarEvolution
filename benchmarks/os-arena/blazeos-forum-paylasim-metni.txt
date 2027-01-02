@@ -16,57 +16,59 @@ BlazeOS SolarEvolution 5.16.0 Yayinda: 7 Isletim Sistemi Karsilastirmasi (QEMU/K
 
 Merhaba arkadaslar,
 
-Fedora 45 (Linux 7.2.11, Hibrit Niri 26.04 Wayland + 5 canli kabuklu SolarUI) tabanli BlazeOS SolarEvolution icin 5.16.0 guncellemesini Ed25519 imzali DNF5 kanalimizda yayimladik. Bu surumu hazirlarken yalnizca kendi sistemimizi tek basina denemek yerine; BlazeOS 5.16.0'i ayni izole sanal donanimda CachyOS, Omarchy, Pop!_OS 26.04 LTS, Ubuntu 26.04.1 LTS, Pardus 25.2 GNOME ve Windows 11 Pro 26H2 ile birebir ayni test protokolunde karsilastirdik.
+Fedora 45 (Hibrit Niri 26.04 Wayland + 5 canli kabuklu SolarUI) tabanli BlazeOS SolarEvolution icin 5.16.0 guncellemesini Ed25519 imzali DNF5 kanalimizda (19 imzali RPM) yayimladik. Yeni kurulum yapacaklar icin kamuya acik Archive.org canli ISO kalibimiz 5.12.9-RC (27-12-2026, SHA-256: dca0fee8...10d9ae66) surumundedir ve kurulum sonrasi BlazeHouse 2.1.1 veya `sudo dnf5 upgrade --refresh` uzerinden dogrudan 5.16.0'a yukselmektedir.
 
-Amacimiz kapali bir pazarlama grafigi paylasmak degil; rakiplerin bizi gectigi alanlari da acikca yazmak ve isteyen herkesin kendi sisteminde tek komutla calistirabilecegi sifir bagimlilikli olcum betigini (guest_bench.py) acik olarak paylasmak.
+Bu surumu hazirlarken yalnizca kendi sistemimizi tek basina denemek yerine; tam guncel BlazeOS 5.16.0'i (Linux 7.3.11-300.fc45, Mesa 26.3.3) ayni izole sanal donanimda CachyOS 261123, Omarchy 4.6.3, Pop!_OS 26.04 LTS, Ubuntu 26.04.1 LTS, Pardus 25.2 GNOME ve Windows 11 Pro 26H2 ile birebir ayni test protokolunde karsilastirdik.
+
+Amacimiz kapali bir pazarlama grafigi paylasmak degil; rakiplerin bizi gectigi alanlari da acikca yazmak ve isteyen herkesin kendi sisteminde tek komutla calistirabilecegi sifir bagimlilikli olcum betigini (`guest_bench.py`) acik olarak paylasmak.
 
 ### Sabit Test Ortami ve Metodoloji
-- Sanal Donanim: QEMU/KVM UEFI OVMF (-machine q35,accel=kvm -cpu host), 8 GiB RAM, 4 vCPU, 64 GiB VirtIO disk, 1280x800 VirtIO-VGA
-- Kurulum ve Guncelleme: Her dagitim kendi resmi kurucusuyla sifir diske kuruldu, resmi depolarindan son surume guncellendi ve temiz soguk acilis sonrasi masaustunde 15 saniye dinlendirildi.
-- Olcum Araclari: Sifir ucuncu taraf kutuphane gerektiren ayni Python 3 betigi (guest_bench.py), ayni Lynis 3.1.7 guvenlik denetleyicisi, ss -tulnp ag yuzeyi taramasi ve canli masaustu kabuguna kill -9 gondererek oturum/uygulama hayatta kalma testi.
+- Sanal Donanim: QEMU/KVM UEFI OVMF (`-machine q35,accel=kvm -cpu host -smp 4 -m 8192`), 8 GiB RAM, 4 vCPU, 64 GiB VirtIO disk, 1280x800 VirtIO-VGA
+- Kurulum ve Guncelleme: Her dagitim kendi resmi kurucusuyla sifir diske kuruldu, resmi depolarindan son kararli surume guncellendi ve temiz soguk acilis sonrasi masaustunde 15 saniye dinlendirildi.
+- Olcum Araclari: Sifir ucuncu taraf kutuphane gerektiren ayni Python 3 betigi (`guest_bench.py`), ayni `Lynis 3.1.7` guvenlik denetleyicisi, `ss -tulnp` dis ag yuzeyi taramasi ve canli masaustu kabuguna `kill -9` gondererek acik pencerelerin hayatta kalma testi.
 
 ### 7 Isletim Sistemi Ozet Sonuc Tablosu (100 Puan Uzerinden)
 
-| Isletim Sistemi (Masaustu / Taban) | Toplam | Bosta / Kullanilabilir RAM | graphical.target | Disk Izi | Bosta Dis Soket | Lynis 3.1.7 | Kabuk kill -9 Testi |
+| Isletim Sistemi (Masaustu / Taban) | Toplam | Bosta / Kullanilabilir RAM | graphical.target | Disk Izi | Dis Soket / Guv. Duvari | Lynis 3.1.7 | Kabuk kill -9 Testi |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| BlazeOS 5.16.0 (SolarUI - Fedora 45) | 95.0 | 1013.0 / 6906.6 MiB | 2.130 s | 4.81 GiB (Btrfs zstd:1) | 0 (SELinux + fw aktif) | 71 (0 uyari) | Uygulama yasadi, kabuk 0.4 sn'de dondu |
-| CachyOS 261123 (KDE 6.8.4 - Arch v3) | 80.5 | 1159.4 / 6554.7 MiB | 2.313 s | 8.49 GiB (Btrfs zstd) | 2 UDP (ufw kapali) | 61 (0 uyari) | Uygulama yasadi, plasmashell dondu |
-| Omarchy 4.6.3 (Hyprland - Arch) | 78.5 | 1577.9 / 6113.8 MiB | 1.158 s | 5.18 GiB (LUKS2+Btrfs) | 0 (AppArmor + ufw) | 68 (0 uyari) | Wayland oturumu kapandi |
-| Pop!_OS 26.04 LTS (COSMIC 1.12.0) | 78.0 | 1438.5 / 6291.7 MiB | 7.893 s | 8.32 GiB (ext4) | 2 UDP (ufw kapali) | 65 (0 uyari) | Uygulama yasadi, cosmic-panel dondu |
-| Ubuntu 26.04.1 LTS (GNOME 50.1+Snap) | 71.0 | 1254.8 / 6164.1 MiB* | 11.131 s | 11.66 GiB (ext4+22 snap) | 2 UDP (ufw kapali) | 69 (0 uyari) | GDM giris ekranina dustu, uygulamalar kapandi |
-| Pardus 25.2 GNOME (Debian 13) | 68.5 | 1307.9 / 6416.2 MiB | 22.812 s | 6.50 GiB (ext4) | 2 UDP (ufw kapali) | 64 (0 uyari) | GDM giris ekranina dustu, uygulamalar kapandi |
-| Windows 11 Pro 26H2 (26300.9457) | 53.0 | 2684.4 / 5507.1 MiB | 15.26 s (soguk) | 20.91 GiB (NTFS) | 14+ (Defender + fw) | - | Uygulama yasadi, explorer.exe dondu |
+| BlazeOS 5.16.0 (SolarUI - Fedora 45) | 95.0 | 1013.0 / 6906.6 MiB | 2.130 s | 4.94 GiB (Btrfs zstd:1) | 0 / SELinux + fw aktif (394 nft) | 71 / 0 | Uygulama yasadi (1.43 s) |
+| CachyOS 261123 (KDE 6.8.4 - Arch v3) | 80.5 | 1048.3 / 6874.7 MiB | 1.012 s | 7.18 GiB (Btrfs zstd) | 10 / MAC yok, fw aktif (385 nft) | 66 / 1 | Uygulama yasadi (0.93 s) |
+| Omarchy 4.6.3 (Hyprland - Arch) | 78.5 | 1755.1 / 6166.9 MiB | 1.158 s | 5.18 GiB (LUKS2+Btrfs) | 4 / MAC yok, fw aktif (425 nft) | 69 / 0 | Uygulama yasadi (1.31 s) |
+| Pop!_OS 26.04 LTS (COSMIC 1.12.0) | 78.0 | 1524.8 / 6404.4 MiB | 4.105 s | 12.33 GiB (ext4) | 2 / AppArmor, fw kapali | 68 / 0 | Uygulama yasadi (0.76 s) |
+| Ubuntu 26.04.1 LTS (GNOME 50.1+Snap) | 71.0 | 1254.8* / 6164.1 MiB | 11.131 s | 11.66 GiB (ext4+22 snap) | 2 / AppArmor, fw kapali | 69 / 0 | Coktu (GDM giris ekranina dustu) |
+| Pardus 25.2 GNOME (Debian 13) | 68.5 | 1446.6 / 6497.0 MiB | 22.812 s | 6.50 GiB (ext4) | 4 / AppArmor, fw kapali | 66 / 3 | Coktu (GDM giris ekranina dustu) |
+| Windows 11 Pro 26H2 (26300.9457) | 53.0 | 2776.4 / 5415.1 MiB | - (15.26 s soguk) | 20.91 GiB (NTFS) | 34 / Defender + fw aktif | - | Uygulama yasadi (3.18 s) |
 
-*Not: Ubuntu 26.04.1 LTS'de varsayilan kdump-tools servisi 8192 MiB fiziksel RAM'in yaklasik 510 MiB'ini cekirdek cokme rezervi olarak kalici ayirmaktadir (MemTotal = 7419 MiB).
+*Not: Ubuntu 26.04.1 LTS'de varsayilan `kdump-tools` servisi 8192 MiB fiziksel RAM'in yaklasik 510 MiB'ini cekirdek cokme rezervi olarak kalici ayirmaktadir (`MemTotal = 7419 MiB`).
 
 ### Seffaflik Notu: Rakiplerin Bizi Gectigi Alanlar
-Test sonuclarinda hicbir veriyi gizlemedik; rakiplerin kendi mimari tercihleriyle one gectigi 3 alani da raporda acikca belirttik:
-1. Ham Disk I/O Rekoru (Ubuntu 26.04.1 LTS): Sikistirmasiz ve sifresiz ext4 kullandigi icin soguk sirali okumada (6713.6 MiB/s vs 5812.9 MiB/s), sirali yazmada (1038.6 MiB/s) ve SQLite WAL testinde (0.029 s vs 0.034 s) Btrfs zstd:1 kullanan BlazeOS'un onundedir. Karsiliginda atomik Btrfs snapshot/geri alma yetenegi bulunmaz.
-2. Saf Kripto ve Sikistirma Rekoru (CachyOS): x86-64-v3 mikro-mimari bayraklariyla derlenen paketleri sayesinde 4 cekirdek AES-256-GCM (17340.1 MiB/s vs 16759.3 MiB/s) ve zstd -T4 (1771.2 MiB/s vs 1547.4 MiB/s) testlerinde liderdir.
-3. Kurulum Suresi Rekoru (Omarchy 4.6.3): Paket yoneticisiyle tek tek kurulum yapmak yerine hazir kalibi diske aktardigi icin kurulumu 41.53 saniyede, LUKS sonrasi graphical.target gecisini 1.158 saniyede tamamlar.
+Test sonuclarinda hicbir veriyi gizlemedik; rakiplerin kendi mimari tercihleriyle 1. oldugu kalemleri de raporda acikca belirttik:
+1. Ham Disk I/O ve OpenSSL Rekorlari (Ubuntu 26.04.1 LTS & Pardus 25.2): Sikistirmasiz `ext4` uzerinde Ubuntu 26.04.1 soguk sirali okumada (`6713.6 MiB/s` vs BlazeOS Btrfs `5812.9 MiB/s`), sirali yazmada (`1038.6 MiB/s` vs `957.5 MiB/s`) ve SQLite WAL gecikmesinde (`0.029 s` vs `0.034 s`) 1. siradadir; Pardus 25.2 ise rastgele 4K IOPS (`1389.2`) ve 4 cekirdek AES-256-GCM (`17816.7 MiB/s` vs `17280.6 MiB/s`) testlerinde liderdir. Karsiliginda varsayilan `ext4` kurulumunda atomik Btrfs snapshot/geri alma yetenegi bulunmaz.
+2. x86-64-v3 AVX2 Bellek, Sikistirma ve Acilis Rekoru (CachyOS 261123): `x86-64-v3` bayraklariyla derlenen paketleri sayesinde bellek kopyalama (`7251.6 MiB/s`), `zstd -T4` sikistirma (`2984.7 MiB/s` vs `1787.0 MiB/s`), `graphical.target` acilis (`1.012 s` vs `2.130 s`) ve 3-uygulama yuku RAM izinde (`1303.0 MiB`) 1. siradadir.
+3. Kurulum Suresi ve Panel Kurtarma Rekorlari (Omarchy 4.6.3 & Pop!_OS 26.04): Omarchy hazir kalibi dogrudan diske aktardigi icin kurulumu `41.53 s` ile en hizli tamamlar; Pop!_OS COSMIC ise `cosmic-panel` `kill -9` sonrasi `0.76 s` ile en hizli panel donusunu yapar.
 
 ### BlazeOS 5.16.0 Surumunde Neler Degisti?
 Bu 6 turluk karsilastirmada gordugumuz eksikleri kapatip rakiplerden ilham aldigimiz mimari iyilestirmeleri 5.16.0'a ekledik:
-- Cekirdek Sabitlemeli @factory Kurulum Snapshot'i: Kurulum tamamlandiginda çekirdek ve initramfs ile eslestirilmis salt-okunur bir @factory Btrfs anlik goruntusu muhurlenir (blaze-snapshot factory-init / factory-reset).
-- Oturum Cokme ve OOM Bekcisi (solar-crash-watch): Kullanici oturumundaki coredump ve OOM olaylarini anlik yakalayip bildiren hafif Rust bekci servisi.
-- Sifir Bosta Dis Ag Dinleyicisi & Btrfs noatime: Kurulu sistemde varsayilan dis ag soketi sayisi 0'a indirildi, bosta RAM 1013 MiB'a (kullanilabilir 6906.6 MiB) cekildi ve graphical.target 2.130 saniyeye dustu.
+- Cekirdek Sabitlemeli @factory Kurulum Snapshot'i: Kurulum tamamlandiginda cekirdek ve initramfs ile eslestirilmis salt-okunur bir `@factory` Btrfs anlik goruntusu muhurlenir (`blaze-snapshot factory-init` / `factory-reset`).
+- Oturum Cokme ve OOM Bekcisi (`solar-crash-watch`): Kullanici oturumundaki coredump ve OOM olaylarini anlik yakalayip bildiren hafif Rust bekci servisi.
+- Sifir Bosta Dis Ag Dinleyicisi & Btrfs noatime: Kurulu sistemde varsayilan dis ag soketi sayisi `0`'a indirildi, bosta kullanilabilir RAM `6906.6 MiB`'a (`1013.0 MiB` kullanilan) tasindi, `dnf5 check --dependencies` `rc=0` paket temizligi tamamlandi ve `graphical.target` `2.130 s` seviyesine cekildi.
 - Blaze Kinetic KVKK & Circle to Search: Yapay zeka gizlilik ekrani bastan tasarlandi; yeni kullanicilarin yanlislikla tetiklememesi icin Circle to Search varsayilan kapali hale getirildi ve Ayarlar'a canli egitim videosu eklendi.
 
 ### Kendi Bilgisayarinizda veya Sanal Makinenizde Birebir Dogrulayin
-Tum ham test ciktilarini, kategori puanlama kurallarini ve gomulu Python betigini tek bir duz metin (.txt) dosyasinda topladik:
+Tum ham test ciktilarini, kategori puanlama kurallarini ve gomulu Python betigini tek bir duz metin (`.txt`) dosyasinda topladik:
 
 - Etkilesimli Tablo ve Kanit Sayfasi: https://blazeos.com.tr/evidence/#os-arena
 - Indirilebilir Tam Dogrulama Rehberi (.txt): https://blazeos.com.tr/evidence/blazeos-os-arena-benchmark-rehberi.txt
 - Bagimsiz Python 3 Olcum Betigi: https://blazeos.com.tr/evidence/guest_bench.py
 - GitHub Kaynak Kodu: https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution/tree/release/solarui-5.16.0/benchmarks/os-arena
 
-Herhangi bir Linux dagitiminda su iki komutla ayni JSON ciktisini kendi sisteminizde uretebilirsiniz:
+Herhangi bir Linux dagitiminda su iki komutla (soguk disk okumasinda `drop_caches` calisabilmesi icin `sudo` ile) ayni JSON ciktisini kendi sisteminizde uretebilirsiniz:
 ```bash
 curl -fsSLO https://blazeos.com.tr/evidence/guest_bench.py
-python3 guest_bench.py > kendi_sonucum.json
+sudo python3 guest_bench.py | tee kendi_sonucum.json
 ```
 
-Mevcut BlazeOS 5.05 - 5.15.x kullanicilari format atmadan dogrudan BlazeHouse uzerinden veya `sudo dnf5 upgrade --refresh` komutuyla 5.16.0 surumune gecis yapabilir. Farkli donanimlardaki guest_bench.py ciktilarinizi ve elestirilerinizi duymaktan memnuniyet duyariz.
+Mevcut BlazeOS 5.05 - 5.15.x kullanicilari format atmadan dogrudan BlazeHouse 2.1.1 uzerinden veya `sudo dnf5 upgrade --refresh` komutuyla 5.16.0 surumune gecis yapabilir. Farkli donanimlardaki `guest_bench.py` ciktilarinizi ve elestirilerinizi duymaktan memnuniyet duyariz.
 
 
 --------------------------------------------------------------------------------
@@ -78,33 +80,35 @@ BlazeOS SolarEvolution 5.16.0 Released — Reproducible 7-OS QEMU/KVM UEFI Bench
 
 Hi everyone,
 
-We just published BlazeOS SolarEvolution 5.16.0 (built on Fedora 45, Linux 7.2.11, hybrid Niri 26.04 Wayland + 5 live-switchable shells under SolarUI) to our Ed25519-signed DNF5 repository. While engineering 5.16.0, we ran a 6-round isolated QEMU/KVM UEFI benchmark pitting BlazeOS against CachyOS, Omarchy, Pop!_OS 26.04 LTS, Ubuntu 26.04.1 LTS, Pardus 25.2 GNOME, and Windows 11 Pro 26H2 under the exact same virtual hardware and cold-boot conditions.
+We just published BlazeOS SolarEvolution 5.16.0 (built on Fedora 45, hybrid Niri 26.04 Wayland + 5 live-switchable shells under SolarUI) to our Ed25519-signed DNF5 repository (19 signed RPMs). Note on artifact separation: our public Internet Archive Live Base ISO is `5.12.9-RC (27-12-2026)` (SHA-256: `dca0fee8...10d9ae66`), which upgrades cleanly in-place to `5.16.0` (`Linux 7.3.11-300.fc45, Mesa 26.3.3` on fully updated Fedora 45) via BlazeHouse 2.1.1 or `sudo dnf5 upgrade --refresh`.
+
+While engineering 5.16.0, we ran a 6-round isolated QEMU/KVM UEFI benchmark pitting BlazeOS 5.16.0 against CachyOS 261123, Omarchy 4.6.3, Pop!_OS 26.04 LTS, Ubuntu 26.04.1 LTS, Pardus 25.2 GNOME, and Windows 11 Pro 26H2 under the exact same virtual hardware and cold-boot conditions.
 
 Rather than posting a black-box chart, we are publishing all raw metrics, explicitly highlighting every category where rival architectures beat us, and releasing the zero-dependency Python 3 script (`guest_bench.py`) and step-by-step `.txt` verification guide so anyone can audit or reproduce the numbers.
 
 ### Fixed Hardware Profile & Methodology
 - Isolated VM: QEMU/KVM UEFI OVMF (`-machine q35,accel=kvm -cpu host -smp 4 -m 8192`), 64 GiB VirtIO disk, 1280x800 VirtIO-VGA
 - Clean Install & Full Upgrade: Official installer onto blank disk -> full official repository upgrade -> clean cold reboot -> 15s desktop idle settle
-- Identical Tooling: Zero-dependency Python 3 `guest_bench.py`, `Lynis 3.1.7`, `ss -tulnp` external listener check, and live desktop shell `kill -9` crash survival test.
+- Identical Tooling: Zero-dependency Python 3 `guest_bench.py` (run with `sudo` for cold-read `drop_caches`), `Lynis 3.1.7`, `ss -tulnp` external listener check, and live desktop shell `kill -9` crash survival test.
 
 ### 7-OS Summary Leaderboard (100-Point Rubric)
 
-| OS (Desktop / Base) | Score | Idle / Available RAM | graphical.target | Disk Used | Ext. Sockets | Lynis 3.1.7 | Shell kill -9 Survival |
+| OS (Desktop / Base) | Score | Idle / Available RAM | graphical.target | Disk Used | Ext. Sockets / Firewall | Lynis 3.1.7 | Shell kill -9 Survival |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| BlazeOS 5.16.0 (SolarUI / Fedora 45) | 95.0 | 1013.0 / 6906.6 MiB | 2.130 s | 4.81 GiB (Btrfs zstd:1) | 0 (SELinux + fw) | 71 (0 warn) | App survived, shell back in 0.4s |
-| CachyOS 261123 (KDE 6.8.4 / Arch v3) | 80.5 | 1159.4 / 6554.7 MiB | 2.313 s | 8.49 GiB (Btrfs zstd) | 2 UDP (ufw off) | 61 (0 warn) | App survived, plasmashell respawned |
-| Omarchy 4.6.3 (Hyprland / Arch) | 78.5 | 1577.9 / 6113.8 MiB | 1.158 s | 5.18 GiB (LUKS2+Btrfs) | 0 (AppArmor + ufw) | 68 (0 warn) | Wayland session terminated |
-| Pop!_OS 26.04 LTS (COSMIC 1.12.0) | 78.0 | 1438.5 / 6291.7 MiB | 7.893 s | 8.32 GiB (ext4) | 2 UDP (ufw off) | 65 (0 warn) | App survived, cosmic-panel respawned |
-| Ubuntu 26.04.1 LTS (GNOME 50.1+Snap) | 71.0 | 1254.8 / 6164.1 MiB* | 11.131 s | 11.66 GiB (ext4+22 snap) | 2 UDP (ufw off) | 69 (0 warn) | Dropped to GDM login, apps killed |
-| Pardus 25.2 GNOME (Debian 13) | 68.5 | 1307.9 / 6416.2 MiB | 22.812 s | 6.50 GiB (ext4) | 2 UDP (ufw off) | 64 (0 warn) | Dropped to GDM login, apps killed |
-| Windows 11 Pro 26H2 (26300.9457) | 53.0 | 2684.4 / 5507.1 MiB | 15.26 s (cold) | 20.91 GiB (NTFS) | 14+ (Defender + fw) | - | App survived, explorer.exe respawned |
+| BlazeOS 5.16.0 (SolarUI / Fedora 45) | 95.0 | 1013.0 / 6906.6 MiB | 2.130 s | 4.94 GiB (Btrfs zstd:1) | 0 / SELinux + fw on (394 nft) | 71 / 0 | App survived (1.43 s) |
+| CachyOS 261123 (KDE 6.8.4 / Arch v3) | 80.5 | 1048.3 / 6874.7 MiB | 1.012 s | 7.18 GiB (Btrfs zstd) | 10 / no MAC, fw on (385 nft) | 66 / 1 | App survived (0.93 s) |
+| Omarchy 4.6.3 (Hyprland / Arch) | 78.5 | 1755.1 / 6166.9 MiB | 1.158 s | 5.18 GiB (LUKS2+Btrfs) | 4 / no MAC, fw on (425 nft) | 69 / 0 | App survived (1.31 s) |
+| Pop!_OS 26.04 LTS (COSMIC 1.12.0) | 78.0 | 1524.8 / 6404.4 MiB | 4.105 s | 12.33 GiB (ext4) | 2 / AppArmor, fw off | 68 / 0 | App survived (0.76 s) |
+| Ubuntu 26.04.1 LTS (GNOME 50.1+Snap) | 71.0 | 1254.8* / 6164.1 MiB | 11.131 s | 11.66 GiB (ext4+22 snap) | 2 / AppArmor, fw off | 69 / 0 | Crashed to GDM login, apps killed |
+| Pardus 25.2 GNOME (Debian 13) | 68.5 | 1446.6 / 6497.0 MiB | 22.812 s | 6.50 GiB (ext4) | 4 / AppArmor, fw off | 66 / 3 | Crashed to GDM login, apps killed |
+| Windows 11 Pro 26H2 (26300.9457) | 53.0 | 2776.4 / 5415.1 MiB | - (15.26 s cold) | 20.91 GiB (NTFS) | 34 / Defender + fw on | - | App survived (3.18 s) |
 
 *Note: Ubuntu 26.04.1 LTS enables `kdump-tools` by default, permanently reserving ~510 MiB of the 8192 MiB RAM (`MemTotal = 7419 MiB`).
 
 ### Honest Rival Category Leads
-1. Raw Disk I/O (Ubuntu 26.04.1 LTS): Uncompressed `ext4` beats Btrfs `zstd:1` in cold sequential read (`6713.6 MiB/s` vs `5812.9 MiB/s`), sequential write (`1038.6 MiB/s`), and SQLite WAL (`0.029s` vs `0.034s`), trading off Btrfs atomic snapshots/rollback.
-2. Raw Compute & Compression (CachyOS): `x86-64-v3` compiled binaries take the lead in 4-core AES-256-GCM (`17340.1 MiB/s`) and `zstd -T4` (`1771.2 MiB/s`).
-3. Raw Installation Speed (Omarchy 4.6.3): Streaming a pre-built root image finishes installation in `41.53s` and reaches post-LUKS `graphical.target` in `1.158s`.
+1. Raw Disk I/O & OpenSSL Leads (Ubuntu 26.04.1 LTS & Pardus 25.2): On uncompressed `ext4`, Ubuntu 26.04.1 leads cold sequential read (`6713.6 MiB/s` vs BlazeOS Btrfs `5812.9 MiB/s`), sequential write (`1038.6 MiB/s` vs `957.5 MiB/s`), and SQLite WAL (`0.029s` vs `0.034s`), while Pardus 25.2 leads random 4K IOPS (`1389.2`) and 4-core OpenSSL AES-256-GCM (`17816.7 MiB/s` vs `17280.6 MiB/s`), trading off Btrfs atomic snapshots/rollback.
+2. x86-64-v3 AVX2 Memory, Compression & Boot Lead (CachyOS 261123): `x86-64-v3` compiled binaries take 1st place in memory copy (`7251.6 MiB/s`), `zstd -T4` compression (`2984.7 MiB/s` vs `1787.0 MiB/s`), `graphical.target` boot (`1.012s` vs `2.130s`), and 3-app RAM footprint (`1303.0 MiB`).
+3. Raw Installation & Panel Recovery Leads (Omarchy 4.6.3 & Pop!_OS 26.04): Omarchy streams a pre-built root image to finish offline installation in `41.53s`; Pop!_OS COSMIC respawns `cosmic-panel` in `0.76s` after `kill -9`.
 
 ### Reproduce It Yourself
 - Live Table & Public Evidence Ledger: https://blazeos.com.tr/evidence/#os-arena
@@ -112,10 +116,10 @@ Rather than posting a black-box chart, we are publishing all raw metrics, explic
 - Standalone Python 3 Benchmark Script: https://blazeos.com.tr/evidence/guest_bench.py
 - Source Repository: https://github.com/DarkMorpheus-pc/Blaze-SolarEvolution/tree/release/solarui-5.16.0/benchmarks/os-arena
 
-Run on any Linux VM or host:
+Run on any Linux VM or host (`sudo` allows `drop_caches` before the cold disk read test):
 ```bash
 curl -fsSLO https://blazeos.com.tr/evidence/guest_bench.py
-python3 guest_bench.py > my_results.json
+sudo python3 guest_bench.py | tee my_results.json
 ```
 
 Feedback, critiques of the rubric, and third-party runs on different hardware are very welcome.

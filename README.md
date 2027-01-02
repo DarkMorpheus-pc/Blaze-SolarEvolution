@@ -1,6 +1,6 @@
 # Blaze SolarEvolution 5.16.0
 
-[**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
+[**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.9-RC)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**7-OS Arena Benchmark Guide (.txt)**](benchmarks/os-arena/blazeos-os-arena-benchmark-rehberi.txt) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
 <h3 align="center">Fedora 45-Based Modular Wayland Desktop Distribution (SolarUI, Hybrid Niri & EdDSA-Signed DNF5 Updates)</h3>
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.16.0`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.9-RC (27-12-2026)` taban Canli ISO kalibini (`SHA-256: dca0fee821bf39d4f18310fd96dd76c6d5441d2ec78fc6193606755710d9ae66`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.16.0`** (`17` kaynak `.spec` / `19` imzali RPM, `@factory` Btrfs snapshot, `solar-crash-watch`, `0` dis ag dinleyicisi, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
