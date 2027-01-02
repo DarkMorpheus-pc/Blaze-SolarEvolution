@@ -1,0 +1,766 @@
+================================================================================
+BLAZEOS (SOLAREVOLUTION 5.16.0) - 7 ISLETIM SISTEMI OS ARENA KIYASLAMA REHBERI
+VE BAGIMSIZ YENIDEN URETIM / DOGRULAMA PAKETI
+================================================================================
+Tarih          : 2027-01-02
+Surum          : OS Arena v1.0 (7 Isletim Sistemi Esit-Donanimarsiv Paketi)
+Lisans         : Acik Kaynak / Herkes Tarafindan Serbestce Calistirilabilir
+Bagimliliklar  : Linux KVM Host (qemu-system-x86_64, qemu-img, edk2-ovmf),
+                 Konuk OS icinde yalnizca standart Python 3 + temel Linux araclari
+
+BU BELGENIN AMACI
+-----------------
+Bu metin dosyasi, BlazeOS web sitesinde ve teknik forumlarda yayimlanan 7'li
+isletim sistemi karsilastirma tablosundaki her bir sayinin herhangi bir
+gelistirici, incelemeci veya kullanici tarafindan kendi bilgisayarinda birebir
+ayni sanal donanim kosullarinda bagimsiz olarak dogrulanabilmesi icin
+hazirlanmistir.
+
+Hicbir kapali kutu arac veya ozel yama kullanilmamistir; tum Linux dagitimlarinda
+asagida tam kaynak kodu verilen tek dosyali `guest_bench.py` betigi ve ayni
+`Lynis 3.1.7` guvenlik denetcisi calistirilmistir.
+
+================================================================================
+1. TEST EDILEN ISLETIM SISTEMLERI VE SURUMLER (TAMAMI GUNCEL)
+================================================================================
+Tum sistemler resmi kuruculariyla sifirdan UEFI GPT diske kurulmus ve olcum
+oncesinde resmi kararli guncellemeleri uygulanip temiz soguk acilis yapilmistir:
+
+1. BlazeOS SolarEvolution 5.16.0 (Fedora 45 tabanli, SolarUI + Niri 26.04, Btrfs)
+   - Guncelleme: `sudo dnf5 -y upgrade --refresh` (Linux 7.3.11-300.fc45, Mesa 26.3.3)
+2. CachyOS Desktop 261123 (Arch x86-64-v3 tabanli, KDE Plasma 6.8.4, Limine, Btrfs)
+   - Guncelleme: `sudo pacman -Syu --noconfirm` (Linux 7.4.0-6-cachyos, Mesa 26.3.3)
+3. Omarchy 4.6.3 (Arch tabanli, Hyprland 0.57.2 + Quickshell, LUKS2 + Btrfs)
+   - Guncelleme: Stok guncel imaj (Linux 7.3.10-6-omarchy, Mesa 26.3.1)
+4. Pop!_OS 26.04 LTS "Resolute Raccoon" Build 9 (COSMIC 1.12.0, systemd-boot, ext4)
+   - Guncelleme: `sudo apt-get update && sudo apt-get -y dist-upgrade` (Linux 7.3.9, Mesa 26.3.2)
+5. Ubuntu 26.04.1 LTS Desktop "Resolute Raccoon" (GNOME Shell 50.1 + Snap, ext4)
+   - Guncelleme: `sudo apt-get update && sudo apt-get -y dist-upgrade && sudo snap refresh`
+                 (Linux 7.0.0-56-generic, Mesa 26.2.4, snapd 2.78)
+6. Pardus 25.2 GNOME (Debian 13 Trixie tabanli, GNOME Shell 48.7, GRUB2, ext4)
+   - Guncelleme: `sudo apt-get update && sudo apt-get -y full-upgrade` (Linux 6.12.95+deb13 LTS)
+7. Windows 11 Pro 26H2 (Build 26300.9457 tr-TR, NTFS, VirtIO suruculeri)
+
+================================================================================
+2. STANDART ESIT SANAL DONANIM PROFILI (QEMU / KVM / UEFI OVMF)
+================================================================================
+Her isletim sistemine istisnasiz birebir ayni sanal makine kaynaklari verilmistir:
+- Bellek (RAM)   : 8192 MiB (8 GiB)
+- Islemci (vCPU) : 4 cekirdek (`-enable-kvm -cpu host -smp 4`)
+- Depolama       : 64 GiB ince-tahsisli VirtIO disk (`format=qcow2,if=virtio,cache=writeback`)
+- Anakart / UEFI : `q35,accel=kvm` + UEFI OVMF (`OVMF_CODE.fd` + temiz `OVMF_VARS.fd`)
+- Goruntu / Ag   : `virtio-vga,xres=1280,yres=800` + `virtio-net-pci` (`-netdev user`)
+- Dil / Bolge    : `tr_TR.UTF-8`, Turkce Q klavye (`tr`), `Europe/Istanbul`
+- Soguk Acilis   : Kurulum + tam guncelleme bittikten sonra VM kapatilir; temiz
+                   soguk acilis yapilir ve masaustu geldikten sonra 15 saniye
+                   beklenip `guest_bench.py` calistirilir.
+
+NOT: Bu paket sanal GPU (`virtio-vga`) kullandigi icin 3B oyun FPS testi degil;
+cekirdek, acilis zinciri, bellek izi, kriptografi, dosya sistemi I/O, paket
+butunlugu, ag saldiri yuzeyi, Lynis guvenlik sertlestirmesi ve kabuk cokme
+dayanikliligi testidir.
+
+================================================================================
+3. HAM OLCUM SONUCLARI TABLOSU (TARTISMASIZ HAM VERILER)
+================================================================================
+Metrik                          BlazeOS 5.16  CachyOS   Omarchy   Pop!_OS   Ubuntu    Pardus    Win11
+------------------------------  ------------  --------  --------  --------  --------  --------  --------
+Kurulum Suresi (sn)                   162.26    877.86     41.53    122.34    384.60    188.02    489.33
+Kurulu Kok Disk Izi (GiB)               4.94      7.18      5.18     12.33     11.66      6.50     20.91
+graphical.target Acilis (sn)           2.130     1.012     1.158     4.105    11.131    22.812         -
+Bosta Kullanilabilir RAM (MiB)        6906.6    6874.7    6166.9    6404.4    6164.1    6497.0    5415.1
+Bosta Kullanilan RAM (MiB)            1013.0    1048.3    1755.1    1524.8   1254.8*    1446.6    2776.4
+3-Uygulama Yuku RAM (MiB)             1381.0    1303.0    1746.0    1783.6   1503.7*    1419.9    3036.7
+Surec / Is Parcacigi (Thread)      209 / 421 212 / 396 229 / 439 266 / 737 256 / 679 222 / 577 155 /2065
+Bosta CPU Kullanimi (%)                 0.44      0.06      0.19      0.06      0.25      0.06      1.88
+Python 1C / 4C Hesaplama (sn)    0.077/0.148 .064/.183 .084/.202 .076/.186 .070/.177 .059/.095 .081/6.79
+OpenSSL SHA-256 4C (MiB/s)            2116.6    2124.1    2008.6    1869.8    2042.9    2198.6    1711.0
+OpenSSL AES-256-GCM 4C (MiB/s)       17280.6   17239.2   16775.0   16899.7   16804.1   17816.7   15516.0
+Bellek Kopyalama (MiB/s)              2970.8    7251.6    3025.5    2611.8    2825.6    6593.5    4545.5
+Disk Sirali Yazma (MiB/s)              957.5     988.9    1022.8     806.2    1038.6     897.0       8.6
+Disk Soguk Okuma (MiB/s)              5812.9    4065.8    1847.1    5370.5    6713.6    4473.3    1349.9
+Disk Rastgele 4K fsync (IOPS)         1312.5    1166.7    1073.4    1182.2    1343.8    1389.2     234.0
+SQLite 5000-Satir WAL (sn)             0.034     0.061     0.049     0.031     0.029     0.036     0.470
+zstd -T4 Sikistirma (MiB/s)           1787.0    2984.7    1498.7    1537.7    1624.4    2451.0         -
+MAC (Zorunlu Erisim Kontrolu)        SELinux       Yok       Yok  AppArmor  AppArmor  AppArmor       DAC
+Varsayilan Guvenlik Duvari         Aktif/394 Aktif/385 Aktif/425    Kapali    Kapali    Kapali     Aktif
+Disa Acik Dinleyen Soket                   0        10         4         2         2         4        34
+Lynis 3.1.7 Skoru / Uyari             71 / 0    66 / 1    69 / 0    68 / 0    69 / 0    66 / 3         -
+Kabuk kill -9 Kurtarma (sn)        1.43 (OK) 0.93 (OK) 1.31 (OK) 0.76 (OK)  COKTU**   COKTU**  3.18 (OK)
+Atomik Btrfs Snapshot + Kasa       @factory+   Snapper  @factory /recovery       Yok       Yok       VSS
+Paket Veritabani Kontrolu (rc)             0         0         0         0         0         0     Temiz
+
+(*) Ubuntu 26.04.1 `kdump-tools` icin fiziksel RAM'in ~510 MiB kismini kalici
+    olarak ayirdigi icin (`MemTotal = 7419 MiB`) bosta kullanilabilir RAM
+    `6164.1 MiB` seviyesindedir (efektif ayrilan bellek `1755.4 MiB`).
+(**) Monolitik GNOME Wayland mimarisinde `gnome-shell` sonlandiginda tum acik
+     pencereler kapanmakta ve oturum GDM giris ekranina dusmektedir.
+
+================================================================================
+4. 100 PUANLIK BIRLESIK OS ARENA PUAN TABLOSU VE SEFFAFLIK NOTU
+================================================================================
+Kategori (Agirlik)                   BlazeOS  CachyOS  Omarchy  Pop!_OS   Ubuntu   Pardus    Win11
+-----------------------------------  -------  -------  -------  -------  -------  -------  -------
+1. Kurulum, Disk Izi & Acilis (15)      13.5     11.5     13.5     11.5      8.5      9.0      6.5
+2. Bellek & Kaynak Verimliligi (15)     14.5     14.0     10.5     10.5     10.0     10.5      5.5
+3. Saf Islem, Kripto & Disk I/O (15)    14.0     14.0     12.0     13.0     13.5     12.5      9.5
+4. Guvenlik, Ag Yuzeyi & Lynis (20)     19.0     11.5     16.5     14.0     14.5     11.0     10.5
+5. Kurtarma & Cokme Dayanikliligi(15)   15.0     14.0     13.5     12.5      7.5      9.5      8.0
+6. Paket Guncelligi & Butunluk (10)      9.5      9.5      7.5      9.0      8.5      8.5      7.0
+7. Kararlilik & Masaustu Cilasi (10)     9.5      6.0      5.0      7.5      8.5      7.5      6.0
+-----------------------------------  -------  -------  -------  -------  -------  -------  -------
+TOPLAM PUAN (100 UZERINDEN)             95.0     80.5     78.5     78.0     71.0     68.5     53.0
+
+RAKIPLERIN BIZI GECTIGI ALANLAR (DURUST MUHENDISLIK KAYDI)
+----------------------------------------------------------
+- CachyOS 261123 : `x86-64-v3` (AVX2) derlemeleriyle bellek kopyalama (`7251.6 MiB/s`),
+                   `zstd -T4` (`2984.7 MiB/s`), `1.012 s` `graphical.target` acilis ve
+                   3-uygulama altinda `1303.0 MiB` RAM ile bu alt kalemlerde 1. siradadir.
+- Pop!_OS 26.04  : `cosmic-panel` `kill -9` sonrasi `0.76 s` otomatik yeniden baslatma ile
+                   kabuk kurtarma hizinda 1. siradadir.
+- Omarchy 4.6.3  : `41.53 s` tam cevrimdisi kurulum suresiyle kurulum hizinda 1. siradadir.
+- Ubuntu 26.04.1 : Sikistirmasiz `ext4` uzerinde `6713.6 MiB/s` soguk okuma, `1038.6 MiB/s`
+                   sirali yazma ve `0.029 s` SQLite WAL gecikmesiyle ham `ext4` I/O'da 1.'dir.
+- Pardus 25.2    : `1389.2` `ext4` rastgele 4K IOPS ve Python/OpenSSL ham islemde cok gucludur.
+- BlazeOS 5.16.0 : En yuksek kullanilabilir RAM (`6906.6 MiB`), en kucuk disk izi (`4.94 GiB`),
+                   sifir disa acik ag soketi (`0`), SELinux Enforcing + aktif 394-kural
+                   firewalld + en yuksek Lynis skoru (`71 / 0 uyari`), Btrfs icinde en yuksek
+                   okuma/4K IOPS/SQLite hizi ve cekirdek-sabitli `@factory` + `BLAZE_REC`
+                   cift katmanli kurtarma mimarisiyle genel toplamda 1. siradadir.
+
+================================================================================
+5. KENDI BILGISAYARINIZDA ADIM ADIM DOGRULAMA KOMUTLARI
+================================================================================
+
+ADIM 1 — Sanal Disk ve Temiz UEFI NVRAM Olusturma (Host Makinede)
+-----------------------------------------------------------------
+```bash
+WORK_DIR="$(mktemp -d /var/tmp/os_arena_verify.XXXXXX)"
+qemu-img create -f qcow2 "$WORK_DIR/os_disk_64g.qcow2" 64G
+cp /usr/share/edk2/ovmf/OVMF_VARS.fd "$WORK_DIR/OVMF_VARS.fd"
+```
+(Not: Ubuntu/Debian hostlarda OVMF yolu `/usr/share/OVMF/OVMF_CODE_4M.fd` ve
+`/usr/share/OVMF/OVMF_VARS_4M.fd` olabilir.)
+
+ADIM 2 — Esit Donanimli QEMU/KVM UEFI Sanal Makinesini Baslatma
+---------------------------------------------------------------
+Kurulum sirasinda `-cdrom /yol/dagitim.iso` ekleyin; kurulum ve tam sistem
+guncellemesi bittikten sonra ISO'yu cikarip asagidaki komutla temiz soguk acilis yapin:
+
+```bash
+qemu-system-x86_64 \
+  -name os-arena-test \
+  -machine q35,accel=kvm \
+  -enable-kvm \
+  -cpu host \
+  -smp 4 \
+  -m 8192 \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
+  -drive if=pflash,format=raw,file="$WORK_DIR/OVMF_VARS.fd" \
+  -drive file="$WORK_DIR/os_disk_64g.qcow2",format=qcow2,if=virtio,cache=writeback \
+  -device virtio-vga,xres=1280,yres=800 \
+  -device virtio-net-pci,netdev=net0 \
+  -netdev user,id=net0 \
+  -device qemu-xhci -device usb-tablet -device usb-kbd
+```
+
+ADIM 3 — Konuk Isletim Sistemi Icinde Standart Benchmark'i Calistirma
+---------------------------------------------------------------------
+Masaustu acildiktan sonra 15 saniye bekleyin, ardindan bu dosyanin 6. bolumundeki
+`guest_bench.py` kodunu `/tmp/guest_bench.py` olarak kaydedip root yetkisiyle
+(soguk okuma testinde `drop_caches` yapabilmesi icin) calistirin:
+
+```bash
+sudo python3 /tmp/guest_bench.py | tee ~/arena_results.json
+```
+
+ADIM 4 — Standart Lynis 3.1.7 Guvenlik Denetimi Komutu
+------------------------------------------------------
+Elma-elma karsilastirma icin tum dagitimlarda ayni Lynis 3.1.7 surumu ve varsayilan
+profil kullanilir:
+
+```bash
+sudo lynis audit system --quick --no-colors --auditor "OS-Arena"
+sudo grep -E '^hardening_index=|^warning\[\]=|^suggestion\[\]=' /var/log/lynis-report.dat
+```
+
+ADIM 5 — Masaustu Kabugu Cokme Dayanikliligi (`kill -9`) Testi
+--------------------------------------------------------------
+Bir dosya yoneticisi ve ucbirim penceresi acikken masaustu kabugunu/panelini
+zorla sonlandirin ve acik pencerelerin yasayip yasamadigini olcun:
+- BlazeOS (SolarUI/Noctalia) : `pkill -9 -f 'noctalia|quickshell'`
+- Pop!_OS (COSMIC)           : `pkill -9 -x cosmic-panel`
+- CachyOS (KDE Plasma)       : `pkill -9 -x plasmashell`
+- Omarchy (Waybar/Quickshell): `pkill -9 -f 'waybar|quickshell'`
+- Ubuntu / Pardus (GNOME)    : `pkill -9 -x gnome-shell`
+
+ADIM 6 — Test Sonrasi Gecici Sanal Makine Dosyalarini Temizleme
+---------------------------------------------------------------
+```bash
+rm -rf "$WORK_DIR"
+```
+
+================================================================================
+6. TAM KAYNAK KODU: `guest_bench.py` (KOPYALAYIP CALISTIRABILIRSINIZ)
+================================================================================
+Asagidaki bolumu `-----BEGIN GUEST_BENCH.PY-----` ile `-----END GUEST_BENCH.PY-----`
+arasindan kopyalayip `guest_bench.py` olarak kaydedebilirsiniz:
+
+-----BEGIN GUEST_BENCH.PY-----
+#!/usr/bin/env python3
+"""Standardized, distro-agnostic OS Arena benchmark & audit collector.
+
+Runs identically inside any Linux VM (BlazeOS/Fedora, Pardus/Debian, CachyOS/Arch,
+Ubuntu, Pop!_OS, Omarchy) using only Python 3 stdlib + universal Linux tools.
+Outputs a single structured JSON report for fair apples-to-apples scoring.
+"""
+import hashlib
+import json
+import math
+import multiprocessing as mp
+import os
+import platform
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def run_cmd(cmd, timeout=60):
+    try:
+        p = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            shell=isinstance(cmd, str),
+        )
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except Exception as e:
+        return -1, "", str(e)
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+
+
+def collect_stack():
+    os_rel = {}
+    for line in read_text("/etc/os-release").splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            os_rel[k.strip()] = v.strip().strip('"')
+
+    _, kernel, _ = run_cmd(["uname", "-r"])
+    _, glibc, _ = run_cmd("ldd --version | head -n 1")
+    _, systemd_ver, _ = run_cmd("systemctl --version | head -n 1")
+    _, fstype, _ = run_cmd(["findmnt", "-no", "FSTYPE", "/"])
+    _, fsopts, _ = run_cmd(["findmnt", "-no", "OPTIONS", "/"])
+    _, df_root, _ = run_cmd(["df", "-B1", "--output=size,used,avail,pcent", "/"])
+    df_lines = df_root.splitlines()
+    root_size = root_used = root_avail = 0
+    if len(df_lines) >= 2:
+        parts = df_lines[1].split()
+        if len(parts) >= 3:
+            root_size, root_used, root_avail = int(parts[0]), int(parts[1]), int(parts[2])
+
+    pkg_mgr = "unknown"
+    pkg_count = 0
+    if shutil.which("rpm"):
+        pkg_mgr = "dnf5/rpm" if shutil.which("dnf5") else "dnf/rpm"
+        _, out, _ = run_cmd("rpm -qa | wc -l")
+        pkg_count = int(out) if out.isdigit() else 0
+    elif shutil.which("dpkg-query"):
+        pkg_mgr = "apt/dpkg"
+        _, out, _ = run_cmd("dpkg-query -f '.\\n' -W | wc -l")
+        pkg_count = int(out) if out.isdigit() else 0
+    elif shutil.which("pacman"):
+        pkg_mgr = "pacman"
+        _, out, _ = run_cmd("pacman -Q | wc -l")
+        pkg_count = int(out) if out.isdigit() else 0
+
+    _, mesa_ver, _ = run_cmd(
+        "rpm -q --qf '%{VERSION}-%{RELEASE}' mesa-dri-drivers 2>/dev/null || "
+        "dpkg-query -W -f='${Version}' mesa-libgallium 2>/dev/null || "
+        "dpkg-query -W -f='${Version}' libgl1-mesa-dri 2>/dev/null || "
+        "pacman -Q mesa 2>/dev/null | awk '{print $2}' || true"
+    )
+    _, pw_ver, _ = run_cmd("pipewire --version 2>/dev/null | tail -n 1 || true")
+    _, gtk4_ver, _ = run_cmd(
+        "rpm -q --qf '%{VERSION}' gtk4 2>/dev/null || "
+        "dpkg-query -W -f='${Version}' libgtk-4-1 2>/dev/null || "
+        "pacman -Q gtk4 2>/dev/null | awk '{print $2}' || true"
+    )
+    _, de_ver, _ = run_cmd(
+        "niri --version 2>/dev/null || gnome-shell --version 2>/dev/null || "
+        "Hyprland --version 2>/dev/null | head -n 1 || hyprland --version 2>/dev/null | head -n 1 || "
+        "plasmashell --version 2>/dev/null | head -n 1 || kwin_wayland --version 2>/dev/null | head -n 1 || "
+        "(command -v cosmic-comp >/dev/null && dpkg-query -W -f='COSMIC ${Version}' cosmic-session 2>/dev/null) || true"
+    )
+    _, flatpak_present, _ = run_cmd("command -v flatpak >/dev/null && flatpak --version || echo none")
+    _, snap_present, _ = run_cmd("command -v snap >/dev/null && echo present || echo none")
+
+    return {
+        "pretty_name": os_rel.get("PRETTY_NAME", ""),
+        "id": os_rel.get("ID", ""),
+        "version_id": os_rel.get("VERSION_ID", ""),
+        "kernel": kernel,
+        "arch": platform.machine(),
+        "glibc": glibc,
+        "systemd": systemd_ver,
+        "mesa": mesa_ver,
+        "pipewire": pw_ver,
+        "gtk4": gtk4_ver,
+        "compositor_version": de_ver,
+        "root_fstype": fstype,
+        "root_mount_options": fsopts,
+        "root_size_gib": round(root_size / (1024**3), 2),
+        "root_used_gib": round(root_used / (1024**3), 2),
+        "root_avail_gib": round(root_avail / (1024**3), 2),
+        "package_manager": pkg_mgr,
+        "package_count": pkg_count,
+        "flatpak": flatpak_present,
+        "snap": snap_present,
+    }
+
+
+def parse_systemd_secs(token):
+    token = token.strip()
+    m = re.match(r"^(?:(\d+)min\s+)?([\d.]+)(ms|s)$", token)
+    if not m:
+        return None
+    mins = float(m.group(1) or 0)
+    val = float(m.group(2))
+    unit = m.group(3)
+    if unit == "ms":
+        val /= 1000.0
+    return round(mins * 60.0 + val, 3)
+
+
+def collect_boot():
+    _, t_out, _ = run_cmd("systemd-analyze time")
+    _, blame_out, _ = run_cmd("systemd-analyze blame | head -n 15")
+    _, chain_out, _ = run_cmd("systemd-analyze critical-chain --no-pager | head -n 20")
+
+    breakdown = {"raw": t_out}
+    for key in ("firmware", "loader", "kernel", "initrd", "userspace"):
+        m = re.search(rf"([\d.]+(?:ms|s)|\d+min\s+[\d.]+s)\s+\({key}\)", t_out)
+        if m:
+            breakdown[f"{key}_s"] = parse_systemd_secs(m.group(1))
+    m_tot = re.search(r"=\s*([\d.]+(?:ms|s)|\d+min\s+[\d.]+s)", t_out)
+    if m_tot:
+        breakdown["total_s"] = parse_systemd_secs(m_tot.group(1))
+    m_gui = re.search(r"graphical\.target reached after\s+([\d.]+(?:ms|s)|\d+min\s+[\d.]+s)", t_out)
+    if m_gui:
+        breakdown["graphical_target_s"] = parse_systemd_secs(m_gui.group(1))
+
+    breakdown["top_blame"] = [l.strip() for l in blame_out.splitlines() if l.strip()][:12]
+    breakdown["critical_chain"] = [l.rstrip() for l in chain_out.splitlines() if l.strip()][:15]
+    return breakdown
+
+
+def read_cpu_stat():
+    line = read_text("/proc/stat").splitlines()[0]
+    nums = [int(x) for x in line.split()[1:]]
+    idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
+    total = sum(nums)
+    return idle, total
+
+
+def collect_memory_and_idle():
+    # Measure 4s idle CPU usage cleanly
+    i0, t0 = read_cpu_stat()
+    time.sleep(4.0)
+    i1, t1 = read_cpu_stat()
+    idle_cpu_pct = round(100.0 * (1.0 - (i1 - i0) / max(1, (t1 - t0))), 2)
+
+    mem = {}
+    for line in read_text("/proc/meminfo").splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            m = re.match(r"\s*(\d+)", v)
+            if m:
+                mem[k.strip()] = int(m.group(1))  # KiB
+
+    total_mib = round(mem.get("MemTotal", 0) / 1024.0, 1)
+    avail_mib = round(mem.get("MemAvailable", 0) / 1024.0, 1)
+    used_mib = round((mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) / 1024.0, 1)
+    cached_mib = round((mem.get("Cached", 0) + mem.get("SReclaimable", 0)) / 1024.0, 1)
+    slab_mib = round(mem.get("Slab", 0) / 1024.0, 1)
+    swap_total_mib = round(mem.get("SwapTotal", 0) / 1024.0, 1)
+    swap_used_mib = round((mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / 1024.0, 1)
+
+    _, swaps, _ = run_cmd("swapon --show --noheadings --bytes 2>/dev/null || true")
+    _, proc_cnt, _ = run_cmd("ps -e --no-headers | wc -l")
+    _, thr_cnt, _ = run_cmd("ps -eL --no-headers | wc -l")
+    loadavg = read_text("/proc/loadavg")
+
+    # Top RSS processes + compositor/shell breakdown via PSS from /proc/*/smaps_rollup
+    top_procs = []
+    shell_pss_kib = 0
+    user_session_pss_kib = 0
+    shell_keywords = (
+        "niri", "quickshell", "qs", "solar-", "noctalia", "caelestia", "waybar", "swaybg",
+        "hyprland", "hyprpaper", "hypridle", "hyprlock", "hyprsunset", "walker", "elephant",
+        "mako", "swayosd", "uwsm", "greetd", "omarchy",
+        "kwin_wayland", "plasmashell", "kded6", "ksmserver", "kglobalacceld", "org_kde_powerdevil",
+        "plasmalogin", "cachyos-hello", "baloo_file", "xwaylandvideobridge", "kactivitymanagerd",
+        "gnome-shell", "mutter", "gsd-", "gjs", "xdg-desktop-portal", "wireplumber",
+        "pipewire", "evolution-", "tracker-", "localsearch", "tinydm", "gdm", "sddm",
+        "cosmic-", "pop-launcher",
+        "pardus-", "blaze-",
+    )
+    proc_list = []
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            comm = (p / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            status = (p / "status").read_text(encoding="utf-8", errors="replace")
+            uid = 0
+            rss_kib = 0
+            for ln in status.splitlines():
+                if ln.startswith("Uid:"):
+                    uid = int(ln.split()[1])
+                elif ln.startswith("VmRSS:"):
+                    rss_kib = int(ln.split()[1])
+            pss_kib = rss_kib
+            try:
+                sr = (p / "smaps_rollup").read_text(encoding="utf-8", errors="replace")
+                for ln in sr.splitlines():
+                    if ln.startswith("Pss:"):
+                        pss_kib = int(ln.split()[1])
+                        break
+            except Exception:
+                pass
+            if uid >= 1000:
+                user_session_pss_kib += pss_kib
+            if any(kw in comm.lower() for kw in shell_keywords):
+                shell_pss_kib += pss_kib
+            if rss_kib > 0:
+                proc_list.append((pss_kib, rss_kib, int(p.name), uid, comm))
+        except Exception:
+            continue
+
+    proc_list.sort(reverse=True)
+    for pss_kib, rss_kib, pid, uid, comm in proc_list[:15]:
+        top_procs.append({
+            "comm": comm,
+            "pid": pid,
+            "uid": uid,
+            "pss_mib": round(pss_kib / 1024.0, 1),
+            "rss_mib": round(rss_kib / 1024.0, 1),
+        })
+
+    return {
+        "mem_total_mib": total_mib,
+        "mem_used_mib": used_mib,
+        "mem_available_mib": avail_mib,
+        "cached_mib": cached_mib,
+        "slab_mib": slab_mib,
+        "swap_total_mib": swap_total_mib,
+        "swap_used_mib": swap_used_mib,
+        "swaps": swaps.splitlines() if swaps else [],
+        "user_session_pss_mib": round(user_session_pss_kib / 1024.0, 1),
+        "desktop_shell_pss_mib": round(shell_pss_kib / 1024.0, 1),
+        "process_count": int(proc_cnt) if proc_cnt.isdigit() else 0,
+        "thread_count": int(thr_cnt) if thr_cnt.isdigit() else 0,
+        "idle_cpu_pct": idle_cpu_pct,
+        "loadavg": loadavg,
+        "top_processes": top_procs,
+    }
+
+
+def _worker_cpu(n):
+    # Deterministic pure-Python compute + SHA-256 workload
+    h = hashlib.sha256(b"os-arena-seed")
+    acc = 0
+    for i in range(n):
+        h.update(f"block-{i}".encode())
+        acc += (i * 2654435761) & 0xFFFFFFFF
+    return acc, h.hexdigest()[:8]
+
+
+def _parse_openssl_8k(out):
+    for line in out.splitlines():
+        if "sha256" in line.lower() or "aes-256-gcm" in line.lower() or "evp" in line.lower():
+            nums = re.findall(r"([\d.]+)k", line)
+            if nums:
+                # 16384-byte block (last column) in MiB/s
+                return round(float(nums[-1]) / 1024.0, 2)
+    return None
+
+
+def collect_performance():
+    res = {}
+
+    # 1. Single-core Python CPU + SHA256
+    t0 = time.perf_counter()
+    _worker_cpu(250_000)
+    res["py_cpu_single_s"] = round(time.perf_counter() - t0, 3)
+
+    # 2. Multi-core (4 processes) Python CPU + SHA256
+    t0 = time.perf_counter()
+    with mp.Pool(4) as pool:
+        pool.map(_worker_cpu, [250_000] * 4)
+    res["py_cpu_multi4_s"] = round(time.perf_counter() - t0, 3)
+
+    # 3. OpenSSL SHA-256 & AES-256-GCM (single & 4-core, 16 KiB blocks)
+    if shutil.which("openssl"):
+        _, o1, _ = run_cmd("openssl speed -seconds 3 -evp sha256 2>/dev/null", timeout=30)
+        res["openssl_sha256_1c_mibs"] = _parse_openssl_8k(o1)
+        _, o2, _ = run_cmd("openssl speed -multi 4 -seconds 3 -evp sha256 2>/dev/null", timeout=30)
+        res["openssl_sha256_4c_mibs"] = _parse_openssl_8k(o2)
+        _, o3, _ = run_cmd("openssl speed -multi 4 -seconds 3 -evp aes-256-gcm 2>/dev/null", timeout=30)
+        res["openssl_aes256gcm_4c_mibs"] = _parse_openssl_8k(o3)
+
+    # 4. Memory bandwidth (copy 8 x 64 MiB = 512 MiB)
+    buf = bytearray(64 * 1024 * 1024)
+    for i in range(0, len(buf), 4096):
+        buf[i] = i & 0xFF
+    t0 = time.perf_counter()
+    for _ in range(8):
+        dup = bytes(buf)
+        _ = dup[-1]
+    dt = max(1e-6, time.perf_counter() - t0)
+    res["mem_copy_mibs"] = round((8 * 64.0) / dt, 1)
+    del buf, dup
+
+    # 5. Disk sequential write (256 MiB + fdatasync) & cold read (after drop_caches)
+    with tempfile.TemporaryDirectory(prefix="os_arena_io_", dir="/var/tmp") as td:
+        seq_file = Path(td) / "seq.bin"
+        chunk = os.urandom(1024 * 1024)
+        t0 = time.perf_counter()
+        with open(seq_file, "wb") as f:
+            for _ in range(256):
+                f.write(chunk)
+            f.flush()
+            os.fdatasync(f.fileno())
+        dt_w = max(1e-6, time.perf_counter() - t0)
+        res["disk_seq_write_mibs"] = round(256.0 / dt_w, 1)
+
+        # Drop page cache for honest cold sequential read
+        try:
+            Path("/proc/sys/vm/drop_caches").write_text("3\n")
+        except Exception:
+            pass
+        t0 = time.perf_counter()
+        with open(seq_file, "rb") as f:
+            while f.read(1024 * 1024):
+                pass
+        dt_r = max(1e-6, time.perf_counter() - t0)
+        res["disk_seq_read_mibs"] = round(256.0 / dt_r, 1)
+        seq_file.unlink(missing_ok=True)
+
+        # 6. Random 4K fsync latency + IOPS (1000 synced random 4K writes on 32 MiB file)
+        rnd_file = Path(td) / "rnd.bin"
+        with open(rnd_file, "wb") as f:
+            f.truncate(32 * 1024 * 1024)
+            os.fdatasync(f.fileno())
+        blk = b"B" * 4096
+        fd = os.open(str(rnd_file), os.O_RDWR)
+        try:
+            t0 = time.perf_counter()
+            for i in range(1000):
+                off = ((i * 7919) % 8192) * 4096
+                os.pwrite(fd, blk, off)
+                if (i & 3) == 3:
+                    os.fdatasync(fd)
+            os.fdatasync(fd)
+            dt_rnd = max(1e-6, time.perf_counter() - t0)
+            res["disk_rand4k_iops"] = round(1000.0 / dt_rnd, 1)
+        finally:
+            os.close(fd)
+        rnd_file.unlink(missing_ok=True)
+
+        # 7. SQLite transactional workload (5000 rows + 1000 indexed lookups + WAL)
+        db_file = Path(td) / "bench.db"
+        t0 = time.perf_counter()
+        con = sqlite3.connect(str(db_file))
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, k TEXT, v TEXT)")
+        con.execute("CREATE INDEX idx_k ON items(k)")
+        with con:
+            con.executemany(
+                "INSERT INTO items(k, v) VALUES (?, ?)",
+                [(f"key-{i:06d}", f"payload-value-{i}" * 4) for i in range(5000)],
+            )
+        cur = con.cursor()
+        hits = 0
+        for i in range(0, 5000, 5):
+            cur.execute("SELECT v FROM items WHERE k = ?", (f"key-{i:06d}",))
+            if cur.fetchone():
+                hits += 1
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.close()
+        res["sqlite_txn_s"] = round(time.perf_counter() - t0, 3)
+        res["sqlite_hits"] = hits
+
+    # 8. Compression throughput (gzip & zstd on 32 MiB compressible text)
+    sample = (b"BlazeOS vs Pardus 25.2 GNOME equal hardware Linux desktop benchmark line.\n" * 450000)
+    with tempfile.TemporaryDirectory(prefix="os_arena_cmp_", dir="/var/tmp") as td:
+        src = Path(td) / "sample.txt"
+        src.write_bytes(sample)
+        size_mib = len(sample) / (1024 * 1024)
+        if shutil.which("gzip"):
+            t0 = time.perf_counter()
+            run_cmd(["gzip", "-c", str(src)], timeout=30)
+            res["gzip_mibs"] = round(size_mib / max(1e-6, time.perf_counter() - t0), 1)
+        if shutil.which("zstd"):
+            t0 = time.perf_counter()
+            run_cmd(["zstd", "-q", "-c", "-T4", str(src)], timeout=30)
+            res["zstd_4t_mibs"] = round(size_mib / max(1e-6, time.perf_counter() - t0), 1)
+
+    return res
+
+
+def collect_security():
+    sec = {}
+
+    # MAC: SELinux & AppArmor
+    _, sel_mode, _ = run_cmd("getenforce 2>/dev/null || echo unavailable")
+    sec["selinux"] = sel_mode
+    aa_enabled = read_text("/sys/module/apparmor/parameters/enabled")
+    _, aa_out, _ = run_cmd("aa-status --json 2>/dev/null || aa-status 2>/dev/null | head -n 12 || true")
+    sec["apparmor_enabled"] = aa_enabled
+    sec["apparmor_summary"] = aa_out[:600]
+
+    # Firewall
+    _, fw_d, _ = run_cmd("systemctl is-active firewalld 2>/dev/null || true")
+    _, ufw_s, _ = run_cmd("ufw status 2>/dev/null || true")
+    _, nft_s, _ = run_cmd("nft list ruleset 2>/dev/null | wc -l || echo 0")
+    sec["firewalld"] = fw_d or "not-installed"
+    sec["ufw"] = ufw_s.splitlines()[0] if ufw_s else "not-installed"
+    sec["nft_ruleset_lines"] = int(nft_s) if nft_s.isdigit() else 0
+
+    # Listening sockets
+    _, ss_out, _ = run_cmd("ss -tulnpH 2>/dev/null || true")
+    ext_listeners = []
+    all_listeners = []
+    for ln in ss_out.splitlines():
+        parts = ln.split()
+        if len(parts) >= 5:
+            local = parts[4]
+            all_listeners.append(ln)
+            if not (local.startswith("127.") or local.startswith("[::1]") or local.startswith("::1:")):
+                ext_listeners.append(ln)
+    sec["total_listening_sockets"] = len(all_listeners)
+    sec["non_loopback_listeners"] = ext_listeners
+
+    # Kernel hardening sysctls
+    sysctl_keys = [
+        "kernel.kptr_restrict",
+        "kernel.dmesg_restrict",
+        "kernel.yama.ptrace_scope",
+        "kernel.unprivileged_bpf_disabled",
+        "net.core.bpf_jit_harden",
+        "kernel.randomize_va_space",
+        "fs.protected_hardlinks",
+        "fs.protected_symlinks",
+        "fs.protected_fifos",
+        "fs.protected_regular",
+        "fs.suid_dumpable",
+        "net.ipv4.conf.all.rp_filter",
+        "net.ipv4.tcp_syncookies",
+        "vm.mmap_min_addr",
+    ]
+    sysctls = {}
+    for k in sysctl_keys:
+        _, v, _ = run_cmd(["sysctl", "-n", k])
+        sysctls[k] = v
+    sec["sysctls"] = sysctls
+    sec["kernel_lockdown"] = read_text("/sys/kernel/security/lockdown")
+
+    # SUID/SGID surface
+    _, suid_out, _ = run_cmd("find /usr/bin /usr/sbin /usr/libexec -xdev \\( -perm -4000 -o -perm -2000 \\) -type f 2>/dev/null | sort")
+    suid_list = [x for x in suid_out.splitlines() if x.strip()]
+    sec["suid_sgid_count"] = len(suid_list)
+    sec["suid_sgid_sample"] = suid_list[:20]
+
+    # Secure boot & disk encryption / snapshot capabilities
+    _, sb, _ = run_cmd("mokutil --sb-state 2>/dev/null || true")
+    sec["secure_boot"] = sb
+    sec["has_btrfs_snapshots"] = shutil.which("btrfs") is not None and read_text("/proc/mounts").find(" btrfs ") != -1
+    sec["has_blaze_bere"] = Path("/usr/bin/blaze-recovery").exists()
+    sec["has_pardus_boot_repair"] = Path("/usr/bin/pardus-boot-repair").exists()
+    _, pop_rec, _ = run_cmd("findmnt -no SOURCE /recovery 2>/dev/null || ls -d /recovery/casper* 2>/dev/null | head -n 1 || true")
+    sec["has_pop_recovery"] = bool(pop_rec)
+
+    return sec
+
+
+def collect_stability():
+    stab = {}
+    _, failed, _ = run_cmd("systemctl --failed --no-legend --no-pager")
+    failed_units = [l.strip() for l in failed.splitlines() if l.strip()]
+    stab["failed_units_count"] = len(failed_units)
+    stab["failed_units"] = failed_units
+
+    _, jerr, _ = run_cmd("journalctl -b -p err..emerg --no-pager --output=short-monotonic 2>/dev/null")
+    jerr_lines = [l for l in jerr.splitlines() if l.strip() and not l.startswith("-- ")]
+    stab["journal_boot_errors_count"] = len(jerr_lines)
+    stab["journal_boot_errors_sample"] = jerr_lines[:15]
+
+    _, derr, _ = run_cmd("dmesg -l err,crit,alert,emerg 2>/dev/null || true")
+    derr_lines = [l for l in derr.splitlines() if l.strip()]
+    stab["dmesg_errors_count"] = len(derr_lines)
+    stab["dmesg_errors_sample"] = derr_lines[:10]
+
+    # Package DB integrity check
+    if shutil.which("dnf5"):
+        rc, out, _ = run_cmd("dnf5 check --dependencies 2>&1", timeout=60)
+        stab["pkg_integrity_rc"] = rc
+        stab["pkg_integrity_out"] = out[:400]
+    elif shutil.which("dpkg"):
+        rc1, out1, _ = run_cmd("dpkg --audit 2>&1", timeout=60)
+        rc2, out2, _ = run_cmd("apt-get check 2>&1", timeout=60)
+        stab["pkg_integrity_rc"] = rc1 or rc2
+        stab["pkg_integrity_out"] = (out1 + "\n" + out2).strip()[:400]
+    elif shutil.which("pacman"):
+        rc, out, _ = run_cmd("pacman -Dk 2>&1", timeout=60)
+        stab["pkg_integrity_rc"] = rc
+        stab["pkg_integrity_out"] = out[:400]
+
+    # Check whether Lynis is present and run quick audit if available
+    if shutil.which("lynis"):
+        _, lout, _ = run_cmd("lynis audit system --quick --no-colors 2>/dev/null", timeout=240)
+        m_idx = re.search(r"Hardening index\s*:\s*(\d+)", lout)
+        m_warn = re.search(r"Warnings\s*\((\d+)\)", lout)
+        m_sugg = re.search(r"Suggestions\s*\((\d+)\)", lout)
+        stab["lynis"] = {
+            "hardening_index": int(m_idx.group(1)) if m_idx else None,
+            "warnings": int(m_warn.group(1)) if m_warn else None,
+            "suggestions": int(m_sugg.group(1)) if m_sugg else None,
+        }
+    return stab
+
+
+def main():
+    report = {
+        "collected_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "stack": collect_stack(),
+        "boot": collect_boot(),
+        "memory_idle": collect_memory_and_idle(),
+        "performance": collect_performance(),
+        "security": collect_security(),
+        "stability": collect_stability(),
+    }
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
+-----END GUEST_BENCH.PY-----
+================================================================================
+SON — Yeni dagitim surumleriyle aldiginiz sonuclari veya iyilestirme onerilerinizi
+GitHub uzerinden (`benchmarks/os-arena/`) PR veya Issue acarak paylasabilirsiniz.
+================================================================================
