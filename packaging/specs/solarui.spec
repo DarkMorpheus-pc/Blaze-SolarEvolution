@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           solarui
-Version:        5.15.4
+Version:        5.16.0
 Release:        1%{?dist}
 Summary:        SolarUI desktop shell manager, session and settings
 License:        GPL-3.0-or-later AND Apache-2.0
@@ -105,6 +105,8 @@ if [ -f /usr/bin/quickshell-fedora ] && [ ! -L /usr/bin/quickshell-fedora ] && [
 fi
 
 %changelog
+* Sat Jan 02 2027 Blaze Release <release@blazeos.com.tr> - 5.16.0-1
+- Add native solar-shell crash-watch coredump/OOM guardian + System Health v2 controls, hide live installer button on installed desktops, detect unaccelerated VM/llvmpipe renderers in New Year overlay, and optimize Anaconda rsync IPC stream
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.4-1
 - Redesign Blaze AI Privacy/KVKK modal from scratch in Blaze Kinetic design language with telemetry/vault strip, scope cards, inline memory/web-research switches, and KVKK Art. 9/11 opt-in gate
 - Default Circle to Search (MagicPointerConfig::enabled) to false, harden daemon lifecycle with PR_SET_PDEATHSIG and cmdline/reaper guards, and embed live QEMU-recorded shake tutorial video beside Settings toggle

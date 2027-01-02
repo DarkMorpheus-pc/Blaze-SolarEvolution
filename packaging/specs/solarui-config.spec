@@ -4,7 +4,7 @@
 %global __requires_exclude ^/usr/bin/fish$
 
 Name:           solarui-config
-Version:        5.15.4
+Version:        5.16.0
 Release:        1%{?dist}
 Summary:        SolarUI and BlazeOS system, compositor, skeleton, and service configurations
 License:        GPL-3.0-or-later AND MIT AND OFL-1.1
@@ -126,6 +126,8 @@ PY
 /usr/lib/systemd/user/timers.target.wants/blazeos-update-notifier.timer
 /usr/lib/systemd/user/blaze-freeze-guard.service
 /usr/lib/systemd/user/graphical-session.target.wants/blaze-freeze-guard.service
+/usr/lib/systemd/user/solar-crash-watch.service
+/usr/lib/systemd/user/graphical-session.target.wants/solar-crash-watch.service
 /usr/lib/systemd/user/niri.service.d
 /usr/lib/systemd/user/pipewire.service.d
 /usr/lib/systemd/user/wireplumber.service.d
@@ -318,6 +320,8 @@ if [ -d /run/systemd/system ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containere
 fi
 
 %changelog
+* Sat Jan 02 2027 Blaze Release <release@blazeos.com.tr> - 5.16.0-1
+- Ship solar-crash-watch.service user guardian, enforce LLMNR=no & MulticastDNS=no in resolved config, harden 99-blaze-optimization.conf sysctls (kptr_restrict=2, bpf_jit_harden=2, ldisc_autoload=0, unprivileged_userfaultfd=0, sysrq=176), unblock display-manager in blaze-optimization.service, and disable unused gssproxy/nfs-client boot units by default
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.4-1
 - Sync vendor defaults and SolarUI config lockstep to Blaze SolarEvolution 5.15.4
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1

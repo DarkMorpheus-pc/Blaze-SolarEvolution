@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# blaze-tpm-shield - Guided opt-in LUKS2 + TPM2 (PCR 7 + PIN) & offline recovery key helper.
+# Never forces encryption on VMs or dual-boot setups; enables hardware-sealed boot security on demand.
+set -euo pipefail
+export LC_ALL=C.UTF-8
+
+die() { echo "blaze-tpm-shield: $*" >&2; exit 1; }
+need_root() { [ "$(id -u)" -eq 0 ] || die "bu islem root (sudo) yetkisi gerektirir / root privileges required"; }
+
+detect_tpm2_dev() {
+    if [ -c /dev/tpmrm0 ]; then
+        printf '/dev/tpmrm0\n'
+    elif [ -c /dev/tpm0 ]; then
+        printf '/dev/tpm0\n'
+    else
+        printf '\n'
+    fi
+}
+
+detect_secure_boot() {
+    python3 - <<'PY' 2>/dev/null || echo "unknown"
+import glob
+paths = sorted(glob.glob("/sys/firmware/efi/efivars/SecureBoot-*"))
+if not paths:
+    print("unsupported")
+else:
+    data = open(paths[0], "rb").read()
+    print("enabled" if (len(data) >= 5 and data[4] == 1) else "disabled")
+PY
+}
+
+cmd_status() {
+    local json_mode=0
+    if [ "${1:-}" = "--json" ]; then
+        json_mode=1
+    fi
+    local tpm_dev sb has_cryptenroll
+    tpm_dev="$(detect_tpm2_dev)"
+    sb="$(detect_secure_boot)"
+    if command -v systemd-cryptenroll >/dev/null 2>&1; then
+        has_cryptenroll="true"
+    else
+        has_cryptenroll="false"
+    fi
+
+    python3 - "$json_mode" "$tpm_dev" "$sb" "$has_cryptenroll" <<'PY'
+import json, os, subprocess, sys
+json_mode = sys.argv[1] == "1"
+tpm_dev = sys.argv[2]
+has_tpm = bool(tpm_dev)
+sb = sys.argv[3]
+has_cryptenroll = sys.argv[4] == "true"
+is_root = os.geteuid() == 0
+
+luks_devs = []
+try:
+    out = subprocess.check_output(["lsblk", "-J", "-p", "-o", "NAME,FSTYPE,TYPE,MOUNTPOINTS"], text=True, stderr=subprocess.DEVNULL)
+    data = json.loads(out)
+    def walk(nodes):
+        for n in nodes or []:
+            if n.get("fstype") == "crypto_LUKS":
+                dev = n.get("name", "")
+                tpm_enrolled = None
+                if is_root:
+                    try:
+                        dump = subprocess.check_output(["cryptsetup", "luksDump", dev], text=True, stderr=subprocess.DEVNULL)
+                        tpm_enrolled = "systemd-tpm2" in dump
+                    except Exception:
+                        tpm_enrolled = None
+                luks_devs.append({"device": dev, "tpm2_enrolled": tpm_enrolled})
+            walk(n.get("children"))
+    walk(data.get("blockdevices"))
+except Exception:
+    pass
+
+payload = {
+    "tpm2_present": has_tpm,
+    "tpm2_device": tpm_dev or None,
+    "secure_boot": sb,
+    "cryptenroll_available": has_cryptenroll,
+    "luks_devices": luks_devs,
+}
+if json_mode:
+    print(json.dumps(payload))
+else:
+    print("Blaze TPM Shield Durumu:")
+    print(f"  TPM 2.0 Donanimi     : {'Mevcut (' + tpm_dev + ')' if has_tpm else 'Bulunamadi'}")
+    print(f"  UEFI Secure Boot     : {sb}")
+    print(f"  systemd-cryptenroll  : {'Hazir' if has_cryptenroll else 'Yok'}")
+    if not luks_devs:
+        print("  LUKS2 Bolumleri      : Sifreli LUKS2 bolumu yok (opsiyonel kurulum secenegi)")
+    else:
+        for d in luks_devs:
+            if d["tpm2_enrolled"] is True:
+                st = "TPM2 Muhurlu"
+            elif d["tpm2_enrolled"] is False:
+                st = "Yalniz Parola"
+            else:
+                st = "Durum icin sudo gerekli"
+            print(f"  LUKS2 Bolumu         : {d['device']} ({st})")
+PY
+}
+
+cmd_enroll() {
+    need_root
+    local dev="${1:-}" use_pin="yes" with_recovery=0 tpm_dev
+    [ -n "$dev" ] || die "kullanim: blaze-tpm-shield enroll <luks-aygiti> [--no-pin] [--with-recovery-key]"
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --no-pin) use_pin="no"; shift ;;
+            --with-recovery-key) with_recovery=1; shift ;;
+            *) die "bilinmeyen secenek: $1" ;;
+        esac
+    done
+    [ -b "$dev" ] || die "blok aygiti bulunamadi: $dev"
+    tpm_dev="$(detect_tpm2_dev)"
+    [ -n "$tpm_dev" ] || die "TPM 2.0 aygiti (/dev/tpmrm0 veya /dev/tpm0) algilanamadi"
+    command -v systemd-cryptenroll >/dev/null 2>&1 || die "systemd-cryptenroll bulunamadi"
+    command -v cryptsetup >/dev/null 2>&1 || die "cryptsetup bulunamadi"
+    cryptsetup isLuks "$dev" || die "$dev gecerli bir LUKS bolumu degil"
+
+    if [ "$with_recovery" -eq 1 ]; then
+        echo "blaze-tpm-shield: Cevrimdisi kurtarma anahtari uretiliyor (lutfen guvenli bir yere kaydedin)..."
+        systemd-cryptenroll --recovery-key "$dev"
+    fi
+    echo "blaze-tpm-shield: TPM 2.0 ($tpm_dev, PCR 7 Secure Boot politikasi, PIN=$use_pin) muhurleniyor..."
+    systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 --tpm2-with-pin="$use_pin" "$dev"
+}
+
+cmd_revoke() {
+    need_root
+    local dev="${1:-}"
+    [ -n "$dev" ] || die "kullanim: blaze-tpm-shield revoke <luks-aygiti>"
+    [ -b "$dev" ] || die "blok aygiti bulunamadi: $dev"
+    command -v systemd-cryptenroll >/dev/null 2>&1 || die "systemd-cryptenroll bulunamadi"
+    systemd-cryptenroll --wipe-slot=tpm2 "$dev"
+}
+
+case "${1:-status}" in
+    status) shift || true; cmd_status "$@" ;;
+    enroll) shift; cmd_enroll "$@" ;;
+    revoke) shift; cmd_revoke "$@" ;;
+    -h|--help|help)
+        cat <<'EOF'
+blaze-tpm-shield - Opsiyonel LUKS2 + TPM2 (PCR 7 + PIN) Muhurleme ve Kurtarma Araci
+
+Komutlar:
+  status [--json]                                  TPM 2.0, Secure Boot ve LUKS2 durumunu goster
+  enroll <luks-dev> [--no-pin] [--with-recovery-key]  LUKS2 bolumunu TPM 2.0 PCR 7 ile muhurle
+  revoke <luks-dev>                                TPM 2.0 anahtar yuvasini temizle
+EOF
+        ;;
+    *) die "bilinmeyen komut: $1 (--help deneyin)" ;;
+esac

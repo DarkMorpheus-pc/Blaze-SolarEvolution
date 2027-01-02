@@ -323,6 +323,96 @@ pub fn resolve_primary_output_name() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub fn is_unaccelerated_vm_or_software_gpu_inputs(
+    gallium_driver: Option<&str>,
+    dmi_vendor: Option<&str>,
+    drm_drivers: &[&str],
+    virtio_virgl_param: Option<&str>,
+) -> bool {
+    if let Some(g) = gallium_driver {
+        let gl = g.trim().to_ascii_lowercase();
+        if gl.contains("llvmpipe") || gl.contains("softpipe") || gl.contains("swrast") || gl.contains("lavapipe") {
+            return true;
+        }
+    }
+    let is_vm_vendor = dmi_vendor
+        .map(|v| {
+            let vl = v.to_ascii_lowercase();
+            vl.contains("qemu")
+                || vl.contains("bochs")
+                || vl.contains("kvm")
+                || vl.contains("innotek")
+                || vl.contains("virtualbox")
+                || vl.contains("vmware")
+        })
+        .unwrap_or(false);
+
+    if !drm_drivers.is_empty() {
+        let mut has_hw_3d = false;
+        let mut has_sw_only_drm = false;
+        for drv in drm_drivers {
+            let dl = drv.trim().to_ascii_lowercase();
+            if matches!(
+                dl.as_str(),
+                "amdgpu" | "i915" | "xe" | "nouveau" | "nvidia" | "nvidia-drm" | "panfrost" | "panthor" | "msm" | "v3d" | "asahi"
+            ) {
+                has_hw_3d = true;
+            } else if matches!(
+                dl.as_str(),
+                "bochs-drm" | "qxl" | "simpledrm" | "simple-framebuffer" | "vkms" | "cirrus" | "efifb" | "vesafb"
+            ) {
+                has_sw_only_drm = true;
+            } else if dl.contains("virtio") {
+                let virgl_on = virtio_virgl_param
+                    .map(|p| matches!(p.trim(), "1" | "Y" | "y" | "true"))
+                    .unwrap_or(false);
+                if virgl_on && !is_vm_vendor {
+                    has_hw_3d = true;
+                } else if !virgl_on {
+                    has_sw_only_drm = true;
+                }
+            }
+        }
+        if !has_hw_3d && (has_sw_only_drm || is_vm_vendor) {
+            return true;
+        }
+    } else if is_vm_vendor {
+        return true;
+    }
+    false
+}
+
+pub fn detect_software_or_vm_unaccelerated_gpu() -> bool {
+    let gallium = std::env::var("GALLIUM_DRIVER").ok();
+    let dmi_vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/sys/class/dmi/id/product_name").ok());
+    let virgl = std::fs::read_to_string("/sys/module/virtio_gpu/parameters/virgl").ok();
+
+    let mut drivers_owned: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("card") || name.contains('-') {
+                continue;
+            }
+            let drv_link = entry.path().join("device/driver");
+            if let Ok(target) = std::fs::read_link(&drv_link) {
+                if let Some(base) = target.file_name() {
+                    drivers_owned.push(base.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    let drv_refs: Vec<&str> = drivers_owned.iter().map(|s| s.as_str()).collect();
+    is_unaccelerated_vm_or_software_gpu_inputs(
+        gallium.as_deref(),
+        dmi_vendor.as_deref(),
+        &drv_refs,
+        virgl.as_deref(),
+    )
+}
+
 pub fn should_use_reduced_motion(cfg: &SolarConfig, explicit_flag: bool) -> bool {
     if explicit_flag {
         return true;
@@ -346,6 +436,9 @@ pub fn should_use_reduced_motion(cfg: &SolarConfig, explicit_flag: bool) -> bool
         .map(|v| v.eq_ignore_ascii_case("software"))
         .unwrap_or(false)
     {
+        return true;
+    }
+    if detect_software_or_vm_unaccelerated_gpu() {
         return true;
     }
     false
@@ -793,11 +886,12 @@ fn send_actionable_invitation(year: i32, after_fullscreen: bool) {
         if let Ok(o) = out {
             let action = String::from_utf8_lossy(&o.stdout).trim().to_string();
             if action == "watch" {
+                let cfg = SolarConfig::load();
                 let opts = LaunchOptions {
                     year,
                     preview: false,
                     monitor_scope: MonitorScope::Primary,
-                    reduced_motion: false,
+                    reduced_motion: should_use_reduced_motion(&cfg, false),
                     perf_log: false,
                     mute: false,
                 };
@@ -838,11 +932,12 @@ pub fn run_check_once(monitor_scope: MonitorScope, was_deferred: bool) -> Trigge
 
     match decision {
         TriggerDecision::LaunchNow { year } => {
+            let cfg = SolarConfig::load();
             let opts = LaunchOptions {
                 year,
                 preview: false,
                 monitor_scope,
-                reduced_motion: false,
+                reduced_motion: should_use_reduced_motion(&cfg, false),
                 perf_log: false,
                 mute: false,
             };
@@ -1227,5 +1322,36 @@ mod tests {
             .max()
             .unwrap_or(0);
         assert!(peak > 500, "expected audible cinematic signal, got peak={}", peak);
+    }
+
+    #[test]
+    fn software_and_vm_gpu_detection_selects_reduced_motion() {
+        // QEMU virtio-pci without virgl -> unaccelerated llvmpipe
+        assert!(is_unaccelerated_vm_or_software_gpu_inputs(
+            None,
+            Some("QEMU"),
+            &["virtio-pci"],
+            Some("0\n"),
+        ));
+        // Explicit llvmpipe Gallium driver
+        assert!(is_unaccelerated_vm_or_software_gpu_inputs(
+            Some("llvmpipe"),
+            Some("ASUS"),
+            &["amdgpu"],
+            None,
+        ));
+        // Real hardware GPU (AMD / Intel / NVIDIA) even with virtualized CPU flags -> full 60 FPS GPU path
+        assert!(!is_unaccelerated_vm_or_software_gpu_inputs(
+            None,
+            Some("ASUS"),
+            &["amdgpu"],
+            None,
+        ));
+        assert!(!is_unaccelerated_vm_or_software_gpu_inputs(
+            None,
+            Some("Dell Inc."),
+            &["xe"],
+            None,
+        ));
     }
 }

@@ -16,6 +16,7 @@ pub mod clipboard_media;
 pub mod clock_preview_ui;
 pub mod coding_bridge;
 pub mod companion_avatar;
+pub mod crash_watch;
 pub mod cyber_engine;
 pub mod cyber_tools;
 pub mod display_settings_gui;
@@ -374,6 +375,14 @@ async fn main() -> Result<()> {
         "sync-wallpaper" => {
             let _ = wallpaper::reconcile_startup_wallpaper();
             Ok(())
+        }
+        "crash-watch" => {
+            let cw_args = if args.len() > sock_arg_idx {
+                &args[sock_arg_idx..]
+            } else {
+                &[]
+            };
+            crash_watch::run_cli(cw_args).await
         }
         "apps" => {
             println!("=== SolarUI Installed Applications ===");

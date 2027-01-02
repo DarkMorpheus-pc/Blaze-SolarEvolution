@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use crate::living_flow::{FluidCloud, FluidCloudTone, LiveLivingFlowTheme};
 
-pub const DEFAULT_BLAZE_OS_VERSION: &str = "5.15.4";
+pub const DEFAULT_BLAZE_OS_VERSION: &str = "5.16.0";
 
 // ==============================================================================
 // Pure System Parsers & Theme/Motion Helpers (Unit-Testable)
@@ -41,7 +41,7 @@ pub fn parse_os_release_version(raw: &str) -> Option<String> {
     })
 }
 
-/// Reads the live BlazeOS version from `/etc/os-release`, falling back to `5.15.4`.
+/// Reads the live BlazeOS version from `/etc/os-release`, falling back to `5.16.0`.
 pub fn read_blaze_os_version() -> String {
     std::fs::read_to_string("/etc/os-release")
         .ok()
@@ -2019,11 +2019,11 @@ mod tests {
 
     #[test]
     fn parse_os_release_extracts_version_id_and_falls_back() {
-        let sample = "NAME=\"BlazeOS\"\nVERSION_ID=\"5.15.4\"\nID=blazeos\n";
-        assert_eq!(parse_os_release_version(sample).as_deref(), Some("5.15.4"));
-        assert_eq!(parse_os_release_version("VERSION_ID=5.15.4\n").as_deref(), Some("5.15.4"));
+        let sample = "NAME=\"BlazeOS\"\nVERSION_ID=\"5.16.0\"\nID=blazeos\n";
+        assert_eq!(parse_os_release_version(sample).as_deref(), Some("5.16.0"));
+        assert_eq!(parse_os_release_version("VERSION_ID=5.16.0\n").as_deref(), Some("5.16.0"));
         assert_eq!(parse_os_release_version("NAME=\"BlazeOS\"\n"), None);
-        assert_eq!(DEFAULT_BLAZE_OS_VERSION, "5.15.4");
+        assert_eq!(DEFAULT_BLAZE_OS_VERSION, "5.16.0");
     }
 
     #[test]

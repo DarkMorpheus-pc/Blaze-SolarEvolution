@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <cpe-list xmlns="http://cpe.mitre.org/dictionary/2.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <cpe-item name="cpe:/o:blazeos:solarevolution:5.16.0">
+    <title xml:lang="en-US">Blaze SolarEvolution 5.16.0</title>
+    <notes xml:lang="en-US">
+      <note>Blaze SolarEvolution 5.16.0 (Fedora 45 base) applicability entry.</note>
+    </notes>
+    <check system="http://oval.mitre.org/XMLSchema/oval-definitions-5" href="ssg-blazeos-fedora45-oval.xml">oval:blazeos-installed_OS_is_solarevolution_fedora45:def:1</check>
+  </cpe-item>
   <cpe-item name="cpe:/o:blazeos:solarevolution:5.15.4">
     <title xml:lang="en-US">Blaze SolarEvolution 5.15.4</title>
     <notes xml:lang="en-US">

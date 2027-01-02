@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-tools
-Version:        5.15.4
+Version:        5.16.0
 Release:        1%{?dist}
 Summary:        BlazeOS helper tools and installers
 License:        GPL-3.0-or-later
@@ -12,6 +12,7 @@ Source0:        %{name}-%{version}.tar
 BuildArch:      noarch
 Requires:       bash
 Requires:       python3
+Requires:       libdnf5-plugin-actions
 Recommends:     blaze-recovery
 
 %description
@@ -41,7 +42,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 /usr/bin/blazeos-waydroid-setup
 /usr/bin/blazeos-welcome
 /usr/bin/solar-torture
-/usr/bin/blaze-snapshot
+%attr(0755,root,root) /usr/bin/blaze-snapshot
+%attr(0755,root,root) /usr/bin/blaze-tpm-shield
 %attr(0755,root,root) /usr/libexec/blaze-style-center-first-run
 %attr(0755,root,root) /usr/libexec/blazeos-apply-logos
 %attr(0755,root,root) /usr/libexec/blazeos-mglru-policy
@@ -65,6 +67,8 @@ rm -f %{buildroot}/%{name}-%{version}.tar
 %attr(0755,root,root) /usr/lib/blaze/health-check/wanted.d/*
 
 %changelog
+* Sat Jan 02 2027 Blaze Release <release@blazeos.com.tr> - 5.16.0-1
+- Add protected Day-0 factory snapshot commands & disk headroom preflight in blaze-snapshot, require libdnf5-plugin-actions, ship blaze-tpm-shield opt-in LUKS2+TPM2 helper, optimize boot/ZRAM/Btrfs noatime & 5.16.0 hygiene in blaze-optimize, and add prepare-security/policy-status to blazeos-update
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.4-1
 - Align blaze-tools package version to Blaze SolarEvolution 5.15.4
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1

@@ -374,6 +374,40 @@ def send_desktop_notification(title: str, body: str, action_lbl: str, dry_run: b
         return False
 
 
+def read_user_update_cadence(system_conf: dict[str, str]) -> str:
+    """Resolve user update_cadence from SolarUI config.toml, falling back to system update_policy."""
+    cfg_base = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if cfg_base:
+        user_toml = Path(cfg_base) / "solarui" / "config.toml"
+    else:
+        user_toml = Path.home() / ".config" / "solarui" / "config.toml"
+    if user_toml.is_file() and not user_toml.is_symlink():
+        try:
+            m = re.search(
+                r'^\s*update_cadence\s*=\s*"(guarded-rolling|stable-weekly)"\s*$',
+                user_toml.read_text(encoding="utf-8", errors="ignore"),
+                re.MULTILINE,
+            )
+            if m:
+                return m.group(1)
+        except OSError:
+            pass
+    pol = system_conf.get("update_policy", "guarded-rolling").strip()
+    return pol if pol in ("guarded-rolling", "stable-weekly") else "guarded-rolling"
+
+
+def is_weekly_batch_deferred(state_path: Path, now_ts: float | None = None) -> bool:
+    if not state_path.is_file() or state_path.is_symlink():
+        return False
+    try:
+        import time as _time
+        st = state_path.stat()
+        now = _time.time() if now_ts is None else now_ts
+        return (now - st.st_mtime) < 604800.0
+    except OSError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="BlazeHouse desktop update notifier")
     parser.add_argument("--channel-conf", type=Path, default=CHANNEL_CONF_PATH)
@@ -425,7 +459,19 @@ def main(argv: list[str] | None = None) -> int:
 
     state_path = cache_state_path()
     last_fp = load_last_fingerprint(state_path)
-    should_notify = result["has_updates"] and (args.force_notify or result["fingerprint"] != last_fp)
+    cadence = read_user_update_cadence(conf)
+    urgent = bool(manifest.get("security_advisory") or result.get("major_upgrade"))
+    cadence_deferred = (
+        cadence == "stable-weekly"
+        and not args.force_notify
+        and not urgent
+        and is_weekly_batch_deferred(state_path)
+    )
+    should_notify = (
+        result["has_updates"]
+        and not cadence_deferred
+        and (args.force_notify or result["fingerprint"] != last_fp)
+    )
 
     notified = False
     is_tr = os.environ.get("LC_ALL", os.environ.get("LANG", "tr_TR.UTF-8")).lower().startswith("tr")
@@ -442,6 +488,8 @@ def main(argv: list[str] | None = None) -> int:
                     "ok": True,
                     "has_updates": result["has_updates"],
                     "notified": notified,
+                    "update_cadence": cadence,
+                    "cadence_deferred": cadence_deferred,
                     "deduplicated": bool(result["has_updates"] and not should_notify),
                     "upgrades": result["upgrades"],
                     "missing_core": result["missing_core"],

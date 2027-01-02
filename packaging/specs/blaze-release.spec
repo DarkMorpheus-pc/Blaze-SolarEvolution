@@ -1,5 +1,5 @@
 Name:           blaze-release
-Version:        5.15.4
+Version:        5.16.0
 Release:        1%{?dist}
 Summary:        Blaze repository definition, GPG key and OS identity guard
 License:        GPL-3.0-or-later
@@ -18,7 +18,7 @@ Recommends:     blaze-scap-compat
 %description
 Installs the Blaze package repository definition, the public GPG signing key,
 DNF5 releasever=45 pinning and excludepkgs protections, kernel-install hooks,
-and the Blaze SolarEvolution 5.15.4 identity guard so system updates preserve
+and the Blaze SolarEvolution 5.16.0 identity guard so system updates preserve
 BlazeOS branding across release files, GRUB entries, Anaconda, and logos.
 
 %prep
@@ -39,8 +39,8 @@ if [ -x /usr/bin/blazeos-sync-identity ]; then
 fi
 
 %posttrans
-# Heal SUID/SGID permissions on FUSE & system helpers if stripped by older ISO installs
-for suid_bin in /usr/bin/fusermount3 /usr/bin/fusermount /usr/bin/fusermount-glusterfs /usr/bin/mount.nfs; do
+# Heal SUID permissions on FUSE desktop helpers if stripped by older ISO installs
+for suid_bin in /usr/bin/fusermount3 /usr/bin/fusermount; do
     if [ -f "$suid_bin" ] && [ ! -u "$suid_bin" ]; then
         chmod 4755 "$suid_bin" 2>/dev/null || :
     fi
@@ -115,6 +115,8 @@ fi
 %config(noreplace) /etc/blazeos/update-channel.conf
 
 %changelog
+* Sat Jan 02 2027 Blaze Release <release@blazeos.com.tr> - 5.16.0-1
+- Bump Blaze SolarEvolution OS release identity and update channel to 5.16.0 and drop unnecessary SUID restoration on legacy glusterfs/nfs helpers
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.4-1
 - Bump Blaze SolarEvolution OS release identity and update channel to 5.15.4
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1

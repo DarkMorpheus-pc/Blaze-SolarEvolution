@@ -1,5 +1,5 @@
 schema_version: 1
-distro: "Blaze SolarEvolution 5.15.4"
+distro: "Blaze SolarEvolution 5.16.0"
 base_distro: "fedora:45"
 
 # Every path under blazeos_custom_apps/ MUST match at least one explicit rule below.
@@ -258,6 +258,9 @@ rules:
     class: "first-party-rpm"
     owner_rpm: "blaze-tools"
   - prefix: "usr/bin/blaze-snapshot"
+    class: "first-party-rpm"
+    owner_rpm: "blaze-tools"
+  - prefix: "usr/bin/blaze-tpm-shield"
     class: "first-party-rpm"
     owner_rpm: "blaze-tools"
   - prefix: "usr/libexec/blaze-style-center-first-run"
@@ -706,6 +709,12 @@ rules:
     class: "first-party-rpm"
     owner_rpm: "solarui-config"
   - prefix: "usr/lib/systemd/user/graphical-session.target.wants/blaze-freeze-guard.service"
+    class: "first-party-rpm"
+    owner_rpm: "solarui-config"
+  - prefix: "usr/lib/systemd/user/solar-crash-watch.service"
+    class: "first-party-rpm"
+    owner_rpm: "solarui-config"
+  - prefix: "usr/lib/systemd/user/graphical-session.target.wants/solar-crash-watch.service"
     class: "first-party-rpm"
     owner_rpm: "solarui-config"
   - prefix: "usr/lib/systemd/user/niri.service.d"

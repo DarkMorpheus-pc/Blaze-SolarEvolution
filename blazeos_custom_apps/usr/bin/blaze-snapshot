@@ -9,10 +9,13 @@
 # Commands:
 #   status                         show whether snapshots are supported and why not
 #   create [--reason R] [desc]     take a read-only snapshot of /
+#   factory-init [--quiet]         create protected Day-0 read-only snapshot 'factory' if absent
+#   factory-status [--json]        show Day-0 factory snapshot availability
+#   factory-reset --confirm        roll back root subvolume to Day-0 'factory' snapshot (keeps /home)
 #   list                           list snapshots
 #   restore <name>                 roll back root subvolume to <name> (sets ro=false)
-#   delete <name>                  delete a snapshot and its boot entry
-#   prune [keep]                   keep the newest N auto snapshots (default 5)
+#   delete [--force] <name>        delete a snapshot and its boot entry ('factory' requires --force)
+#   prune [keep]                   keep the newest N auto snapshots (never prunes 'factory')
 #   boot-entries                   (re)generate GRUB/BLS boot entries for all snapshots
 #   promote                        make the currently booted snapshot the new "root"
 #   pre-transaction                used by the dnf5 hook: auto snapshot before changes
@@ -27,11 +30,46 @@ BLS_DIR="/boot/loader/entries"
 TOP_MNT="/mnt/.blaze-btrfs-root"
 GRUB_SNAP_SCRIPT="/etc/grub.d/41_blaze_snapshots"
 BOOTCTL_BIN="${BLAZE_BOOTCTL_BIN:-/usr/bin/blaze-bootctl}"
+BLAZE_GEN_BIN="${BLAZE_GEN_BIN:-/usr/bin/blaze-gen}"
 BLAZE_STATE_DIR="${BLAZE_STATE_DIR:-/var/lib/blaze}"
 _ACTIVE_MNT=""
 
 bootctl_available() {
     [ -x "$BOOTCTL_BIN" ]
+}
+
+resolve_factory_meta() {
+    # Prints: <gen_id>|<snap_abs_path>|<created_at>|<version>
+    # Uses '|' (non-whitespace IFS delimiter) so empty generation_id never shifts fields.
+    if [ -f "$STATE/factory.json" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$STATE/factory.json" "$SNAPDIR" <<'PY' 2>/dev/null || true
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+snapdir = sys.argv[2]
+gid = str(d.get("generation_id") or "").strip()
+rel = str(d.get("root_snapshot") or "").strip().lstrip("/")
+if "/.blaze-snapshots/" in ("/" + rel):
+    p = "/.blaze-snapshots/" + ("/" + rel).split("/.blaze-snapshots/", 1)[1]
+elif rel:
+    p = "/" + rel
+elif gid:
+    p = os.path.join(snapdir, gid)
+else:
+    p = os.path.join(snapdir, "factory")
+print(f"{gid}|{p}|{d.get('created_at','')}|{d.get('version','')}")
+PY
+    elif [ -d "$SNAPDIR/factory" ]; then
+        printf '|%s/factory||\n' "$SNAPDIR"
+    fi
+}
+
+factory_is_present() {
+    local gid="" spath="" _c="" _v=""
+    IFS='|' read -r gid spath _c _v < <(resolve_factory_meta) || true
+    if [ -n "$spath" ] && [ -d "$spath" ]; then
+        return 0
+    fi
+    [ -d "$SNAPDIR/factory" ]
 }
 
 is_live_or_container() {
@@ -250,6 +288,15 @@ cmd_restore() {
     need_root; require_supported
     local SNAP_NAME="${1:-}"
     [ -n "$SNAP_NAME" ] || die "usage: restore <name>"
+    if [ "$SNAP_NAME" = "@factory" ] || [ "$SNAP_NAME" = "factory" ]; then
+        local fgid="" fpath="" _fc="" _fv=""
+        IFS='|' read -r fgid fpath _fc _fv < <(resolve_factory_meta) || true
+        if [ -n "$fgid" ]; then
+            SNAP_NAME="$fgid"
+        else
+            SNAP_NAME="factory"
+        fi
+    fi
     [[ "$SNAP_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid snapshot name: $SNAP_NAME"
 
     if bootctl_available && [ -f "$BLAZE_STATE_DIR/generations/registry.json" ]; then
@@ -330,8 +377,30 @@ cmd_restore() {
 
 cmd_delete() {
     need_root; require_supported
-    local name="${1:-}"; [ -n "$name" ] || die "usage: delete <name>"
+    local force_factory=0
+    if [ "${1:-}" = "--force" ] || [ "${1:-}" = "--force-factory" ]; then
+        force_factory=1
+        shift
+    fi
+    local name="${1:-}"; [ -n "$name" ] || die "usage: delete [--force] <name>"
+    local fgid="" fpath="" _fc="" _fv=""
+    IFS='|' read -r fgid fpath _fc _fv < <(resolve_factory_meta) || true
+    if [ "$name" = "@factory" ]; then
+        name="factory"
+    fi
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid snapshot name"
+    if { [ "$name" = "factory" ] || { [ -n "$fgid" ] && [ "$name" = "$fgid" ]; }; } && [ "$force_factory" -ne 1 ]; then
+        die "cannot delete protected Day-0 factory snapshot without --force"
+    fi
+    if [ "$name" = "factory" ] && [ -n "$fgid" ] && [ ! -d "$SNAPDIR/factory" ]; then
+        name="$fgid"
+    fi
+    if [ -n "$fgid" ] && [ "$name" = "$fgid" ] && [ "$force_factory" -eq 1 ]; then
+        if [ -x "$BLAZE_GEN_BIN" ]; then
+            "$BLAZE_GEN_BIN" unpin "$fgid" >/dev/null 2>&1 || true
+        fi
+        rm -f "$STATE/factory.json" "$STATE/factory.desc"
+    fi
     [ -d "$SNAPDIR/$name" ] || die "no such snapshot: $name"
     case "$(root_subvol)" in
         *".blaze-snapshots/$name") die "cannot delete the snapshot you are booted from" ;;
@@ -350,8 +419,20 @@ cmd_prune() {
         return 0
     fi
     [ -d "$SNAPDIR" ] || return 0
-    total="$(ls -1 "$SNAPDIR" | wc -l)"
+    local fgid="" fpath="" _fc="" _fv=""
+    IFS='|' read -r fgid fpath _fc _fv < <(resolve_factory_meta) || true
+    local candidates=() n
     for n in $(ls -1 "$SNAPDIR" | sort); do
+        if [ "$n" = "factory" ]; then
+            continue
+        fi
+        if [ -n "$fgid" ] && [ "$n" = "$fgid" ]; then
+            continue
+        fi
+        candidates+=("$n")
+    done
+    total="${#candidates[@]}"
+    for n in "${candidates[@]}"; do
         i=$((i+1))
         [ $((total - i)) -ge "$keep" ] || break
         case "$(root_subvol)" in
@@ -406,13 +487,153 @@ cmd_promote() {
     say "Reboot and choose the normal Blaze entry."
 }
 
+oobe_still_active_or_no_human_user() {
+    if [ -f /etc/sddm.conf.d/00-blaze-oobe.conf ] \
+        || [ -f /etc/sudoers.d/99-blaze-setup ] \
+        || [ -f /etc/blazeos/oobe-pending ]; then
+        return 0
+    fi
+    if ! awk -F: '$3 >= 1000 && $3 < 65534 && $1 != "liveuser" && $1 != "blaze-setup" { found=1 } END { exit !found }' /etc/passwd 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+cmd_factory_init() {
+    local quiet=0
+    if [ "${1:-}" = "--quiet" ]; then
+        quiet=1
+    fi
+    if is_live_or_container; then
+        return 0
+    fi
+    if oobe_still_active_or_no_human_user; then
+        if [ "$quiet" -eq 1 ]; then
+            return 0
+        fi
+        die "OOBE setup still active (99-blaze-setup / 00-blaze-oobe.conf present or no human user yet); complete initial user setup before sealing Day-0 factory snapshot"
+    fi
+    if ! supported; then
+        if [ "$quiet" -eq 1 ]; then
+            return 0
+        fi
+        die "snapshots unavailable: $REASON"
+    fi
+    need_root
+    ensure_snapdir
+    if factory_is_present; then
+        if [ "$quiet" -ne 1 ]; then
+            say "Day-0 factory snapshot already present"
+        fi
+        return 0
+    fi
+    local created_utc os_ver gen_json gen_id="" root_snap=""
+    created_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    os_ver="$(awk -F= '/^VERSION_ID=/{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null || echo '5.16.0')"
+    if bootctl_available; then
+        if gen_json="$("$BOOTCTL_BIN" --json snapshot-create --reason initial --note "BlazeOS Orijinal Fabrika Imaji ($os_ver)" 2>/dev/null)"; then
+            IFS='|' read -r gen_id root_snap < <(GEN_JSON="$gen_json" python3 - <<'PY' 2>/dev/null || echo '|'
+import json, os
+d = json.loads(os.environ.get("GEN_JSON", "{}"))
+print(f"{str(d.get('id') or '').strip()}|{str(d.get('root_snapshot') or '').strip()}")
+PY
+            ) || true
+            if [ -n "$gen_id" ]; then
+                if [ -x "$BLAZE_GEN_BIN" ]; then
+                    "$BLAZE_GEN_BIN" pin "$gen_id" >/dev/null 2>&1 || true
+                fi
+                printf 'BlazeOS Orijinal Fabrika Imaji (%s)\n' "$os_ver" > "$STATE/factory.desc"
+                printf 'BlazeOS Orijinal Fabrika Imaji (%s)\n' "$os_ver" > "$STATE/${gen_id}.desc"
+                printf '{"name":"factory","alias":"@factory","generation_id":"%s","root_snapshot":"%s","created_at":"%s","version":"%s","protected":true}\n' \
+                    "$gen_id" "$root_snap" "$created_utc" "$os_ver" > "$STATE/factory.json"
+                if [ "$quiet" -ne 1 ]; then
+                    say "created protected pinned Day-0 generation: $gen_id ($os_ver)"
+                fi
+                return 0
+            fi
+        fi
+    fi
+    btrfs subvolume snapshot -r / "$SNAPDIR/factory" >/dev/null
+    printf 'BlazeOS Orijinal Fabrika Imaji (%s)\n' "$os_ver" > "$STATE/factory.desc"
+    printf '{"name":"factory","alias":"@factory","generation_id":"","root_snapshot":".blaze-snapshots/factory","created_at":"%s","version":"%s","protected":true}\n' \
+        "$created_utc" "$os_ver" > "$STATE/factory.json"
+    write_boot_entry "factory" >/dev/null 2>&1 || true
+    if [ "$quiet" -ne 1 ]; then
+        say "created protected Day-0 snapshot: factory ($os_ver)"
+    fi
+}
+
+cmd_factory_status() {
+    local json_out=0 sup="false" pres="false" fgid="" fpath="$SNAPDIR/factory" created="" ver=""
+    if [ "${1:-}" = "--json" ]; then
+        json_out=1
+    fi
+    if supported; then
+        sup="true"
+        IFS='|' read -r fgid fpath created ver < <(resolve_factory_meta) || true
+        if [ -z "$fpath" ]; then
+            fpath="$SNAPDIR/factory"
+        fi
+        if [ -d "$fpath" ]; then
+            pres="true"
+        fi
+    fi
+    if [ "$json_out" -eq 1 ]; then
+        printf '{"supported":%s,"present":%s,"generation_id":"%s","path":"%s","alias":"@factory","created_at":"%s","version":"%s"}\n' \
+            "$sup" "$pres" "$fgid" "$fpath" "$created" "$ver"
+    else
+        if [ "$pres" = "true" ]; then
+            say "factory snapshot: READY (${fgid:+$fgid -> }$fpath ${ver:+v$ver }${created})"
+        elif [ "$sup" = "true" ]; then
+            say "factory snapshot: NOT INITIALIZED (run: sudo blaze-snapshot factory-init)"
+        else
+            say "factory snapshot: UNSUPPORTED ($REASON)"
+        fi
+    fi
+}
+
+cmd_factory_reset() {
+    need_root; require_supported
+    if [ "${1:-}" != "--confirm" ]; then
+        die "usage: factory-reset --confirm (restores / to Day-0 factory generation while keeping /home subvolume)"
+    fi
+    factory_is_present || die "Day-0 factory snapshot not initialized (run: sudo blaze-snapshot factory-init)"
+    cmd_restore "factory"
+}
+
+check_dnf_disk_preflight() {
+    local root_free_mb boot_free_mb
+    root_free_mb="$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}' || echo 2048)"
+    if [[ "$root_free_mb" =~ ^[0-9]+$ ]] && [ "$root_free_mb" -lt 512 ]; then
+        die "insufficient free space on / (${root_free_mb} MiB < 512 MiB); aborting DNF transaction safely"
+    fi
+    if [ -d /boot ]; then
+        boot_free_mb="$(df -Pm /boot 2>/dev/null | awk 'NR==2 {print $4}' || echo 512)"
+        if [[ "$boot_free_mb" =~ ^[0-9]+$ ]] && [ "$boot_free_mb" -lt 80 ]; then
+            die "insufficient free space on /boot (${boot_free_mb} MiB < 80 MiB); clean old kernels before upgrading"
+        fi
+    fi
+}
+
 cmd_pre_transaction() {
     # Called by libdnf5 actions plugin; skips Live/container/offline-managed runs,
-    # and runs preflight + power-cut guard via blaze-bootctl when installed (propagating exit codes).
-    [ "${BLAZE_OFFLINE_TXN_MANAGED:-0}" = "1" ] && exit 0
-    is_live_or_container && exit 0
-    supported || exit 0
-    [ "$(id -u)" -eq 0 ] || exit 0
+    # checks disk/boot headroom, and runs preflight + power-cut guard via blaze-bootctl.
+    if [ "${BLAZE_OFFLINE_TXN_MANAGED:-0}" = "1" ]; then
+        exit 0
+    fi
+    if is_live_or_container; then
+        exit 0
+    fi
+    if [ "$(id -u)" -ne 0 ]; then
+        exit 0
+    fi
+    check_dnf_disk_preflight
+    if ! supported; then
+        exit 0
+    fi
+    if ! factory_is_present; then
+        cmd_factory_init --quiet || true
+    fi
     if bootctl_available; then
         exec "$BOOTCTL_BIN" txn-begin --reason dnf-upgrade --tries 2 --no-auto-migrate
     fi
@@ -421,10 +642,18 @@ cmd_pre_transaction() {
 }
 
 cmd_post_transaction() {
-    [ "${BLAZE_OFFLINE_TXN_MANAGED:-0}" = "1" ] && exit 0
-    is_live_or_container && exit 0
-    supported || exit 0
-    [ "$(id -u)" -eq 0 ] || exit 0
+    if [ "${BLAZE_OFFLINE_TXN_MANAGED:-0}" = "1" ]; then
+        exit 0
+    fi
+    if is_live_or_container; then
+        exit 0
+    fi
+    if ! supported; then
+        exit 0
+    fi
+    if [ "$(id -u)" -ne 0 ]; then
+        exit 0
+    fi
     if bootctl_available && [ -f "$BLAZE_STATE_DIR/active-transaction.json" ]; then
         "$BOOTCTL_BIN" txn-commit --no-driver-gate || say "post-transaction commit failed (continuing)" >&2
     fi
@@ -434,6 +663,9 @@ cmd_post_transaction() {
 case "${1:-status}" in
     status) cmd_status ;;
     create) shift; cmd_create "$@" ;;
+    factory-init) shift; cmd_factory_init "$@" ;;
+    factory-status) shift; cmd_factory_status "$@" ;;
+    factory-reset) shift; cmd_factory_reset "$@" ;;
     list) cmd_list ;;
     restore|rollback) shift; cmd_restore "$@" ;;
     delete) shift; cmd_delete "$@" ;;

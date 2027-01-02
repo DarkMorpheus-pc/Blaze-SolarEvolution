@@ -313,7 +313,7 @@ PY
         exit 1
     fi
     "$mksq_bin" "$stage_tree" "${stage_out}/bere-overlay.sqsh" \
-        -comp zstd -Xcompression-level 15 -b 262144 -all-root -no-progress -noappend -xattrs
+        -comp zstd -Xcompression-level 3 -processors "$(nproc 2>/dev/null || echo 2)" -b 262144 -all-root -no-progress -noappend -xattrs
 
     # 2. Inspect existing BLAZE_REC read-only first to decide if kernel/initrd must refresh
     _BERE_UPD_MP="$(mktemp -d /run/bere-vault-upd.XXXXXX)"
@@ -769,7 +769,8 @@ if [[ "$FULL_OS_EMBEDDED" != "true" && ! -f "$VAULT_MP/LiveOS/squashfs.img" ]]; 
         "$SRC_ROOT"
         "$VAULT_MP/LiveOS/squashfs.img"
         -comp zstd
-        -Xcompression-level 15
+        -Xcompression-level 3
+        -processors "$(nproc 2>/dev/null || echo 2)"
         -b 262144
         -no-progress
         -noappend

@@ -602,7 +602,7 @@ class TestSystemHardeningAndMetadata(unittest.TestCase):
         self.assertNotIn("BlazeHouse-Notifier/5.05.1", notif)
         p = subprocess.run([str(OVERLAY / "usr/bin/blaze-recovery"), "--version"], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("5.15.4", p.stdout)
+        self.assertIn("5.16.0", p.stdout)
 
 
     def test_5110_blazemotion_universestudio_and_cyber_integration_hardening(self):
@@ -1256,7 +1256,7 @@ class TestM2M3SecurityAndParityRegressions(unittest.TestCase):
         blazeai_rs = (ROOT / "solarui/crates/solar-shell/src/blazeai.rs").read_text(encoding="utf-8")
         self.assertNotIn("BlazeOS SolarEvolution 5.09.3", blazeai_rs)
         self.assertIn("pub fn detect_blaze_os_pretty_name()", blazeai_rs)
-        self.assertIn("BlazeOS SolarEvolution 5.15.4", blazeai_rs)
+        self.assertIn("BlazeOS SolarEvolution 5.16.0", blazeai_rs)
         self.assertIn("pub fn persona_temperature(", blazeai_rs)
         self.assertIn("let temp = persona_temperature(cfg);", blazeai_rs)
         self.assertGreaterEqual(blazeai_rs.count('"temperature": temp'), 3)

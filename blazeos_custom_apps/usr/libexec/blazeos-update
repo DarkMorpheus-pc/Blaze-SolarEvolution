@@ -197,8 +197,26 @@ case "${1:-}" in
         current_chance="$(read_easter_chance "$easter_conf")"
         write_easter_config "$easter_conf" "$new_mode" "$current_chance"
         ;;
+    prepare-security)
+        require_root
+        rm -f "$UPGRADE_TARGET_FILE" 2>/dev/null || :
+        if [ -x /usr/bin/script ]; then
+            exec /usr/bin/script -qefc "env TERM=xterm-256color COLUMNS=120 /usr/bin/dnf5 --refresh upgrade --security --offline -y" /dev/null
+        elif [ -x /usr/bin/stdbuf ]; then
+            exec /usr/bin/stdbuf -oL -eL /usr/bin/dnf5 --refresh upgrade --security --offline -y
+        else
+            exec /usr/bin/dnf5 --refresh upgrade --security --offline -y
+        fi
+        ;;
+    policy-status)
+        pol="$(read_easter_key "/etc/blazeos/update-channel.conf" "update_policy")"
+        case "$pol" in
+            guarded-rolling|stable-weekly) printf '%s\n' "$pol" ;;
+            *) printf 'guarded-rolling\n' ;;
+        esac
+        ;;
     *)
-        echo "Kullanım: blazeos-update {prepare|system-upgrade-download <ver>|reboot|system-upgrade-reboot|cancel|easter-egg-status|easter-egg-set <auto|always|off>}" >&2
+        echo "Kullanım: blazeos-update {prepare|prepare-security|policy-status|system-upgrade-download <ver>|reboot|system-upgrade-reboot|cancel|easter-egg-status|easter-egg-set <auto|always|off>}" >&2
         exit 64
         ;;
 esac

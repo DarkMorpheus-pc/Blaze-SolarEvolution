@@ -47,6 +47,17 @@ fn system_migrations_apply_idempotently_and_rollback_cleanly() {
     let orig_prot = "gnome-shell\n";
     fs::write(root.join("etc/dnf/protected.d/fedora-workstation.conf"), orig_prot).unwrap();
 
+    let orig_fstab = "UUID=aaaa /\tbtrfs\tsubvol=root,relatime,compress=zstd:1\t0 0\n";
+    fs::write(root.join("etc/fstab"), orig_fstab).unwrap();
+
+    fs::create_dir_all(root.join("etc/sysctl.d")).unwrap();
+    let orig_sysctl = "# BlazeOS Kernel and Virtual Memory Tuning (SolarEvolution 5.15.4)\nkernel.kptr_restrict = 1\n";
+    fs::write(
+        root.join("etc/sysctl.d/99-blaze-optimization.conf"),
+        orig_sysctl,
+    )
+    .unwrap();
+
     let opts = MigrateOptions {
         scope: MigrationScope::System,
         target_root: root.to_path_buf(),
@@ -55,14 +66,14 @@ fn system_migrations_apply_idempotently_and_rollback_cleanly() {
     };
 
     let planned = plan(&opts).unwrap();
-    assert_eq!(planned.len(), 5);
+    assert_eq!(planned.len(), 7);
     assert!(planned
         .iter()
         .all(|p| p.state == PlannedStepState::PendingMutation));
 
     // Dry-run leaves target files untouched.
     let dry = apply(&opts, None, true).unwrap();
-    assert_eq!(dry.applied.len(), 5);
+    assert_eq!(dry.applied.len(), 7);
     assert_eq!(fs::read_to_string(root.join("etc/sddm.conf")).unwrap(), orig_sddm);
 
     // Apply up to step 3 first, then apply remaining steps.
@@ -80,33 +91,44 @@ fn system_migrations_apply_idempotently_and_rollback_cleanly() {
     assert!(root.join("etc/dnf/protected.d/fedora-workstation.conf").exists());
 
     let second_half = apply(&opts, None, false).unwrap();
-    assert_eq!(second_half.applied.len(), 2);
+    assert_eq!(second_half.applied.len(), 4);
     assert_eq!(second_half.already_recorded.len(), 3);
     assert!(fs::read_to_string(root.join("etc/dconf/db/local.d/00-blaze-theme"))
         .unwrap()
         .contains("icon-theme='Colloid-Grey-Dark'"));
     assert!(!root.join("etc/dnf/protected.d/fedora-workstation.conf").exists());
+    assert!(fs::read_to_string(root.join("etc/fstab"))
+        .unwrap()
+        .contains("subvol=root,noatime,compress=zstd:1"));
+    assert!(fs::read_to_string(root.join("etc/sysctl.d/99-blaze-optimization.conf"))
+        .unwrap()
+        .contains("kernel.kptr_restrict = 2"));
 
     // Idempotent second full apply creates zero extra events.
     let v1 = verify_events(&opts).unwrap();
     assert!(v1.valid);
-    assert_eq!(v1.event_count, 5);
+    assert_eq!(v1.event_count, 7);
     let noop = apply(&opts, None, false).unwrap();
     assert!(noop.applied.is_empty());
-    assert_eq!(noop.already_recorded.len(), 5);
-    assert_eq!(verify_events(&opts).unwrap().event_count, 5);
+    assert_eq!(noop.already_recorded.len(), 7);
+    assert_eq!(verify_events(&opts).unwrap().event_count, 7);
 
-    // Single-step rollback of 0005 restores deleted fedora-workstation.conf cleanly.
-    let rb5 = rollback_step(&opts, "0005_unprotect_removed_workstation", false).unwrap();
-    assert_eq!(rb5.rolled_back, vec!["0005_unprotect_removed_workstation"]);
+    // Single-step rollback of 0007 restores 99-blaze-optimization.conf cleanly.
+    let rb7 = rollback_step(&opts, "0007_sysctl_516_hardening", false).unwrap();
+    assert_eq!(rb7.rolled_back, vec!["0007_sysctl_516_hardening"]);
     assert_eq!(
-        fs::read_to_string(root.join("etc/dnf/protected.d/fedora-workstation.conf")).unwrap(),
-        orig_prot
+        fs::read_to_string(root.join("etc/sysctl.d/99-blaze-optimization.conf")).unwrap(),
+        orig_sysctl
     );
 
     // Full rollback --to 0 restores every migrated file byte-for-byte.
     let rb_all = rollback_to(&opts, "0", false).unwrap();
-    assert_eq!(rb_all.rolled_back.len(), 4);
+    assert_eq!(rb_all.rolled_back.len(), 6);
+    assert_eq!(fs::read_to_string(root.join("etc/fstab")).unwrap(), orig_fstab);
+    assert_eq!(
+        fs::read_to_string(root.join("etc/dnf/protected.d/fedora-workstation.conf")).unwrap(),
+        orig_prot
+    );
     assert_eq!(fs::read_to_string(root.join("etc/sddm.conf")).unwrap(), orig_sddm);
     assert_eq!(
         fs::read_to_string(root.join("etc/sddm.conf.d/10-blaze-theme.conf")).unwrap(),

@@ -3,7 +3,7 @@
 # BlazeOS Post-Installation Firstboot Setup
 # Ensures proper user session, cleans liveuser, sets GDM, applies bootloader
 # ==============================================================================
-set -e
+set -euo pipefail
 
 # Live ISO detection: exit immediately before modifying anything
 if grep -qE 'rd\.live\.image|root=live:' /proc/cmdline 2>/dev/null || [ -d /run/initramfs/live ] || [ -f /run/liveuser ]; then
@@ -366,7 +366,13 @@ if [ -d /sys/firmware/efi ] && [ -d /boot/efi ]; then
     /usr/bin/gen_grub_cfgstub /boot/grub2 /boot/efi/EFI/fedora || true
 fi
 
-# 7. Self disable this service so it never runs again (including after RPM upgrades)
+# 7. Ensure OOBE sudoers/autologin artifacts are purged, seal Day-0 factory Btrfs snapshot, and self-disable
+if [ -x /usr/libexec/blazeos-oobe-hygiene ]; then
+    /usr/libexec/blazeos-oobe-hygiene 2>/dev/null || true
+fi
+if [ -x /usr/bin/blaze-snapshot ]; then
+    /usr/bin/blaze-snapshot factory-init --quiet 2>/dev/null || true
+fi
 echo "Marking post-install complete and disabling blazeos-postinstall.service..."
 touch /etc/blazeos-postinstall-done 2>/dev/null || true
 systemctl disable blazeos-postinstall.service 2>/dev/null || true

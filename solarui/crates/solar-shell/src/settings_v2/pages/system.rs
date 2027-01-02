@@ -1191,6 +1191,126 @@ pub fn build_health_page(ctx: &PageCtx) -> ScrolledWindow {
     }
     col.append(&rep_card.into_widget());
 
+    // SolarUI Crash & OOM Watch + Day-0 Factory Snapshot & TPM2 Shield (5.16.0)
+    col.append(&section_label(t(
+        "Çökme, OOM ve Kurtarma Kalkanı",
+        "Crash, OOM & Recovery Shield",
+    )));
+    let cw_cfg = SolarConfig::load().crash_watch;
+    let mut cw_card = GroupedCard::new();
+
+    let (cw_master, _) = row_switch(
+        Some(RowIcon {
+            icon_name: "dialog-warning-symbolic",
+            top_hex: "#f59e0b",
+            bottom_hex: "#b45309",
+        }),
+        t(
+            "Proaktif çökme ve OOM gözcüsü",
+            "Proactive crash & OOM guardian",
+        ),
+        Some(t(
+            "Uygulama çökmelerini (coredump) ve bellek taşmalarını izleyip bildirim gönderir",
+            "Watches coredumps and out-of-memory kills in real time and notifies desktop",
+        )),
+        cw_cfg.enabled,
+        |on| {
+            let _ = SolarConfig::update(|c| c.crash_watch.enabled = on);
+            let act = if on { "start" } else { "stop" };
+            let _ = Command::new("systemctl")
+                .args(["--user", act, "solar-crash-watch.service"])
+                .spawn();
+        },
+    );
+    cw_card.add_row(&cw_master, true);
+
+    let (cw_oom_row, _) = row_switch(
+        None,
+        t("Bellek taşması (OOM) uyarıları", "Out-of-memory (OOM) alerts"),
+        None,
+        cw_cfg.notify_oom,
+        |on| {
+            let _ = SolarConfig::update(|c| c.crash_watch.notify_oom = on);
+        },
+    );
+    cw_card.add_row(&cw_oom_row, false);
+
+    let cur_cad = if cw_cfg.update_cadence == "stable-weekly" {
+        1
+    } else {
+        0
+    };
+    let (cad_row, _, _) = row_picker(
+        None,
+        t("Güncelleme stratejisi", "Update cadence policy"),
+        Some(t(
+            "Anlık görüntülü akıcı kanal veya güvenlik-öncelikli haftalık kararlı kanal",
+            "Snapshot-guarded rolling channel or security-first weekly stable channel",
+        )),
+        vec![
+            t("Anlık Görüntülü Akıcı (Varsayılan)", "Guarded Rolling (Default)").to_string(),
+            t("Haftalık Kararlı Kalkan", "Weekly Stable Shield").to_string(),
+        ],
+        cur_cad,
+        ctx.accent_rgb.clone(),
+        ctx.is_light.clone(),
+        |idx, _| {
+            let val = if idx == 1 {
+                "stable-weekly"
+            } else {
+                "guarded-rolling"
+            };
+            let _ = SolarConfig::update(|c| c.crash_watch.update_cadence = val.to_string());
+        },
+    );
+    cw_card.add_row(&cad_row, false);
+
+    let factory_present = std::path::Path::new("/var/lib/blaze/snapshot/factory.json").is_file()
+        || std::path::Path::new("/.blaze-snapshots/factory").is_dir();
+    let (fac_row, _) = row_kv(
+        t("Gün-0 fabrika anlık görüntüsü", "Day-0 factory snapshot"),
+        if factory_present {
+            t(
+                "Hazır (@factory — Çekirdek Sabitli & Korumalı)",
+                "Ready (@factory — Kernel-Pinned & Protected)",
+            )
+        } else {
+            t("İlk Btrfs açılışında oluşturulur", "Created on first Btrfs boot")
+        },
+    );
+    cw_card.add_row(&fac_row, false);
+
+    let tpm_present = std::path::Path::new("/dev/tpmrm0").exists()
+        || std::path::Path::new("/dev/tpm0").exists();
+    let (tpm_row, _) = row_kv(
+        "Blaze TPM Shield (TPM 2.0)",
+        if tpm_present {
+            t("TPM 2.0 mevcut (blaze-tpm-shield hazır)", "TPM 2.0 detected (blaze-tpm-shield ready)")
+        } else {
+            t("Donanımda etkin TPM 2.0 yok (opsiyonel)", "No active TPM 2.0 device (optional)")
+        },
+    );
+    cw_card.add_row(&tpm_row, false);
+    col.append(&cw_card.into_widget());
+
+    // Recent Crash & OOM Events Card
+    let crash_events = crate::crash_watch::load_recent_crash_events(5);
+    if !crash_events.is_empty() {
+        col.append(&section_label(t(
+            "Son çökme ve OOM olayları",
+            "Recent crash & OOM incidents",
+        )));
+        let mut cr_card = GroupedCard::new();
+        for ev in crash_events {
+            let (r, _) = row_kv(
+                &format!("{} [{}]", ev.timestamp_utc, ev.kind.to_uppercase()),
+                &format!("{} (PID {} · {})", ev.process_name, ev.pid, ev.signal_or_reason),
+            );
+            cr_card.add_row(&r, false);
+        }
+        col.append(&cr_card.into_widget());
+    }
+
     scroll
 }
 

@@ -16,7 +16,11 @@ enable blazeos-bere-vault-refresh.service
 enable blaze-recovery-gui.service
 enable blaze-recovery.service
 enable polkit.service
+enable systemd-oomd.service
 disable gdm.service
+disable gssproxy.service
+disable nfs-client.target
+disable rpc-statd-notify.service
 disable systemd-report*.socket
 disable systemd-report*.service
 disable systemd-report-basic.socket

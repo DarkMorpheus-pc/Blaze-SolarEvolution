@@ -3,7 +3,7 @@
 %global _build_id_links none
 # Binary repack of artefacts built from the repositories listed in SOURCES.md
 Name:           blaze-recovery
-Version:        5.15.4
+Version:        5.16.0
 Release:        1%{?dist}
 Summary:        BlazeOS BERP/BERE emergency recovery environment
 License:        GPL-3.0-or-later
@@ -75,6 +75,8 @@ fi
 /etc/systemd/system/multi-user.target.wants/blazeos-bere-vault-refresh.service
 
 %changelog
+* Sat Jan 02 2027 Blaze Release <release@blazeos.com.tr> - 5.16.0-1
+- Add reversible Btrfs noatime fstab (Step 0006) and 5.16.0 sysctl hardening (Step 0007) migrations to blaze-config-migrate, switch BERE vault squashfs generation to multi-core zstd level 3, and bump BERP_VERSION to 5.16.0
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.4-1
 - Bump BERP/BERE version string to Blaze SolarEvolution 5.15.4
 * Fri Jan 01 2027 Blaze Release <release@blazeos.com.tr> - 5.15.3-1

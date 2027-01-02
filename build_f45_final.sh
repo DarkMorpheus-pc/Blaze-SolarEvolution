@@ -4,7 +4,7 @@ export LC_ALL=C.UTF-8 LANG=C.UTF-8
 export PATH="${HOME}/bin:${HOME}/.local/bin:/usr/local/bin:/usr/local/sbin:$PATH"
 
 BASE_ISO="${BLAZEOS_ROOT:-$(pwd)}/f45_base/Fedora-Workstation-Live-45-1.4.x86_64.iso"
-OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.15.0-RC-x86_64.iso"
+OUT_ISO="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5.16.0-RC-x86_64.iso"
 CANONICAL_ISO_LINK="${BLAZEOS_ROOT:-$(pwd)}/Blaze-SolarEvolution-5-x86_64.iso"
 WORK="${BLAZEOS_ROOT:-$(pwd)}/work_f45_stable"
 ROOTFS_SRC="$WORK/rootfs"
@@ -69,13 +69,13 @@ rm -rf "$OVERLAY/usr/share/quickshell/we10x"
 cp -a "$SOLARUI_SRC/vendor/we10x-shell" "$OVERLAY/usr/share/quickshell/we10x"
 find "$OVERLAY/usr/share/quickshell/we10x" -type d -exec chmod 755 {} +
 find "$OVERLAY/usr/share/quickshell/we10x" -type f -exec chmod 644 {} +
-grep -qx 'VERSION="5.15.0"' "$OVERLAY/etc/os-release"
-grep -qx 'VERSION_ID=5.15.0' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION="5.16.0"' "$OVERLAY/etc/os-release"
+grep -qx 'VERSION_ID=5.16.0' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_ID=fedora' "$OVERLAY/etc/os-release"
 grep -qx 'BLAZE_BASE_VERSION_ID=45' "$OVERLAY/etc/os-release"
-grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.15.0"' "$OVERLAY/etc/os-release"
+grep -qx 'PRETTY_NAME="Blaze SolarEvolution 5.16.0"' "$OVERLAY/etc/os-release"
 ! grep -q '^PLATFORM_ID=' "$OVERLAY/etc/os-release"
-grep -qx 'Blaze SolarEvolution release 5.15.0 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
+grep -qx 'Blaze SolarEvolution release 5.16.0 (SolarEvolution)' "$OVERLAY/usr/share/blazeos/identity/fedora-release"
 grep -qx 'Product=Blaze SolarEvolution' "$OVERLAY/.buildstamp"
 grep -qx 'GRUB_DISTRIBUTOR="Blaze SolarEvolution"' "$OVERLAY/etc/default/grub"
 grep -qx '45' "$OVERLAY/etc/dnf/vars/releasever"
@@ -107,6 +107,8 @@ bash -n \
     "$OVERLAY/usr/bin/blazeos-limine-install" \
     "$OVERLAY/usr/bin/blaze-system-monitor" \
     "$OVERLAY/usr/bin/blaze-optimize" \
+    "$OVERLAY/usr/bin/blaze-snapshot" \
+    "$OVERLAY/usr/bin/blaze-tpm-shield" \
     "$OVERLAY/usr/bin/blaze-recovery-gui-launcher" \
     "$OVERLAY/usr/libexec/blazeos-provision-bere-vault" \
     "$OVERLAY/usr/libexec/blaze-oobe-session" \
@@ -455,11 +457,16 @@ echo "  -> Trimming Workstation host payload from the SolarUI core image..."
 # VirtualBox guest service) stays in the image so BlazeOS still works in VMs.
 mapfile -t CORE_TRIM < <(
     rpm --root "$ROOTFS" -qa --qf "%{NAME}\n" | grep -E \
-        "^(libreoffice($|-)|qemu-(audio|block|char|common$|device|img$|kvm|pr-helper|system|ui)|libvirt($|-)|edk2-ovmf$|spice-server$|uresourced$|stratisd-dracut$)" || true
+        "^(libreoffice($|-)|unoconv$|qemu-(audio|block|char|common$|device|img$|kvm|pr-helper|system|ui)|libvirt($|-)|gnome-boxes$|edk2-ovmf$|spice-server$|uresourced$|stratisd-dracut$|anaconda-install-env-deps$)" || true
 )
 if ((${#CORE_TRIM[@]})); then
     rpm --root "$ROOTFS" -e --nodeps --noscripts "${CORE_TRIM[@]}"
 fi
+for opt_suid_pkg in glusterfs-fuse at lockdev; do
+    if rpm --root "$ROOTFS" -q "$opt_suid_pkg" >/dev/null 2>&1; then
+        rpm --root "$ROOTFS" -e --noscripts "$opt_suid_pkg" 2>/dev/null || true
+    fi
+done
 chroot "$ROOTFS" find /etc/systemd/system -xtype l -delete
 rm -f "$ROOTFS/etc/systemd/system/sockets.target.wants/virt"*.socket \
       "$ROOTFS/etc/systemd/system/multi-user.target.wants/virt"*.service
@@ -470,6 +477,11 @@ for unit in \
     network-online.target.wants/NetworkManager-wait-online.service \
     multi-user.target.wants/avahi-daemon.service \
     sockets.target.wants/avahi-daemon.socket \
+    dbus-org.freedesktop.Avahi.service \
+    multi-user.target.wants/gssproxy.service \
+    multi-user.target.wants/nfs-client.target \
+    remote-fs-pre.target.wants/nfs-client.target \
+    multi-user.target.wants/rpc-statd-notify.service \
     multi-user.target.wants/systemd-homed.service \
     systemd-homed.service.wants/systemd-homed-activate.service \
     dbus-org.freedesktop.home1.service \
@@ -522,6 +534,8 @@ ln -sf /usr/lib/systemd/system/NetworkManager.service "$ROOTFS/etc/systemd/syste
 CORE_PACKAGE_COUNT=$(chroot "$ROOTFS" rpm -qa | wc -l)
 echo "  -> SolarUI core package count after trim: $CORE_PACKAGE_COUNT"
 test "$CORE_PACKAGE_COUNT" -lt 1950
+echo "  -> Verifying RPM dependency closure after Workstation trim..."
+chroot "$ROOTFS" dnf5 check --dependencies
 
 echo "  -> Installing the graphical polkit authentication agent..."
 MATE_POLKIT_RPM="'"${BLAZEOS_ROOT:-$(pwd)}"'/packages/mate-polkit-1.28.1-9.fc45.x86_64.rpm"
@@ -559,7 +573,6 @@ chmod 4755 "$ROOTFS/usr/bin/newgrp" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/userhelper" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/fusermount3" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/fusermount" 2>/dev/null || true
-chmod 4755 "$ROOTFS/usr/bin/fusermount-glusterfs" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/mount.nfs" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/libexec/spice-gtk-x86_64/spice-client-glib-usb-acl-helper" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/lib/polkit-1/polkit-agent-helper-1" 2>/dev/null || true
@@ -579,11 +592,12 @@ chmod 4755 "$ROOTFS/opt/FireHub/chrome-sandbox" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/unix_chkpwd" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/sbin/unix_chkpwd" 2>/dev/null || true
 chmod 2755 "$ROOTFS/usr/bin/crontab" 2>/dev/null || true
-chmod 2755 "$ROOTFS/usr/bin/at" 2>/dev/null || true
 chmod 2755 "$ROOTFS/usr/bin/chage" 2>/dev/null || true
 chmod 2755 "$ROOTFS/usr/libexec/utempter/utempter" 2>/dev/null || true
 chmod 2755 "$ROOTFS/usr/bin/plocate" 2>/dev/null || true
-chmod 2755 "$ROOTFS/usr/bin/lockdev" 2>/dev/null || true
+if chroot "$ROOTFS" rpm -q lockdev >/dev/null 2>&1; then
+    chroot "$ROOTFS" rpm --setperms --setugids lockdev 2>/dev/null || true
+fi
 echo "  -> Enforcing OOBE blaze-setup & sddm account / shadow / group / home integrity..."
 grep -q "^sddm:" "$ROOTFS/etc/passwd" || echo "sddm:x:962:962:SDDM Greeter Account:/var/lib/sddm:/usr/sbin/nologin" >> "$ROOTFS/etc/passwd"
 grep -q "^blaze-setup:" "$ROOTFS/etc/passwd" || echo "blaze-setup:x:961:961:BlazeOS Setup Assistant:/var/lib/blaze-setup:/bin/bash" >> "$ROOTFS/etc/passwd"
@@ -943,10 +957,10 @@ getfattr -d -m - "$ROOTFS/usr/bin/blaze-house"
 chroot "$ROOTFS" rpm -q "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui
 chroot "$ROOTFS" rpm -V "${BLAZE_PKG_NAMES[@]}" blaze-akrep-daemon blaze-akrep-ui || { echo "FATAL: rpm -V verification failed on first-party Blaze RPMs" >&2; exit 1; }
 python3 "'"${BLAZEOS_ROOT:-$(pwd)}"'/packaging/check_ownership.py" --rootfs "$ROOTFS"
-grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.15.0"'\'' "$ROOTFS/usr/lib/os-release"
+grep -qx '\''PRETTY_NAME="Blaze SolarEvolution 5.16.0"'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_ID=fedora'\'' "$ROOTFS/usr/lib/os-release"
 grep -qx '\''BLAZE_BASE_VERSION_ID=45'\'' "$ROOTFS/usr/lib/os-release"
-grep -qx '\''Blaze SolarEvolution release 5.15.0 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
+grep -qx '\''Blaze SolarEvolution release 5.16.0 (SolarEvolution)'\'' "$ROOTFS/usr/lib/fedora-release"
 grep -qx '\''GRUB_DISTRIBUTOR="Blaze SolarEvolution"'\'' "$ROOTFS/etc/default/grub"
 grep -qx '\''45'\'' "$ROOTFS/etc/dnf/vars/releasever"
 grep -qx '\''Product=Blaze SolarEvolution'\'' "$ROOTFS/.buildstamp"

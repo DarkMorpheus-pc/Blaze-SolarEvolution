@@ -21,7 +21,7 @@
 - **Wayland Girdi Maskesi ve Kabuk İzolasyonu:** Tam ekran şeffaf Quickshell `PanelWindow` katmanlarında masaüstü tıklamalarını yutmamak için `mask: Region` zorunludur; özel pencere/GTK kuralları uygulayan kabuklardan (`We10X` vb.) diğer kabuklara geçilirken `"background"` çalışma alanındaki küçültülmüş pencereler geri çağrılmalı ve önceki `niri.kdl`/GTK anlık görüntüsü kalıntısız geri yüklenmelidir.
 
 ## 5. Sürümleme Politikası (Blaze SolarEvolution)
-- **Mevcut Taban Sürüm:** `Blaze SolarEvolution 5.15.4` (Fedora 45 tabanlı).
+- **Mevcut Taban Sürüm:** `Blaze SolarEvolution 5.16.0` (Fedora 45 tabanlı).
 - **Hata Düzeltme ve İnce Ayar (`+0.00.1`):** Fix, performans veya kararlılık ince ayarlarında patch basamağı 1 artırılır (ör. `5.05.1` -> `5.05.2`).
 - **Yeni İşlevsel Özellik / Gelişmiş Sistem (`+0.01`):** Yeni yetenek veya modül eklendiğinde minor basamağı 0.01 artırılır (ör. `5.05.1` -> `5.06.1`).
 - **Ana Taban Yükseltmesi (`+1`):** Yeni ana Fedora sürümüne geçildiğinde (ör. Fedora 46) ana sürüm numarası 1 artırılır (`Blaze SolarEvolution 6`).
@@ -30,4 +30,5 @@
 ## 6. Kullanılabilirlik Korumalı Güvenlik ve İzole VM Sınama Kuralları
 - **Kullanılabilirlik Dengesi (Aşırı Sertleştirme Yasağı):** Güvenlik açığı kapatılırken veya OpenSCAP/Lynis/SELinux sertleştirmesi uygulanırken günlük masaüstü kullanılabilirliği (Polkit/Wayland akışları, kabuk ayarları, oyun/uygulama uyumluluğu) düşürülmemelidir. Her sertleştirme değişikliği kullanılabilirlik etkisi ve ölçülebilir benchmark skoru (Lynis/OpenSCAP vb.) ile birlikte değerlendirilir.
 - **Hosttan Bağımsız İzole VM & Donanım Profilleri:** Güvenlik denetimleri, yıkıcı kurtarma senaryoları (BERP/BERE), kabuk özellik taramaları ve birinci taraf uygulama testleri ana bilgisayardan bağımsız QEMU sanal makinelerinde, BlazeOS için belirlenmiş **minimum** (`4 GiB RAM`, `2 vCPU`, `32 GiB disk`) ve **önerilen** (`8 GiB RAM`, `4 vCPU`, `64 GiB disk`) donanım profilleri atanarak yürütülür.
+- **Karşılaştırma Sonrası Geçici ve VM Dosyalarının Zorunlu Temizliği:** Her OS Arena / karşılaştırma ve izole VM testi tamamlandığında (veya iptal/hata durumunda), raporda kalıcı olarak saklanan özet JSON ve ekran görüntüleri hariç tüm geçici çalışma dizinleri, sanal disk imajları (`*.qcow2`, `*.img`, `OVMF_VARS*`, `cidata.iso`), çekilmiş geçici çekirdek/initrd dosyaları ve soket/kilit kalıntıları (`/var/tmp/os_arena*`, vb.) derhal silinir ve temizlik sonucu doğrulanır.
 - **Üçüncü Parti Skill / Plugin Güvenliği:** Harici `SKILL.md`, script veya MCP sunucuları çalışma alanına eklenmeden önce `allowed-tools` kapsamı ve gömülü betikler prompt-injection / yetki aşımı riskine karşı denetlenir ve sürüm/commit sabitlenir.

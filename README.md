@@ -1,4 +1,4 @@
-# Blaze SolarEvolution 5.15.4
+# Blaze SolarEvolution 5.16.0
 
 [**Upgrade to BlazeOS (Base Live ISO — Archive.org 5.12.5)**](https://archive.org/details/blaze-solar-evolution-5-test) · [**5-Minute Verification Kit (VERIFY.md)**](VERIFY.md) · [**Adversarial QA Report**](QA_BENCHMARK_REPORT.md) · [**Sources & Licenses**](SOURCES.md)
 
@@ -28,7 +28,7 @@
 
 BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistirilen bagimsiz bir acik kaynak masaustu dagitimidir. Incelemeciler ve arastirmacilar tum kriptografik imzalari, bellek olcumlerini ve kum havuzu sinirlarini **[VERIFY.md](VERIFY.md)** icindeki komutlarla 5 dakika icinde dogrulayabilir:
 
-- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.15.4`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
+- **Yayimlanmis Artefakt Ayrimi:** Internet Archive aynasi su anda `5.12.5` taban Canli ISO kalibini (`SHA-256: e0333be8ae738c3513f240784c2182dda7133f92d8bf7370b15b3e32c299824e`) sunar; GitHub Pages uzerindeki EdDSA (`Ed25519`) imzali DNF5 deposu (`https://darkmorpheus-pc.github.io/Blaze-SolarEvolution/repo`) ise kurulu sistemleri yerinde **`5.16.0`** (`17` kaynak `.spec` / `19` imzali RPM, `blaze-motion 0.1.0-7`, `blaze-firehub 5.05.1-7`, `blaze-sentinel 0.3.1-7`) surumune yukseltir.
 - **Hizli Imza ve Depo Kontrolu (Kurulumsuz):**
   ```bash
   gpg --show-keys --with-fingerprint blazeos_custom_apps/etc/pki/rpm-gpg/RPM-GPG-KEY-blaze
@@ -43,7 +43,16 @@ BlazeOS **Morpheus Studio** (`Bulut Ars. E. / DarkMorpheus`) tarafindan gelistir
 
 ---
 
-## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.15.4
+## Surum Notlari (Release Notes) — Blaze SolarEvolution 5.16.0
+
+Bu OS Arena mimari yukseltme, guvenlik sertlestirmesi ve sistem sagligi surumu (`5.16.0`, `+0.01`, Fedora 45 tabanli), 4 turlu karsilastirmali izole sanal makine testlerinden elde edilen performans, kurtarma, paket butunlugu ve sifir dis ag yuzeyi iyilestirmelerini birlestirir:
+
+- **GC-Korumali Gun-0 `factory` (`@factory`) Anlik Goruntusu & Akilli DNF5 Kalkani (`blaze-tools-5.16.0-1`):** `blaze-snapshot` icine otomatik budamadan muaf salt-okunur `/.blaze-snapshots/factory` (`factory-init`, `factory-status`, `factory-reset --confirm`) ve DNF5 islem oncesi `/` + `/boot` bos alan kontrolu eklendi; `libdnf5-plugin-actions` zorunlu bagimlilik yapilarak terminalden calistirilan `dnf5 upgrade` islemlerinde bile otomatik Btrfs geri donus noktasi garanti altina alindi; `blazeos-update` icine `prepare-security` ve `policy-status` eklendi.
+- **Proaktif Cokme & OOM Gozcusu (`solarui-5.16.0-1`, `solarui-config-5.16.0-1`):** `solar-shell crash-watch` (`solar-crash-watch.service`) ile `systemd-coredump` uygulama cokmeleri ve cekirdek / `systemd-oomd` bellek tasmalari 60 sn firtina tekillestirmesiyle gercek zamanli izlenir, `$XDG_STATE_HOME/solarui/crash-watch/events.jsonl` (`0700`/`0600`) altina kaydedilir ve SolarUI Ayarlari v2 -> Sistem Sagligi sayfasindan canli yonetilir.
+- **Sifir Disa Acik Soket, Cekirdek Sertlestirmesi & `blaze-tpm-shield` (`solarui-config-5.16.0-1`, `blaze-tools-5.16.0-1`, `blaze-release-5.16.0-1`):** `systemd-resolved` icinde `LLMNR=no` ve `MulticastDNS=no` zorlanarak `5355` portlari kapatildi ve kullanilmayan `avahi`/`gssproxy`/`nfs-client` acilis birimleri varsayilan kapali duruma hizalandi; `99-blaze-optimization.conf` icine oyun/Proton ve rootless Podman uyumlulugunu bozmadan `kernel.kptr_restrict = 2`, `net.core.bpf_jit_harden = 2`, `dev.tty.ldisc_autoload = 0`, `vm.unprivileged_userfaultfd = 0`, `kernel.sysrq = 176` ve `kernel.sched_autogroup_enabled = 1` eklendi; kullanilmayan eski yardimcilarin SUID bitleri daraltildi ve istege bagli `LUKS2 + TPM2 (PCR 7 + PIN)` muhurleme araci `/usr/bin/blaze-tpm-shield` eklendi.
+- **Acilis Zinciri, Btrfs `noatime`, Kurulum Hizi ve VM/UX Duzeltmeleri (`blaze-recovery-5.16.0-1`, `solarui-5.16.0-1`):** `blaze-optimization.service` `Before=display-manager.service` blokajindan cikarildi, aktif ZRAM cift baslatmasi kaldirildi ve `zswap` cifte sikistirmasi kapatildi; `blaze-config-migrate` icine geri alinabilir Btrfs `noatime` (`0006`) ve sysctl (`0007`) goc adimlari eklendi; kurulu sistemde `Sistemi kur` dugmesi gizlendi; Yilbasi katmanina sanal/yazilimsal GPU (`llvmpipe`/QEMU) algilamasi eklendi; BERE kasasi cok cekirdekli `zstd -3` ve Anaconda `rsync --info=progress2` ile hizlandirildi ve ISO/kurulu sistem `dnf5 check --dependencies` `rc=0` butunlugu saglandi.
+
+## Onceki Surum — Blaze SolarEvolution 5.15.4
 
 Bu gizlilik deneyimi ve kullanilabilirlik guncellemesi (`5.15.4`, `+0.00.1`, Fedora 45 tabanli), **Blaze AI Gizlilik ve KVKK Aydinlatmasi** penceresini sifirdan **Blaze Kinetic** tasarim diliyle yeniler ve **Circle to Search** ozelligini ilk kurulumda yanlislikla acilmayacak sekilde istege bagli duruma alir:
 
@@ -339,7 +348,7 @@ SolarEvolution, Fedora uzerine basit bir tema giydirmesi degildir; ozel olarak g
 
 ## About (Hakkinda)
 
-**Blaze SolarEvolution 5.14.4** is an independent Linux desktop distribution built on Fedora Workstation 45 for developers, gamers, and desktop users who want a modular Wayland workflow with cryptographic RPM verification and Btrfs rollback safety.
+**Blaze SolarEvolution 5.16.0** is an independent Linux desktop distribution built on Fedora Workstation 45 for developers, gamers, and desktop users who want a modular Wayland workflow with cryptographic RPM verification and Btrfs rollback safety.
 
 The system ships **SolarUI** (patched hybrid floating-first Niri 26.04 Wayland + 5 live-switchable shells: Noctalia, We10X, Caelestia, end4-pC, and `ii-p3drovfx`) as its offline stock desktop. Six downloadable desktop environments and the bundled standalone Niri session can be selected when the installer verifies access to the official Fedora repositories. Each downloadable desktop offers a minimal or full application profile. GRUB2 and the bundled upstream Limine release are available as bootloader choices on supported firmware.
 
@@ -372,7 +381,7 @@ The system ships **SolarUI** (patched hybrid floating-first Niri 26.04 Wayland +
 ## Architecture (Sistem Yapisi)
 
 ```text
-Blaze-SolarEvolution 5.14.4
+Blaze-SolarEvolution 5.16.0
 |-- VERIFY.md                   # 5-minute independent verification kit & known limitations
 |-- QA_BENCHMARK_REPORT.md      # Dated QEMU/KVM adversarial QA & memory measurements
 |-- SOURCES.md                  # First-party & third-party binary provenance ledger
@@ -403,7 +412,7 @@ Blaze-SolarEvolution 5.14.4
 |   `-- vendor/caelestia-shell/ # Caelestia shell QML and C++ I18n plugin code
 |-- tests/                      # System audit, security & QEMU E2E verification suite
 |-- Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256 # Archive.org base Live ISO checksum
-`-- README.md                   # Release documentation (5.14.4)
+`-- README.md                   # Release documentation (5.16.0)
 ```
 
 ---
@@ -452,7 +461,7 @@ Place the Fedora Workstation 45 / 44 Live ISO image in the `f45_base/` directory
 
 Once the build is complete, your ISO image will be available in the repository root directory (`Blaze-SolarEvolution-5-x86_64.iso`) and will pass the MD5 verification check (`checkisomd5 PASS`).
 
-Official SHA-256 checksums are published alongside each ISO build (`Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256` for the public Archive.org base ISO; `Blaze-SolarEvolution-5-x86_64.iso.sha256` for local/RC builds). Signed `5.14.4` RPM packages can be verified independently using `./packaging/verify-repo.sh` as documented in [VERIFY.md](VERIFY.md).
+Official SHA-256 checksums are published alongside each ISO build (`Blaze-SolarEvolution-5.12.5-RC-x86_64.iso.sha256` for the public Archive.org base ISO; `Blaze-SolarEvolution-5-x86_64.iso.sha256` for local/RC builds). Signed `5.16.0` RPM packages can be verified independently using `./packaging/verify-repo.sh` as documented in [VERIFY.md](VERIFY.md).
 
 ---
 

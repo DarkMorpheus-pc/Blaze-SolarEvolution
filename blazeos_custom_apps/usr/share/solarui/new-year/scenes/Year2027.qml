@@ -355,7 +355,13 @@ Item {
 
     Timer {
         id: frameTimer
-        interval: scene.reducedMotion ? 33 : 16
+        interval: {
+            var calmHold = scene.elapsedSec >= 32.0 && scene.rockets.length === 0 && scene.particles.length === 0
+            if (scene.reducedMotion) {
+                return calmHold ? 500 : 100
+            }
+            return calmHold ? 50 : 16
+        }
         running: true
         repeat: true
         onTriggered: {
@@ -363,7 +369,8 @@ Item {
             if (scene.isPrimaryMonitor) {
                 scene.frameSampled(now)
             }
-            var dt = scene.lastTickMs > 0 ? Math.min(0.05, (now - scene.lastTickMs) / 1000.0) : 0.016
+            var maxDt = scene.reducedMotion ? 0.16 : 0.05
+            var dt = scene.lastTickMs > 0 ? Math.min(maxDt, (now - scene.lastTickMs) / 1000.0) : (scene.reducedMotion ? 0.10 : 0.016)
             scene.lastTickMs = now
             scene.stepSimulation(dt, now)
             skyCanvas.requestPaint()
@@ -388,35 +395,42 @@ Item {
             ctx.clearRect(0, 0, w, h)
 
             // 1. Deep Cosmic Obsidian Backdrop (100% opaque — shell.qml masterOpacity handles fade)
-            var skyGrad = ctx.createLinearGradient(0, 0, 0, h)
-            skyGrad.addColorStop(0.0, "rgba(5, 5, 8, 1.0)")
-            skyGrad.addColorStop(0.62, "rgba(9, 8, 16, 1.0)")
-            skyGrad.addColorStop(1.0, "rgba(15, 11, 22, 1.0)")
-            ctx.fillStyle = skyGrad
-            ctx.fillRect(0, 0, w, h)
+            // In reducedMotion (software GL / VM), use a flat obsidian fill to avoid 3x fullscreen
+            // per-pixel software radial/linear gradient rasterizations every tick.
+            if (scene.reducedMotion) {
+                ctx.fillStyle = "#080710"
+                ctx.fillRect(0, 0, w, h)
+            } else {
+                var skyGrad = ctx.createLinearGradient(0, 0, 0, h)
+                skyGrad.addColorStop(0.0, "rgba(5, 5, 8, 1.0)")
+                skyGrad.addColorStop(0.62, "rgba(9, 8, 16, 1.0)")
+                skyGrad.addColorStop(1.0, "rgba(15, 11, 22, 1.0)")
+                ctx.fillStyle = skyGrad
+                ctx.fillRect(0, 0, w, h)
 
-            // Slow-breathing Living Expressive lavender-indigo nebula veil
-            var breathe = 0.85 + 0.15 * Math.sin(scene.elapsedSec * 0.55)
-            var neb = ctx.createRadialGradient(
-                w * 0.50, h * 0.36, 10,
-                w * 0.50, h * 0.36, Math.max(w, h) * 0.52
-            )
-            neb.addColorStop(0.0, "rgba(128, 102, 204, " + (0.14 * breathe).toFixed(3) + ")")
-            neb.addColorStop(0.55, "rgba(92, 74, 156, " + (0.06 * breathe).toFixed(3) + ")")
-            neb.addColorStop(1.0, "rgba(5, 5, 8, 0.0)")
-            ctx.fillStyle = neb
-            ctx.fillRect(0, 0, w, h)
+                // Slow-breathing Living Expressive lavender-indigo nebula veil
+                var breathe = 0.85 + 0.15 * Math.sin(scene.elapsedSec * 0.55)
+                var neb = ctx.createRadialGradient(
+                    w * 0.50, h * 0.36, 10,
+                    w * 0.50, h * 0.36, Math.max(w, h) * 0.52
+                )
+                neb.addColorStop(0.0, "rgba(128, 102, 204, " + (0.14 * breathe).toFixed(3) + ")")
+                neb.addColorStop(0.55, "rgba(92, 74, 156, " + (0.06 * breathe).toFixed(3) + ")")
+                neb.addColorStop(1.0, "rgba(5, 5, 8, 0.0)")
+                ctx.fillStyle = neb
+                ctx.fillRect(0, 0, w, h)
 
-            // Subtle warm horizon glow at bottom edge
-            var horiz = ctx.createRadialGradient(
-                w * 0.50, h * 1.04, 10,
-                w * 0.50, h * 1.04, w * 0.62
-            )
-            horiz.addColorStop(0.0, "rgba(224, 118, 132, 0.09)")
-            horiz.addColorStop(0.5, "rgba(160, 120, 210, 0.04)")
-            horiz.addColorStop(1.0, "rgba(5, 5, 8, 0.0)")
-            ctx.fillStyle = horiz
-            ctx.fillRect(0, 0, w, h)
+                // Subtle warm horizon glow at bottom edge
+                var horiz = ctx.createRadialGradient(
+                    w * 0.50, h * 1.04, 10,
+                    w * 0.50, h * 1.04, w * 0.62
+                )
+                horiz.addColorStop(0.0, "rgba(224, 118, 132, 0.09)")
+                horiz.addColorStop(0.5, "rgba(160, 120, 210, 0.04)")
+                horiz.addColorStop(1.0, "rgba(5, 5, 8, 0.0)")
+                ctx.fillStyle = horiz
+                ctx.fillRect(0, 0, w, h)
+            }
 
             // 2. Fine ambient star dust
             for (var d = 0; d < scene.dustStars.length; d++) {

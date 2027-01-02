@@ -37,6 +37,8 @@ pub struct SolarConfig {
     #[serde(default)]
     pub freeze_guard: FreezeGuardConfig,
     #[serde(default)]
+    pub crash_watch: CrashWatchConfig,
+    #[serde(default)]
     pub power: PowerManagerConfig,
 }
 
@@ -97,6 +99,41 @@ impl Default for PowerManagerConfig {
             extender_trim_brightness: true,
             extender_cap_turbo: true,
             low_battery_alert_pct: default_low_battery_alert_pct(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CrashWatchConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify_coredump: bool,
+    #[serde(default = "default_true")]
+    pub notify_oom: bool,
+    #[serde(default = "default_crash_dedup_secs")]
+    pub dedup_window_secs: u64,
+    /// "guarded-rolling" (default instant updates + Btrfs snapshot) | "stable-weekly" (security immediate, feature batch weekly)
+    #[serde(default = "default_update_cadence")]
+    pub update_cadence: String,
+}
+
+fn default_crash_dedup_secs() -> u64 {
+    60
+}
+
+fn default_update_cadence() -> String {
+    "guarded-rolling".to_string()
+}
+
+impl Default for CrashWatchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            notify_coredump: true,
+            notify_oom: true,
+            dedup_window_secs: default_crash_dedup_secs(),
+            update_cadence: default_update_cadence(),
         }
     }
 }

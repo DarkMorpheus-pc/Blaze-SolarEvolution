@@ -1,0 +1,17 @@
+[Unit]
+Description=SolarUI Proactive Crash & OOM Guardian
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionKernelCommandLine=!rd.live.image
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/solar-shell crash-watch daemon
+Restart=on-failure
+RestartSec=5
+Nice=15
+MemoryHigh=24M
+MemoryMax=48M
+
+[Install]
+WantedBy=graphical-session.target

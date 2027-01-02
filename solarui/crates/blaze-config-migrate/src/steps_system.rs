@@ -449,6 +449,176 @@ impl MigrationStepDef for Step0005UnprotectWorkstation {
     }
 }
 
+/// 0006: Upgrade Btrfs `/` and `/home` entries in `/etc/fstab` from `relatime` (or default) to `noatime`
+/// to eliminate Btrfs CoW metadata writes on file reads while remaining 100% rollback-safe.
+struct Step0006BtrfsNoatimeFstab;
+
+impl MigrationStepDef for Step0006BtrfsNoatimeFstab {
+    fn id(&self) -> &'static str {
+        "0006_btrfs_noatime_fstab"
+    }
+    fn number(&self) -> u32 {
+        6
+    }
+    fn description(&self) -> &'static str {
+        "Ensure Btrfs / and /home entries in /etc/fstab include noatime to avoid CoW read-metadata writes"
+    }
+
+    fn plan(&self, root: &Path) -> Result<StepCheck, MigrateError> {
+        let rel = "etc/fstab";
+        let Some((text, mode)) = read_regular_if_exists(root, rel)? else {
+            return Ok(StepCheck::AlreadySatisfied);
+        };
+
+        let mut changed = false;
+        let mut out_lines = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                out_lines.push(line.to_string());
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split_whitespace().collect();
+            if cols.len() >= 4 && cols[2] == "btrfs" && (cols[1] == "/" || cols[1] == "/home") {
+                let opts: Vec<&str> = cols[3].split(',').collect();
+                let has_noatime = opts.contains(&"noatime");
+                let has_explicit_atime = opts.contains(&"atime") || opts.contains(&"strictatime");
+                if !has_noatime && !has_explicit_atime {
+                    let mut new_opts: Vec<String> = Vec::with_capacity(opts.len() + 1);
+                    let mut inserted = false;
+                    for o in opts {
+                        if o == "relatime" {
+                            if !inserted {
+                                new_opts.push("noatime".to_string());
+                                inserted = true;
+                            }
+                        } else if o == "defaults" {
+                            new_opts.push("noatime".to_string());
+                            inserted = true;
+                        } else {
+                            new_opts.push(o.to_string());
+                        }
+                    }
+                    if !inserted {
+                        new_opts.insert(0, "noatime".to_string());
+                    }
+                    let mut rebuilt = format!("{}\t{}\t{}\t{}", cols[0], cols[1], cols[2], new_opts.join(","));
+                    if cols.len() > 4 {
+                        for extra in &cols[4..] {
+                            rebuilt.push('\t');
+                            rebuilt.push_str(extra);
+                        }
+                    }
+                    out_lines.push(rebuilt);
+                    changed = true;
+                    continue;
+                }
+            }
+            out_lines.push(line.to_string());
+        }
+
+        if !changed {
+            return Ok(StepCheck::AlreadySatisfied);
+        }
+
+        let rendered = out_lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" };
+        Ok(StepCheck::NeedsApply {
+            summary: "Upgrade Btrfs / and /home mount options to noatime in /etc/fstab".to_string(),
+            mutations: vec![PlannedMutation {
+                rel_path: PathBuf::from(rel),
+                new_content: Some(rendered.into_bytes()),
+                mode,
+            }],
+        })
+    }
+}
+
+/// 0007: Upgrade legacy `/etc/sysctl.d/99-blaze-optimization.conf` (%config(noreplace)) with 5.16.0
+/// kernel hardening (`kptr_restrict = 2`, `bpf_jit_harden = 2`, `ldisc_autoload = 0`,
+/// `unprivileged_userfaultfd = 0`, `sysrq = 176`, `sched_autogroup_enabled = 1`) when unmodified by user.
+struct Step0007Sysctl516Hardening;
+
+impl MigrationStepDef for Step0007Sysctl516Hardening {
+    fn id(&self) -> &'static str {
+        "0007_sysctl_516_hardening"
+    }
+    fn number(&self) -> u32 {
+        7
+    }
+    fn description(&self) -> &'static str {
+        "Ensure /etc/sysctl.d/99-blaze-optimization.conf includes 5.16.0 kernel hardening and scheduler keys"
+    }
+
+    fn plan(&self, root: &Path) -> Result<StepCheck, MigrateError> {
+        let rel = "etc/sysctl.d/99-blaze-optimization.conf";
+        let Some((text, mode)) = read_regular_if_exists(root, rel)? else {
+            return Ok(StepCheck::AlreadySatisfied);
+        };
+        if !text.contains("BlazeOS Kernel and Virtual Memory Tuning") {
+            return Ok(StepCheck::AlreadySatisfied);
+        }
+
+        let has_key = |k: &str| {
+            text.lines().any(|l| {
+                let t = l.trim();
+                !t.starts_with('#') && t.split('=').next().map(|lhs| lhs.trim()) == Some(k)
+            })
+        };
+
+        let mut changed = false;
+        let mut out_lines: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let t = line.trim();
+            if !t.starts_with('#')
+                && t.split('=').next().map(|lhs| lhs.trim()) == Some("kernel.kptr_restrict")
+                && t.split('=').nth(1).map(|rhs| rhs.trim()) == Some("1")
+            {
+                out_lines.push("kernel.kptr_restrict = 2".to_string());
+                changed = true;
+            } else {
+                out_lines.push(line.to_string());
+            }
+        }
+
+        let required_additions = [
+            ("kernel.sched_autogroup_enabled", "kernel.sched_autogroup_enabled = 1"),
+            ("net.core.bpf_jit_harden", "net.core.bpf_jit_harden = 2"),
+            ("dev.tty.ldisc_autoload", "dev.tty.ldisc_autoload = 0"),
+            ("vm.unprivileged_userfaultfd", "vm.unprivileged_userfaultfd = 0"),
+            ("kernel.sysrq", "kernel.sysrq = 176"),
+        ];
+        for (k, kv) in required_additions {
+            if !has_key(k) {
+                out_lines.push(kv.to_string());
+                changed = true;
+            }
+        }
+
+        if !changed {
+            return Ok(StepCheck::AlreadySatisfied);
+        }
+
+        let rendered = out_lines.join("\n") + "\n";
+        Ok(StepCheck::NeedsApply {
+            summary: "Upgrade 99-blaze-optimization.conf with 5.16.0 kernel hardening keys".to_string(),
+            mutations: vec![PlannedMutation {
+                rel_path: PathBuf::from(rel),
+                new_content: Some(rendered.into_bytes()),
+                mode,
+            }],
+        })
+    }
+
+    fn post_apply_hook(&self, root: &Path) -> Result<(), MigrateError> {
+        if root == Path::new("/") {
+            let _ = Command::new("sysctl")
+                .args(["-p", "/etc/sysctl.d/99-blaze-optimization.conf"])
+                .status();
+        }
+        Ok(())
+    }
+}
+
 pub fn all_system_steps() -> Vec<Box<dyn MigrationStepDef>> {
     vec![
         Box::new(Step0001Mimeapps),
@@ -456,5 +626,77 @@ pub fn all_system_steps() -> Vec<Box<dyn MigrationStepDef>> {
         Box::new(Step0003PlymouthKms),
         Box::new(Step0004DconfIconTheme),
         Box::new(Step0005UnprotectWorkstation),
+        Box::new(Step0006BtrfsNoatimeFstab),
+        Box::new(Step0007Sysctl516Hardening),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn step_0006_upgrades_btrfs_relatime_to_noatime_idempotently() {
+        let dir = TempDir::new().unwrap();
+        let etc = dir.path().join("etc");
+        fs::create_dir_all(&etc).unwrap();
+        let fstab = etc.join("fstab");
+        fs::write(
+            &fstab,
+            "UUID=1111 /\tbtrfs\tsubvol=root,relatime,compress=zstd:1\t0 0\n\
+             UUID=1111 /home\tbtrfs\tsubvol=home,defaults\t0 0\n\
+             UUID=2222 /boot/efi\tvfat\tumask=0077\t0 2\n",
+        )
+        .unwrap();
+
+        let step = Step0006BtrfsNoatimeFstab;
+        match step.plan(dir.path()).unwrap() {
+            StepCheck::NeedsApply { mutations, .. } => {
+                execute_mutations(dir.path(), &mutations).unwrap();
+            }
+            StepCheck::AlreadySatisfied => panic!("expected fstab migration"),
+        }
+        let updated = fs::read_to_string(&fstab).unwrap();
+        assert!(updated.contains("subvol=root,noatime,compress=zstd:1"));
+        assert!(updated.contains("subvol=home,noatime"));
+        assert!(updated.contains("/boot/efi\tvfat\tumask=0077"));
+        assert!(matches!(
+            step.plan(dir.path()).unwrap(),
+            StepCheck::AlreadySatisfied
+        ));
+    }
+
+    #[test]
+    fn step_0007_upgrades_legacy_sysctl_hardening_keys() {
+        let dir = TempDir::new().unwrap();
+        let sysctl_dir = dir.path().join("etc/sysctl.d");
+        fs::create_dir_all(&sysctl_dir).unwrap();
+        let conf = sysctl_dir.join("99-blaze-optimization.conf");
+        fs::write(
+            &conf,
+            "# BlazeOS Kernel and Virtual Memory Tuning (SolarEvolution 5.15.4)\n\
+             kernel.kptr_restrict = 1\n\
+             kernel.dmesg_restrict = 1\n",
+        )
+        .unwrap();
+
+        let step = Step0007Sysctl516Hardening;
+        match step.plan(dir.path()).unwrap() {
+            StepCheck::NeedsApply { mutations, .. } => {
+                execute_mutations(dir.path(), &mutations).unwrap();
+            }
+            StepCheck::AlreadySatisfied => panic!("expected sysctl migration"),
+        }
+        let updated = fs::read_to_string(&conf).unwrap();
+        assert!(updated.contains("kernel.kptr_restrict = 2"));
+        assert!(updated.contains("net.core.bpf_jit_harden = 2"));
+        assert!(updated.contains("dev.tty.ldisc_autoload = 0"));
+        assert!(updated.contains("vm.unprivileged_userfaultfd = 0"));
+        assert!(updated.contains("kernel.sysrq = 176"));
+        assert!(matches!(
+            step.plan(dir.path()).unwrap(),
+            StepCheck::AlreadySatisfied
+        ));
+    }
 }

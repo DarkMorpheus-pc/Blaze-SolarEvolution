@@ -21,6 +21,10 @@ if [ -f "${ROOT}/etc/blazeos-setup-completed" ]; then
        grep -q '^User=blaze-setup$' "${ROOT}/etc/sddm.conf.d/autologin.conf"; then
         rm -f "${ROOT}/etc/sddm.conf.d/autologin.conf"
     fi
+
+    if [ -z "${ROOT}" ] && [ -x /usr/bin/blaze-snapshot ]; then
+        /usr/bin/blaze-snapshot factory-init --quiet >/dev/null 2>&1 || true
+    fi
 fi
 
 exit 0

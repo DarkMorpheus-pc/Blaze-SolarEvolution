@@ -2,7 +2,7 @@
 # ==============================================================================
 # Blaze OS / SolarEvolution System Optimization Tool
 # ==============================================================================
-set -e
+set -euo pipefail
 
 COLOR_RESET="\033[0m"
 COLOR_BOLD="\033[1m"
@@ -107,9 +107,114 @@ apply_sysctl() {
 }
 
 apply_zram() {
-    echo -e "${COLOR_CYAN}-> ZRAM servisi kontrol ediliyor ve yapılandırılıyor...${COLOR_RESET}"
-    if command -v zram-generator >/dev/null 2>&1 || [ -f /etc/systemd/zram-generator.conf ]; then
-        systemctl restart systemd-zram-setup@zram0.service 2>/dev/null || true
+    echo -e "${COLOR_CYAN}-> ZRAM ve Zswap bellek katmanı yapılandırılıyor...${COLOR_RESET}"
+    if ! grep -q '^/dev/zram' /proc/swaps 2>/dev/null; then
+        if command -v zram-generator >/dev/null 2>&1 || [ -f /etc/systemd/zram-generator.conf ] || [ -d /etc/systemd/zram-generator.conf.d ]; then
+            systemctl start systemd-zram-setup@zram0.service 2>/dev/null || true
+        fi
+    fi
+    # Prevent double-compression CPU/latency overhead when ZRAM swap is active
+    if grep -q '^/dev/zram' /proc/swaps 2>/dev/null && [ -w /sys/module/zswap/parameters/enabled ]; then
+        echo N > /sys/module/zswap/parameters/enabled 2>/dev/null || true
+    fi
+}
+
+apply_btrfs_runtime_noatime() {
+    local mp fstype opts
+    for mp in / /home; do
+        fstype="$(findmnt -no FSTYPE "$mp" 2>/dev/null || true)"
+        if [ "$fstype" = "btrfs" ]; then
+            opts="$(findmnt -no OPTIONS "$mp" 2>/dev/null || true)"
+            case ",$opts," in
+                *,noatime,*|*,ro,*) ;;
+                *) mount -o remount,noatime "$mp" 2>/dev/null || true ;;
+            esac
+        fi
+    done
+}
+
+apply_516_system_hygiene() {
+    [ "$(id -u)" -eq 0 ] || return 0
+    if grep -qE 'rd\.live\.image|root=live:' /proc/cmdline 2>/dev/null || [ -d /run/initramfs/live ] || [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
+        return 0
+    fi
+    local stamp="/var/lib/blaze/hygiene-5.16.0.stamp"
+    if [ -f "$stamp" ]; then
+        # Still ensure Day-0 factory snapshot is sealed once post-OOBE human user setup completes
+        if [ -x /usr/bin/blaze-snapshot ] && [ ! -f /var/lib/blaze/snapshot/factory.json ]; then
+            /usr/bin/blaze-snapshot factory-init --quiet >/dev/null 2>&1 || true
+        fi
+        return 0
+    fi
+    mkdir -p /var/lib/blaze
+
+    # 1. Align default idle network/RPC boot units with 00-blazeos.preset (kept unmasked so users can enable on demand)
+    systemctl disable --now gssproxy.service nfs-client.target rpc-statd-notify.service avahi-daemon.socket avahi-daemon.service 2>/dev/null || true
+    if ! systemctl is-enabled --quiet avahi-daemon.service 2>/dev/null; then
+        rm -f /etc/systemd/system/dbus-org.freedesktop.Avahi.service 2>/dev/null || true
+    fi
+    if systemctl is-active --quiet systemd-resolved.service 2>/dev/null; then
+        systemctl reload-or-restart systemd-resolved.service 2>/dev/null || true
+    fi
+    if [ -f /usr/lib/systemd/system/systemd-oomd.service ]; then
+        systemctl enable --now systemd-oomd.service 2>/dev/null || true
+    fi
+
+    # 2. Remove unrequired legacy SUID/SGID packages cleanly via RPM (zero rpm -Va permission drift)
+    #    and heal 5.14.x base-ISO orphan trim metadata so `dnf5 check --dependencies` returns rc=0.
+    #    Wait briefly if dnf5 is running; do not skip on read-only `rpm -q` boot queries.
+    local rpm_cleanup_done=0 _try _r
+    for _try in $(seq 1 20); do
+        if ! pgrep -x dnf5 >/dev/null 2>&1; then
+            rpm_cleanup_done=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "$rpm_cleanup_done" -eq 1 ]; then
+        local unused_pkg
+        for unused_pkg in glusterfs-fuse at lockdev; do
+            if rpm -q "$unused_pkg" >/dev/null 2>&1 && ! rpm -q --whatrequires "$unused_pkg" >/dev/null 2>&1; then
+                for _r in 1 2 3 4 5 6; do
+                    rpm -e --noscripts "$unused_pkg" 2>/dev/null && break
+                    rpm -q "$unused_pkg" >/dev/null 2>&1 || break
+                    sleep 0.4
+                done
+            fi
+        done
+        if rpm -q anaconda-install-env-deps >/dev/null 2>&1 && ! rpm -q stratisd-dracut >/dev/null 2>&1; then
+            for _r in 1 2 3 4 5 6 7 8 9 10; do
+                rpm -e --nodeps --noscripts anaconda-install-env-deps 2>/dev/null && break
+                rpm -q anaconda-install-env-deps >/dev/null 2>&1 || break
+                sleep 0.5
+            done
+        fi
+        if rpm -q gnome-boxes >/dev/null 2>&1 && ! rpm -q libvirt-daemon-kvm >/dev/null 2>&1; then
+            for _r in 1 2 3 4 5 6 7 8 9 10; do
+                rpm -e --nodeps --noscripts gnome-boxes 2>/dev/null && break
+                rpm -q gnome-boxes >/dev/null 2>&1 || break
+                sleep 0.5
+            done
+        fi
+        if rpm -q unoconv >/dev/null 2>&1 && ! rpm -q libreoffice-pyuno >/dev/null 2>&1; then
+            for _r in 1 2 3 4 5 6 7 8 9 10; do
+                rpm -e --noscripts unoconv 2>/dev/null || rpm -e --nodeps --noscripts unoconv 2>/dev/null || true
+                rpm -q unoconv >/dev/null 2>&1 || break
+                sleep 0.5
+            done
+        fi
+    fi
+
+    # 3. Run reversible config migrations and seal Day-0 factory Btrfs snapshot if absent
+    if [ -x /usr/bin/blaze-config-migrate ]; then
+        /usr/bin/blaze-config-migrate --scope system apply >/dev/null 2>&1 || true
+    fi
+    if [ -x /usr/bin/blaze-snapshot ]; then
+        /usr/bin/blaze-snapshot factory-init --quiet >/dev/null 2>&1 || true
+    fi
+
+    if [ "$rpm_cleanup_done" -eq 1 ]; then
+        date -u +%Y-%m-%dT%H:%M:%SZ > "$stamp" 2>/dev/null || true
     fi
 }
 
@@ -239,6 +344,8 @@ case "${1:-status}" in
     auto)
         apply_sysctl
         apply_zram
+        apply_btrfs_runtime_noatime
+        apply_516_system_hygiene
         apply_mglru_policy auto
         ;;
     mglru)

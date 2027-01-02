@@ -221,6 +221,7 @@ REPO
   test -L /usr/lib/systemd/user/graphical-session.target.wants/blaze-motiond.service
   grep -q "include optional=true \"blaze-motion.kdl\"" /etc/solarui/niri.kdl
   if grep -Eq "^[[:space:]]*include[[:space:]].*/etc/solarui/blaze-motion\.kdl" /etc/solarui/niri.kdl; then echo "FATAL: unconditional system blaze-motion.kdl include found"; exit 1; fi
+  grep -q "cpe:/o:blazeos:solarevolution:5.16.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.15.4" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.15.3" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
   grep -q "cpe:/o:blazeos:solarevolution:5.15.0" /usr/share/blazeos/scap/blazeos-solarevolution-fedora45-cpe.xml
@@ -308,9 +309,20 @@ REPO
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.meta.json
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.poster.jpg
   test -s /usr/share/backgrounds/blazeos/solarwallpapers/blaze_prime.thumb.jpg
-  echo "--- 5.15.4 Blaze Kinetic KVKK, Circle to Search default OFF, tutorial video & B-01..B-10 checks:"
+  echo "--- 5.16.0 OS Arena Upgrade (factory snapshot, crash-watch, TPM shield, zero external sockets, sysctl & Btrfs noatime) checks:"
   grep -q "pending-reboot-after-swap" /usr/libexec/blazeos-offline-update
-  blaze-recovery --version | grep -q "5.15.4"
+  blaze-recovery --version | grep -q "5.16.0"
+  rpm -q libdnf5-plugin-actions
+  test -x /usr/bin/blaze-tpm-shield
+  /usr/bin/blaze-tpm-shield status --json | grep -q "\"tpm2_present\":"
+  /usr/bin/blaze-snapshot factory-status --json | grep -q "\"alias\":\"@factory\""
+  /usr/bin/solar-shell crash-watch status --json | grep -q "\"enabled\":"
+  test -f /usr/lib/systemd/user/solar-crash-watch.service
+  test -L /usr/lib/systemd/user/graphical-session.target.wants/solar-crash-watch.service
+  grep -qx "LLMNR=no" /etc/systemd/resolved.conf.d/fallback_dns.conf
+  grep -qx "MulticastDNS=no" /etc/systemd/resolved.conf.d/fallback_dns.conf
+  grep -qx "kernel.kptr_restrict = 2" /etc/sysctl.d/99-blaze-optimization.conf
+  grep -qx "net.core.bpf_jit_harden = 2" /etc/sysctl.d/99-blaze-optimization.conf
   grep -qx '\''dracut_rescue_image="no"'\'' /etc/dracut.conf.d/99-blaze-bere.conf
   test -s /usr/share/solarui/tutorials/circle-to-search-shake.webm
   test -s /usr/share/solarui/tutorials/circle-to-search-shake.jpg
@@ -318,8 +330,8 @@ REPO
   echo "--- identity persistence & releasever=45 checks:"
   rpm -q xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome
   if grep -q "^\[Added Associations\]" /usr/share/applications/solarui-mimeapps.list; then echo "FATAL: disallowed [Added Associations] in solarui-mimeapps.list"; exit 1; fi
-  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.15.4\"" /etc/os-release
-  grep -qxF "Blaze SolarEvolution release 5.15.4 (SolarEvolution)" /etc/redhat-release
+  grep -qxF "PRETTY_NAME=\"Blaze SolarEvolution 5.16.0\"" /etc/os-release
+  grep -qxF "Blaze SolarEvolution release 5.16.0 (SolarEvolution)" /etc/redhat-release
   test -s /usr/share/caelestia/translations/tr_TR.mo
   test -s /usr/share/caelestia/translations/tr.mo
   test -s /usr/lib64/quickshell/qml/Caelestia/lib/libcaelestia-multimedia.so

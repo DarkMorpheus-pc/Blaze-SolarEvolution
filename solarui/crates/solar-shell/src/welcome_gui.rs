@@ -331,7 +331,7 @@ fn build_welcome_ui(main_loop: glib::MainLoop) {
 
     let has_solar_installer = std::path::Path::new("/usr/bin/solar-installer").exists();
     let has_liveinst = std::path::Path::new("/usr/bin/liveinst").exists();
-    if has_solar_installer || has_liveinst {
+    if SolarConfig::is_live_iso_boot() && (has_solar_installer || has_liveinst) {
         let inst_btn = Button::with_label(t("Sistemi kur", "Install system"));
         inst_btn.add_css_class("lf-btn-glass");
         let win_weak_inst = window.downgrade();
